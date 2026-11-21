@@ -165,6 +165,15 @@ class FakeElement implements DomElement {
     if (this.ownerDoc) {
       this.ownerDoc.activeElement = this;
     }
+    this.dispatch('focus');
+  }
+
+  blur(): void {
+    this.focused = false;
+    if (this.ownerDoc?.activeElement === this) {
+      this.ownerDoc.activeElement = null;
+    }
+    this.dispatch('blur');
   }
 
   setSelectionRange(start: number, end: number): void {
@@ -729,7 +738,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       await flushMicrotasks();
     };
 
-    // Phase 1: Dump input auto-focuses; Ctrl+u clears; Enter captures; Escape transitions to Triage
+    // Phase 1: Dump input auto-focuses; Ctrl+u clears; Enter captures; Tab (or Esc -> 2) transitions to Triage
     const dumpFirst = container.byRole('dump-input');
     expect(doc.activeElement).toBe(dumpFirst);
     dumpFirst.value = 'Mistyped';
@@ -744,8 +753,15 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       inp.dispatch('keydown', { key: 'Enter' });
       await flushMicrotasks();
     }
+    // Esc exits Dump input into Normal mode (keeping dump view active so 2/3/L/? work)
     container.byRole('dump-input').dispatch('keydown', { key: 'Escape' });
     await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('dump');
+    expect(container.byRole('dump-prompt').getAttribute('data-dump-mode')).toBe('normal');
+    expect(doc.activeElement).not.toBe(container.byRole('dump-input'));
+
+    // Pressing '2' in Dump Normal mode switches directly to Triage
+    await press('2');
     expect(controller.viewModel.getSnapshot().phase).toBe('triage');
 
     // Phase 2: Triage keyboard shortcuts (l = Now, h = Later, a = quick append, A = Accept All)
@@ -1012,7 +1028,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(doc.activeElement).toBe(dumpInput);
 
     // 5. Move to Agenda and verify inline quick-append ('a') focuses AFTER attachment and survives minute ticks
-    dumpInput.dispatch('keydown', { key: 'Escape' });
+    dumpInput.dispatch('keydown', { key: 'Tab' });
     await flushMicrotasks();
     await controller.viewModel.acceptAllTriage();
 
@@ -1043,6 +1059,37 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     await controller.viewModel.setPhase('dump');
     doc.activeElement = null;
     renderer.focusPrimary();
+    expect(doc.activeElement).toBe(container.byRole('dump-input'));
+
+    // Direct phase switching from Brain Dump without typing "done":
+    // 1) Alt+3 jumps straight to Agenda while typing (even with macOS Digit3 code)
+    const dumpEl = container.byRole('dump-input');
+    dumpEl.value = 'Keep this draft';
+    dumpEl.dispatch('input');
+    dumpEl.dispatch('keydown', { key: '£', code: 'Digit3', altKey: true });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+
+    // 2) Tab cycles Agenda -> Dump (restoring draft & focus), Shift+Tab cycles Dump -> Agenda
+    container.dispatch('keydown', { key: 'Tab', target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('dump');
+    expect(container.byRole('dump-input').value).toBe('Keep this draft');
+    expect(doc.activeElement).toBe(container.byRole('dump-input'));
+
+    container.byRole('dump-input').dispatch('keydown', { key: 'Tab', shiftKey: true });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+
+    // 3) Alt+1 returns to Dump; Esc enters Normal mode (preserving draft); 'i' re-focuses Dump input
+    container.dispatch('keydown', { key: '1', altKey: true, target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('dump');
+    container.byRole('dump-input').dispatch('keydown', { key: 'Escape' });
+    expect(container.byRole('dump-prompt').getAttribute('data-dump-mode')).toBe('normal');
+    expect(container.byRole('dump-input').value).toBe('Keep this draft');
+    container.dispatch('keydown', { key: 'i', target: container });
+    expect(container.byRole('dump-prompt').getAttribute('data-dump-mode')).toBe('insert');
     expect(doc.activeElement).toBe(container.byRole('dump-input'));
 
     controller.unload();

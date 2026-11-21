@@ -96,12 +96,14 @@ Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obs
 
 | Phase | Key | Action |
 |---|---|---|
-| Global | `1` / `2` / `3` | Switch to Brain Dump / Triage / Agenda |
+| Global | `1` / `2` / `3` & `Alt+1/2/3` | Switch phase (Brain Dump / Triage / Agenda); `Alt+1/2/3` works even while typing |
+| Global | `Tab` / `Shift+Tab` | Cycle phase forward / backward from anywhere |
 | Global | `u` / `Ctrl+r` | Undo / Redo (synced to `.md` files) |
 | Global | `L` / `R` | Toggle Later drawer / Reload Markdown tasks from disk |
-| Global | `?` / `q` | Toggle Help / Quit |
+| Global | `?` / `q` / `Ctrl+c` | Toggle Help / Quit (with `[y/N]` confirmation) / Immediate quit |
 | Brain Dump | `Enter` / `Ctrl+w` / `Ctrl+u` | Capture thought as `.md` / Delete word / Clear line |
-| Brain Dump | `done` + `Enter`, `Esc`, `Tab` | Finish Brain Dump → Triage / Agenda |
+| Brain Dump | `Esc` → `2`/`3` (`i` to resume) | Exit typing into Normal mode (preserve draft, switch phase, `L`, `?`, `q`) |
+| Brain Dump | `done` + `Enter`, `Esc Esc`, `Ctrl+d` | Finish Brain Dump → Triage / Agenda |
 | Triage | `l` / `→` | Swipe Right → Now (Agenda) |
 | Triage | `h` / `←` | Swipe Left → Later |
 | Triage | `A` / `a` / `r` | Accept All into Now / Append thought / Rename card |

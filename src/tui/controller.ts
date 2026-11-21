@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { EngineState, TaskSlot, TimelineSlot } from '../core/index.js';
+import type { EngineState, TaskSlot, TimelineSlot, WorkflowPhase } from '../core/index.js';
 import type { PersistentEngine } from '../adapters/index.js';
 import {
   clampUiSelection,
@@ -38,6 +38,29 @@ function isPrintableChar(key: KeyEvent): boolean {
 
 function deleteLastWord(text: string): string {
   return text.replace(/\s*\S+\s*$/, '');
+}
+
+const PHASE_ORDER: readonly WorkflowPhase[] = ['dump', 'triage', 'agenda'];
+
+function getAltPhaseShortcut(key: KeyEvent): WorkflowPhase | null {
+  if (key.ctrl) {
+    return null;
+  }
+  const seq = key.sequence ?? '';
+  if (seq === '\x1b1' || (key.meta && (key.name === '1' || seq === '1'))) {
+    return 'dump';
+  }
+  if (seq === '\x1b2' || (key.meta && (key.name === '2' || seq === '2'))) {
+    return 'triage';
+  }
+  if (seq === '\x1b3' || (key.meta && (key.name === '3' || seq === '3'))) {
+    return 'agenda';
+  }
+  return null;
+}
+
+function isShiftTab(key: KeyEvent): boolean {
+  return (key.name === 'tab' && Boolean(key.shift)) || key.sequence === '\x1b[Z';
 }
 
 export class TuiController {
@@ -151,6 +174,29 @@ export class TuiController {
     this.setStatus(`/${this.ui.searchQuery} (${pos}/${matches.length})`);
   }
 
+  private requestQuit(): 'continue' {
+    this.ui.inputMode = { kind: 'confirm-quit' };
+    return 'continue';
+  }
+
+  private async switchToPhase(phase: WorkflowPhase): Promise<void> {
+    this.ui.showLater = false;
+    this.ui.searchQuery = '';
+    if (phase === 'dump') {
+      this.ui.dumpEditing = true;
+    }
+    await this.engine.setPhase(phase);
+    const label = phase === 'dump' ? 'Brain Dump' : phase === 'triage' ? 'Triage' : 'Agenda';
+    this.setStatus(`Switched to ${label}.`);
+  }
+
+  private async cyclePhase(direction: 1 | -1): Promise<void> {
+    const current = this.engine.state.phase;
+    const idx = PHASE_ORDER.indexOf(current);
+    const next = PHASE_ORDER[(idx + direction + PHASE_ORDER.length) % PHASE_ORDER.length]!;
+    await this.switchToPhase(next);
+  }
+
   async handleKey(key: KeyEvent): Promise<'continue' | 'quit'> {
     if (key.ctrl && key.name === 'c') {
       return 'quit';
@@ -164,15 +210,34 @@ export class TuiController {
       return 'continue';
     }
 
-    // Modal inline prompt takes precedence
+    // Modal inline prompt (including quit confirmation) takes precedence
     if (this.ui.inputMode.kind !== 'none') {
-      await this.handlePromptKey(key);
+      return this.handlePromptKey(key);
+    }
+
+    // Global Alt+1/2/3 direct phase jump (works everywhere, including while typing in Brain Dump)
+    const altPhase = getAltPhaseShortcut(key);
+    if (altPhase) {
+      await this.switchToPhase(altPhase);
+      return 'continue';
+    }
+
+    // Global Tab / Shift+Tab phase cycle (works everywhere, including while typing in Brain Dump)
+    if (isShiftTab(key)) {
+      await this.cyclePhase(-1);
+      return 'continue';
+    }
+    if (key.name === 'tab' && !key.ctrl && !key.meta) {
+      await this.cyclePhase(1);
       return 'continue';
     }
 
     const phase = this.engine.state.phase;
     if (phase === 'dump') {
-      return this.handleDumpKey(key);
+      if (this.ui.showLater) {
+        return this.handleGlobalOrLaterKey(key);
+      }
+      return this.ui.dumpEditing ? this.handleDumpInsertKey(key) : this.handleDumpNormalKey(key);
     }
 
     if (this.ui.showLater) {
@@ -186,8 +251,14 @@ export class TuiController {
     return this.handleAgendaKey(key);
   }
 
-  private async handleDumpKey(key: KeyEvent): Promise<'continue' | 'quit'> {
-    if (key.name === 'escape' || key.name === 'tab' || (key.ctrl && key.name === 'd')) {
+  private async handleDumpInsertKey(key: KeyEvent): Promise<'continue' | 'quit'> {
+    if (key.name === 'escape') {
+      this.ui.dumpEditing = false;
+      this.setStatus('Normal mode — press 2 (Triage), 3 (Agenda), or i to write.');
+      return 'continue';
+    }
+
+    if (key.ctrl && key.name === 'd') {
       this.ui.dumpBuffer = '';
       await this.engine.finishDump();
       this.setStatus(
@@ -244,31 +315,97 @@ export class TuiController {
     return 'continue';
   }
 
-  private async handlePromptKey(key: KeyEvent): Promise<void> {
+  private async handleDumpNormalKey(key: KeyEvent): Promise<'continue' | 'quit'> {
+    const seq = key.sequence ?? '';
+
+    if (seq === 'q') {
+      return this.requestQuit();
+    }
+    if (seq === '?') {
+      this.ui.showHelp = true;
+      return 'continue';
+    }
+    if (seq === '1' || seq === 'i' || seq === 'a' || key.name === 'return' || key.name === 'enter') {
+      this.ui.dumpEditing = true;
+      this.setStatus('Insert mode — write a thought and press Enter.');
+      return 'continue';
+    }
+    if (seq === '2') {
+      await this.switchToPhase('triage');
+      return 'continue';
+    }
+    if (seq === '3') {
+      await this.switchToPhase('agenda');
+      return 'continue';
+    }
+    if (key.name === 'escape') {
+      this.ui.dumpEditing = true;
+      await this.engine.finishDump();
+      this.setStatus(
+        this.engine.state.phase === 'triage'
+          ? `Entered Triage (${this.engine.state.triageQueue.length} items).`
+          : 'Entered Agenda.',
+      );
+      return 'continue';
+    }
+    if (seq === 'L') {
+      this.ui.showLater = true;
+      this.setStatus('Opened Later list.');
+      return 'continue';
+    }
+    if (seq === 'u' && !key.ctrl) {
+      await this.engine.undo();
+      this.setStatus('Undid last action.');
+      return 'continue';
+    }
+    if (key.ctrl && key.name === 'r') {
+      await this.engine.redo();
+      this.setStatus('Redid action.');
+      return 'continue';
+    }
+    if (seq === 'R') {
+      await this.reloadWorkspace();
+      return 'continue';
+    }
+
+    return 'continue';
+  }
+
+  private async handlePromptKey(key: KeyEvent): Promise<'continue' | 'quit'> {
     const mode = this.ui.inputMode;
     if (mode.kind === 'none') {
-      return;
+      return 'continue';
+    }
+
+    if (mode.kind === 'confirm-quit') {
+      const seq = key.sequence ?? '';
+      this.ui.inputMode = { kind: 'none' };
+      if (seq === 'y' || seq === 'Y') {
+        return 'quit';
+      }
+      this.setStatus('Quit cancelled.');
+      return 'continue';
     }
 
     if (key.name === 'escape') {
       this.ui.inputMode = { kind: 'none' };
       this.setStatus('Cancelled.');
-      return;
+      return 'continue';
     }
 
     if (key.ctrl && key.name === 'u') {
       this.ui.inputMode = { ...mode, buffer: '' };
-      return;
+      return 'continue';
     }
 
     if (key.ctrl && key.name === 'w') {
       this.ui.inputMode = { ...mode, buffer: deleteLastWord(mode.buffer) };
-      return;
+      return 'continue';
     }
 
     if (key.name === 'backspace') {
       this.ui.inputMode = { ...mode, buffer: mode.buffer.slice(0, -1) };
-      return;
+      return 'continue';
     }
 
     if (key.name === 'return' || key.name === 'enter') {
@@ -286,14 +423,14 @@ export class TuiController {
         } else if (mode.kind === 'append') {
           if (value.length === 0) {
             this.setStatus('Empty thought ignored.');
-            return;
+            return 'continue';
           }
           const task = await this.engine.appendThought(value, this.nowFn());
           this.setStatus(`Appended "${task.title}" to Triage.`);
         } else if (mode.kind === 'materialize') {
           if (value.length === 0) {
             this.setStatus('Empty title ignored.');
-            return;
+            return 'continue';
           }
           const task = await this.engine.materializeGhost(mode.ghost, value, this.nowFn());
           this.setStatus(`Materialized Ghost (${task.duration}m) → "${task.title}".`);
@@ -304,7 +441,7 @@ export class TuiController {
         } else if (mode.kind === 'rename') {
           if (value.length === 0) {
             this.setStatus('Empty title ignored.');
-            return;
+            return 'continue';
           }
           await this.engine.updateTaskTitle(mode.taskId, value);
           this.setStatus(`Renamed task → "${value}".`);
@@ -312,32 +449,31 @@ export class TuiController {
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : String(err), 'error');
       }
-      return;
+      return 'continue';
     }
 
     if (isPrintableChar(key)) {
       this.ui.inputMode = { ...mode, buffer: mode.buffer + key.sequence! };
     }
+    return 'continue';
   }
 
   private async handleTriageKey(key: KeyEvent): Promise<'continue' | 'quit'> {
     const seq = key.sequence ?? '';
 
     if (seq === 'q') {
-      return 'quit';
+      return this.requestQuit();
     }
     if (seq === '?') {
       this.ui.showHelp = true;
       return 'continue';
     }
     if (seq === '1') {
-      await this.engine.setPhase('dump');
-      this.setStatus('Switched to Brain Dump.');
+      await this.switchToPhase('dump');
       return 'continue';
     }
     if (seq === '3') {
-      await this.engine.setPhase('agenda');
-      this.setStatus('Switched to Agenda.');
+      await this.switchToPhase('agenda');
       return 'continue';
     }
     if (seq === 'L') {
@@ -407,31 +543,22 @@ export class TuiController {
     const seq = key.sequence ?? '';
 
     if (seq === 'q') {
-      return 'quit';
+      return this.requestQuit();
     }
     if (seq === '?') {
       this.ui.showHelp = true;
       return 'continue';
     }
     if (seq === '1') {
-      this.ui.showLater = false;
-      this.ui.searchQuery = '';
-      await this.engine.setPhase('dump');
-      this.setStatus('Switched to Brain Dump.');
+      await this.switchToPhase('dump');
       return 'continue';
     }
     if (seq === '2') {
-      this.ui.showLater = false;
-      this.ui.searchQuery = '';
-      await this.engine.setPhase('triage');
-      this.setStatus('Switched to Triage.');
+      await this.switchToPhase('triage');
       return 'continue';
     }
     if (seq === '3') {
-      this.ui.showLater = false;
-      this.ui.searchQuery = '';
-      await this.engine.setPhase('agenda');
-      this.setStatus('Switched to Agenda.');
+      await this.switchToPhase('agenda');
       return 'continue';
     }
     if (seq === 'u') {
@@ -466,24 +593,18 @@ export class TuiController {
     const seq = key.sequence ?? '';
 
     if (seq === 'q') {
-      return 'quit';
+      return this.requestQuit();
     }
     if (seq === '?') {
       this.ui.showHelp = true;
       return 'continue';
     }
     if (seq === '1') {
-      this.ui.showLater = false;
-      this.ui.searchQuery = '';
-      await this.engine.setPhase('dump');
-      this.setStatus('Switched to Brain Dump.');
+      await this.switchToPhase('dump');
       return 'continue';
     }
     if (seq === '2') {
-      this.ui.showLater = false;
-      this.ui.searchQuery = '';
-      await this.engine.setPhase('triage');
-      this.setStatus('Switched to Triage.');
+      await this.switchToPhase('triage');
       return 'continue';
     }
     if (key.name === 'escape' && this.ui.searchQuery.length > 0) {

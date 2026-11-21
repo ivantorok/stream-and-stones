@@ -146,12 +146,43 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { sequence: 'L' });
     expect(controller.ui.showLater).toBe(false);
 
-    // Help overlay toggle and quit
+    // Help overlay toggle and quit confirmation ('q' asks y/N; 'n' cancels; 'y' quits)
     await press(controller, { sequence: '?' });
     expect(controller.ui.showHelp).toBe(true);
     await press(controller, { name: 'escape' });
     expect(controller.ui.showHelp).toBe(false);
-    expect(await press(controller, { sequence: 'q' })).toBe('quit');
+
+    expect(await press(controller, { sequence: 'q' })).toBe('continue');
+    expect(controller.ui.inputMode.kind).toBe('confirm-quit');
+    const confirmFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(confirmFrame).toContain('Quit Stream & Stones? [y/N]');
+
+    // Cancelling with 'n' or Escape keeps the app running
+    expect(await press(controller, { sequence: 'n' })).toBe('continue');
+    expect(controller.ui.inputMode.kind).toBe('none');
+
+    expect(await press(controller, { sequence: 'q' })).toBe('continue');
+    expect(await press(controller, { name: 'escape' })).toBe('continue');
+    expect(controller.ui.inputMode.kind).toBe('none');
+
+    // Pressing 'q' again cancels (safe default) rather than double-tap quitting
+    expect(await press(controller, { sequence: 'q' })).toBe('continue');
+    expect(await press(controller, { sequence: 'q' })).toBe('continue');
+    expect(controller.ui.inputMode.kind).toBe('none');
+
+    // Confirming with 'y' exits cleanly
+    expect(await press(controller, { sequence: 'q' })).toBe('continue');
+    expect(await press(controller, { sequence: 'y' })).toBe('quit');
   });
 
   it('supports rename (r), inspector (i), disk reload (R), Ctrl+u clear, and viewport scroll windowing', async () => {
@@ -172,7 +203,7 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       await typeText(controller, `Task ${i}`);
       await press(controller, { name: 'return' });
     }
-    await press(controller, { name: 'escape' });
+    await press(controller, { name: 'tab' });
     await press(controller, { sequence: 'A' }); // Accept All -> Agenda
 
     expect(engine.state.phase).toBe('agenda');
@@ -250,7 +281,7 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { name: 'return' });
     await typeText(controller, 'Ship release');
     await press(controller, { name: 'return' });
-    await press(controller, { name: 'escape' });
+    await press(controller, { name: 'tab' });
 
     // Triage rename ('r') + Accept All ('A')
     await press(controller, { sequence: 'r' });
@@ -319,5 +350,85 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     for (const line of lines) {
       expect(line.length).toBeLessThanOrEqual(80);
     }
+  });
+
+  it('switches out of Brain Dump without typing "done" via Esc Normal mode (2/3/q), Tab/Shift+Tab cycle, and Alt+1/2/3 direct jump', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-d00${++seq}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    // Typing '2' or '3' in Dump Insert mode types into the draft (does NOT switch phases)
+    expect(engine.state.phase).toBe('dump');
+    expect(controller.ui.dumpEditing).toBe(true);
+    await typeText(controller, 'Buy 2 apples at 3pm');
+    expect(controller.ui.dumpBuffer).toBe('Buy 2 apples at 3pm');
+    expect(engine.state.phase).toBe('dump');
+
+    // Esc exits typing into Dump Normal mode WITHOUT losing draft
+    await press(controller, { name: 'escape' });
+    expect(engine.state.phase).toBe('dump');
+    expect(controller.ui.dumpEditing).toBe(false);
+    expect(controller.ui.dumpBuffer).toBe('Buy 2 apples at 3pm');
+
+    const normalFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(normalFrame).toContain('[NORMAL]');
+
+    // From Dump Normal mode, '3' jumps directly to Agenda, '1' returns to Dump Insert mode
+    await press(controller, { sequence: '3' });
+    expect(engine.state.phase).toBe('agenda');
+    await press(controller, { sequence: '1' });
+    expect(engine.state.phase).toBe('dump');
+    expect(controller.ui.dumpEditing).toBe(true);
+    expect(controller.ui.dumpBuffer).toBe('Buy 2 apples at 3pm');
+
+    // Capture the draft, then test direct Alt+3 / Alt+2 / Alt+1 jumps while actively typing
+    await press(controller, { name: 'return' });
+    expect(engine.state.triageQueue).toHaveLength(1);
+
+    await press(controller, { name: '3', meta: true, sequence: '\x1b3' });
+    expect(engine.state.phase).toBe('agenda');
+
+    await press(controller, { name: '2', meta: true, sequence: '\x1b2' });
+    expect(engine.state.phase).toBe('triage');
+
+    await press(controller, { name: '1', meta: true, sequence: '\x1b1' });
+    expect(engine.state.phase).toBe('dump');
+    expect(controller.ui.dumpEditing).toBe(true);
+
+    // Tab cycles Dump -> Triage -> Agenda -> Dump; Shift+Tab cycles Dump -> Agenda -> Triage -> Dump
+    await press(controller, { name: 'tab' });
+    expect(engine.state.phase).toBe('triage');
+    await press(controller, { name: 'tab' });
+    expect(engine.state.phase).toBe('agenda');
+    await press(controller, { name: 'tab' });
+    expect(engine.state.phase).toBe('dump');
+    expect(controller.ui.dumpEditing).toBe(true);
+
+    await press(controller, { name: 'tab', shift: true, sequence: '\x1b[Z' });
+    expect(engine.state.phase).toBe('agenda');
+    await press(controller, { name: 'tab', shift: true, sequence: '\x1b[Z' });
+    expect(engine.state.phase).toBe('triage');
+    await press(controller, { name: 'tab', shift: true, sequence: '\x1b[Z' });
+    expect(engine.state.phase).toBe('dump');
+
+    // Esc -> q prompts quit confirmation even from Dump; Ctrl+c still exits immediately
+    await press(controller, { name: 'escape' });
+    expect(await press(controller, { sequence: 'q' })).toBe('continue');
+    expect(controller.ui.inputMode.kind).toBe('confirm-quit');
+    expect(await press(controller, { sequence: 'n' })).toBe('continue');
+    expect(await press(controller, { name: 'c', ctrl: true })).toBe('quit');
   });
 });

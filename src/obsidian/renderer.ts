@@ -63,6 +63,24 @@ function isEditableTarget(target: DomElement | null | undefined): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
+const PHASE_ORDER: readonly WorkflowPhase[] = ['dump', 'triage', 'agenda'];
+
+function getAltPhaseShortcut(ev: DomKeyboardEvent): WorkflowPhase | null {
+  if (!ev.altKey || ev.ctrlKey || ev.metaKey) {
+    return null;
+  }
+  if (ev.key === '1' || ev.code === 'Digit1') {
+    return 'dump';
+  }
+  if (ev.key === '2' || ev.code === 'Digit2') {
+    return 'triage';
+  }
+  if (ev.key === '3' || ev.code === 'Digit3') {
+    return 'agenda';
+  }
+  return null;
+}
+
 interface ShortcutHint {
   readonly key: string;
   readonly label: string;
@@ -91,6 +109,7 @@ export class StreamAndStonesViewRenderer {
   private appendOpen = false;
   private searchOpen = false;
   private dumpDraft = '';
+  private dumpNormalMode = false;
   private appendDraft = '';
   private searchDraft = '';
   private searchQuery = '';
@@ -106,6 +125,7 @@ export class StreamAndStonesViewRenderer {
   // Live DOM references for zero-rebuild in-place selection, clock/dump updates & drag-safe rendering
   private rootEl: DomElement | null = null;
   private clockEl: DomElement | null = null;
+  private dumpPromptEl: DomElement | null = null;
   private dumpInputEl: DomElement | null = null;
   private dumpCountEl: DomElement | null = null;
   private dumpPreviewHostEl: DomElement | null = null;
@@ -156,6 +176,7 @@ export class StreamAndStonesViewRenderer {
   private resetDomRefs(): void {
     this.rootEl = null;
     this.clockEl = null;
+    this.dumpPromptEl = null;
     this.dumpInputEl = null;
     this.dumpCountEl = null;
     this.dumpPreviewHostEl = null;
@@ -189,6 +210,7 @@ export class StreamAndStonesViewRenderer {
     }
     if (
       this.lastRenderedPhase === 'dump' &&
+      !this.dumpNormalMode &&
       !this.helpOpen &&
       !this.laterDrawerOpen &&
       this.dumpInputEl &&
@@ -198,6 +220,29 @@ export class StreamAndStonesViewRenderer {
       return;
     }
     this.rootEl?.focus?.();
+  }
+
+  private switchToPhase(phase: WorkflowPhase): void {
+    this.laterDrawerOpen = false;
+    this.clearInlineEditors();
+    this.dumpNormalMode = false;
+    this.pendingFocusTarget = phase === 'dump' ? 'dump' : 'root';
+    this.runAsync(() => this.viewModel.setPhase(phase));
+  }
+
+  private cyclePhase(currentPhase: WorkflowPhase, direction: 1 | -1): void {
+    const idx = PHASE_ORDER.indexOf(currentPhase);
+    const next = PHASE_ORDER[(idx + direction + PHASE_ORDER.length) % PHASE_ORDER.length]!;
+    this.switchToPhase(next);
+  }
+
+  private setDumpNormalMode(normal: boolean, snapshot: ObsidianViewSnapshot): void {
+    this.dumpNormalMode = normal;
+    if (this.dumpPromptEl) {
+      this.dumpPromptEl.classList.toggle('is-normal', normal);
+      this.dumpPromptEl.setAttribute('data-dump-mode', normal ? 'normal' : 'insert');
+    }
+    this.refreshKeyhintsInPlace(snapshot);
   }
 
   private hasOpenInlineEditor(): boolean {
@@ -508,8 +553,23 @@ export class StreamAndStonesViewRenderer {
       return;
     }
 
+    // Global Alt+1/2/3 direct phase jump (even when help is closed and focus is on root)
+    const altPhase = getAltPhaseShortcut(ev);
+    if (altPhase && !this.helpOpen) {
+      ev.preventDefault();
+      this.switchToPhase(altPhase);
+      return;
+    }
+
     // Ignore other Alt/Ctrl/Meta combos so Obsidian global hotkeys (Cmd+P, Cmd+O, etc.) work untouched!
     if (mod || ev.altKey) {
+      return;
+    }
+
+    // Global Tab / Shift+Tab phase cycle (Dump ↔ Triage ↔ Agenda)
+    if (key === 'Tab' && !this.hasOpenInlineEditor()) {
+      ev.preventDefault();
+      this.cyclePhase(snapshot.phase, ev.shiftKey ? -1 : 1);
       return;
     }
 
@@ -525,26 +585,22 @@ export class StreamAndStonesViewRenderer {
     // Global phase switching (1 / 2 / 3)
     if (key === '1') {
       ev.preventDefault();
-      this.laterDrawerOpen = false;
-      this.clearInlineEditors();
-      this.pendingFocusTarget = 'dump';
-      this.runAsync(() => this.viewModel.setPhase('dump'));
+      if (snapshot.phase === 'dump' && !this.laterDrawerOpen && this.dumpNormalMode) {
+        this.setDumpNormalMode(false, snapshot);
+        this.dumpInputEl?.focus?.();
+        return;
+      }
+      this.switchToPhase('dump');
       return;
     }
     if (key === '2') {
       ev.preventDefault();
-      this.laterDrawerOpen = false;
-      this.clearInlineEditors();
-      this.pendingFocusTarget = 'root';
-      this.runAsync(() => this.viewModel.setPhase('triage'));
+      this.switchToPhase('triage');
       return;
     }
     if (key === '3') {
       ev.preventDefault();
-      this.laterDrawerOpen = false;
-      this.clearInlineEditors();
-      this.pendingFocusTarget = 'root';
-      this.runAsync(() => this.viewModel.setPhase('agenda'));
+      this.switchToPhase('agenda');
       return;
     }
 
@@ -582,14 +638,20 @@ export class StreamAndStonesViewRenderer {
     }
 
     if (snapshot.phase === 'dump') {
-      if (key === 'Escape' || key === 'Tab') {
+      if (key === 'Escape') {
         ev.preventDefault();
+        this.dumpNormalMode = false;
         this.pendingFocusTarget = 'root';
         this.runAsync(() => this.viewModel.finishDump());
-      } else if (key === 'i' || key === 'Enter') {
+      } else if (key === 'i' || key === 'a' || key === 'Enter') {
         ev.preventDefault();
-        this.pendingFocusTarget = 'dump';
-        this.render(snapshot);
+        this.setDumpNormalMode(false, snapshot);
+        if (this.dumpInputEl && this.dumpInputEl.isConnected !== false) {
+          this.dumpInputEl.focus?.();
+        } else {
+          this.pendingFocusTarget = 'dump';
+          this.render(snapshot);
+        }
       }
       return;
     }
@@ -1156,7 +1218,7 @@ export class StreamAndStonesViewRenderer {
     } else if (hadFocusInside) {
       if (preservedFocusKey && focusTargets.has(preservedFocusKey)) {
         resolvedFocusKey = preservedFocusKey;
-      } else if (snapshot.phase === 'dump' && !this.helpOpen && !this.laterDrawerOpen) {
+      } else if (snapshot.phase === 'dump' && !this.dumpNormalMode && !this.helpOpen && !this.laterDrawerOpen) {
         resolvedFocusKey = 'dump';
       } else {
         resolvedFocusKey = 'root';
@@ -1189,10 +1251,7 @@ export class StreamAndStonesViewRenderer {
     const tabs = this.el('nav', 'sns-tabs', undefined, { 'aria-label': 'Workflow phases' });
     tabs.appendChild(
       this.renderPhaseTab('1', 'Dump', snapshot.phase === 'dump', 'phase-dump', () => {
-        this.laterDrawerOpen = false;
-        this.clearInlineEditors();
-        this.pendingFocusTarget = 'dump';
-        this.runAsync(() => this.viewModel.setPhase('dump'));
+        this.switchToPhase('dump');
       }).button,
     );
     const triageTab = this.renderPhaseTab(
@@ -1201,10 +1260,7 @@ export class StreamAndStonesViewRenderer {
       snapshot.phase === 'triage',
       'phase-triage',
       () => {
-        this.laterDrawerOpen = false;
-        this.clearInlineEditors();
-        this.pendingFocusTarget = 'root';
-        this.runAsync(() => this.viewModel.setPhase('triage'));
+        this.switchToPhase('triage');
       },
       snapshot.triageCount > 0 ? snapshot.triageCount : undefined,
     );
@@ -1213,10 +1269,7 @@ export class StreamAndStonesViewRenderer {
     tabs.appendChild(triageTab.button);
     tabs.appendChild(
       this.renderPhaseTab('3', 'Agenda', snapshot.phase === 'agenda', 'phase-agenda', () => {
-        this.laterDrawerOpen = false;
-        this.clearInlineEditors();
-        this.pendingFocusTarget = 'root';
-        this.runAsync(() => this.viewModel.setPhase('agenda'));
+        this.switchToPhase('agenda');
       }).button,
     );
     header.appendChild(tabs);
@@ -1335,7 +1388,16 @@ export class StreamAndStonesViewRenderer {
   ): { section: DomElement; input: DomElement } {
     const section = this.el('div', 'sns-dump-section', undefined, { 'data-role': 'dump-view' });
 
-    const promptRow = this.el('div', 'sns-dump-prompt');
+    const promptRow = this.el(
+      'div',
+      `sns-dump-prompt${this.dumpNormalMode ? ' is-normal' : ''}`,
+      undefined,
+      {
+        'data-role': 'dump-prompt',
+        'data-dump-mode': this.dumpNormalMode ? 'normal' : 'insert',
+      },
+    );
+    this.dumpPromptEl = promptRow;
     promptRow.appendChild(this.el('span', 'sns-prompt-glyph', '›'));
 
     const input = this.el('input', 'sns-dump-input', undefined, {
@@ -1350,26 +1412,44 @@ export class StreamAndStonesViewRenderer {
       const value = input.value ?? '';
       const isDone = value.trim().toLowerCase() === 'done';
       this.dumpDraft = '';
+      this.dumpNormalMode = false;
       input.value = '';
       this.pendingFocusTarget = isDone ? 'root' : 'dump';
       this.runAsync(() => this.viewModel.submitDumpLine(value));
     };
 
+    input.addEventListener('focus', () => {
+      if (this.dumpNormalMode && !this.disposed) {
+        this.setDumpNormalMode(false, this.viewModel.getSnapshot());
+      }
+    });
     input.addEventListener('input', () => {
       this.dumpDraft = input.value ?? '';
     });
     input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+      const altPhase = getAltPhaseShortcut(ev);
+      if (altPhase) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.switchToPhase(altPhase);
+        return;
+      }
+      if (ev.key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.cyclePhase('dump', ev.shiftKey ? -1 : 1);
+        return;
+      }
       if (ev.key === 'Enter') {
         ev.preventDefault();
         ev.stopPropagation();
         submit();
-      } else if (ev.key === 'Escape' || ev.key === 'Tab') {
+      } else if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
-        this.dumpDraft = '';
-        input.value = '';
-        this.pendingFocusTarget = 'root';
-        this.runAsync(() => this.viewModel.finishDump());
+        this.setDumpNormalMode(true, this.viewModel.getSnapshot());
+        input.blur?.();
+        this.rootEl?.focus?.();
       } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -2360,10 +2440,20 @@ export class StreamAndStonesViewRenderer {
       ];
     }
     if (snapshot.phase === 'dump') {
+      if (this.dumpNormalMode) {
+        return [
+          { key: 'i', label: 'type' },
+          { key: '2', label: 'triage' },
+          { key: '3', label: 'agenda' },
+          { key: 'Tab', label: 'next' },
+          { key: '?', label: 'keys' },
+        ];
+      }
       return [
         { key: 'Enter', label: 'capture' },
-        { key: 'Esc', label: 'triage' },
-        { key: '^u', label: 'clear' },
+        { key: 'Esc', label: 'normal (2/3)' },
+        { key: 'Tab', label: 'phase' },
+        { key: 'Alt+1-3', label: 'jump' },
       ];
     }
     if (snapshot.phase === 'triage') {
@@ -2474,6 +2564,8 @@ export class StreamAndStonesViewRenderer {
         title: 'Global',
         rows: [
           ['1 / 2 / 3', 'Switch Dump / Triage / Agenda'],
+          ['Alt+1/2/3', 'Jump directly (even while typing)'],
+          ['Tab / S-Tab', 'Cycle phase forward / backward'],
           ['a', 'Quick-append thought'],
           ['L', 'Toggle Later drawer'],
           ['u / ^r', 'Undo / Redo'],
@@ -2485,7 +2577,8 @@ export class StreamAndStonesViewRenderer {
         title: 'Brain Dump & Triage',
         rows: [
           ['Enter', 'Capture thought (type "done" to finish)'],
-          ['Esc / Tab', 'Finish Dump → Triage'],
+          ['Esc', 'Exit input → Normal mode (then 2/3, i to type)'],
+          ['Esc Esc', 'Finish Dump → Triage / Agenda'],
           ['h / ←', 'Triage → Later'],
           ['l / →', 'Triage → Now'],
           ['A', 'Accept all into Now'],

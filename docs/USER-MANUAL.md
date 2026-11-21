@@ -114,12 +114,14 @@ npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
 
 | Scope | Key | Action |
 |---|---|---|
-| **Global** | `1` / `2` / `3` | Switch to Brain Dump / Triage / Agenda |
+| **Global** | `1` / `2` / `3` & `Alt+1/2/3` | Switch to Brain Dump / Triage / Agenda (`Alt+1/2/3` works even while typing) |
+| **Global** | `Tab` / `Shift+Tab` | Cycle phase forward / backward from anywhere |
 | **Global** | `u` / `Ctrl+r` | Undo / Redo (synced immediately to `.md` files) |
 | **Global** | `R` | Reload `.md` files from disk after external edits |
-| **Global** | `?` / `q` | Toggle help screen / Quit |
-| **Brain Dump** | `Enter` / `Ctrl+u` | Capture thought to `.md` / Clear input line |
-| **Brain Dump** | `done` + `Enter`, `Esc`, `Tab` | Finish Brain Dump → Triage / Agenda |
+| **Global** | `?` / `q` / `Ctrl+c` | Toggle help screen / Quit (`[y/N]` confirmation) / Immediate quit |
+| **Brain Dump** | `Enter` / `Ctrl+w` / `Ctrl+u` | Capture thought to `.md` / Delete word / Clear input line |
+| **Brain Dump** | `Esc` → `2` / `3` (`i` to type) | Exit typing into Normal mode without losing draft (then `2`/`3`/`L`/`q`/`?`) |
+| **Brain Dump** | `done` + `Enter`, `Esc Esc`, `Ctrl+d` | Finish Brain Dump → Triage / Agenda |
 | **Triage** | `l` or `→` | Swipe Right → **Now** (Agenda) |
 | **Triage** | `h` or `←` | Swipe Left → **Later** |
 | **Triage** | `A` / `a` | Accept All into Now / Append new thought |

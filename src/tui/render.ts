@@ -112,11 +112,11 @@ function renderHeader(
 }
 
 function renderDumpPhase(state: EngineState, ui: TuiUiState, cols: number): string[] {
-  const lines: string[] = [
-    '',
-    `${ANSI.cyan}›${ANSI.reset} ${ui.dumpBuffer}${ANSI.inverse} ${ANSI.reset}`,
-    '',
-  ];
+  const promptLine = ui.dumpEditing
+    ? `${ANSI.cyan}›${ANSI.reset} ${ui.dumpBuffer}${ANSI.inverse} ${ANSI.reset}`
+    : `${ANSI.gray}›${ANSI.reset} ${ui.dumpBuffer.length > 0 ? ui.dumpBuffer : `${ANSI.gray}(press i to write)${ANSI.reset}`}  ${ANSI.yellow}[NORMAL]${ANSI.reset}`;
+
+  const lines: string[] = ['', promptLine, ''];
 
   if (ui.capturedThisSession.length > 0) {
     lines.push(`${ANSI.gray}Captured (${ui.capturedThisSession.length})${ANSI.reset}`);
@@ -128,7 +128,11 @@ function renderDumpPhase(state: EngineState, ui: TuiUiState, cols: number): stri
       }
     }
   } else {
-    lines.push(`${ANSI.gray}Write a thought and press Enter.${ANSI.reset}`);
+    lines.push(
+      ui.dumpEditing
+        ? `${ANSI.gray}Write a thought and press Enter.${ANSI.reset}`
+        : `${ANSI.gray}Normal mode — press 2 (Triage), 3 (Agenda), or i to write.${ANSI.reset}`,
+    );
   }
 
   return lines;
@@ -390,16 +394,19 @@ function renderHelpOverlay(): string[] {
     `${ANSI.bold}${ANSI.cyan}Stream & Stones — Vim Keybindings${ANSI.reset}`,
     '',
     `${ANSI.bold}Global:${ANSI.reset}`,
-    '  1 / 2 / 3      Switch phase (Brain Dump / Triage / Agenda)',
+    '  1 / 2 / 3      Switch phase (Dump / Triage / Agenda)',
+    '  Alt+1/2/3      Jump to phase directly (even while typing in Dump)',
+    '  Tab / S-Tab    Cycle phase forward / backward from anywhere',
     '  L              Toggle Later drawer',
     '  u / Ctrl+r     Undo / Redo (synced to Markdown files)',
     '  R              Reload Markdown tasks from disk',
-    '  ? / q / ^c     Toggle help / Quit',
+    '  ? / q / ^c     Toggle help / Quit (confirm) / Immediate quit',
     '',
     `${ANSI.bold}Phase 1 — Brain Dump:${ANSI.reset}`,
     '  Enter          Capture thought immediately to a flat .md file',
+    '  Esc            Exit typing → Normal mode (then 2/3/L/q/?, i to type)',
     '  Ctrl+w / ^u    Delete last word / Clear line',
-    '  "done"/Esc/Tab Finish Brain Dump → Triage / Agenda',
+    '  "done"/Esc Esc Finish Brain Dump → Triage / Agenda (or ^d)',
     '',
     `${ANSI.bold}Phase 2 — Triage:${ANSI.reset}`,
     '  l / →  h / ←   Swipe Right → Now  /  Swipe Left → Later',
@@ -423,6 +430,9 @@ function renderPrompt(ui: TuiUiState): string | null {
   const mode = ui.inputMode;
   if (mode.kind === 'none') {
     return null;
+  }
+  if (mode.kind === 'confirm-quit') {
+    return `${ANSI.yellow}${ANSI.bold}Quit Stream & Stones?${ANSI.reset} [y/N]  ${ANSI.gray}(y: quit · n/Esc: cancel)${ANSI.reset}`;
   }
   if (mode.kind === 'search') {
     return `${ANSI.yellow}/${ANSI.reset}${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: jump · Esc: cancel)${ANSI.reset}`;
@@ -458,8 +468,12 @@ function renderFooter(
   }
 
   let hints: string;
-  if (state.phase === 'dump') {
-    hints = 'Enter: capture · ^w: del word · ^u: clear · Esc/Tab: triage · ^c: quit';
+  if (ui.inputMode.kind === 'confirm-quit') {
+    hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
+  } else if (state.phase === 'dump') {
+    hints = ui.dumpEditing
+      ? 'Enter: capture · Esc: normal (2/3) · Tab/S-Tab: phase · Alt+1-3: jump'
+      : 'i: type · 2: triage · 3: agenda · Tab: next · L: later · ?: keys · q: quit';
   } else if (ui.showLater) {
     hints = ui.searchQuery
       ? `/${ui.searchQuery} · n/N: next · l: now · x: done · o: edit · Esc: clear`

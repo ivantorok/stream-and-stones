@@ -16,10 +16,12 @@ export type InputMode =
       readonly taskId: string;
       readonly buffer: string;
     }
-  | { readonly kind: 'search'; readonly buffer: string };
+  | { readonly kind: 'search'; readonly buffer: string }
+  | { readonly kind: 'confirm-quit' };
 
 export interface TuiUiState {
   dumpBuffer: string;
+  dumpEditing: boolean;
   capturedThisSession: string[];
   selectedIndex: number;
   laterSelectedIndex: number;
@@ -36,6 +38,7 @@ export interface TuiUiState {
 export function createInitialUiState(workspaceDir: string): TuiUiState {
   return {
     dumpBuffer: '',
+    dumpEditing: true,
     capturedThisSession: [],
     selectedIndex: 0,
     laterSelectedIndex: 0,

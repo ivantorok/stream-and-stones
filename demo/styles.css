@@ -255,6 +255,11 @@
   border-bottom-color: var(--interactive-accent);
 }
 
+.sns-dump-prompt.is-normal .sns-prompt-glyph {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
 .sns-prompt-glyph {
   font-family: var(--font-monospace);
   font-size: 1.25em;

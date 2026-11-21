@@ -83,6 +83,7 @@ export interface DomPointerEvent extends DomEvent {
 
 export interface DomKeyboardEvent extends DomEvent {
   readonly key: string;
+  readonly code?: string;
   readonly ctrlKey?: boolean;
   readonly metaKey?: boolean;
   readonly shiftKey?: boolean;
