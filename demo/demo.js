@@ -1883,6 +1883,9 @@
     undoBtnEl = null;
     activeInlineInputEl = null;
     slotCardEls = [];
+    slotTimeEls = [];
+    renderedSlotKeys = [];
+    renderedSlotDurations = [];
     laterItemEls = [];
     keyhintsEl = null;
     lastRenderedPhase = null;
@@ -1891,6 +1894,7 @@
     lastRenderedHelpOpen = false;
     lastRenderedCanRedo = false;
     isDraggingCard = false;
+    swipeRafId = null;
     deferredSnapshot = null;
     boundKeyDown = (ev) => {
       this.handleKeyDown(ev);
@@ -1917,6 +1921,9 @@
       this.undoBtnEl = null;
       this.activeInlineInputEl = null;
       this.slotCardEls = [];
+      this.slotTimeEls = [];
+      this.renderedSlotKeys = [];
+      this.renderedSlotDurations = [];
       this.laterItemEls = [];
       this.keyhintsEl = null;
       this.lastRenderedPhase = null;
@@ -1998,6 +2005,10 @@
       }
       this.disposed = true;
       this.isDraggingCard = false;
+      if (this.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+        globalThis.cancelAnimationFrame(this.swipeRafId);
+        this.swipeRafId = null;
+      }
       this.deferredSnapshot = null;
       this.resetDomRefs();
       this.container.removeEventListener("keydown", this.boundKeyDown);
@@ -2172,13 +2183,18 @@
       this.pendingFocusTarget = "anchor";
       this.render(this.viewModel.getSnapshot());
     }
-    openRenameEditor(slot) {
+    openRenameEditorForTask(task, selectAgendaSlot = false) {
       this.clearInlineEditors();
-      this.renamingTaskId = slot.task.id;
-      this.renameDraft = slot.task.title;
-      this.selectedSlotKey = `task:${slot.task.id}`;
+      this.renamingTaskId = task.id;
+      this.renameDraft = task.title;
+      if (selectAgendaSlot) {
+        this.selectedSlotKey = `task:${task.id}`;
+      }
       this.pendingFocusTarget = "rename";
       this.render(this.viewModel.getSnapshot());
+    }
+    openRenameEditor(slot) {
+      this.openRenameEditorForTask(slot.task, true);
     }
     openGhostEditor(slot) {
       const key = ghostKey(slot.ghost);
@@ -2387,6 +2403,11 @@
         this.runAsync(() => this.viewModel.setTaskStatus(selected.id, "done"));
         return;
       }
+      if (key === "r") {
+        ev.preventDefault();
+        this.openRenameEditorForTask(selected, false);
+        return;
+      }
       if (key === "o" && this.onOpenTask) {
         ev.preventDefault();
         this.runAsync(async () => this.onOpenTask(selected.id));
@@ -2414,6 +2435,16 @@
         ev.preventDefault();
         this.pendingFocusTarget = "root";
         this.runAsync(() => this.viewModel.acceptAllTriage());
+        return;
+      }
+      if (key === "r" && snapshot.triageCard) {
+        ev.preventDefault();
+        this.openRenameEditorForTask(snapshot.triageCard, false);
+        return;
+      }
+      if (key === "o" && snapshot.triageCard && this.onOpenTask) {
+        ev.preventDefault();
+        this.runAsync(async () => this.onOpenTask(snapshot.triageCard.id));
         return;
       }
       if (key === "Enter" && !snapshot.triageCard) {
@@ -2650,6 +2681,29 @@
         this.rootEl.focus?.();
       }
     }
+    updateAgendaClockInPlace(snapshot) {
+      if (this.slotCardEls.length === 0 || this.slotCardEls.length !== snapshot.timeline.length || this.slotTimeEls.length !== snapshot.timeline.length || this.renderedSlotKeys.length !== snapshot.timeline.length || this.renderedSlotDurations.length !== snapshot.timeline.length) {
+        return false;
+      }
+      for (let i = 0; i < snapshot.timeline.length; i++) {
+        const slot = snapshot.timeline[i];
+        if (slotKey(slot) !== this.renderedSlotKeys[i]) {
+          return false;
+        }
+        const duration = slot.kind === "ghost" ? slot.durationMinutes : slot.rollupDurationMinutes;
+        if (duration !== this.renderedSlotDurations[i]) {
+          return false;
+        }
+      }
+      if (this.clockEl) {
+        this.clockEl.textContent = snapshot.nowFormatted;
+      }
+      for (let i = 0; i < snapshot.timeline.length; i++) {
+        const slot = snapshot.timeline[i];
+        this.slotTimeEls[i].textContent = `${slot.startFormatted} \u2013 ${slot.endFormatted}`;
+      }
+      return true;
+    }
     render(snapshot) {
       if (this.disposed) {
         return;
@@ -2658,6 +2712,9 @@
         this.deferredSnapshot = snapshot;
         return;
       }
+      if (snapshot.phase !== "dump") {
+        this.dumpNormalMode = false;
+      }
       const engineState = this.viewModel.engine.state;
       const sameChrome = this.rootEl !== null && snapshot.phase === this.lastRenderedPhase && this.laterDrawerOpen === this.lastRenderedLaterOpen && this.helpOpen === this.lastRenderedHelpOpen && snapshot.canRedo === this.lastRenderedCanRedo;
       if (sameChrome && this.clockEl !== null && engineState === this.lastRenderedState && (snapshot.phase !== "agenda" || this.hasOpenInlineEditor()) && this.pendingFocusTarget === null) {
@@ -2665,6 +2722,9 @@
         if (snapshot.phase === "agenda" && this.hasOpenInlineEditor()) {
           this.deferredSnapshot = snapshot;
         }
+        return;
+      }
+      if (sameChrome && this.clockEl !== null && engineState === this.lastRenderedState && snapshot.phase === "agenda" && !this.hasOpenInlineEditor() && this.pendingFocusTarget === null && this.updateAgendaClockInPlace(snapshot)) {
         return;
       }
       if (sameChrome && snapshot.phase === "dump" && !this.laterDrawerOpen && !this.helpOpen && this.dumpInputEl !== null && this.dumpInputEl.isConnected !== false) {
@@ -2694,10 +2754,12 @@
         }
       }
       if (this.renamingTaskId) {
-        const exists = snapshot.timeline.some(
+        const existsInTimeline = snapshot.timeline.some(
           (slot) => slot.kind === "task" && slot.task.id === this.renamingTaskId
         );
-        if (!exists) {
+        const existsInTriage = snapshot.triageCard?.id === this.renamingTaskId;
+        const existsInLater = this.laterDrawerOpen && snapshot.laterTasks.some((task) => task.id === this.renamingTaskId);
+        if (!existsInTimeline && !existsInTriage && !existsInLater) {
           this.renamingTaskId = null;
           this.renameDraft = "";
         }
@@ -2745,12 +2807,12 @@
         focusTargets.set("dump", input);
         body.appendChild(section);
       } else if (snapshot.phase === "triage") {
-        body.appendChild(this.renderTriagePhase(snapshot));
+        body.appendChild(this.renderTriagePhase(snapshot, focusTargets));
       } else {
         body.appendChild(this.renderAgendaPhase(snapshot, focusTargets));
       }
       if (this.laterDrawerOpen) {
-        body.appendChild(this.renderLaterDrawer(snapshot.laterTasks));
+        body.appendChild(this.renderLaterDrawer(snapshot.laterTasks, focusTargets));
       }
       shell.appendChild(this.renderFooter(snapshot));
       if (this.helpOpen) {
@@ -2995,10 +3057,11 @@
           "sns-ghost-btn",
           "finish-dump",
           () => {
+            this.dumpNormalMode = false;
             this.pendingFocusTarget = "root";
             this.runAsync(() => this.viewModel.finishDump());
           },
-          { title: "Move to Triage (Esc / Tab)" }
+          { title: "Move to Triage (Tab / Esc Esc)" }
         )
       );
       promptRow.appendChild(promptActions);
@@ -3148,7 +3211,7 @@
       bar.appendChild(this.button("\xD7", "sns-ghost-icon", "search-cancel", cancel));
       return { bar, input };
     }
-    renderTriagePhase(snapshot) {
+    renderTriagePhase(snapshot, focusTargets) {
       const section = this.el("div", "sns-triage-section", void 0, { "data-role": "triage-view" });
       if (!snapshot.triageCard) {
         const emptyWrap = this.el("div", "sns-empty-state");
@@ -3168,7 +3231,9 @@
         section.appendChild(emptyWrap);
         return section;
       }
-      section.appendChild(this.renderSwipeCard(snapshot.triageCard, snapshot.triageCount));
+      section.appendChild(
+        this.renderSwipeCard(snapshot.triageCard, snapshot.triageCount, focusTargets)
+      );
       const controls = this.el("div", "sns-triage-actions");
       controls.appendChild(
         this.renderKeyedAction("h", "\u2190 Later", "sns-ghost-btn sns-btn-later", "triage-later", () => {
@@ -3214,21 +3279,47 @@
       });
       return btn;
     }
-    renderSwipeCard(task, remainingCount) {
-      const card = this.el("div", "sns-triage-card", void 0, {
+    renderSwipeCard(task, remainingCount, focusTargets) {
+      const isRenaming = this.renamingTaskId === task.id;
+      const card = this.el("div", `sns-triage-card${isRenaming ? " is-editing" : ""}`, void 0, {
         "data-role": "triage-card",
         "data-task-id": task.id
       });
       card.appendChild(
         this.el("div", "sns-triage-meta", `1 / ${remainingCount}  \xB7  ${task.duration}m`)
       );
+      if (isRenaming) {
+        const { form, input } = this.renderInlineRenameForm(task);
+        this.activeInlineInputEl = input;
+        focusTargets.set("rename", input);
+        card.appendChild(form);
+        return card;
+      }
       card.appendChild(
         this.el("div", "sns-triage-title", task.title, { "data-role": "triage-title" })
       );
       let activePointerId = null;
       let startX = 0;
+      let pendingDeltaX = 0;
       let swipeZone = 0;
+      const applyDragFrame = (deltaX) => {
+        const rotation = Math.max(-10, Math.min(10, deltaX / 20));
+        card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
+        const nextZone = deltaX >= this.swipeThresholdPx ? 1 : deltaX <= -this.swipeThresholdPx ? -1 : 0;
+        if (nextZone !== swipeZone) {
+          swipeZone = nextZone;
+          card.classList.toggle("swipe-now", nextZone === 1);
+          card.classList.toggle("swipe-later", nextZone === -1);
+        }
+      };
+      const cancelSwipeRaf = () => {
+        if (this.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+          globalThis.cancelAnimationFrame(this.swipeRafId);
+          this.swipeRafId = null;
+        }
+      };
       const resetVisual = () => {
+        cancelSwipeRaf();
         card.style.transform = "";
         swipeZone = 0;
         card.classList.remove("swipe-now", "swipe-later", "is-dragging");
@@ -3239,6 +3330,7 @@
         }
         activePointerId = ev.pointerId;
         startX = ev.clientX;
+        pendingDeltaX = 0;
         swipeZone = 0;
         this.isDraggingCard = true;
         card.classList.add("is-dragging");
@@ -3248,14 +3340,18 @@
         if (activePointerId === null || ev.pointerId !== activePointerId) {
           return;
         }
-        const deltaX = ev.clientX - startX;
-        const rotation = Math.max(-10, Math.min(10, deltaX / 20));
-        card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
-        const nextZone = deltaX >= this.swipeThresholdPx ? 1 : deltaX <= -this.swipeThresholdPx ? -1 : 0;
-        if (nextZone !== swipeZone) {
-          swipeZone = nextZone;
-          card.classList.toggle("swipe-now", nextZone === 1);
-          card.classList.toggle("swipe-later", nextZone === -1);
+        pendingDeltaX = ev.clientX - startX;
+        if (typeof globalThis.requestAnimationFrame === "function") {
+          if (this.swipeRafId === null) {
+            this.swipeRafId = globalThis.requestAnimationFrame(() => {
+              this.swipeRafId = null;
+              if (!this.disposed && activePointerId !== null) {
+                applyDragFrame(pendingDeltaX);
+              }
+            });
+          }
+        } else {
+          applyDragFrame(pendingDeltaX);
         }
       });
       const finishDrag = (ev, cancelled) => {
@@ -3326,6 +3422,10 @@
           );
         }
         this.slotCardEls.push(cardEl);
+        this.renderedSlotKeys.push(slotKey(slot));
+        this.renderedSlotDurations.push(
+          slot.kind === "ghost" ? slot.durationMinutes : slot.rollupDurationMinutes
+        );
         list.appendChild(cardEl);
       }
       section.appendChild(list);
@@ -3349,7 +3449,7 @@
       });
       card.addEventListener("click", () => {
         if (!this.disposed && !isEditing && this.selectedIndex !== index) {
-          this.selectSlotAt(index, snapshot);
+          this.selectSlotAt(index, this.viewModel.getSnapshot());
         }
       });
       const main = this.el("div", "sns-slot-main");
@@ -3363,6 +3463,7 @@
           "data-task-id": slot.task.id
         }
       );
+      this.slotTimeEls.push(timeBtn);
       timeBtn.type = "button";
       timeBtn.title = "Set / reschedule Stone time (S)";
       timeBtn.addEventListener("click", (ev) => {
@@ -3370,7 +3471,8 @@
         ev.stopPropagation();
         if (!this.disposed) {
           this.selectedIndex = index;
-          this.openAnchorEditor(slot);
+          const freshSlot = this.viewModel.getSnapshot().timeline[index];
+          this.openAnchorEditor(freshSlot?.kind === "task" ? freshSlot : slot);
         }
       });
       main.appendChild(timeBtn);
@@ -3660,11 +3762,11 @@
         "data-selected": String(isSelected)
       });
       const main = this.el("div", "sns-slot-main");
-      main.appendChild(
-        this.el("span", "sns-slot-time", `${slot.startFormatted} \u2013 ${slot.endFormatted}`, {
-          "data-role": "slot-time"
-        })
-      );
+      const ghostTimeEl = this.el("span", "sns-slot-time", `${slot.startFormatted} \u2013 ${slot.endFormatted}`, {
+        "data-role": "slot-time"
+      });
+      this.slotTimeEls.push(ghostTimeEl);
+      main.appendChild(ghostTimeEl);
       if (isMaterializing) {
         const form = this.el("div", "sns-inline-form", void 0, { "data-role": "ghost-form" });
         const input = this.el("input", "sns-inline-input", void 0, {
@@ -3730,7 +3832,8 @@
             return;
           }
           this.selectedIndex = index;
-          this.openGhostEditor(slot);
+          const freshSlot = this.viewModel.getSnapshot().timeline[index];
+          this.openGhostEditor(freshSlot?.kind === "ghost" ? freshSlot : slot);
         });
       }
       main.appendChild(
@@ -3741,7 +3844,7 @@
       card.appendChild(main);
       return card;
     }
-    renderLaterDrawer(laterTasks) {
+    renderLaterDrawer(laterTasks, focusTargets) {
       const drawer = this.el("section", "sns-later-drawer", void 0, {
         "data-role": "later-drawer"
       });
@@ -3770,10 +3873,12 @@
       for (let i = 0; i < laterTasks.length; i++) {
         const task = laterTasks[i];
         const isSelected = i === this.laterSelectedIndex;
+        const isRenaming = this.renamingTaskId === task.id;
         const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);
         const rowClass = [
           "sns-later-item",
           isSelected ? "is-selected" : "",
+          isRenaming ? "is-editing" : "",
           isMatch ? "is-search-match" : ""
         ].filter(Boolean).join(" ");
         const row = this.el("div", rowClass, void 0, {
@@ -3781,20 +3886,32 @@
           "data-selected": String(isSelected)
         });
         this.laterItemEls.push(row);
-        const titleBtn = this.el("button", "sns-slot-title", task.title, {
-          "data-action": "open-task",
-          "data-task-id": task.id
-        });
-        titleBtn.type = "button";
-        titleBtn.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.laterSelectedIndex = i;
-          if (this.onOpenTask) {
-            this.runAsync(async () => this.onOpenTask(task.id));
+        row.addEventListener("click", () => {
+          if (!this.disposed && !isRenaming && this.laterSelectedIndex !== i) {
+            this.selectLaterAt(i, this.viewModel.getSnapshot());
           }
         });
-        row.appendChild(titleBtn);
+        if (isRenaming) {
+          const { form, input } = this.renderInlineRenameForm(task);
+          this.activeInlineInputEl = input;
+          focusTargets.set("rename", input);
+          row.appendChild(form);
+        } else {
+          const titleBtn = this.el("button", "sns-slot-title", task.title, {
+            "data-action": "open-task",
+            "data-task-id": task.id
+          });
+          titleBtn.type = "button";
+          titleBtn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.laterSelectedIndex = i;
+            if (this.onOpenTask) {
+              this.runAsync(async () => this.onOpenTask(task.id));
+            }
+          });
+          row.appendChild(titleBtn);
+        }
         row.appendChild(this.el("span", "sns-slot-duration", `${task.duration}m`));
         const actions = this.el("div", "sns-later-actions");
         actions.appendChild(
@@ -3832,6 +3949,7 @@
         return [
           { key: "j/k", label: "nav" },
           { key: "l", label: "now" },
+          { key: "r", label: "rename" },
           { key: "x", label: "done" },
           { key: "Esc", label: "close" }
         ];
@@ -3858,6 +3976,7 @@
           { key: "h", label: "later" },
           { key: "l", label: "now" },
           { key: "A", label: "all" },
+          { key: "r", label: "rename" },
           { key: "a", label: "add" },
           { key: "u", label: "undo" }
         ];
@@ -3970,7 +4089,7 @@
             ["Esc Esc", "Finish Dump \u2192 Triage / Agenda"],
             ["h / \u2190", "Triage \u2192 Later"],
             ["l / \u2192", "Triage \u2192 Now"],
-            ["A", "Accept all into Now"]
+            ["A / r / o", "Accept all / Rename / Open note"]
           ]
         },
         {

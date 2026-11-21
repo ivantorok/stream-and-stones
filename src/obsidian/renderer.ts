@@ -136,6 +136,9 @@ export class StreamAndStonesViewRenderer {
   private undoBtnEl: DomElement | null = null;
   private activeInlineInputEl: DomElement | null = null;
   private slotCardEls: DomElement[] = [];
+  private slotTimeEls: DomElement[] = [];
+  private renderedSlotKeys: string[] = [];
+  private renderedSlotDurations: number[] = [];
   private laterItemEls: DomElement[] = [];
   private keyhintsEl: DomElement | null = null;
   private lastRenderedPhase: WorkflowPhase | null = null;
@@ -144,6 +147,7 @@ export class StreamAndStonesViewRenderer {
   private lastRenderedHelpOpen = false;
   private lastRenderedCanRedo = false;
   private isDraggingCard = false;
+  private swipeRafId: number | null = null;
   private deferredSnapshot: ObsidianViewSnapshot | null = null;
 
   private readonly boundKeyDown = (ev: DomKeyboardEvent): void => {
@@ -187,6 +191,9 @@ export class StreamAndStonesViewRenderer {
     this.undoBtnEl = null;
     this.activeInlineInputEl = null;
     this.slotCardEls = [];
+    this.slotTimeEls = [];
+    this.renderedSlotKeys = [];
+    this.renderedSlotDurations = [];
     this.laterItemEls = [];
     this.keyhintsEl = null;
     this.lastRenderedPhase = null;
@@ -286,6 +293,10 @@ export class StreamAndStonesViewRenderer {
     }
     this.disposed = true;
     this.isDraggingCard = false;
+    if (this.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(this.swipeRafId);
+      this.swipeRafId = null;
+    }
     this.deferredSnapshot = null;
     this.resetDomRefs();
     this.container.removeEventListener('keydown', this.boundKeyDown);
@@ -487,13 +498,19 @@ export class StreamAndStonesViewRenderer {
     this.render(this.viewModel.getSnapshot());
   }
 
-  private openRenameEditor(slot: ObsidianTaskSlotView): void {
+  private openRenameEditorForTask(task: TaskNode, selectAgendaSlot = false): void {
     this.clearInlineEditors();
-    this.renamingTaskId = slot.task.id;
-    this.renameDraft = slot.task.title;
-    this.selectedSlotKey = `task:${slot.task.id}`;
+    this.renamingTaskId = task.id;
+    this.renameDraft = task.title;
+    if (selectAgendaSlot) {
+      this.selectedSlotKey = `task:${task.id}`;
+    }
     this.pendingFocusTarget = 'rename';
     this.render(this.viewModel.getSnapshot());
+  }
+
+  private openRenameEditor(slot: ObsidianTaskSlotView): void {
+    this.openRenameEditorForTask(slot.task, true);
   }
 
   private openGhostEditor(slot: ObsidianGhostSlotView): void {
@@ -743,6 +760,12 @@ export class StreamAndStonesViewRenderer {
       return;
     }
 
+    if (key === 'r') {
+      ev.preventDefault();
+      this.openRenameEditorForTask(selected, false);
+      return;
+    }
+
     if (key === 'o' && this.onOpenTask) {
       ev.preventDefault();
       this.runAsync(async () => this.onOpenTask!(selected.id));
@@ -774,6 +797,18 @@ export class StreamAndStonesViewRenderer {
       ev.preventDefault();
       this.pendingFocusTarget = 'root';
       this.runAsync(() => this.viewModel.acceptAllTriage());
+      return;
+    }
+
+    if (key === 'r' && snapshot.triageCard) {
+      ev.preventDefault();
+      this.openRenameEditorForTask(snapshot.triageCard, false);
+      return;
+    }
+
+    if (key === 'o' && snapshot.triageCard && this.onOpenTask) {
+      ev.preventDefault();
+      this.runAsync(async () => this.onOpenTask!(snapshot.triageCard!.id));
       return;
     }
 
@@ -1050,6 +1085,38 @@ export class StreamAndStonesViewRenderer {
     }
   }
 
+  private updateAgendaClockInPlace(snapshot: ObsidianViewSnapshot): boolean {
+    if (
+      this.slotCardEls.length === 0 ||
+      this.slotCardEls.length !== snapshot.timeline.length ||
+      this.slotTimeEls.length !== snapshot.timeline.length ||
+      this.renderedSlotKeys.length !== snapshot.timeline.length ||
+      this.renderedSlotDurations.length !== snapshot.timeline.length
+    ) {
+      return false;
+    }
+
+    for (let i = 0; i < snapshot.timeline.length; i++) {
+      const slot = snapshot.timeline[i]!;
+      if (slotKey(slot) !== this.renderedSlotKeys[i]) {
+        return false;
+      }
+      const duration = slot.kind === 'ghost' ? slot.durationMinutes : slot.rollupDurationMinutes;
+      if (duration !== this.renderedSlotDurations[i]) {
+        return false;
+      }
+    }
+
+    if (this.clockEl) {
+      this.clockEl.textContent = snapshot.nowFormatted;
+    }
+    for (let i = 0; i < snapshot.timeline.length; i++) {
+      const slot = snapshot.timeline[i]!;
+      this.slotTimeEls[i]!.textContent = `${slot.startFormatted} – ${slot.endFormatted}`;
+    }
+    return true;
+  }
+
   private render(snapshot: ObsidianViewSnapshot): void {
     if (this.disposed) {
       return;
@@ -1059,6 +1126,10 @@ export class StreamAndStonesViewRenderer {
     if (this.isDraggingCard) {
       this.deferredSnapshot = snapshot;
       return;
+    }
+
+    if (snapshot.phase !== 'dump') {
+      this.dumpNormalMode = false;
     }
 
     const engineState = this.viewModel.engine.state;
@@ -1081,6 +1152,20 @@ export class StreamAndStonesViewRenderer {
       if (snapshot.phase === 'agenda' && this.hasOpenInlineEditor()) {
         this.deferredSnapshot = snapshot;
       }
+      return;
+    }
+
+    // Fast path 1b: Routine Agenda minute tick where slot order & durations are unchanged —
+    // patch only clock + slot timestamps in-place (zero DOM teardown / zero mobile scroll reset!)
+    if (
+      sameChrome &&
+      this.clockEl !== null &&
+      engineState === this.lastRenderedState &&
+      snapshot.phase === 'agenda' &&
+      !this.hasOpenInlineEditor() &&
+      this.pendingFocusTarget === null &&
+      this.updateAgendaClockInPlace(snapshot)
+    ) {
       return;
     }
 
@@ -1124,10 +1209,14 @@ export class StreamAndStonesViewRenderer {
       }
     }
     if (this.renamingTaskId) {
-      const exists = snapshot.timeline.some(
+      const existsInTimeline = snapshot.timeline.some(
         (slot) => slot.kind === 'task' && slot.task.id === this.renamingTaskId,
       );
-      if (!exists) {
+      const existsInTriage = snapshot.triageCard?.id === this.renamingTaskId;
+      const existsInLater =
+        this.laterDrawerOpen &&
+        snapshot.laterTasks.some((task) => task.id === this.renamingTaskId);
+      if (!existsInTimeline && !existsInTriage && !existsInLater) {
         this.renamingTaskId = null;
         this.renameDraft = '';
       }
@@ -1184,13 +1273,13 @@ export class StreamAndStonesViewRenderer {
       focusTargets.set('dump', input);
       body.appendChild(section);
     } else if (snapshot.phase === 'triage') {
-      body.appendChild(this.renderTriagePhase(snapshot));
+      body.appendChild(this.renderTriagePhase(snapshot, focusTargets));
     } else {
       body.appendChild(this.renderAgendaPhase(snapshot, focusTargets));
     }
 
     if (this.laterDrawerOpen) {
-      body.appendChild(this.renderLaterDrawer(snapshot.laterTasks));
+      body.appendChild(this.renderLaterDrawer(snapshot.laterTasks, focusTargets));
     }
 
     shell.appendChild(this.renderFooter(snapshot));
@@ -1477,10 +1566,11 @@ export class StreamAndStonesViewRenderer {
         'sns-ghost-btn',
         'finish-dump',
         () => {
+          this.dumpNormalMode = false;
           this.pendingFocusTarget = 'root';
           this.runAsync(() => this.viewModel.finishDump());
         },
-        { title: 'Move to Triage (Esc / Tab)' },
+        { title: 'Move to Triage (Tab / Esc Esc)' },
       ),
     );
     promptRow.appendChild(promptActions);
@@ -1649,7 +1739,10 @@ export class StreamAndStonesViewRenderer {
     return { bar, input };
   }
 
-  private renderTriagePhase(snapshot: ObsidianViewSnapshot): DomElement {
+  private renderTriagePhase(
+    snapshot: ObsidianViewSnapshot,
+    focusTargets: Map<string, DomElement>,
+  ): DomElement {
     const section = this.el('div', 'sns-triage-section', undefined, { 'data-role': 'triage-view' });
 
     if (!snapshot.triageCard) {
@@ -1671,7 +1764,9 @@ export class StreamAndStonesViewRenderer {
       return section;
     }
 
-    section.appendChild(this.renderSwipeCard(snapshot.triageCard, snapshot.triageCount));
+    section.appendChild(
+      this.renderSwipeCard(snapshot.triageCard, snapshot.triageCount, focusTargets),
+    );
 
     const controls = this.el('div', 'sns-triage-actions');
     controls.appendChild(
@@ -1728,8 +1823,13 @@ export class StreamAndStonesViewRenderer {
     return btn;
   }
 
-  private renderSwipeCard(task: TaskNode, remainingCount: number): DomElement {
-    const card = this.el('div', 'sns-triage-card', undefined, {
+  private renderSwipeCard(
+    task: TaskNode,
+    remainingCount: number,
+    focusTargets: Map<string, DomElement>,
+  ): DomElement {
+    const isRenaming = this.renamingTaskId === task.id;
+    const card = this.el('div', `sns-triage-card${isRenaming ? ' is-editing' : ''}`, undefined, {
       'data-role': 'triage-card',
       'data-task-id': task.id,
     });
@@ -1737,15 +1837,45 @@ export class StreamAndStonesViewRenderer {
     card.appendChild(
       this.el('div', 'sns-triage-meta', `1 / ${remainingCount}  ·  ${task.duration}m`),
     );
+
+    if (isRenaming) {
+      const { form, input } = this.renderInlineRenameForm(task);
+      this.activeInlineInputEl = input;
+      focusTargets.set('rename', input);
+      card.appendChild(form);
+      return card;
+    }
+
     card.appendChild(
       this.el('div', 'sns-triage-title', task.title, { 'data-role': 'triage-title' }),
     );
 
     let activePointerId: number | null = null;
     let startX = 0;
+    let pendingDeltaX = 0;
     let swipeZone: -1 | 0 | 1 = 0;
 
+    const applyDragFrame = (deltaX: number): void => {
+      const rotation = Math.max(-10, Math.min(10, deltaX / 20));
+      card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
+      const nextZone: -1 | 0 | 1 =
+        deltaX >= this.swipeThresholdPx ? 1 : deltaX <= -this.swipeThresholdPx ? -1 : 0;
+      if (nextZone !== swipeZone) {
+        swipeZone = nextZone;
+        card.classList.toggle('swipe-now', nextZone === 1);
+        card.classList.toggle('swipe-later', nextZone === -1);
+      }
+    };
+
+    const cancelSwipeRaf = (): void => {
+      if (this.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(this.swipeRafId);
+        this.swipeRafId = null;
+      }
+    };
+
     const resetVisual = (): void => {
+      cancelSwipeRaf();
       card.style.transform = '';
       swipeZone = 0;
       card.classList.remove('swipe-now', 'swipe-later', 'is-dragging');
@@ -1757,6 +1887,7 @@ export class StreamAndStonesViewRenderer {
       }
       activePointerId = ev.pointerId;
       startX = ev.clientX;
+      pendingDeltaX = 0;
       swipeZone = 0;
       this.isDraggingCard = true;
       card.classList.add('is-dragging');
@@ -1767,15 +1898,18 @@ export class StreamAndStonesViewRenderer {
       if (activePointerId === null || ev.pointerId !== activePointerId) {
         return;
       }
-      const deltaX = ev.clientX - startX;
-      const rotation = Math.max(-10, Math.min(10, deltaX / 20));
-      card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
-      const nextZone: -1 | 0 | 1 =
-        deltaX >= this.swipeThresholdPx ? 1 : deltaX <= -this.swipeThresholdPx ? -1 : 0;
-      if (nextZone !== swipeZone) {
-        swipeZone = nextZone;
-        card.classList.toggle('swipe-now', nextZone === 1);
-        card.classList.toggle('swipe-later', nextZone === -1);
+      pendingDeltaX = ev.clientX - startX;
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        if (this.swipeRafId === null) {
+          this.swipeRafId = globalThis.requestAnimationFrame(() => {
+            this.swipeRafId = null;
+            if (!this.disposed && activePointerId !== null) {
+              applyDragFrame(pendingDeltaX);
+            }
+          });
+        }
+      } else {
+        applyDragFrame(pendingDeltaX);
       }
     });
 
@@ -1860,6 +1994,10 @@ export class StreamAndStonesViewRenderer {
         );
       }
       this.slotCardEls.push(cardEl);
+      this.renderedSlotKeys.push(slotKey(slot));
+      this.renderedSlotDurations.push(
+        slot.kind === 'ghost' ? slot.durationMinutes : slot.rollupDurationMinutes,
+      );
       list.appendChild(cardEl);
     }
 
@@ -1899,7 +2037,7 @@ export class StreamAndStonesViewRenderer {
 
     card.addEventListener('click', () => {
       if (!this.disposed && !isEditing && this.selectedIndex !== index) {
-        this.selectSlotAt(index, snapshot);
+        this.selectSlotAt(index, this.viewModel.getSnapshot());
       }
     });
 
@@ -1914,6 +2052,7 @@ export class StreamAndStonesViewRenderer {
         'data-task-id': slot.task.id,
       },
     );
+    this.slotTimeEls.push(timeBtn);
     timeBtn.type = 'button';
     timeBtn.title = 'Set / reschedule Stone time (S)';
     timeBtn.addEventListener('click', (ev: DomEvent) => {
@@ -1921,7 +2060,8 @@ export class StreamAndStonesViewRenderer {
       ev.stopPropagation();
       if (!this.disposed) {
         this.selectedIndex = index;
-        this.openAnchorEditor(slot);
+        const freshSlot = this.viewModel.getSnapshot().timeline[index];
+        this.openAnchorEditor(freshSlot?.kind === 'task' ? freshSlot : slot);
       }
     });
     main.appendChild(timeBtn);
@@ -2245,11 +2385,11 @@ export class StreamAndStonesViewRenderer {
     });
 
     const main = this.el('div', 'sns-slot-main');
-    main.appendChild(
-      this.el('span', 'sns-slot-time', `${slot.startFormatted} – ${slot.endFormatted}`, {
-        'data-role': 'slot-time',
-      }),
-    );
+    const ghostTimeEl = this.el('span', 'sns-slot-time', `${slot.startFormatted} – ${slot.endFormatted}`, {
+      'data-role': 'slot-time',
+    });
+    this.slotTimeEls.push(ghostTimeEl);
+    main.appendChild(ghostTimeEl);
 
     if (isMaterializing) {
       const form = this.el('div', 'sns-inline-form', undefined, { 'data-role': 'ghost-form' });
@@ -2321,7 +2461,8 @@ export class StreamAndStonesViewRenderer {
           return;
         }
         this.selectedIndex = index;
-        this.openGhostEditor(slot);
+        const freshSlot = this.viewModel.getSnapshot().timeline[index];
+        this.openGhostEditor(freshSlot?.kind === 'ghost' ? freshSlot : slot);
       });
     }
 
@@ -2335,7 +2476,10 @@ export class StreamAndStonesViewRenderer {
     return card;
   }
 
-  private renderLaterDrawer(laterTasks: readonly TaskNode[]): DomElement {
+  private renderLaterDrawer(
+    laterTasks: readonly TaskNode[],
+    focusTargets: Map<string, DomElement>,
+  ): DomElement {
     const drawer = this.el('section', 'sns-later-drawer', undefined, {
       'data-role': 'later-drawer',
     });
@@ -2367,10 +2511,12 @@ export class StreamAndStonesViewRenderer {
     for (let i = 0; i < laterTasks.length; i++) {
       const task = laterTasks[i]!;
       const isSelected = i === this.laterSelectedIndex;
+      const isRenaming = this.renamingTaskId === task.id;
       const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);
       const rowClass = [
         'sns-later-item',
         isSelected ? 'is-selected' : '',
+        isRenaming ? 'is-editing' : '',
         isMatch ? 'is-search-match' : '',
       ]
         .filter(Boolean)
@@ -2381,20 +2527,33 @@ export class StreamAndStonesViewRenderer {
       });
       this.laterItemEls.push(row);
 
-      const titleBtn = this.el('button', 'sns-slot-title', task.title, {
-        'data-action': 'open-task',
-        'data-task-id': task.id,
-      });
-      titleBtn.type = 'button';
-      titleBtn.addEventListener('click', (ev: DomEvent) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.laterSelectedIndex = i;
-        if (this.onOpenTask) {
-          this.runAsync(async () => this.onOpenTask!(task.id));
+      row.addEventListener('click', () => {
+        if (!this.disposed && !isRenaming && this.laterSelectedIndex !== i) {
+          this.selectLaterAt(i, this.viewModel.getSnapshot());
         }
       });
-      row.appendChild(titleBtn);
+
+      if (isRenaming) {
+        const { form, input } = this.renderInlineRenameForm(task);
+        this.activeInlineInputEl = input;
+        focusTargets.set('rename', input);
+        row.appendChild(form);
+      } else {
+        const titleBtn = this.el('button', 'sns-slot-title', task.title, {
+          'data-action': 'open-task',
+          'data-task-id': task.id,
+        });
+        titleBtn.type = 'button';
+        titleBtn.addEventListener('click', (ev: DomEvent) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.laterSelectedIndex = i;
+          if (this.onOpenTask) {
+            this.runAsync(async () => this.onOpenTask!(task.id));
+          }
+        });
+        row.appendChild(titleBtn);
+      }
       row.appendChild(this.el('span', 'sns-slot-duration', `${task.duration}m`));
 
       const actions = this.el('div', 'sns-later-actions');
@@ -2435,6 +2594,7 @@ export class StreamAndStonesViewRenderer {
       return [
         { key: 'j/k', label: 'nav' },
         { key: 'l', label: 'now' },
+        { key: 'r', label: 'rename' },
         { key: 'x', label: 'done' },
         { key: 'Esc', label: 'close' },
       ];
@@ -2461,6 +2621,7 @@ export class StreamAndStonesViewRenderer {
         { key: 'h', label: 'later' },
         { key: 'l', label: 'now' },
         { key: 'A', label: 'all' },
+        { key: 'r', label: 'rename' },
         { key: 'a', label: 'add' },
         { key: 'u', label: 'undo' },
       ];
@@ -2581,7 +2742,7 @@ export class StreamAndStonesViewRenderer {
           ['Esc Esc', 'Finish Dump → Triage / Agenda'],
           ['h / ←', 'Triage → Later'],
           ['l / →', 'Triage → Now'],
-          ['A', 'Accept all into Now'],
+          ['A / r / o', 'Accept all / Rename / Open note'],
         ],
       },
       {

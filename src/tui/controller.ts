@@ -493,6 +493,17 @@ export class TuiController {
       }
       return 'continue';
     }
+    if (seq === 'o') {
+      const topId = this.engine.state.triageQueue[0];
+      if (topId) {
+        await this.openTaskInEditor(topId);
+      }
+      return 'continue';
+    }
+    if ((key.name === 'return' || key.name === 'enter') && this.engine.state.triageQueue.length === 0) {
+      await this.switchToPhase('agenda');
+      return 'continue';
+    }
     if (seq === 'R') {
       await this.reloadWorkspace();
       return 'continue';
@@ -582,7 +593,7 @@ export class TuiController {
     if (seq === 'L') {
       this.ui.showLater = false;
       this.ui.searchQuery = '';
-      this.setStatus('Returned to Agenda timeline.');
+      this.setStatus('Closed Later list.');
       return 'continue';
     }
 
@@ -847,7 +858,7 @@ export class TuiController {
         return 'continue';
       }
       this.ui.showLater = false;
-      this.setStatus('Returned to Agenda timeline.');
+      this.setStatus('Closed Later list.');
       return 'continue';
     }
 

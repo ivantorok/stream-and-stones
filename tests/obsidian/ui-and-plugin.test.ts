@@ -940,6 +940,17 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(cards[0]!.getAttribute('data-selected')).toBe('false');
     expect(cards[1]!.getAttribute('data-selected')).toBe('true');
 
+    // 3b. Routine Agenda minute tick patches clock & slot timestamps IN-PLACE (zero DOM teardown!)
+    currentTime = at(17, 27);
+    controller.viewModel.tick();
+    expect(container.children[0]).toBe(agendaRoot);
+    expect(container.queryAll((el) => el.getAttribute('data-slot-kind') === 'task')[0]).toBe(
+      cards[0],
+    );
+    expect(container.byRole('clock').textContent).toBe('17:27');
+    expect(cards[0]!.byRole('slot-time').textContent).toBe('17:27 – 17:57');
+    expect(cards[1]!.byRole('slot-time').textContent).toBe('17:57 – 18:27');
+
     // 4. Desktop search ('/') + 'n' jump + Stone reschedule ('S')
     container.dispatch('keydown', { key: '/', target: container });
     const searchInput = container.byRole('search-input');
@@ -963,10 +974,90 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       '2026-11-19T19:00:00',
     );
 
+    // 4b. When a minute tick changes a Ghost gap duration (17:27->17:28 shrinks the 33m Ghost to 32m),
+    // the renderer MUST rebuild so the Ghost badge updates honestly
+    const rootWithGhost = container.children[0];
+    expect(container.queryOne((el) => el.getAttribute('data-slot-kind') === 'ghost').byRole('slot-duration').textContent).toBe('33m');
+    currentTime = at(17, 28);
+    controller.viewModel.tick();
+    expect(container.children[0]).not.toBe(rootWithGhost);
+    expect(container.queryOne((el) => el.getAttribute('data-slot-kind') === 'ghost').byRole('slot-duration').textContent).toBe('32m');
+
     // 5. Vault reload uses cachedRead in parallel and returns all tasks cleanly
     cachedReadCalls.length = 0;
     await controller.reloadFromVault();
     expect(cachedReadCalls.length).toBe(3);
+
+    controller.unload();
+  });
+
+  it('supports keyboard-first rename (r) and open note (o) in Triage and Later drawer', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const openedPaths: string[] = [];
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => at(17, 23),
+      openTaskFile: (path) => {
+        openedPaths.push(path);
+      },
+      idGenerator: () => `2026-11-19-1723-tr0${++seq}-item`,
+    });
+
+    await controller.load();
+    controller.mountView(container, doc);
+
+    await controller.viewModel.submitDumpLine('Rough Triage Title');
+    await controller.viewModel.submitDumpLine('Deferred Idea');
+    await controller.viewModel.finishDump();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+
+    const press = async (key: string): Promise<void> => {
+      container.dispatch('keydown', { key, target: container });
+      await flushMicrotasks();
+    };
+
+    // Rename active Triage card via 'r'
+    await press('r');
+    const triageRenameInput = container.byRole('rename-input');
+    expect(triageRenameInput.isConnected).toBe(true);
+    expect(doc.activeElement).toBe(triageRenameInput);
+    triageRenameInput.value = 'Polished Triage Title';
+    triageRenameInput.dispatch('input');
+    triageRenameInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks['2026-11-19-1723-tr01-item']?.title).toBe(
+      'Polished Triage Title',
+    );
+    expect(container.byRole('triage-title').textContent).toBe('Polished Triage Title');
+
+    // Open active Triage card note via 'o'
+    await press('o');
+    expect(openedPaths).toEqual(['Tasks/2026-11-19-1723-tr01-item.md']);
+
+    // Route first to Now, second to Later -> open Later drawer -> rename via 'r'
+    await press('l');
+    await press('h');
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+
+    await press('L');
+    await press('r');
+    const laterRenameInput = container.byRole('rename-input');
+    expect(laterRenameInput.isConnected).toBe(true);
+    expect(doc.activeElement).toBe(laterRenameInput);
+    laterRenameInput.value = 'Refined Later Idea';
+    laterRenameInput.dispatch('input');
+    laterRenameInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks['2026-11-19-1723-tr02-item']?.title).toBe(
+      'Refined Later Idea',
+    );
 
     controller.unload();
   });

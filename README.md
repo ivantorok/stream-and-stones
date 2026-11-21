@@ -106,7 +106,7 @@ Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obs
 | Brain Dump | `done` + `Enter`, `Esc Esc`, `Ctrl+d` | Finish Brain Dump → Triage / Agenda |
 | Triage | `l` / `→` | Swipe Right → Now (Agenda) |
 | Triage | `h` / `←` | Swipe Left → Later |
-| Triage | `A` / `a` / `r` | Accept All into Now / Append thought / Rename card |
+| Triage | `A` / `a` / `r` / `o` | Accept All / Append / Rename card / Open note |
 | Agenda | `j` / `k` / `g` / `G` / `^d` / `^u` | Navigate timeline slots (line / ends / half-page) |
 | Agenda | `/` / `n` / `N` | Search & jump to task / Next & previous match |
 | Agenda | `J` / `K` | Reorder selected liquid task down / up |

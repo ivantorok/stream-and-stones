@@ -124,7 +124,7 @@ npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
 | **Brain Dump** | `done` + `Enter`, `Esc Esc`, `Ctrl+d` | Finish Brain Dump → Triage / Agenda |
 | **Triage** | `l` or `→` | Swipe Right → **Now** (Agenda) |
 | **Triage** | `h` or `←` | Swipe Left → **Later** |
-| **Triage** | `A` / `a` | Accept All into Now / Append new thought |
+| **Triage** | `A` / `a` / `r` / `o` | Accept All / Append thought / Rename card / Open `.md` |
 | **Agenda** | `j` / `k` / `g` / `G` | Move selection down / up / top / bottom |
 | **Agenda** | `J` / `K` | Reorder selected liquid task down / up |
 | **Agenda** | `+` / `-` (or `]` / `[`) | Step duration up / down |

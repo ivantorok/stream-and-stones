@@ -233,13 +233,40 @@ try {
   );
   pass('3. Phase 1 Brain Dump → flat .md files', `${createdFiles.length} real Vault notes verified`);
 
-  // 4. Phase 2: Triage via live DOM (Finish Dump -> Pointer Swipe Right + Left -> verify 0 subfolders)
-  evalObs(`
+  // 4. Phase 2: Keyboard-first Dump phase switching (Esc Normal -> 3 Agenda -> Tab Dump -> Alt+2 Triage) + Pointer Swipe Triage
+  const dumpSwitchResult = evalObs(`
     const root = document.querySelector('.sns-root');
-    root.querySelector('[data-action="finish-dump"]').click();
+    const input = root.querySelector('[data-role="dump-input"]');
+    input.focus();
+    input.value = 'Draft preserved';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    // Esc -> Normal mode (preserves draft)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const modeAfterEsc = root.querySelector('[data-role="dump-prompt"]')?.getAttribute('data-dump-mode');
+    // '3' -> Agenda
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    const phaseAfter3 = document.querySelector('.sns-root')?.getAttribute('data-phase');
+    // Tab -> back to Dump (restoring draft)
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    const draftAfterTab = document.querySelector('.sns-root [data-role="dump-input"]')?.value ?? '';
+    // Clear draft, then Alt+2 -> direct jump to Triage while typing
+    const dumpBack = document.querySelector('.sns-root [data-role="dump-input"]');
+    dumpBack.value = '';
+    dumpBack.dispatchEvent(new Event('input', { bubbles: true }));
+    dumpBack.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', altKey: true, bubbles: true }));
     await new Promise((r) => setTimeout(r, 120));
-    return JSON.stringify({ phase: document.querySelector('.sns-root')?.getAttribute('data-phase') });
+    const phaseAfterAlt2 = document.querySelector('.sns-root')?.getAttribute('data-phase');
+    return JSON.stringify({ modeAfterEsc, phaseAfter3, draftAfterTab, phaseAfterAlt2 });
   `);
+  assert(
+    dumpSwitchResult.modeAfterEsc === 'normal' &&
+      dumpSwitchResult.phaseAfter3 === 'agenda' &&
+      dumpSwitchResult.draftAfterTab === 'Draft preserved' &&
+      dumpSwitchResult.phaseAfterAlt2 === 'triage',
+    `Keyboard-first Brain Dump phase switching failed: ${JSON.stringify(dumpSwitchResult)}`,
+  );
 
   if (opts.screenshotsDir) {
     obs(['dev:screenshot', `path=${resolve(opts.screenshotsDir, 'live-02-swipe-triage.png')}`]);

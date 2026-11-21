@@ -413,6 +413,14 @@
   will-change: transform;
 }
 
+.sns-triage-card.is-editing {
+  cursor: default;
+}
+
+.sns-triage-card.is-editing .sns-inline-form {
+  width: 100%;
+}
+
 .sns-triage-card.swipe-now {
   border-color: var(--color-green);
 }

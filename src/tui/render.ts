@@ -127,6 +127,15 @@ function renderDumpPhase(state: EngineState, ui: TuiUiState, cols: number): stri
         lines.push(`  ${ANSI.gray}·${ANSI.reset} ${truncate(task.title, cols - 6)}`);
       }
     }
+  } else if (state.triageQueue.length > 0) {
+    lines.push(`${ANSI.gray}Queued for Triage (${state.triageQueue.length})${ANSI.reset}`);
+    const queued = state.triageQueue.slice(0, 10);
+    for (const id of queued) {
+      const task = state.tasks[id];
+      if (task) {
+        lines.push(`  ${ANSI.gray}·${ANSI.reset} ${truncate(task.title, cols - 6)}`);
+      }
+    }
   } else {
     lines.push(
       ui.dumpEditing
@@ -410,7 +419,7 @@ function renderHelpOverlay(): string[] {
     '',
     `${ANSI.bold}Phase 2 — Triage:${ANSI.reset}`,
     '  l / →  h / ←   Swipe Right → Now  /  Swipe Left → Later',
-    '  A / a / r      Accept All / Append thought / Rename card',
+    '  A / a / r / o  Accept All / Append / Rename / Open in $EDITOR',
     '',
     `${ANSI.bold}Phase 3 — Agenda ("Patak és Kövek") & Later:${ANSI.reset}`,
     '  j/k  g/G ^d/^u Move selection (line / ends / half-page)',
@@ -479,7 +488,7 @@ function renderFooter(
       ? `/${ui.searchQuery} · n/N: next · l: now · x: done · o: edit · Esc: clear`
       : 'j/k: nav · l: now · x: done · r: rename · o: edit · /: find · L/Esc: back';
   } else if (state.phase === 'triage') {
-    hints = 'h: later · l: now · A: all · a: add · r: rename · L: later · u: undo · ?: keys';
+    hints = 'h: later · l: now · A: all · a: add · r: rename · o: edit · u: undo · ?: keys';
   } else {
     const selected = slots[ui.selectedIndex];
     if (ui.searchQuery) {

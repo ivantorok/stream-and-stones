@@ -283,12 +283,21 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { name: 'return' });
     await press(controller, { name: 'tab' });
 
-    // Triage rename ('r') + Accept All ('A')
+    // Triage rename ('r'), open in $EDITOR ('o'), and Accept All ('A')
     await press(controller, { sequence: 'r' });
     await press(controller, { name: 'u', ctrl: true });
     await typeText(controller, 'Review release');
     await press(controller, { name: 'return' });
+    await press(controller, { sequence: 'o' });
+    expect(openedFiles).toHaveLength(1);
+    expect(openedFiles[0]).toMatch(/\.md$/);
     await press(controller, { sequence: 'A' });
+    expect(engine.state.phase).toBe('agenda');
+
+    // Empty Triage queue + Enter jumps straight to Agenda
+    await press(controller, { sequence: '2' });
+    expect(engine.state.phase).toBe('triage');
+    await press(controller, { name: 'return' });
     expect(engine.state.phase).toBe('agenda');
 
     // Vim search '/' + 'n' / 'N' cycles matching tasks
@@ -330,8 +339,8 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     const targetIdx = controller.getTimeline().findIndex((s) => s.kind === 'task' && s.anchored);
     controller.ui.selectedIndex = targetIdx;
     await press(controller, { sequence: 'o' });
-    expect(openedFiles).toHaveLength(1);
-    expect(openedFiles[0]).toMatch(/\.md$/);
+    expect(openedFiles).toHaveLength(2);
+    expect(openedFiles[1]).toMatch(/\.md$/);
 
     // Header and footer never exceed an 80-column terminal width
     const frame80 = stripAnsi(
@@ -429,6 +438,24 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(await press(controller, { sequence: 'q' })).toBe('continue');
     expect(controller.ui.inputMode.kind).toBe('confirm-quit');
     expect(await press(controller, { sequence: 'n' })).toBe('continue');
+
+    // Fresh TUI session opened on existing workspace shows pre-existing queued triage items in Brain Dump
+    const reopened = await PersistentEngine.open(repo);
+    const reopenedController = new TuiController(reopened.engine, tempDir, () => at(17, 23));
+    const reopenedDump = stripAnsi(
+      renderTui(
+        reopened.engine.state,
+        reopenedController.ui,
+        reopenedController.getTimeline(),
+        reopenedController.getNow(),
+        reopened.engine.canUndo,
+        reopened.engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(reopenedDump).toContain('Queued for Triage (1)');
+    expect(reopenedDump).toContain('Buy 2 apples at 3pm');
+
     expect(await press(controller, { name: 'c', ctrl: true })).toBe('quit');
   });
 });
