@@ -48,4 +48,10 @@ export {
   type WorkspaceMeta,
 } from './ports.js';
 
-export { floorToMinute, formatHHMM, formatLocalIsoDate, parseDueInput } from './time.js';
+export {
+  floorToMinute,
+  formatHHMM,
+  formatLocalIsoDate,
+  formatLocalIsoDateTime,
+  parseDueInput,
+} from './time.js';

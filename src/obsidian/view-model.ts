@@ -324,9 +324,32 @@ export class ObsidianViewModel {
     this.emit();
   }
 
-  async anchorStone(taskId: string, rawDueInput: string): Promise<void> {
+  async anchorStoneAtCurrentPosition(taskId: string): Promise<void> {
     try {
-      const dueIso = parseDueInput(rawDueInput, this.getNow());
+      await this.engine.anchorAtCurrentPosition(taskId, this.getNow());
+      const updated = this.engine.state.tasks[taskId];
+      const title = updated?.title ?? taskId;
+      const hhmm = updated?.due ? updated.due.slice(11, 16) : '';
+      this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+      this.emit();
+      throw err;
+    }
+    this.emit();
+  }
+
+  async anchorStone(taskId: string, rawDueInput: string, referenceDate?: Date): Promise<void> {
+    try {
+      const now = this.getNow();
+      let refDate = referenceDate;
+      if (!refDate) {
+        const slot = this.engine
+          .getTimeline(now)
+          .find((s) => s.kind === 'task' && s.task.id === taskId);
+        refDate = slot?.kind === 'task' ? slot.start : now;
+      }
+      const dueIso = parseDueInput(rawDueInput, refDate);
       await this.engine.setAnchored(taskId, true, dueIso);
       const title = this.engine.state.tasks[taskId]?.title ?? taskId;
       this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
@@ -402,9 +425,16 @@ export class ObsidianViewModel {
     this.emit();
   }
 
-  async reloadFromVault(): Promise<void> {
-    const { warnings } = await this.engine.reload();
+  async reloadFromVault(options: { silentIfUnchanged?: boolean } = {}): Promise<void> {
+    const prevWarnings = this.warnings;
+    const { warnings, changed } = await this.engine.reload();
     this.warnings = warnings;
+    const warningsChanged =
+      warnings.length !== prevWarnings.length ||
+      warnings.some((w, idx) => w !== prevWarnings[idx]);
+    if (options.silentIfUnchanged && !changed && !warningsChanged) {
+      return;
+    }
     if (warnings.length > 0) {
       this.setStatus(`Synced from Vault (${warnings.length} skipped file(s)).`, 'error');
     } else {

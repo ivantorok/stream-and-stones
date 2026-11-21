@@ -137,21 +137,39 @@ try {
     return JSON.stringify(prev);
   `);
 
-  // 2. Open view via real Obsidian command & verify DOM mount + main tab placement
+  // 2. Open view via real Obsidian command & verify DOM mount + immediate Brain Dump input focus
   obs(['command', `id=${PLUGIN_ID}:open-stream-and-stones-view`]);
   openedTestLeaf = true;
-  await sleep(250);
+  await sleep(300);
 
   const rootCount = Number(obs(['dev:dom', 'selector=.sns-root', 'total']));
   assert(rootCount >= 1, `Expected .sns-root in Obsidian DOM, got ${rootCount}`);
-  pass('2. View activated via Obsidian command', `.sns-root mounted (${rootCount})`);
 
-  // 3. Phase 1: Brain Dump via live DOM input + Enter -> verify real flat .md files via CLI
+  const initialFocus = evalObs(`
+    const root = document.querySelector('.sns-root');
+    const input = root?.querySelector('[data-role="dump-input"]');
+    return JSON.stringify({
+      hasInput: !!input,
+      isFocused: !!input && document.activeElement === input,
+      activeTag: document.activeElement?.tagName ?? null,
+      activeRole: document.activeElement?.getAttribute?.('data-role') ?? null,
+    });
+  `);
+  assert(
+    initialFocus.isFocused,
+    `Expected dump-input to be focused immediately after opening view, got ${JSON.stringify(initialFocus)}`,
+  );
+  pass('2. View activated via Obsidian command', `.sns-root mounted (${rootCount}), dump-input immediately focused`);
+
+  // 3. Phase 1: Brain Dump via live DOM input + Enter -> verify focus stability across submits & 2.5s idle/FS watcher window
   const dumpResult = evalObs(`
+    const root = document.querySelector('.sns-root');
+    if (!root) throw new Error('Missing .sns-root');
+    const initialInput = root.querySelector('[data-role="dump-input"]');
+    if (!initialInput) throw new Error('Missing dump-input');
+
     async function dumpThought(text) {
-      const root = document.querySelector('.sns-root');
-      if (!root) throw new Error('Missing .sns-root');
-      const input = root.querySelector('[data-role="dump-input"]');
+      const input = document.querySelector('.sns-root [data-role="dump-input"]');
       if (!input) throw new Error('Missing dump-input');
       input.value = text;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -165,12 +183,29 @@ try {
     await dumpThought('Write migration checklist');
     await dumpThought('Read architecture essay');
 
-    const root = document.querySelector('.sns-root');
-    const captureBtn = root.querySelector('[data-action="dump-submit"]');
+    // Type partial draft and wait 2.5s to ensure delayed FS watchers / ticks NEVER unmount or blur dump-input
+    const liveInput = document.querySelector('.sns-root [data-role="dump-input"]');
+    liveInput.value = 'Draft still typing';
+    liveInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 2500));
+
+    const afterWaitInput = document.querySelector('.sns-root [data-role="dump-input"]');
+    const sameNode = afterWaitInput === initialInput;
+    const stillFocused = document.activeElement === afterWaitInput;
+    const preservedDraft = afterWaitInput?.value ?? '';
+    afterWaitInput.value = '';
+    afterWaitInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+    const captureBtn = document.querySelector('.sns-root [data-action="dump-submit"]');
     const primaryBg = captureBtn ? getComputedStyle(captureBtn).backgroundColor : '';
-    const queueText = root.querySelector('[data-role="dump-queue-count"]')?.textContent ?? '';
-    return JSON.stringify({ queueText, primaryBg });
+    const queueText = document.querySelector('.sns-root [data-role="dump-queue-count"]')?.textContent ?? '';
+    return JSON.stringify({ queueText, primaryBg, sameNode, stillFocused, preservedDraft });
   `);
+
+  assert(
+    dumpResult.sameNode && dumpResult.stillFocused && dumpResult.preservedDraft === 'Draft still typing',
+    `dump-input lost focus or unmounted during submits/idle wait: ${JSON.stringify(dumpResult)}`,
+  );
 
   assert(
     dumpResult.queueText.includes('5'),
@@ -276,6 +311,25 @@ try {
     const shipId = nowIds[2];
     const subId = laterIds[0];
 
+    // First verify 1-click toggle-anchor binds Stone to task's current timeline position (slot.start, NOT now())!
+    const preAnchorSlot = vm.getSnapshot().timeline.find((s) => s.kind === 'task' && s.task.id === stoneId);
+    const expectedPosDue =
+      preAnchorSlot.start.getFullYear() +
+      '-' +
+      pad(preAnchorSlot.start.getMonth() + 1) +
+      '-' +
+      pad(preAnchorSlot.start.getDate()) +
+      'T' +
+      pad(preAnchorSlot.start.getHours()) +
+      ':' +
+      pad(preAnchorSlot.start.getMinutes()) +
+      ':00';
+    const toggleBtn = document.querySelector('.sns-root [data-action="toggle-anchor"][data-task-id="' + stoneId + '"]');
+    if (!toggleBtn) throw new Error('Missing toggle-anchor button for stoneId');
+    toggleBtn.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const anchoredAtPosDue = vm.engine.state.tasks[stoneId]?.due ?? null;
+
     await vm.anchorStone(stoneId, stoneDueInput);
     await vm.stepDuration(shipId, 'down'); // 30 -> 25
     await vm.stepDuration(shipId, 'down'); // 25 -> 20
@@ -311,12 +365,19 @@ try {
 
     return JSON.stringify({
       stonePath: plugin.controller.getTaskFilePath(stoneId),
+      expectedPosDue,
+      anchoredAtPosDue,
       slots,
       titleBg: titleStyle?.backgroundColor ?? '',
       titleShadow: titleStyle?.boxShadow ?? '',
       overflowViolations,
     });
   `);
+
+  assert(
+    agendaInfo.anchoredAtPosDue === agendaInfo.expectedPosDue,
+    `Expected toggle-anchor to bind Stone to task position (${agendaInfo.expectedPosDue}), got ${agendaInfo.anchoredAtPosDue}`,
+  );
 
   assert(agendaInfo.slots.length === 4, `Expected 4 timeline slots, got ${agendaInfo.slots.length}`);
   assert(

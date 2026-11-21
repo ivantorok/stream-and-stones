@@ -9,6 +9,7 @@ export type InputMode =
       readonly taskId: string;
       readonly taskTitle: string;
       readonly buffer: string;
+      readonly referenceDate: Date;
     }
   | {
       readonly kind: 'rename';

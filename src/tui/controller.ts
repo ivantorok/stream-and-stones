@@ -298,7 +298,7 @@ export class TuiController {
           const task = await this.engine.materializeGhost(mode.ghost, value, this.nowFn());
           this.setStatus(`Materialized Ghost (${task.duration}m) → "${task.title}".`);
         } else if (mode.kind === 'anchor') {
-          const dueIso = parseDueInput(value, this.getNow());
+          const dueIso = parseDueInput(value, mode.referenceDate);
           await this.engine.setAnchored(mode.taskId, true, dueIso);
           this.setStatus(`Anchored "${mode.taskTitle}" as Stone at ${dueIso.slice(11, 16)}.`);
         } else if (mode.kind === 'rename') {
@@ -626,6 +626,7 @@ export class TuiController {
         taskId: task.id,
         taskTitle: task.title,
         buffer: formatHHMM(selected.start),
+        referenceDate: selected.start,
       };
       return 'continue';
     }
@@ -635,12 +636,8 @@ export class TuiController {
         await this.engine.setAnchored(task.id, false);
         this.setStatus(`Unanchored "${task.title}" back to Liquid.`);
       } else {
-        this.ui.inputMode = {
-          kind: 'anchor',
-          taskId: task.id,
-          taskTitle: task.title,
-          buffer: formatHHMM(selected.start),
-        };
+        await this.engine.anchorAtCurrentPosition(task.id, this.getNow());
+        this.setStatus(`Anchored "${task.title}" as Stone at ${formatHHMM(selected.start)}.`);
       }
       return 'continue';
     }

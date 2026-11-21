@@ -458,7 +458,7 @@ async function captureTuiDemos(cdp, tempDir) {
   );
 
   await controller.handleKey({ sequence: 'j' }); // select Team sync meeting
-  await controller.handleKey({ sequence: 's' }); // open Stone anchor prompt
+  await controller.handleKey({ sequence: 'S' }); // open Stone reschedule prompt
   await controller.handleKey({ ctrl: true, name: 'u' });
   await typeString('18:00');
   await recordGifFrame(

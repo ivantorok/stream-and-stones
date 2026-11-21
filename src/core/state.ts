@@ -1,5 +1,6 @@
 import { extractWikilinks } from './parser.js';
 import { extractWorkspaceMeta, reconcileEngineState, type WorkspaceMeta } from './ports.js';
+import { formatLocalIsoDateTime } from './time.js';
 import { calculateTimeline } from './timeline.js';
 import {
   DEFAULT_DURATION_MINUTES,
@@ -381,6 +382,24 @@ export class CoreStateMachine {
 
     next.tasks[taskId] = updated;
     return this.commit(next);
+  }
+
+  /**
+   * Anchors a task as a Stone at its current calculated position on the Agenda timeline
+   * (`slot.start`, preserving the full calendar date across midnight rollovers) — never `now()`.
+   */
+  anchorAtCurrentPosition(taskId: string, currentTime: Date): EngineState {
+    const existing = this.current.tasks[taskId];
+    if (!existing) {
+      throw new Error(`Task "${taskId}" not found.`);
+    }
+    const slots = this.getTimeline(currentTime);
+    const slot = slots.find((s) => s.kind === 'task' && s.task.id === taskId);
+    if (!slot || slot.kind !== 'task') {
+      throw new Error(`Task "${taskId}" is not on the active Agenda timeline.`);
+    }
+    const dueIso = formatLocalIsoDateTime(slot.start);
+    return this.setAnchored(taskId, true, dueIso);
   }
 
   /**

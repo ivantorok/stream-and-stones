@@ -80,9 +80,15 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(engine.state.nowOrder.length).toBe(3);
     expect(engine.state.laterOrder.length).toBe(1);
 
-    // Phase 3: Anchor Megbeszélés (index 1) as a Stone at 18:00
-    await press(controller, { sequence: 'j' }); // select Megbeszélés
-    await press(controller, { sequence: 's' }); // open anchor prompt (prefilled with 17:53)
+    // Phase 3: Press 's' on Megbeszélés (index 1) -> immediately anchors at its current timeline position (17:53, NOT now 17:23!)
+    await press(controller, { sequence: 'j' }); // select Megbeszélés (17:53 - 18:23)
+    await press(controller, { sequence: 's' });
+    expect(controller.ui.inputMode.kind).toBe('none');
+    expect(engine.state.tasks['2026-11-19-1723-t002-item']?.anchored).toBe(true);
+    expect(engine.state.tasks['2026-11-19-1723-t002-item']?.due).toBe('2026-11-19T17:53:00');
+
+    // Now reschedule Megbeszélés to 18:00 using 'S'
+    await press(controller, { sequence: 'S' }); // open anchor prompt (prefilled with 17:53)
     expect(controller.ui.inputMode.kind).toBe('anchor');
     // Clear prefilled "17:53" and type "18:00"
     for (let i = 0; i < 5; i++) {
@@ -266,12 +272,14 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { name: 'escape' });
     expect(controller.ui.searchQuery).toBe('');
 
-    // Anchor 'Design sync' (index 1) at 18:00, then reschedule directly with 'S' to 18:15
+    // Anchor 'Design sync' (index 1) at its current position via 's' (17:53), then reschedule with 'S' to 18:15
     await press(controller, { sequence: 'j' });
     await press(controller, { sequence: 's' });
-    await press(controller, { name: 'u', ctrl: true });
-    await typeText(controller, '18:00');
-    await press(controller, { name: 'return' });
+    const anchoredAtPos = controller.getTimeline().find((s) => s.kind === 'task' && s.anchored);
+    expect(anchoredAtPos?.kind).toBe('task');
+    if (anchoredAtPos?.kind === 'task') {
+      expect(anchoredAtPos.task.due).toBe('2026-11-19T17:53:00');
+    }
 
     const stoneIdx = controller.getTimeline().findIndex((s) => s.kind === 'task' && s.anchored);
     controller.ui.selectedIndex = stoneIdx;

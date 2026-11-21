@@ -1,4 +1,4 @@
-import type { GhostSlot, TaskNode } from '../core/index.js';
+import type { EngineState, GhostSlot, TaskNode, WorkflowPhase } from '../core/index.js';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
   type DomDocument,
@@ -96,17 +96,33 @@ export class StreamAndStonesViewRenderer {
   private searchQuery = '';
   private anchoringTaskId: string | null = null;
   private anchorDraft = '';
+  private anchoringReferenceDate: Date | null = null;
   private renamingTaskId: string | null = null;
   private renameDraft = '';
   private materializingGhostKey: string | null = null;
   private ghostDraft = '';
   private pendingFocusTarget: PendingFocusTarget = null;
 
-  // Live DOM references for zero-rebuild in-place selection & drag-safe rendering
+  // Live DOM references for zero-rebuild in-place selection, clock/dump updates & drag-safe rendering
   private rootEl: DomElement | null = null;
+  private clockEl: DomElement | null = null;
+  private dumpInputEl: DomElement | null = null;
+  private dumpCountEl: DomElement | null = null;
+  private dumpPreviewHostEl: DomElement | null = null;
+  private footerStatusEl: DomElement | null = null;
+  private triageTabEl: DomElement | null = null;
+  private triageCountBadgeEl: DomElement | null = null;
+  private laterToggleBtnEl: DomElement | null = null;
+  private undoBtnEl: DomElement | null = null;
+  private activeInlineInputEl: DomElement | null = null;
   private slotCardEls: DomElement[] = [];
   private laterItemEls: DomElement[] = [];
   private keyhintsEl: DomElement | null = null;
+  private lastRenderedPhase: WorkflowPhase | null = null;
+  private lastRenderedState: EngineState | null = null;
+  private lastRenderedLaterOpen = false;
+  private lastRenderedHelpOpen = false;
+  private lastRenderedCanRedo = false;
   private isDraggingCard = false;
   private deferredSnapshot: ObsidianViewSnapshot | null = null;
 
@@ -137,6 +153,63 @@ export class StreamAndStonesViewRenderer {
     }
   }
 
+  private resetDomRefs(): void {
+    this.rootEl = null;
+    this.clockEl = null;
+    this.dumpInputEl = null;
+    this.dumpCountEl = null;
+    this.dumpPreviewHostEl = null;
+    this.footerStatusEl = null;
+    this.triageTabEl = null;
+    this.triageCountBadgeEl = null;
+    this.laterToggleBtnEl = null;
+    this.undoBtnEl = null;
+    this.activeInlineInputEl = null;
+    this.slotCardEls = [];
+    this.laterItemEls = [];
+    this.keyhintsEl = null;
+    this.lastRenderedPhase = null;
+    this.lastRenderedState = null;
+    this.lastRenderedLaterOpen = false;
+    this.lastRenderedHelpOpen = false;
+    this.lastRenderedCanRedo = false;
+  }
+
+  /**
+   * Focuses the primary interactive element for the current phase (the Brain Dump input,
+   * an open inline editor, or the keyboard-navigable root container).
+   */
+  focusPrimary(): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.activeInlineInputEl && this.activeInlineInputEl.isConnected !== false) {
+      this.activeInlineInputEl.focus?.();
+      return;
+    }
+    if (
+      this.lastRenderedPhase === 'dump' &&
+      !this.helpOpen &&
+      !this.laterDrawerOpen &&
+      this.dumpInputEl &&
+      this.dumpInputEl.isConnected !== false
+    ) {
+      this.dumpInputEl.focus?.();
+      return;
+    }
+    this.rootEl?.focus?.();
+  }
+
+  private hasOpenInlineEditor(): boolean {
+    return Boolean(
+      this.appendOpen ||
+        this.searchOpen ||
+        this.anchoringTaskId ||
+        this.renamingTaskId ||
+        this.materializingGhostKey,
+    );
+  }
+
   /**
    * Rebinds this mounted view to a new ObsidianViewModel (e.g. after changing `tasksFolder`).
    */
@@ -149,6 +222,7 @@ export class StreamAndStonesViewRenderer {
       this.unsubscribe = null;
     }
     this.clearInlineEditors();
+    this.resetDomRefs();
     this.searchQuery = '';
     this.selectedIndex = 0;
     this.selectedSlotKey = null;
@@ -168,10 +242,7 @@ export class StreamAndStonesViewRenderer {
     this.disposed = true;
     this.isDraggingCard = false;
     this.deferredSnapshot = null;
-    this.rootEl = null;
-    this.slotCardEls = [];
-    this.laterItemEls = [];
-    this.keyhintsEl = null;
+    this.resetDomRefs();
     this.container.removeEventListener('keydown', this.boundKeyDown);
     if (this.unsubscribe) {
       this.unsubscribe();
@@ -183,6 +254,7 @@ export class StreamAndStonesViewRenderer {
   private clearInlineEditors(): void {
     this.anchoringTaskId = null;
     this.anchorDraft = '';
+    this.anchoringReferenceDate = null;
     this.renamingTaskId = null;
     this.renameDraft = '';
     this.materializingGhostKey = null;
@@ -191,6 +263,7 @@ export class StreamAndStonesViewRenderer {
     this.appendDraft = '';
     this.searchOpen = false;
     this.searchDraft = '';
+    this.activeInlineInputEl = null;
   }
 
   private runAsync(operation: () => Promise<unknown>): void {
@@ -363,6 +436,7 @@ export class StreamAndStonesViewRenderer {
     this.clearInlineEditors();
     this.anchoringTaskId = slot.task.id;
     this.anchorDraft = slot.startFormatted;
+    this.anchoringReferenceDate = slot.start;
     this.selectedSlotKey = `task:${slot.task.id}`;
     this.pendingFocusTarget = 'anchor';
     this.render(this.viewModel.getSnapshot());
@@ -761,12 +835,12 @@ export class StreamAndStonesViewRenderer {
 
     if (key === 's') {
       ev.preventDefault();
+      this.selectedSlotKey = `task:${task.id}`;
+      this.pendingFocusTarget = 'root';
       if (selected.anchored) {
-        this.selectedSlotKey = `task:${task.id}`;
-        this.pendingFocusTarget = 'root';
         this.runAsync(() => this.viewModel.unanchorStone(task.id));
       } else {
-        this.openAnchorEditor(selected);
+        this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(task.id));
       }
       return;
     }
@@ -850,6 +924,70 @@ export class StreamAndStonesViewRenderer {
     return btn;
   }
 
+  private updateDumpPhaseInPlace(snapshot: ObsidianViewSnapshot): void {
+    this.lastRenderedState = this.viewModel.engine.state;
+    if (this.clockEl) {
+      this.clockEl.textContent = snapshot.nowFormatted;
+    }
+    if (this.laterToggleBtnEl) {
+      this.laterToggleBtnEl.textContent =
+        snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : 'Later';
+    }
+    if (this.undoBtnEl) {
+      this.undoBtnEl.disabled = !snapshot.canUndo;
+    }
+    if (this.triageTabEl) {
+      if (snapshot.triageCount > 0) {
+        if (!this.triageCountBadgeEl) {
+          this.triageCountBadgeEl = this.el('span', 'sns-tab-count', String(snapshot.triageCount));
+          this.triageTabEl.appendChild(this.triageCountBadgeEl);
+        } else {
+          this.triageCountBadgeEl.textContent = String(snapshot.triageCount);
+        }
+      } else if (this.triageCountBadgeEl) {
+        this.triageTabEl.removeChild(this.triageCountBadgeEl);
+        this.triageCountBadgeEl = null;
+      }
+    }
+    if (this.dumpCountEl) {
+      this.dumpCountEl.textContent =
+        snapshot.triageCount === 0 ? 'Empty queue' : `${snapshot.triageCount} queued`;
+    }
+    if (this.dumpPreviewHostEl) {
+      clearElement(this.dumpPreviewHostEl);
+      const previewItems: TaskNode[] = [];
+      if (snapshot.triageCard) {
+        previewItems.push(snapshot.triageCard);
+      }
+      previewItems.push(...snapshot.triageUpcoming);
+      if (previewItems.length > 0) {
+        const list = this.el('ul', 'sns-quiet-list');
+        for (const task of previewItems) {
+          list.appendChild(this.el('li', 'sns-quiet-item', task.title));
+        }
+        this.dumpPreviewHostEl.appendChild(list);
+      }
+    }
+    if (this.footerStatusEl) {
+      clearElement(this.footerStatusEl);
+      if (snapshot.statusMessage) {
+        const toneClass = snapshot.statusTone === 'error' ? 'is-error' : 'is-info';
+        this.footerStatusEl.appendChild(
+          this.el('span', `sns-status ${toneClass}`, snapshot.statusMessage, {
+            'data-role': 'status',
+          }),
+        );
+      }
+    }
+    const target = this.pendingFocusTarget;
+    this.pendingFocusTarget = null;
+    if (target === 'dump' && this.dumpInputEl) {
+      this.dumpInputEl.focus?.();
+    } else if (target === 'root' && this.rootEl) {
+      this.rootEl.focus?.();
+    }
+  }
+
   private render(snapshot: ObsidianViewSnapshot): void {
     if (this.disposed) {
       return;
@@ -861,8 +999,47 @@ export class StreamAndStonesViewRenderer {
       return;
     }
 
+    const engineState = this.viewModel.engine.state;
+    const sameChrome =
+      this.rootEl !== null &&
+      snapshot.phase === this.lastRenderedPhase &&
+      this.laterDrawerOpen === this.lastRenderedLaterOpen &&
+      this.helpOpen === this.lastRenderedHelpOpen &&
+      snapshot.canRedo === this.lastRenderedCanRedo;
+
+    // Fast path 1: Clock-only tick when not displaying a live Agenda or while an inline input is open
+    if (
+      sameChrome &&
+      this.clockEl !== null &&
+      engineState === this.lastRenderedState &&
+      (snapshot.phase !== 'agenda' || this.hasOpenInlineEditor()) &&
+      this.pendingFocusTarget === null
+    ) {
+      this.clockEl.textContent = snapshot.nowFormatted;
+      if (snapshot.phase === 'agenda' && this.hasOpenInlineEditor()) {
+        this.deferredSnapshot = snapshot;
+      }
+      return;
+    }
+
+    // Fast path 2: Stay in Phase 1 Brain Dump without EVER unmounting the live dump <input>
+    if (
+      sameChrome &&
+      snapshot.phase === 'dump' &&
+      !this.laterDrawerOpen &&
+      !this.helpOpen &&
+      this.dumpInputEl !== null &&
+      this.dumpInputEl.isConnected !== false
+    ) {
+      this.updateDumpPhaseInPlace(snapshot);
+      return;
+    }
+
     const activeEl = this.doc.activeElement ?? null;
     const hadFocusInside = Boolean(activeEl && this.container.contains?.(activeEl));
+    const preservedFocusKey = hadFocusInside ? (activeEl?.getAttribute('data-focus-key') ?? null) : null;
+    const preservedSelStart = hadFocusInside ? (activeEl?.selectionStart ?? null) : null;
+    const preservedSelEnd = hadFocusInside ? (activeEl?.selectionEnd ?? null) : null;
 
     if (!this.hasRenderedOnce) {
       this.hasRenderedOnce = true;
@@ -881,6 +1058,7 @@ export class StreamAndStonesViewRenderer {
       if (!exists) {
         this.anchoringTaskId = null;
         this.anchorDraft = '';
+        this.anchoringReferenceDate = null;
       }
     }
     if (this.renamingTaskId) {
@@ -902,9 +1080,10 @@ export class StreamAndStonesViewRenderer {
       }
     }
 
-    this.slotCardEls = [];
-    this.laterItemEls = [];
-    this.keyhintsEl = null;
+    this.resetDomRefs();
+    this.deferredSnapshot = null;
+
+    const focusTargets = new Map<string, DomElement>();
 
     clearElement(this.container);
     const root = this.el('div', 'sns-root', undefined, {
@@ -913,7 +1092,7 @@ export class StreamAndStonesViewRenderer {
     });
     root.tabIndex = -1;
     this.rootEl = root;
-    this.container.appendChild(root);
+    focusTargets.set('root', root);
 
     const shell = this.el('div', 'sns-shell');
     root.appendChild(shell);
@@ -924,22 +1103,28 @@ export class StreamAndStonesViewRenderer {
     shell.appendChild(body);
 
     if (this.appendOpen && snapshot.phase !== 'dump') {
-      body.appendChild(this.renderQuickAppendBar());
+      const { bar, input } = this.renderQuickAppendBar();
+      this.activeInlineInputEl = input;
+      focusTargets.set('append', input);
+      body.appendChild(bar);
     }
 
     if (this.searchOpen && snapshot.phase !== 'dump') {
-      body.appendChild(this.renderSearchBar(snapshot));
+      const { bar, input } = this.renderSearchBar(snapshot);
+      this.activeInlineInputEl = input;
+      focusTargets.set('search', input);
+      body.appendChild(bar);
     }
 
-    let dumpInputRef: DomElement | null = null;
     if (snapshot.phase === 'dump') {
       const { section, input } = this.renderDumpPhase(snapshot);
-      dumpInputRef = input;
+      this.dumpInputEl = input;
+      focusTargets.set('dump', input);
       body.appendChild(section);
     } else if (snapshot.phase === 'triage') {
       body.appendChild(this.renderTriagePhase(snapshot));
     } else {
-      body.appendChild(this.renderAgendaPhase(snapshot));
+      body.appendChild(this.renderAgendaPhase(snapshot, focusTargets));
     }
 
     if (this.laterDrawerOpen) {
@@ -952,33 +1137,49 @@ export class StreamAndStonesViewRenderer {
       root.appendChild(this.renderHelpOverlay(snapshot));
     }
 
+    // Attach the entire tree BEFORE focusing any element (detached .focus() is a no-op in browsers/Electron)
+    this.container.appendChild(root);
+
+    this.lastRenderedPhase = snapshot.phase;
+    this.lastRenderedState = engineState;
+    this.lastRenderedLaterOpen = this.laterDrawerOpen;
+    this.lastRenderedHelpOpen = this.helpOpen;
+    this.lastRenderedCanRedo = snapshot.canRedo;
+
     // Restore focus cleanly without stealing focus from other Obsidian panes during background ticks
     const target = this.pendingFocusTarget;
     this.pendingFocusTarget = null;
 
-    if (target === 'dump' && dumpInputRef) {
-      dumpInputRef.focus?.();
-    } else if (
-      target === 'root' ||
-      (target === null &&
-        hadFocusInside &&
-        !this.anchoringTaskId &&
-        !this.renamingTaskId &&
-        !this.materializingGhostKey &&
-        !this.appendOpen &&
-        !this.searchOpen &&
-        snapshot.phase !== 'dump')
-    ) {
-      root.focus?.();
-    } else if (
-      target === null &&
-      hadFocusInside &&
-      snapshot.phase === 'dump' &&
-      !this.helpOpen &&
-      !this.laterDrawerOpen &&
-      dumpInputRef
-    ) {
-      dumpInputRef.focus?.();
+    let resolvedFocusKey: string | null = null;
+    if (target !== null) {
+      resolvedFocusKey = target;
+    } else if (hadFocusInside) {
+      if (preservedFocusKey && focusTargets.has(preservedFocusKey)) {
+        resolvedFocusKey = preservedFocusKey;
+      } else if (snapshot.phase === 'dump' && !this.helpOpen && !this.laterDrawerOpen) {
+        resolvedFocusKey = 'dump';
+      } else {
+        resolvedFocusKey = 'root';
+      }
+    }
+
+    if (resolvedFocusKey) {
+      const focusEl = focusTargets.get(resolvedFocusKey);
+      if (focusEl) {
+        focusEl.focus?.();
+        if (
+          preservedFocusKey === resolvedFocusKey &&
+          preservedSelStart !== null &&
+          preservedSelEnd !== null &&
+          typeof focusEl.setSelectionRange === 'function'
+        ) {
+          try {
+            focusEl.setSelectionRange(preservedSelStart, preservedSelEnd);
+          } catch {
+            // Ignore non-text inputs that disallow selection ranges
+          }
+        }
+      }
     }
   }
 
@@ -992,61 +1193,62 @@ export class StreamAndStonesViewRenderer {
         this.clearInlineEditors();
         this.pendingFocusTarget = 'dump';
         this.runAsync(() => this.viewModel.setPhase('dump'));
-      }),
+      }).button,
     );
-    tabs.appendChild(
-      this.renderPhaseTab(
-        '2',
-        'Triage',
-        snapshot.phase === 'triage',
-        'phase-triage',
-        () => {
-          this.laterDrawerOpen = false;
-          this.clearInlineEditors();
-          this.pendingFocusTarget = 'root';
-          this.runAsync(() => this.viewModel.setPhase('triage'));
-        },
-        snapshot.triageCount > 0 ? snapshot.triageCount : undefined,
-      ),
+    const triageTab = this.renderPhaseTab(
+      '2',
+      'Triage',
+      snapshot.phase === 'triage',
+      'phase-triage',
+      () => {
+        this.laterDrawerOpen = false;
+        this.clearInlineEditors();
+        this.pendingFocusTarget = 'root';
+        this.runAsync(() => this.viewModel.setPhase('triage'));
+      },
+      snapshot.triageCount > 0 ? snapshot.triageCount : undefined,
     );
+    this.triageTabEl = triageTab.button;
+    this.triageCountBadgeEl = triageTab.countEl;
+    tabs.appendChild(triageTab.button);
     tabs.appendChild(
       this.renderPhaseTab('3', 'Agenda', snapshot.phase === 'agenda', 'phase-agenda', () => {
         this.laterDrawerOpen = false;
         this.clearInlineEditors();
         this.pendingFocusTarget = 'root';
         this.runAsync(() => this.viewModel.setPhase('agenda'));
-      }),
+      }).button,
     );
     header.appendChild(tabs);
 
     const toolbar = this.el('div', 'sns-toolbar');
 
-    toolbar.appendChild(
-      this.button(
-        snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : 'Later',
-        `sns-ghost-btn${this.laterDrawerOpen ? ' is-active' : ''}`,
-        'toggle-later',
-        () => {
-          this.laterDrawerOpen = !this.laterDrawerOpen;
-          this.pendingFocusTarget = 'root';
-          this.render(this.viewModel.getSnapshot());
-        },
-        { title: 'Toggle Later drawer (L)' },
-      ),
+    const laterBtn = this.button(
+      snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : 'Later',
+      `sns-ghost-btn${this.laterDrawerOpen ? ' is-active' : ''}`,
+      'toggle-later',
+      () => {
+        this.laterDrawerOpen = !this.laterDrawerOpen;
+        this.pendingFocusTarget = 'root';
+        this.render(this.viewModel.getSnapshot());
+      },
+      { title: 'Toggle Later drawer (L)' },
     );
+    this.laterToggleBtnEl = laterBtn;
+    toolbar.appendChild(laterBtn);
 
-    toolbar.appendChild(
-      this.button(
-        '↶',
-        'sns-ghost-icon',
-        'undo',
-        () => {
-          this.pendingFocusTarget = 'root';
-          this.runAsync(() => this.viewModel.undo());
-        },
-        { disabled: !snapshot.canUndo, title: 'Undo (u)' },
-      ),
+    const undoBtn = this.button(
+      '↶',
+      'sns-ghost-icon',
+      'undo',
+      () => {
+        this.pendingFocusTarget = 'root';
+        this.runAsync(() => this.viewModel.undo());
+      },
+      { disabled: !snapshot.canUndo, title: 'Undo (u)' },
     );
+    this.undoBtnEl = undoBtn;
+    toolbar.appendChild(undoBtn);
 
     if (snapshot.canRedo) {
       toolbar.appendChild(
@@ -1090,9 +1292,9 @@ export class StreamAndStonesViewRenderer {
       ),
     );
 
-    toolbar.appendChild(
-      this.el('span', 'sns-clock', snapshot.nowFormatted, { 'data-role': 'clock' }),
-    );
+    const clockEl = this.el('span', 'sns-clock', snapshot.nowFormatted, { 'data-role': 'clock' });
+    this.clockEl = clockEl;
+    toolbar.appendChild(clockEl);
 
     header.appendChild(toolbar);
     return header;
@@ -1105,7 +1307,7 @@ export class StreamAndStonesViewRenderer {
     action: string,
     onClick: () => void,
     count?: number,
-  ): DomElement {
+  ): { button: DomElement; countEl: DomElement | null } {
     const btn = this.el('button', `sns-tab${active ? ' is-active' : ''}`, undefined, {
       'data-action': action,
     });
@@ -1113,8 +1315,10 @@ export class StreamAndStonesViewRenderer {
     btn.title = `${label} (${shortcut})`;
     btn.appendChild(this.el('span', 'sns-tab-key', shortcut));
     btn.appendChild(this.el('span', 'sns-tab-label', label));
+    let countEl: DomElement | null = null;
     if (count !== undefined) {
-      btn.appendChild(this.el('span', 'sns-tab-count', String(count)));
+      countEl = this.el('span', 'sns-tab-count', String(count));
+      btn.appendChild(countEl);
     }
     btn.addEventListener('click', (ev: DomEvent) => {
       ev.preventDefault();
@@ -1123,7 +1327,7 @@ export class StreamAndStonesViewRenderer {
         onClick();
       }
     });
-    return btn;
+    return { button: btn, countEl };
   }
 
   private renderDumpPhase(
@@ -1136,7 +1340,7 @@ export class StreamAndStonesViewRenderer {
 
     const input = this.el('input', 'sns-dump-input', undefined, {
       'data-role': 'dump-input',
-      'data-focus-key': 'dump-input',
+      'data-focus-key': 'dump',
     });
     input.type = 'text';
     input.placeholder = 'Write a thought…';
@@ -1203,16 +1407,18 @@ export class StreamAndStonesViewRenderer {
     section.appendChild(promptRow);
 
     const metaRow = this.el('div', 'sns-dump-meta');
-    metaRow.appendChild(
-      this.el(
-        'span',
-        'sns-dump-count',
-        snapshot.triageCount === 0 ? 'Empty queue' : `${snapshot.triageCount} queued`,
-        { 'data-role': 'dump-queue-count' },
-      ),
+    const countEl = this.el(
+      'span',
+      'sns-dump-count',
+      snapshot.triageCount === 0 ? 'Empty queue' : `${snapshot.triageCount} queued`,
+      { 'data-role': 'dump-queue-count' },
     );
+    this.dumpCountEl = countEl;
+    metaRow.appendChild(countEl);
     section.appendChild(metaRow);
 
+    const previewHost = this.el('div', 'sns-dump-preview-host');
+    this.dumpPreviewHostEl = previewHost;
     const previewItems: TaskNode[] = [];
     if (snapshot.triageCard) {
       previewItems.push(snapshot.triageCard);
@@ -1224,18 +1430,20 @@ export class StreamAndStonesViewRenderer {
       for (const task of previewItems) {
         list.appendChild(this.el('li', 'sns-quiet-item', task.title));
       }
-      section.appendChild(list);
+      previewHost.appendChild(list);
     }
+    section.appendChild(previewHost);
 
     return { section, input };
   }
 
-  private renderQuickAppendBar(): DomElement {
+  private renderQuickAppendBar(): { bar: DomElement; input: DomElement } {
     const bar = this.el('div', 'sns-quick-append', undefined, { 'data-role': 'append-bar' });
     bar.appendChild(this.el('span', 'sns-prompt-glyph', '+'));
 
     const input = this.el('input', 'sns-inline-input sns-append-input', undefined, {
       'data-role': 'append-input',
+      'data-focus-key': 'append',
     });
     input.type = 'text';
     input.placeholder = 'Append thought to Triage…';
@@ -1294,19 +1502,16 @@ export class StreamAndStonesViewRenderer {
     );
     bar.appendChild(this.button('×', 'sns-ghost-icon', 'append-cancel', cancel));
 
-    if (this.pendingFocusTarget === 'append') {
-      input.focus?.();
-    }
-
-    return bar;
+    return { bar, input };
   }
 
-  private renderSearchBar(snapshot: ObsidianViewSnapshot): DomElement {
+  private renderSearchBar(snapshot: ObsidianViewSnapshot): { bar: DomElement; input: DomElement } {
     const bar = this.el('div', 'sns-search-bar', undefined, { 'data-role': 'search-bar' });
     bar.appendChild(this.el('span', 'sns-prompt-glyph', '/'));
 
     const input = this.el('input', 'sns-inline-input sns-append-input', undefined, {
       'data-role': 'search-input',
+      'data-focus-key': 'search',
     });
     input.type = 'text';
     input.placeholder = 'Jump to task…';
@@ -1361,11 +1566,7 @@ export class StreamAndStonesViewRenderer {
     bar.appendChild(this.button('Jump', 'sns-btn-primary sns-btn-compact', 'search-confirm', commit));
     bar.appendChild(this.button('×', 'sns-ghost-icon', 'search-cancel', cancel));
 
-    if (this.pendingFocusTarget === 'search') {
-      input.focus?.();
-    }
-
-    return bar;
+    return { bar, input };
   }
 
   private renderTriagePhase(snapshot: ObsidianViewSnapshot): DomElement {
@@ -1528,7 +1729,10 @@ export class StreamAndStonesViewRenderer {
     return card;
   }
 
-  private renderAgendaPhase(snapshot: ObsidianViewSnapshot): DomElement {
+  private renderAgendaPhase(
+    snapshot: ObsidianViewSnapshot,
+    focusTargets: Map<string, DomElement>,
+  ): DomElement {
     const section = this.el('div', 'sns-agenda-section', undefined, { 'data-role': 'agenda-view' });
 
     if (snapshot.timeline.length === 0) {
@@ -1560,13 +1764,20 @@ export class StreamAndStonesViewRenderer {
       const isSelected = !this.laterDrawerOpen && i === this.selectedIndex;
       let cardEl: DomElement;
       if (slot.kind === 'ghost') {
-        cardEl = this.renderGhostCard(slot, i, isSelected, snapshot);
+        cardEl = this.renderGhostCard(slot, i, isSelected, snapshot, focusTargets);
       } else {
         const liquidPos = liquidIds.indexOf(slot.task.id);
-        cardEl = this.renderTaskCard(slot, i, isSelected, snapshot, {
-          canMoveUp: liquidPos > 0,
-          canMoveDown: liquidPos !== -1 && liquidPos < liquidIds.length - 1,
-        });
+        cardEl = this.renderTaskCard(
+          slot,
+          i,
+          isSelected,
+          snapshot,
+          {
+            canMoveUp: liquidPos > 0,
+            canMoveDown: liquidPos !== -1 && liquidPos < liquidIds.length - 1,
+          },
+          focusTargets,
+        );
       }
       this.slotCardEls.push(cardEl);
       list.appendChild(cardEl);
@@ -1582,6 +1793,7 @@ export class StreamAndStonesViewRenderer {
     isSelected: boolean,
     snapshot: ObsidianViewSnapshot,
     reorder: { canMoveUp: boolean; canMoveDown: boolean },
+    focusTargets: Map<string, DomElement>,
   ): DomElement {
     const isEditing =
       this.anchoringTaskId === slot.task.id || this.renamingTaskId === slot.task.id;
@@ -1612,18 +1824,37 @@ export class StreamAndStonesViewRenderer {
     });
 
     const main = this.el('div', 'sns-slot-main');
-    main.appendChild(
-      this.el('span', 'sns-slot-time', `${slot.startFormatted} – ${slot.endFormatted}`, {
+    const timeBtn = this.el(
+      'button',
+      'sns-slot-time',
+      `${slot.startFormatted} – ${slot.endFormatted}`,
+      {
         'data-role': 'slot-time',
-      }),
+        'data-action': 'reschedule-anchor',
+        'data-task-id': slot.task.id,
+      },
     );
+    timeBtn.type = 'button';
+    timeBtn.title = 'Set / reschedule Stone time (S)';
+    timeBtn.addEventListener('click', (ev: DomEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!this.disposed) {
+        this.selectedIndex = index;
+        this.openAnchorEditor(slot);
+      }
+    });
+    main.appendChild(timeBtn);
 
     if (slot.anchored) {
       main.appendChild(this.el('span', 'sns-badge-stone', '◆', { title: 'Anchored Stone (Kő)' }));
     }
 
     if (this.renamingTaskId === slot.task.id) {
-      main.appendChild(this.renderInlineRenameForm(slot.task));
+      const { form, input } = this.renderInlineRenameForm(slot.task);
+      this.activeInlineInputEl = input;
+      focusTargets.set('rename', input);
+      main.appendChild(form);
     } else {
       const titleBtn = this.el('button', 'sns-slot-title', slot.task.title, {
         'data-action': 'open-task',
@@ -1653,7 +1884,10 @@ export class StreamAndStonesViewRenderer {
     const actions = this.el('div', 'sns-slot-actions');
 
     if (this.anchoringTaskId === slot.task.id) {
-      actions.appendChild(this.renderInlineAnchorForm(slot.task));
+      const { form, input } = this.renderInlineAnchorForm(slot.task);
+      this.activeInlineInputEl = input;
+      focusTargets.set('anchor', input);
+      actions.appendChild(form);
     } else {
       actions.appendChild(
         this.button(
@@ -1738,16 +1972,18 @@ export class StreamAndStonesViewRenderer {
           'sns-icon-btn',
           'toggle-anchor',
           () => {
+            this.selectedSlotKey = `task:${slot.task.id}`;
+            this.pendingFocusTarget = 'root';
             if (slot.anchored) {
-              this.selectedSlotKey = `task:${slot.task.id}`;
-              this.pendingFocusTarget = 'root';
               this.runAsync(() => this.viewModel.unanchorStone(slot.task.id));
             } else {
-              this.openAnchorEditor(slot);
+              this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
             }
           },
           {
-            title: slot.anchored ? 'Unanchor back to Liquid (s)' : 'Anchor as Stone (s)',
+            title: slot.anchored
+              ? 'Unanchor back to Liquid (s)'
+              : 'Anchor as Stone at current position (s)',
             extraAttrs: { 'data-task-id': slot.task.id },
           },
         ),
@@ -1780,7 +2016,7 @@ export class StreamAndStonesViewRenderer {
     return card;
   }
 
-  private renderInlineAnchorForm(task: TaskNode): DomElement {
+  private renderInlineAnchorForm(task: TaskNode): { form: DomElement; input: DomElement } {
     const form = this.el('div', 'sns-inline-form', undefined, {
       'data-role': 'anchor-form',
       'data-task-id': task.id,
@@ -1788,6 +2024,7 @@ export class StreamAndStonesViewRenderer {
     const input = this.el('input', 'sns-inline-input sns-time-input', undefined, {
       'data-role': 'anchor-input',
       'data-task-id': task.id,
+      'data-focus-key': 'anchor',
     });
     input.type = 'text';
     input.placeholder = 'HH:MM';
@@ -1795,15 +2032,18 @@ export class StreamAndStonesViewRenderer {
 
     const commit = (): void => {
       const value = input.value ?? '';
+      const refDate = this.anchoringReferenceDate ?? undefined;
       this.anchoringTaskId = null;
       this.anchorDraft = '';
+      this.anchoringReferenceDate = null;
       this.pendingFocusTarget = 'root';
-      this.runAsync(() => this.viewModel.anchorStone(task.id, value));
+      this.runAsync(() => this.viewModel.anchorStone(task.id, value, refDate));
     };
 
     const cancel = (): void => {
       this.anchoringTaskId = null;
       this.anchorDraft = '';
+      this.anchoringReferenceDate = null;
       this.pendingFocusTarget = 'root';
       this.render(this.viewModel.getSnapshot());
     };
@@ -1834,13 +2074,10 @@ export class StreamAndStonesViewRenderer {
     );
     form.appendChild(this.button('×', 'sns-ghost-icon', 'anchor-cancel', cancel));
 
-    if (this.pendingFocusTarget === 'anchor') {
-      input.focus?.();
-    }
-    return form;
+    return { form, input };
   }
 
-  private renderInlineRenameForm(task: TaskNode): DomElement {
+  private renderInlineRenameForm(task: TaskNode): { form: DomElement; input: DomElement } {
     const form = this.el('div', 'sns-inline-form', undefined, {
       'data-role': 'rename-form',
       'data-task-id': task.id,
@@ -1848,6 +2085,7 @@ export class StreamAndStonesViewRenderer {
     const input = this.el('input', 'sns-inline-input', undefined, {
       'data-role': 'rename-input',
       'data-task-id': task.id,
+      'data-focus-key': 'rename',
     });
     input.type = 'text';
     input.value = this.renameDraft;
@@ -1898,10 +2136,7 @@ export class StreamAndStonesViewRenderer {
     );
     form.appendChild(this.button('×', 'sns-ghost-icon', 'rename-cancel', cancel));
 
-    if (this.pendingFocusTarget === 'rename') {
-      input.focus?.();
-    }
-    return form;
+    return { form, input };
   }
 
   private renderGhostCard(
@@ -1909,6 +2144,7 @@ export class StreamAndStonesViewRenderer {
     index: number,
     isSelected: boolean,
     snapshot: ObsidianViewSnapshot,
+    focusTargets: Map<string, DomElement>,
   ): DomElement {
     const key = ghostKey(slot.ghost);
     const isMaterializing = this.materializingGhostKey === key;
@@ -1940,6 +2176,7 @@ export class StreamAndStonesViewRenderer {
       const input = this.el('input', 'sns-inline-input', undefined, {
         'data-role': 'ghost-input',
         'data-ghost-key': key,
+        'data-focus-key': 'ghost',
       });
       input.type = 'text';
       input.placeholder = `Fill ${slot.durationMinutes}m gap…`;
@@ -1995,9 +2232,8 @@ export class StreamAndStonesViewRenderer {
       form.appendChild(this.button('×', 'sns-ghost-icon', 'ghost-cancel', cancel));
       main.appendChild(form);
 
-      if (this.pendingFocusTarget === 'ghost') {
-        input.focus?.();
-      }
+      this.activeInlineInputEl = input;
+      focusTargets.set('ghost', input);
     } else {
       main.appendChild(this.el('span', 'sns-ghost-label', `${slot.durationMinutes}m gap`));
       card.addEventListener('click', () => {
@@ -2180,6 +2416,7 @@ export class StreamAndStonesViewRenderer {
     const footer = this.el('footer', 'sns-footer');
 
     const statusWrap = this.el('div', 'sns-footer-status');
+    this.footerStatusEl = statusWrap;
     if (snapshot.statusMessage) {
       const toneClass = snapshot.statusTone === 'error' ? 'is-error' : 'is-info';
       statusWrap.appendChild(
@@ -2261,7 +2498,7 @@ export class StreamAndStonesViewRenderer {
           ['/  n / N', 'Find task / Next & prev'],
           ['J / K', 'Reorder liquid task'],
           ['+ / -', 'Step duration'],
-          ['s / S', 'Toggle Stone / Reschedule time'],
+          ['s / S', 'Toggle Stone at position / Set time'],
           ['r', 'Rename task'],
           ['x / Space', 'Mark done'],
           ['d', 'Defer to Later'],

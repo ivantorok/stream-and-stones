@@ -151,4 +151,44 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     expect(rehydrated.state.triageQueue).toEqual([extraTask.id]);
     expect(rehydrated.state.phase).toBe('agenda');
   });
+
+  it('anchors a task as a Stone at its current timeline position (not now()), including past-midnight rollovers', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: () => `midnight-${++seq}`,
+    });
+
+    const lateNow = new Date(2026, 10, 21, 23, 40, 0, 0);
+    const first = machine.captureThought('Late Evening Task', lateNow);
+    const second = machine.captureThought('Past Midnight Task', lateNow);
+    machine.finishDump();
+    machine.acceptAllTriage();
+
+    // First task: 23:40 - 00:10; Second task: 00:10 - 00:40 (on 2026-11-22)
+    machine.anchorAtCurrentPosition(second.id, lateNow);
+
+    const anchored = machine.state.tasks[second.id]!;
+    expect(anchored.anchored).toBe(true);
+    // Must bind to 2026-11-22T00:10:00 (task's current position), NOT 2026-11-21T23:40:00 (now) or 2026-11-21T00:10:00 (past)!
+    expect(anchored.due).toBe('2026-11-22T00:10:00');
+
+    expect(formatTimeline(machine.getTimeline(lateNow))).toBe(
+      [
+        '23:40 - 00:10 [TASK] Late Evening Task (30m)',
+        '00:10 - 00:40 [TASK] [KŐ] Past Midnight Task (30m)',
+      ].join('\n'),
+    );
+
+    // If first task shrinks to 15m, anchored second task stays at 00:10 and a 15m Ghost gap appears before it
+    machine.stepTaskDuration(first.id, 'down'); // 25
+    machine.stepTaskDuration(first.id, 'down'); // 20
+    machine.stepTaskDuration(first.id, 'down'); // 15
+    expect(formatTimeline(machine.getTimeline(lateNow))).toBe(
+      [
+        '23:40 - 23:55 [TASK] Late Evening Task (15m)',
+        '23:55 - 00:10 [GHOST] Ghost (15m)',
+        '00:10 - 00:40 [TASK] [KŐ] Past Midnight Task (30m)',
+      ].join('\n'),
+    );
+  });
 });

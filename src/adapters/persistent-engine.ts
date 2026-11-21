@@ -19,6 +19,28 @@ export interface OpenPersistentEngineResult {
 export interface ReloadPersistentEngineResult {
   readonly state: EngineState;
   readonly warnings: readonly string[];
+  readonly changed: boolean;
+}
+
+function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, idx) => item === b[idx]);
+}
+
+function areEngineStatesEqual(a: EngineState, b: EngineState): boolean {
+  if (
+    a.phase !== b.phase ||
+    !areStringArraysEqual(a.triageQueue, b.triageQueue) ||
+    !areStringArraysEqual(a.nowOrder, b.nowOrder) ||
+    !areStringArraysEqual(a.laterOrder, b.laterOrder)
+  ) {
+    return false;
+  }
+  const aIds = Object.keys(a.tasks);
+  const bIds = Object.keys(b.tasks);
+  if (aIds.length !== bIds.length) {
+    return false;
+  }
+  return diffModifiedTasks(a, b).length === 0 && diffRemovedTaskIds(a, b).length === 0;
 }
 
 /**
@@ -63,12 +85,17 @@ export class PersistentEngine {
    */
   async reload(): Promise<ReloadPersistentEngineResult> {
     await this.writeQueue;
+    const prevState = this._machine.state;
     const [{ tasks, warnings }, meta] = await Promise.all([
       this.repository.loadTasks(),
       this.repository.loadWorkspaceMeta(),
     ]);
-    this._machine = CoreStateMachine.fromStorage(tasks, meta, this.machineOptions);
-    return { state: this._machine.state, warnings };
+    const nextMachine = CoreStateMachine.fromStorage(tasks, meta, this.machineOptions);
+    const changed = !areEngineStatesEqual(prevState, nextMachine.state);
+    if (changed) {
+      this._machine = nextMachine;
+    }
+    return { state: this._machine.state, warnings, changed };
   }
 
   get state(): EngineState {
@@ -163,6 +190,10 @@ export class PersistentEngine {
 
   async setAnchored(taskId: string, anchored: boolean, due?: string): Promise<EngineState> {
     return this.run(() => this.machine.setAnchored(taskId, anchored, due));
+  }
+
+  async anchorAtCurrentPosition(taskId: string, currentTime: Date): Promise<EngineState> {
+    return this.run(() => this.machine.anchorAtCurrentPosition(taskId, currentTime));
   }
 
   async setStatus(taskId: string, status: 'todo' | 'done'): Promise<EngineState> {

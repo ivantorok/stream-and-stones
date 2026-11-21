@@ -70,7 +70,7 @@ export class VaultSyncController {
     this.timer = setTimeout(() => {
       this.timer = null;
       if (!this.disposed) {
-        void this.viewModel.reloadFromVault();
+        void this.viewModel.reloadFromVault({ silentIfUnchanged: true });
       }
     }, this.debounceMs);
   }

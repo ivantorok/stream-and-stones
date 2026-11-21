@@ -102,6 +102,9 @@ export interface DomElement {
   disabled?: boolean;
   tabIndex?: number;
   title: string;
+  selectionStart?: number | null;
+  selectionEnd?: number | null;
+  readonly isConnected?: boolean;
   appendChild<T extends DomElement>(node: T): T;
   removeChild<T extends DomElement>(child: T): T;
   readonly firstChild: DomElement | null;
@@ -111,6 +114,7 @@ export interface DomElement {
   removeEventListener(type: string, listener: (event: any) => void): void;
   focus?(): void;
   blur?(): void;
+  setSelectionRange?(start: number, end: number): void;
   contains?(other: DomElement | null): boolean;
   scrollIntoView?(options?: { block?: 'nearest' | 'center' | 'start' | 'end' }): void;
   setPointerCapture?(pointerId: number): void;

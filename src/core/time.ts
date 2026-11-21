@@ -22,6 +22,10 @@ export function formatLocalIsoDate(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
+export function formatLocalIsoDateTime(date: Date): string {
+  return `${formatLocalIsoDate(date)}T${formatHHMM(date)}:00`;
+}
+
 /**
  * Parses a user-entered due time into a Checkpoint v1 local ISO timestamp (`YYYY-MM-DDTHH:mm:00`).
  * Accepts:

@@ -18,6 +18,7 @@ import {
 
 class StreamAndStonesItemView extends ItemView {
   private renderer: StreamAndStonesViewRenderer | null = null;
+  private focusTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -38,13 +39,35 @@ class StreamAndStonesItemView extends ItemView {
     return 'waves';
   }
 
+  scheduleFocusPrimary(): void {
+    if (this.focusTimer !== null) {
+      clearTimeout(this.focusTimer);
+    }
+    this.focusTimer = setTimeout(() => {
+      this.focusTimer = null;
+      if (!this.renderer) {
+        return;
+      }
+      const activeLeaf = this.app?.workspace?.activeLeaf;
+      if (activeLeaf && activeLeaf !== this.leaf) {
+        return;
+      }
+      this.renderer.focusPrimary();
+    }, 0);
+  }
+
   async onOpen(): Promise<void> {
     const container = this.contentEl as unknown as DomElement;
     const doc = this.contentEl.ownerDocument as unknown as DomDocument;
     this.renderer = this.controller.mountView(container, doc);
+    this.scheduleFocusPrimary();
   }
 
   async onClose(): Promise<void> {
+    if (this.focusTimer !== null) {
+      clearTimeout(this.focusTimer);
+      this.focusTimer = null;
+    }
     if (this.renderer) {
       this.controller.unmountView(this.renderer);
       this.renderer = null;
@@ -151,6 +174,16 @@ export default class StreamAndStonesPlugin extends Plugin {
       (leaf) => new StreamAndStonesItemView(leaf, this.controller),
     );
 
+    if (typeof this.registerEvent === 'function' && typeof this.app.workspace.on === 'function') {
+      this.registerEvent(
+        this.app.workspace.on('active-leaf-change', (leaf) => {
+          if (leaf?.view instanceof StreamAndStonesItemView) {
+            leaf.view.scheduleFocusPrimary();
+          }
+        }),
+      );
+    }
+
     this.addRibbonIcon('waves', 'Open Stream & Stones', () => {
       void this.activateView();
     });
@@ -213,5 +246,8 @@ export default class StreamAndStonesPlugin extends Plugin {
     const leaf = existing[0] ?? this.app.workspace.getLeaf('tab');
     await leaf.setViewState({ type: STREAM_AND_STONES_VIEW_TYPE, active: true });
     this.app.workspace.revealLeaf(leaf);
+    if (leaf.view instanceof StreamAndStonesItemView) {
+      leaf.view.scheduleFocusPrimary();
+    }
   }
 }

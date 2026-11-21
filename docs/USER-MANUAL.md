@@ -52,7 +52,7 @@ You see one card at a time so you never feel overwhelmed by a wall of tasks:
 
 Your day calculates itself automatically from the current clock:
 - **Liquid tasks** queue up one after another starting from `now()`.
-- Click **⚓** (or press `s` in TUI) and enter `HH:MM` (like `18:00`) to anchor a task as a **`[KŐ]` Stone**.
+- Click **◆** (or press `s`) to anchor a task as a **`[KŐ]` Stone** right at its current timeline position (`slot.start`), or press `s` again to turn it back to Liquid. Click the task's time badge (or press `S`) and enter `HH:MM` (like `18:00`) to set or reschedule a Stone's exact time.
 - When the next liquid task doesn't fit before a Stone, it **jumps the entire Stone intact**, leaving a dashed **`Ghost`** gap you can fill with one click.
 - Use **−** / **+** to adjust duration along the human-friendly scale (`1, 2, 5, 10, 15, 20, 25, 30, 45, 50m`, then `1h, 1.5h, 2h, 3h, 4h, 5h`).
 - Use **↑** / **↓** (or `K` / `J` in TUI) to reorder liquid tasks.
@@ -126,7 +126,7 @@ npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
 | **Agenda** | `j` / `k` / `g` / `G` | Move selection down / up / top / bottom |
 | **Agenda** | `J` / `K` | Reorder selected liquid task down / up |
 | **Agenda** | `+` / `-` (or `]` / `[`) | Step duration up / down |
-| **Agenda** | `s` | Anchor as `[KŐ]` Stone (`HH:MM`) or unanchor to Liquid |
+| **Agenda** | `s` / `S` | Toggle `[KŐ]` Stone at current position / Set Stone time (`HH:MM`) |
 | **Agenda** | `r` / `i` | Rename task / Toggle Task Inspector |
 | **Agenda** | `m` or `Enter` | Materialize selected Ghost gap into a task |
 | **Agenda** | `x` or `Space` | Mark task done |

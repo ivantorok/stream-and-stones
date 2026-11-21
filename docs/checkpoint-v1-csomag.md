@@ -63,6 +63,11 @@ links: []                         # A törzsből kinyert wikilinkek deduplikált
    - A keletkező időrésben megjelenik egy **Ghost feladat**: egy átmeneti, fájl nélküli elem, amely mutatja az üres sávot.
    - A Ghost igény szerint egy kattintással materializálható, de ha a feladatok változása miatt a rés megszűnik, magától nyomtalanul felszívódik.
 5. **Kő-Kő Ütközések:** A folyékony feladatok a köveket nem tolhatják el, de a kövek a mögöttük álló köveket eltolják, ha rálógnának egymásra.
+6. **Kövesítés (Kővé Alakítás) a Feladat Aktuális Helyzetéhez:**
+   - Amikor egy folyékony feladatot kővé alakítunk (**kövesítés**, `anchored: true`), a Kő `due` időbélyege **nem az aktuális jelen időhöz (`now()`), hanem a feladat idővonalon elfoglalt aktuális pozíciójának kezdőidőpontjához (`slot.start`, teljes helyi ISO dátum + idő formátumban: `YYYY-MM-DDTHH:mm:00`)** rögzül.
+   - A feladat így pontosan ott szilárdul meg a patakban, ahol éppen áll (éjféli dátumváltáson átnyúló feladatoknál is, visszaugrás nélkül).
+   - A Kő időpontjának kézi eltolása külön újraidőzítési (`S` / reschedule) művelet, amely `HH:MM` megadásakor szintén a feladat aktuális idővonal-pozíciójának (`slot.start`) naptári napját veszi alapul.
+   - A kő feloldása (`s` egy már rögzített Kövön) eltávolítja a `due` időbélyeget és visszaállítja a feladatot folyékony állapotba (`anchored: false`).
 
 ---
 

@@ -42,7 +42,7 @@ Each story below describes a real everyday goal in plain English, along with exa
 
 - **Try it:**
   - *Browser Playground*: Load **Stream & Stones Showcase** (clock at `17:23`). Observe `Review release notes` (30m) from `17:23–17:53`, a yellow dashed **Ghost (7m)** gap from `17:53–18:00`, **`[KŐ] Team sync meeting`** from `18:00–18:30`, and `Ship v1 announcement` starting intact at `18:30`.
-  - *TUI*: Select a task with `j`/`k`, press `s`, type `18:00`, press `Enter`.
+  - *TUI / Desktop*: Select a task with `j`/`k`, press `s` to anchor it right at its current timeline position, or press `S` (or click its time badge), type `18:00`, and press `Enter`.
 - **How you know it worked:**
   - The anchored task displays `[KŐ]` and `anchored: true` + `due: "...T18:00:00"` in its `.md` file.
   - The next task that doesn't fit in the 7-minute gap jumps the entire Stone instead of splitting.

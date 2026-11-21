@@ -410,7 +410,7 @@ function renderHelpOverlay(): string[] {
     '  /  n / N       Search tasks / Next & previous match',
     '  J / K          Reorder selected liquid task down / up',
     '  + / - (] / [)  Step duration up / down (Checkpoint v1 UX scale)',
-    '  s / S          Toggle Stone anchor / Reschedule Stone time',
+    '  s / S          Toggle Stone at current position / Set Stone time',
     '  r / i / o      Rename / Task inspector / Open .md in $EDITOR',
     '  m / Enter      Materialize Ghost (or open/inspect task)',
     '  x / Space / d  Mark done / Defer to Later (l: promote in Later)',

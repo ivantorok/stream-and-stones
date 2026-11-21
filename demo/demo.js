@@ -594,6 +594,50 @@
     return true;
   }
 
+  // src/core/time.ts
+  function pad22(value) {
+    return String(value).padStart(2, "0");
+  }
+  function floorToMinute(date) {
+    return new Date(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate(),
+      date.getHours(),
+      date.getMinutes(),
+      0,
+      0
+    );
+  }
+  function formatHHMM(date) {
+    return `${pad22(date.getHours())}:${pad22(date.getMinutes())}`;
+  }
+  function formatLocalIsoDate(date) {
+    return `${date.getFullYear()}-${pad22(date.getMonth() + 1)}-${pad22(date.getDate())}`;
+  }
+  function formatLocalIsoDateTime(date) {
+    return `${formatLocalIsoDate(date)}T${formatHHMM(date)}:00`;
+  }
+  function parseDueInput(raw, referenceDate) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      throw new Error("Due time cannot be empty. Use HH:MM (e.g. 18:00) or ISO format.");
+    }
+    const hhmmMatch = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+    if (hhmmMatch) {
+      const hours = Number(hhmmMatch[1]);
+      const minutes = Number(hhmmMatch[2]);
+      if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+        throw new Error(`Invalid time "${trimmed}". Hours must be 00-23 and minutes 00-59.`);
+      }
+      return `${formatLocalIsoDate(referenceDate)}T${pad22(hours)}:${pad22(minutes)}:00`;
+    }
+    if (Number.isNaN(Date.parse(trimmed))) {
+      throw new Error(`Invalid due timestamp "${trimmed}". Use HH:MM (e.g. 18:00) or ISO format.`);
+    }
+    return trimmed;
+  }
+
   // src/core/state.ts
   function cloneState(state) {
     const clonedTasks = {};
@@ -892,6 +936,23 @@
       return this.commit(next);
     }
     /**
+     * Anchors a task as a Stone at its current calculated position on the Agenda timeline
+     * (`slot.start`, preserving the full calendar date across midnight rollovers) — never `now()`.
+     */
+    anchorAtCurrentPosition(taskId, currentTime) {
+      const existing = this.current.tasks[taskId];
+      if (!existing) {
+        throw new Error(`Task "${taskId}" not found.`);
+      }
+      const slots = this.getTimeline(currentTime);
+      const slot = slots.find((s) => s.kind === "task" && s.task.id === taskId);
+      if (!slot || slot.kind !== "task") {
+        throw new Error(`Task "${taskId}" is not on the active Agenda timeline.`);
+      }
+      const dueIso = formatLocalIsoDateTime(slot.start);
+      return this.setAnchored(taskId, true, dueIso);
+    }
+    /**
      * Marks a task as 'done' or 'todo'.
      */
     setStatus(taskId, status) {
@@ -962,48 +1023,21 @@
     }
   };
 
-  // src/core/time.ts
-  function pad22(value) {
-    return String(value).padStart(2, "0");
-  }
-  function floorToMinute(date) {
-    return new Date(
-      date.getFullYear(),
-      date.getMonth(),
-      date.getDate(),
-      date.getHours(),
-      date.getMinutes(),
-      0,
-      0
-    );
-  }
-  function formatHHMM(date) {
-    return `${pad22(date.getHours())}:${pad22(date.getMinutes())}`;
-  }
-  function formatLocalIsoDate(date) {
-    return `${date.getFullYear()}-${pad22(date.getMonth() + 1)}-${pad22(date.getDate())}`;
-  }
-  function parseDueInput(raw, referenceDate) {
-    const trimmed = raw.trim();
-    if (trimmed.length === 0) {
-      throw new Error("Due time cannot be empty. Use HH:MM (e.g. 18:00) or ISO format.");
-    }
-    const hhmmMatch = trimmed.match(/^(\d{1,2}):(\d{2})$/);
-    if (hhmmMatch) {
-      const hours = Number(hhmmMatch[1]);
-      const minutes = Number(hhmmMatch[2]);
-      if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
-        throw new Error(`Invalid time "${trimmed}". Hours must be 00-23 and minutes 00-59.`);
-      }
-      return `${formatLocalIsoDate(referenceDate)}T${pad22(hours)}:${pad22(minutes)}:00`;
-    }
-    if (Number.isNaN(Date.parse(trimmed))) {
-      throw new Error(`Invalid due timestamp "${trimmed}". Use HH:MM (e.g. 18:00) or ISO format.`);
-    }
-    return trimmed;
-  }
-
   // src/adapters/persistent-engine.ts
+  function areStringArraysEqual(a, b) {
+    return a.length === b.length && a.every((item, idx) => item === b[idx]);
+  }
+  function areEngineStatesEqual(a, b) {
+    if (a.phase !== b.phase || !areStringArraysEqual(a.triageQueue, b.triageQueue) || !areStringArraysEqual(a.nowOrder, b.nowOrder) || !areStringArraysEqual(a.laterOrder, b.laterOrder)) {
+      return false;
+    }
+    const aIds = Object.keys(a.tasks);
+    const bIds = Object.keys(b.tasks);
+    if (aIds.length !== bIds.length) {
+      return false;
+    }
+    return diffModifiedTasks(a, b).length === 0 && diffRemovedTaskIds(a, b).length === 0;
+  }
   var PersistentEngine = class _PersistentEngine {
     constructor(machine, repository, machineOptions = {}) {
       this.repository = repository;
@@ -1032,12 +1066,17 @@
      */
     async reload() {
       await this.writeQueue;
+      const prevState = this._machine.state;
       const [{ tasks, warnings }, meta] = await Promise.all([
         this.repository.loadTasks(),
         this.repository.loadWorkspaceMeta()
       ]);
-      this._machine = CoreStateMachine.fromStorage(tasks, meta, this.machineOptions);
-      return { state: this._machine.state, warnings };
+      const nextMachine = CoreStateMachine.fromStorage(tasks, meta, this.machineOptions);
+      const changed = !areEngineStatesEqual(prevState, nextMachine.state);
+      if (changed) {
+        this._machine = nextMachine;
+      }
+      return { state: this._machine.state, warnings, changed };
     }
     get state() {
       return this.machine.state;
@@ -1113,6 +1152,9 @@
     }
     async setAnchored(taskId, anchored, due) {
       return this.run(() => this.machine.setAnchored(taskId, anchored, due));
+    }
+    async anchorAtCurrentPosition(taskId, currentTime) {
+      return this.run(() => this.machine.anchorAtCurrentPosition(taskId, currentTime));
     }
     async setStatus(taskId, status) {
       return this.run(() => this.machine.setStatus(taskId, status));
@@ -1565,9 +1607,29 @@
       }
       this.emit();
     }
-    async anchorStone(taskId, rawDueInput) {
+    async anchorStoneAtCurrentPosition(taskId) {
       try {
-        const dueIso = parseDueInput(rawDueInput, this.getNow());
+        await this.engine.anchorAtCurrentPosition(taskId, this.getNow());
+        const updated = this.engine.state.tasks[taskId];
+        const title = updated?.title ?? taskId;
+        const hhmm = updated?.due ? updated.due.slice(11, 16) : "";
+        this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
+      } catch (err) {
+        this.setStatus(err instanceof Error ? err.message : String(err), "error");
+        this.emit();
+        throw err;
+      }
+      this.emit();
+    }
+    async anchorStone(taskId, rawDueInput, referenceDate) {
+      try {
+        const now = this.getNow();
+        let refDate = referenceDate;
+        if (!refDate) {
+          const slot = this.engine.getTimeline(now).find((s) => s.kind === "task" && s.task.id === taskId);
+          refDate = slot?.kind === "task" ? slot.start : now;
+        }
+        const dueIso = parseDueInput(rawDueInput, refDate);
         await this.engine.setAnchored(taskId, true, dueIso);
         const title = this.engine.state.tasks[taskId]?.title ?? taskId;
         this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
@@ -1633,9 +1695,14 @@
       this.setStatus("Redid action.");
       this.emit();
     }
-    async reloadFromVault() {
-      const { warnings } = await this.engine.reload();
+    async reloadFromVault(options = {}) {
+      const prevWarnings = this.warnings;
+      const { warnings, changed } = await this.engine.reload();
       this.warnings = warnings;
+      const warningsChanged = warnings.length !== prevWarnings.length || warnings.some((w, idx) => w !== prevWarnings[idx]);
+      if (options.silentIfUnchanged && !changed && !warningsChanged) {
+        return;
+      }
       if (warnings.length > 0) {
         this.setStatus(`Synced from Vault (${warnings.length} skipped file(s)).`, "error");
       } else {
@@ -1697,7 +1764,7 @@
       this.timer = setTimeout(() => {
         this.timer = null;
         if (!this.disposed) {
-          void this.viewModel.reloadFromVault();
+          void this.viewModel.reloadFromVault({ silentIfUnchanged: true });
         }
       }, this.debounceMs);
     }
@@ -1779,16 +1846,32 @@
     searchQuery = "";
     anchoringTaskId = null;
     anchorDraft = "";
+    anchoringReferenceDate = null;
     renamingTaskId = null;
     renameDraft = "";
     materializingGhostKey = null;
     ghostDraft = "";
     pendingFocusTarget = null;
-    // Live DOM references for zero-rebuild in-place selection & drag-safe rendering
+    // Live DOM references for zero-rebuild in-place selection, clock/dump updates & drag-safe rendering
     rootEl = null;
+    clockEl = null;
+    dumpInputEl = null;
+    dumpCountEl = null;
+    dumpPreviewHostEl = null;
+    footerStatusEl = null;
+    triageTabEl = null;
+    triageCountBadgeEl = null;
+    laterToggleBtnEl = null;
+    undoBtnEl = null;
+    activeInlineInputEl = null;
     slotCardEls = [];
     laterItemEls = [];
     keyhintsEl = null;
+    lastRenderedPhase = null;
+    lastRenderedState = null;
+    lastRenderedLaterOpen = false;
+    lastRenderedHelpOpen = false;
+    lastRenderedCanRedo = false;
     isDraggingCard = false;
     deferredSnapshot = null;
     boundKeyDown = (ev) => {
@@ -1802,6 +1885,50 @@
         this.onOpenTask = options.onOpenTask;
       }
     }
+    resetDomRefs() {
+      this.rootEl = null;
+      this.clockEl = null;
+      this.dumpInputEl = null;
+      this.dumpCountEl = null;
+      this.dumpPreviewHostEl = null;
+      this.footerStatusEl = null;
+      this.triageTabEl = null;
+      this.triageCountBadgeEl = null;
+      this.laterToggleBtnEl = null;
+      this.undoBtnEl = null;
+      this.activeInlineInputEl = null;
+      this.slotCardEls = [];
+      this.laterItemEls = [];
+      this.keyhintsEl = null;
+      this.lastRenderedPhase = null;
+      this.lastRenderedState = null;
+      this.lastRenderedLaterOpen = false;
+      this.lastRenderedHelpOpen = false;
+      this.lastRenderedCanRedo = false;
+    }
+    /**
+     * Focuses the primary interactive element for the current phase (the Brain Dump input,
+     * an open inline editor, or the keyboard-navigable root container).
+     */
+    focusPrimary() {
+      if (this.disposed) {
+        return;
+      }
+      if (this.activeInlineInputEl && this.activeInlineInputEl.isConnected !== false) {
+        this.activeInlineInputEl.focus?.();
+        return;
+      }
+      if (this.lastRenderedPhase === "dump" && !this.helpOpen && !this.laterDrawerOpen && this.dumpInputEl && this.dumpInputEl.isConnected !== false) {
+        this.dumpInputEl.focus?.();
+        return;
+      }
+      this.rootEl?.focus?.();
+    }
+    hasOpenInlineEditor() {
+      return Boolean(
+        this.appendOpen || this.searchOpen || this.anchoringTaskId || this.renamingTaskId || this.materializingGhostKey
+      );
+    }
     /**
      * Rebinds this mounted view to a new ObsidianViewModel (e.g. after changing `tasksFolder`).
      */
@@ -1814,6 +1941,7 @@
         this.unsubscribe = null;
       }
       this.clearInlineEditors();
+      this.resetDomRefs();
       this.searchQuery = "";
       this.selectedIndex = 0;
       this.selectedSlotKey = null;
@@ -1832,10 +1960,7 @@
       this.disposed = true;
       this.isDraggingCard = false;
       this.deferredSnapshot = null;
-      this.rootEl = null;
-      this.slotCardEls = [];
-      this.laterItemEls = [];
-      this.keyhintsEl = null;
+      this.resetDomRefs();
       this.container.removeEventListener("keydown", this.boundKeyDown);
       if (this.unsubscribe) {
         this.unsubscribe();
@@ -1846,6 +1971,7 @@
     clearInlineEditors() {
       this.anchoringTaskId = null;
       this.anchorDraft = "";
+      this.anchoringReferenceDate = null;
       this.renamingTaskId = null;
       this.renameDraft = "";
       this.materializingGhostKey = null;
@@ -1854,6 +1980,7 @@
       this.appendDraft = "";
       this.searchOpen = false;
       this.searchDraft = "";
+      this.activeInlineInputEl = null;
     }
     runAsync(operation) {
       void operation().catch(() => {
@@ -2001,6 +2128,7 @@
       this.clearInlineEditors();
       this.anchoringTaskId = slot.task.id;
       this.anchorDraft = slot.startFormatted;
+      this.anchoringReferenceDate = slot.start;
       this.selectedSlotKey = `task:${slot.task.id}`;
       this.pendingFocusTarget = "anchor";
       this.render(this.viewModel.getSnapshot());
@@ -2338,12 +2466,12 @@
       }
       if (key === "s") {
         ev.preventDefault();
+        this.selectedSlotKey = `task:${task.id}`;
+        this.pendingFocusTarget = "root";
         if (selected.anchored) {
-          this.selectedSlotKey = `task:${task.id}`;
-          this.pendingFocusTarget = "root";
           this.runAsync(() => this.viewModel.unanchorStone(task.id));
         } else {
-          this.openAnchorEditor(selected);
+          this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(task.id));
         }
         return;
       }
@@ -2409,6 +2537,67 @@
       });
       return btn;
     }
+    updateDumpPhaseInPlace(snapshot) {
+      this.lastRenderedState = this.viewModel.engine.state;
+      if (this.clockEl) {
+        this.clockEl.textContent = snapshot.nowFormatted;
+      }
+      if (this.laterToggleBtnEl) {
+        this.laterToggleBtnEl.textContent = snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : "Later";
+      }
+      if (this.undoBtnEl) {
+        this.undoBtnEl.disabled = !snapshot.canUndo;
+      }
+      if (this.triageTabEl) {
+        if (snapshot.triageCount > 0) {
+          if (!this.triageCountBadgeEl) {
+            this.triageCountBadgeEl = this.el("span", "sns-tab-count", String(snapshot.triageCount));
+            this.triageTabEl.appendChild(this.triageCountBadgeEl);
+          } else {
+            this.triageCountBadgeEl.textContent = String(snapshot.triageCount);
+          }
+        } else if (this.triageCountBadgeEl) {
+          this.triageTabEl.removeChild(this.triageCountBadgeEl);
+          this.triageCountBadgeEl = null;
+        }
+      }
+      if (this.dumpCountEl) {
+        this.dumpCountEl.textContent = snapshot.triageCount === 0 ? "Empty queue" : `${snapshot.triageCount} queued`;
+      }
+      if (this.dumpPreviewHostEl) {
+        clearElement(this.dumpPreviewHostEl);
+        const previewItems = [];
+        if (snapshot.triageCard) {
+          previewItems.push(snapshot.triageCard);
+        }
+        previewItems.push(...snapshot.triageUpcoming);
+        if (previewItems.length > 0) {
+          const list = this.el("ul", "sns-quiet-list");
+          for (const task of previewItems) {
+            list.appendChild(this.el("li", "sns-quiet-item", task.title));
+          }
+          this.dumpPreviewHostEl.appendChild(list);
+        }
+      }
+      if (this.footerStatusEl) {
+        clearElement(this.footerStatusEl);
+        if (snapshot.statusMessage) {
+          const toneClass = snapshot.statusTone === "error" ? "is-error" : "is-info";
+          this.footerStatusEl.appendChild(
+            this.el("span", `sns-status ${toneClass}`, snapshot.statusMessage, {
+              "data-role": "status"
+            })
+          );
+        }
+      }
+      const target = this.pendingFocusTarget;
+      this.pendingFocusTarget = null;
+      if (target === "dump" && this.dumpInputEl) {
+        this.dumpInputEl.focus?.();
+      } else if (target === "root" && this.rootEl) {
+        this.rootEl.focus?.();
+      }
+    }
     render(snapshot) {
       if (this.disposed) {
         return;
@@ -2417,8 +2606,24 @@
         this.deferredSnapshot = snapshot;
         return;
       }
+      const engineState = this.viewModel.engine.state;
+      const sameChrome = this.rootEl !== null && snapshot.phase === this.lastRenderedPhase && this.laterDrawerOpen === this.lastRenderedLaterOpen && this.helpOpen === this.lastRenderedHelpOpen && snapshot.canRedo === this.lastRenderedCanRedo;
+      if (sameChrome && this.clockEl !== null && engineState === this.lastRenderedState && (snapshot.phase !== "agenda" || this.hasOpenInlineEditor()) && this.pendingFocusTarget === null) {
+        this.clockEl.textContent = snapshot.nowFormatted;
+        if (snapshot.phase === "agenda" && this.hasOpenInlineEditor()) {
+          this.deferredSnapshot = snapshot;
+        }
+        return;
+      }
+      if (sameChrome && snapshot.phase === "dump" && !this.laterDrawerOpen && !this.helpOpen && this.dumpInputEl !== null && this.dumpInputEl.isConnected !== false) {
+        this.updateDumpPhaseInPlace(snapshot);
+        return;
+      }
       const activeEl = this.doc.activeElement ?? null;
       const hadFocusInside = Boolean(activeEl && this.container.contains?.(activeEl));
+      const preservedFocusKey = hadFocusInside ? activeEl?.getAttribute("data-focus-key") ?? null : null;
+      const preservedSelStart = hadFocusInside ? activeEl?.selectionStart ?? null : null;
+      const preservedSelEnd = hadFocusInside ? activeEl?.selectionEnd ?? null : null;
       if (!this.hasRenderedOnce) {
         this.hasRenderedOnce = true;
         if (this.pendingFocusTarget === null) {
@@ -2433,6 +2638,7 @@
         if (!exists) {
           this.anchoringTaskId = null;
           this.anchorDraft = "";
+          this.anchoringReferenceDate = null;
         }
       }
       if (this.renamingTaskId) {
@@ -2453,9 +2659,9 @@
           this.ghostDraft = "";
         }
       }
-      this.slotCardEls = [];
-      this.laterItemEls = [];
-      this.keyhintsEl = null;
+      this.resetDomRefs();
+      this.deferredSnapshot = null;
+      const focusTargets = /* @__PURE__ */ new Map();
       clearElement(this.container);
       const root = this.el("div", "sns-root", void 0, {
         "data-phase": snapshot.phase,
@@ -2463,27 +2669,33 @@
       });
       root.tabIndex = -1;
       this.rootEl = root;
-      this.container.appendChild(root);
+      focusTargets.set("root", root);
       const shell = this.el("div", "sns-shell");
       root.appendChild(shell);
       shell.appendChild(this.renderHeader(snapshot));
       const body = this.el("div", "sns-body");
       shell.appendChild(body);
       if (this.appendOpen && snapshot.phase !== "dump") {
-        body.appendChild(this.renderQuickAppendBar());
+        const { bar, input } = this.renderQuickAppendBar();
+        this.activeInlineInputEl = input;
+        focusTargets.set("append", input);
+        body.appendChild(bar);
       }
       if (this.searchOpen && snapshot.phase !== "dump") {
-        body.appendChild(this.renderSearchBar(snapshot));
+        const { bar, input } = this.renderSearchBar(snapshot);
+        this.activeInlineInputEl = input;
+        focusTargets.set("search", input);
+        body.appendChild(bar);
       }
-      let dumpInputRef = null;
       if (snapshot.phase === "dump") {
         const { section, input } = this.renderDumpPhase(snapshot);
-        dumpInputRef = input;
+        this.dumpInputEl = input;
+        focusTargets.set("dump", input);
         body.appendChild(section);
       } else if (snapshot.phase === "triage") {
         body.appendChild(this.renderTriagePhase(snapshot));
       } else {
-        body.appendChild(this.renderAgendaPhase(snapshot));
+        body.appendChild(this.renderAgendaPhase(snapshot, focusTargets));
       }
       if (this.laterDrawerOpen) {
         body.appendChild(this.renderLaterDrawer(snapshot.laterTasks));
@@ -2492,14 +2704,37 @@
       if (this.helpOpen) {
         root.appendChild(this.renderHelpOverlay(snapshot));
       }
+      this.container.appendChild(root);
+      this.lastRenderedPhase = snapshot.phase;
+      this.lastRenderedState = engineState;
+      this.lastRenderedLaterOpen = this.laterDrawerOpen;
+      this.lastRenderedHelpOpen = this.helpOpen;
+      this.lastRenderedCanRedo = snapshot.canRedo;
       const target = this.pendingFocusTarget;
       this.pendingFocusTarget = null;
-      if (target === "dump" && dumpInputRef) {
-        dumpInputRef.focus?.();
-      } else if (target === "root" || target === null && hadFocusInside && !this.anchoringTaskId && !this.renamingTaskId && !this.materializingGhostKey && !this.appendOpen && !this.searchOpen && snapshot.phase !== "dump") {
-        root.focus?.();
-      } else if (target === null && hadFocusInside && snapshot.phase === "dump" && !this.helpOpen && !this.laterDrawerOpen && dumpInputRef) {
-        dumpInputRef.focus?.();
+      let resolvedFocusKey = null;
+      if (target !== null) {
+        resolvedFocusKey = target;
+      } else if (hadFocusInside) {
+        if (preservedFocusKey && focusTargets.has(preservedFocusKey)) {
+          resolvedFocusKey = preservedFocusKey;
+        } else if (snapshot.phase === "dump" && !this.helpOpen && !this.laterDrawerOpen) {
+          resolvedFocusKey = "dump";
+        } else {
+          resolvedFocusKey = "root";
+        }
+      }
+      if (resolvedFocusKey) {
+        const focusEl = focusTargets.get(resolvedFocusKey);
+        if (focusEl) {
+          focusEl.focus?.();
+          if (preservedFocusKey === resolvedFocusKey && preservedSelStart !== null && preservedSelEnd !== null && typeof focusEl.setSelectionRange === "function") {
+            try {
+              focusEl.setSelectionRange(preservedSelStart, preservedSelEnd);
+            } catch {
+            }
+          }
+        }
       }
     }
     renderHeader(snapshot) {
@@ -2511,58 +2746,59 @@
           this.clearInlineEditors();
           this.pendingFocusTarget = "dump";
           this.runAsync(() => this.viewModel.setPhase("dump"));
-        })
+        }).button
       );
-      tabs.appendChild(
-        this.renderPhaseTab(
-          "2",
-          "Triage",
-          snapshot.phase === "triage",
-          "phase-triage",
-          () => {
-            this.laterDrawerOpen = false;
-            this.clearInlineEditors();
-            this.pendingFocusTarget = "root";
-            this.runAsync(() => this.viewModel.setPhase("triage"));
-          },
-          snapshot.triageCount > 0 ? snapshot.triageCount : void 0
-        )
+      const triageTab = this.renderPhaseTab(
+        "2",
+        "Triage",
+        snapshot.phase === "triage",
+        "phase-triage",
+        () => {
+          this.laterDrawerOpen = false;
+          this.clearInlineEditors();
+          this.pendingFocusTarget = "root";
+          this.runAsync(() => this.viewModel.setPhase("triage"));
+        },
+        snapshot.triageCount > 0 ? snapshot.triageCount : void 0
       );
+      this.triageTabEl = triageTab.button;
+      this.triageCountBadgeEl = triageTab.countEl;
+      tabs.appendChild(triageTab.button);
       tabs.appendChild(
         this.renderPhaseTab("3", "Agenda", snapshot.phase === "agenda", "phase-agenda", () => {
           this.laterDrawerOpen = false;
           this.clearInlineEditors();
           this.pendingFocusTarget = "root";
           this.runAsync(() => this.viewModel.setPhase("agenda"));
-        })
+        }).button
       );
       header.appendChild(tabs);
       const toolbar = this.el("div", "sns-toolbar");
-      toolbar.appendChild(
-        this.button(
-          snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : "Later",
-          `sns-ghost-btn${this.laterDrawerOpen ? " is-active" : ""}`,
-          "toggle-later",
-          () => {
-            this.laterDrawerOpen = !this.laterDrawerOpen;
-            this.pendingFocusTarget = "root";
-            this.render(this.viewModel.getSnapshot());
-          },
-          { title: "Toggle Later drawer (L)" }
-        )
+      const laterBtn = this.button(
+        snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : "Later",
+        `sns-ghost-btn${this.laterDrawerOpen ? " is-active" : ""}`,
+        "toggle-later",
+        () => {
+          this.laterDrawerOpen = !this.laterDrawerOpen;
+          this.pendingFocusTarget = "root";
+          this.render(this.viewModel.getSnapshot());
+        },
+        { title: "Toggle Later drawer (L)" }
       );
-      toolbar.appendChild(
-        this.button(
-          "\u21B6",
-          "sns-ghost-icon",
-          "undo",
-          () => {
-            this.pendingFocusTarget = "root";
-            this.runAsync(() => this.viewModel.undo());
-          },
-          { disabled: !snapshot.canUndo, title: "Undo (u)" }
-        )
+      this.laterToggleBtnEl = laterBtn;
+      toolbar.appendChild(laterBtn);
+      const undoBtn = this.button(
+        "\u21B6",
+        "sns-ghost-icon",
+        "undo",
+        () => {
+          this.pendingFocusTarget = "root";
+          this.runAsync(() => this.viewModel.undo());
+        },
+        { disabled: !snapshot.canUndo, title: "Undo (u)" }
       );
+      this.undoBtnEl = undoBtn;
+      toolbar.appendChild(undoBtn);
       if (snapshot.canRedo) {
         toolbar.appendChild(
           this.button(
@@ -2602,9 +2838,9 @@
           { title: "Keyboard shortcuts (?)" }
         )
       );
-      toolbar.appendChild(
-        this.el("span", "sns-clock", snapshot.nowFormatted, { "data-role": "clock" })
-      );
+      const clockEl = this.el("span", "sns-clock", snapshot.nowFormatted, { "data-role": "clock" });
+      this.clockEl = clockEl;
+      toolbar.appendChild(clockEl);
       header.appendChild(toolbar);
       return header;
     }
@@ -2616,8 +2852,10 @@
       btn.title = `${label} (${shortcut})`;
       btn.appendChild(this.el("span", "sns-tab-key", shortcut));
       btn.appendChild(this.el("span", "sns-tab-label", label));
+      let countEl = null;
       if (count !== void 0) {
-        btn.appendChild(this.el("span", "sns-tab-count", String(count)));
+        countEl = this.el("span", "sns-tab-count", String(count));
+        btn.appendChild(countEl);
       }
       btn.addEventListener("click", (ev) => {
         ev.preventDefault();
@@ -2626,7 +2864,7 @@
           onClick();
         }
       });
-      return btn;
+      return { button: btn, countEl };
     }
     renderDumpPhase(snapshot) {
       const section = this.el("div", "sns-dump-section", void 0, { "data-role": "dump-view" });
@@ -2634,7 +2872,7 @@
       promptRow.appendChild(this.el("span", "sns-prompt-glyph", "\u203A"));
       const input = this.el("input", "sns-dump-input", void 0, {
         "data-role": "dump-input",
-        "data-focus-key": "dump-input"
+        "data-focus-key": "dump"
       });
       input.type = "text";
       input.placeholder = "Write a thought\u2026";
@@ -2696,15 +2934,17 @@
       promptRow.appendChild(promptActions);
       section.appendChild(promptRow);
       const metaRow = this.el("div", "sns-dump-meta");
-      metaRow.appendChild(
-        this.el(
-          "span",
-          "sns-dump-count",
-          snapshot.triageCount === 0 ? "Empty queue" : `${snapshot.triageCount} queued`,
-          { "data-role": "dump-queue-count" }
-        )
+      const countEl = this.el(
+        "span",
+        "sns-dump-count",
+        snapshot.triageCount === 0 ? "Empty queue" : `${snapshot.triageCount} queued`,
+        { "data-role": "dump-queue-count" }
       );
+      this.dumpCountEl = countEl;
+      metaRow.appendChild(countEl);
       section.appendChild(metaRow);
+      const previewHost = this.el("div", "sns-dump-preview-host");
+      this.dumpPreviewHostEl = previewHost;
       const previewItems = [];
       if (snapshot.triageCard) {
         previewItems.push(snapshot.triageCard);
@@ -2715,15 +2955,17 @@
         for (const task of previewItems) {
           list.appendChild(this.el("li", "sns-quiet-item", task.title));
         }
-        section.appendChild(list);
+        previewHost.appendChild(list);
       }
+      section.appendChild(previewHost);
       return { section, input };
     }
     renderQuickAppendBar() {
       const bar = this.el("div", "sns-quick-append", void 0, { "data-role": "append-bar" });
       bar.appendChild(this.el("span", "sns-prompt-glyph", "+"));
       const input = this.el("input", "sns-inline-input sns-append-input", void 0, {
-        "data-role": "append-input"
+        "data-role": "append-input",
+        "data-focus-key": "append"
       });
       input.type = "text";
       input.placeholder = "Append thought to Triage\u2026";
@@ -2777,16 +3019,14 @@
         this.button("Add", "sns-btn-primary sns-btn-compact", "triage-append", commit)
       );
       bar.appendChild(this.button("\xD7", "sns-ghost-icon", "append-cancel", cancel));
-      if (this.pendingFocusTarget === "append") {
-        input.focus?.();
-      }
-      return bar;
+      return { bar, input };
     }
     renderSearchBar(snapshot) {
       const bar = this.el("div", "sns-search-bar", void 0, { "data-role": "search-bar" });
       bar.appendChild(this.el("span", "sns-prompt-glyph", "/"));
       const input = this.el("input", "sns-inline-input sns-append-input", void 0, {
-        "data-role": "search-input"
+        "data-role": "search-input",
+        "data-focus-key": "search"
       });
       input.type = "text";
       input.placeholder = "Jump to task\u2026";
@@ -2836,10 +3076,7 @@
       bar.appendChild(input);
       bar.appendChild(this.button("Jump", "sns-btn-primary sns-btn-compact", "search-confirm", commit));
       bar.appendChild(this.button("\xD7", "sns-ghost-icon", "search-cancel", cancel));
-      if (this.pendingFocusTarget === "search") {
-        input.focus?.();
-      }
-      return bar;
+      return { bar, input };
     }
     renderTriagePhase(snapshot) {
       const section = this.el("div", "sns-triage-section", void 0, { "data-role": "triage-view" });
@@ -2976,7 +3213,7 @@
       card.addEventListener("pointercancel", (ev) => finishDrag(ev, true));
       return card;
     }
-    renderAgendaPhase(snapshot) {
+    renderAgendaPhase(snapshot, focusTargets) {
       const section = this.el("div", "sns-agenda-section", void 0, { "data-role": "agenda-view" });
       if (snapshot.timeline.length === 0) {
         const emptyWrap = this.el("div", "sns-empty-state");
@@ -3003,13 +3240,20 @@
         const isSelected = !this.laterDrawerOpen && i === this.selectedIndex;
         let cardEl;
         if (slot.kind === "ghost") {
-          cardEl = this.renderGhostCard(slot, i, isSelected, snapshot);
+          cardEl = this.renderGhostCard(slot, i, isSelected, snapshot, focusTargets);
         } else {
           const liquidPos = liquidIds.indexOf(slot.task.id);
-          cardEl = this.renderTaskCard(slot, i, isSelected, snapshot, {
-            canMoveUp: liquidPos > 0,
-            canMoveDown: liquidPos !== -1 && liquidPos < liquidIds.length - 1
-          });
+          cardEl = this.renderTaskCard(
+            slot,
+            i,
+            isSelected,
+            snapshot,
+            {
+              canMoveUp: liquidPos > 0,
+              canMoveDown: liquidPos !== -1 && liquidPos < liquidIds.length - 1
+            },
+            focusTargets
+          );
         }
         this.slotCardEls.push(cardEl);
         list.appendChild(cardEl);
@@ -3017,7 +3261,7 @@
       section.appendChild(list);
       return section;
     }
-    renderTaskCard(slot, index, isSelected, snapshot, reorder) {
+    renderTaskCard(slot, index, isSelected, snapshot, reorder, focusTargets) {
       const isEditing = this.anchoringTaskId === slot.task.id || this.renamingTaskId === slot.task.id;
       const isSearchMatch = this.searchQuery.length > 0 && slot.task.title.toLowerCase().includes(this.searchQuery.toLowerCase());
       const classes = [
@@ -3039,16 +3283,35 @@
         }
       });
       const main = this.el("div", "sns-slot-main");
-      main.appendChild(
-        this.el("span", "sns-slot-time", `${slot.startFormatted} \u2013 ${slot.endFormatted}`, {
-          "data-role": "slot-time"
-        })
+      const timeBtn = this.el(
+        "button",
+        "sns-slot-time",
+        `${slot.startFormatted} \u2013 ${slot.endFormatted}`,
+        {
+          "data-role": "slot-time",
+          "data-action": "reschedule-anchor",
+          "data-task-id": slot.task.id
+        }
       );
+      timeBtn.type = "button";
+      timeBtn.title = "Set / reschedule Stone time (S)";
+      timeBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!this.disposed) {
+          this.selectedIndex = index;
+          this.openAnchorEditor(slot);
+        }
+      });
+      main.appendChild(timeBtn);
       if (slot.anchored) {
         main.appendChild(this.el("span", "sns-badge-stone", "\u25C6", { title: "Anchored Stone (K\u0151)" }));
       }
       if (this.renamingTaskId === slot.task.id) {
-        main.appendChild(this.renderInlineRenameForm(slot.task));
+        const { form, input } = this.renderInlineRenameForm(slot.task);
+        this.activeInlineInputEl = input;
+        focusTargets.set("rename", input);
+        main.appendChild(form);
       } else {
         const titleBtn = this.el("button", "sns-slot-title", slot.task.title, {
           "data-action": "open-task",
@@ -3075,7 +3338,10 @@
       card.appendChild(main);
       const actions = this.el("div", "sns-slot-actions");
       if (this.anchoringTaskId === slot.task.id) {
-        actions.appendChild(this.renderInlineAnchorForm(slot.task));
+        const { form, input } = this.renderInlineAnchorForm(slot.task);
+        this.activeInlineInputEl = input;
+        focusTargets.set("anchor", input);
+        actions.appendChild(form);
       } else {
         actions.appendChild(
           this.button(
@@ -3158,16 +3424,16 @@
             "sns-icon-btn",
             "toggle-anchor",
             () => {
+              this.selectedSlotKey = `task:${slot.task.id}`;
+              this.pendingFocusTarget = "root";
               if (slot.anchored) {
-                this.selectedSlotKey = `task:${slot.task.id}`;
-                this.pendingFocusTarget = "root";
                 this.runAsync(() => this.viewModel.unanchorStone(slot.task.id));
               } else {
-                this.openAnchorEditor(slot);
+                this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
               }
             },
             {
-              title: slot.anchored ? "Unanchor back to Liquid (s)" : "Anchor as Stone (s)",
+              title: slot.anchored ? "Unanchor back to Liquid (s)" : "Anchor as Stone at current position (s)",
               extraAttrs: { "data-task-id": slot.task.id }
             }
           )
@@ -3205,21 +3471,25 @@
       });
       const input = this.el("input", "sns-inline-input sns-time-input", void 0, {
         "data-role": "anchor-input",
-        "data-task-id": task.id
+        "data-task-id": task.id,
+        "data-focus-key": "anchor"
       });
       input.type = "text";
       input.placeholder = "HH:MM";
       input.value = this.anchorDraft;
       const commit = () => {
         const value = input.value ?? "";
+        const refDate = this.anchoringReferenceDate ?? void 0;
         this.anchoringTaskId = null;
         this.anchorDraft = "";
+        this.anchoringReferenceDate = null;
         this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.anchorStone(task.id, value));
+        this.runAsync(() => this.viewModel.anchorStone(task.id, value, refDate));
       };
       const cancel = () => {
         this.anchoringTaskId = null;
         this.anchorDraft = "";
+        this.anchoringReferenceDate = null;
         this.pendingFocusTarget = "root";
         this.render(this.viewModel.getSnapshot());
       };
@@ -3247,10 +3517,7 @@
         this.button("Set", "sns-btn-primary sns-btn-compact", "anchor-confirm", commit)
       );
       form.appendChild(this.button("\xD7", "sns-ghost-icon", "anchor-cancel", cancel));
-      if (this.pendingFocusTarget === "anchor") {
-        input.focus?.();
-      }
-      return form;
+      return { form, input };
     }
     renderInlineRenameForm(task) {
       const form = this.el("div", "sns-inline-form", void 0, {
@@ -3259,7 +3526,8 @@
       });
       const input = this.el("input", "sns-inline-input", void 0, {
         "data-role": "rename-input",
-        "data-task-id": task.id
+        "data-task-id": task.id,
+        "data-focus-key": "rename"
       });
       input.type = "text";
       input.value = this.renameDraft;
@@ -3305,12 +3573,9 @@
         this.button("Save", "sns-btn-primary sns-btn-compact", "rename-confirm", commit)
       );
       form.appendChild(this.button("\xD7", "sns-ghost-icon", "rename-cancel", cancel));
-      if (this.pendingFocusTarget === "rename") {
-        input.focus?.();
-      }
-      return form;
+      return { form, input };
     }
-    renderGhostCard(slot, index, isSelected, snapshot) {
+    renderGhostCard(slot, index, isSelected, snapshot, focusTargets) {
       const key = ghostKey(slot.ghost);
       const isMaterializing = this.materializingGhostKey === key;
       const classes = [
@@ -3334,7 +3599,8 @@
         const form = this.el("div", "sns-inline-form", void 0, { "data-role": "ghost-form" });
         const input = this.el("input", "sns-inline-input", void 0, {
           "data-role": "ghost-input",
-          "data-ghost-key": key
+          "data-ghost-key": key,
+          "data-focus-key": "ghost"
         });
         input.type = "text";
         input.placeholder = `Fill ${slot.durationMinutes}m gap\u2026`;
@@ -3385,9 +3651,8 @@
         );
         form.appendChild(this.button("\xD7", "sns-ghost-icon", "ghost-cancel", cancel));
         main.appendChild(form);
-        if (this.pendingFocusTarget === "ghost") {
-          input.focus?.();
-        }
+        this.activeInlineInputEl = input;
+        focusTargets.set("ghost", input);
       } else {
         main.appendChild(this.el("span", "sns-ghost-label", `${slot.durationMinutes}m gap`));
         card.addEventListener("click", () => {
@@ -3556,6 +3821,7 @@
     renderFooter(snapshot) {
       const footer = this.el("footer", "sns-footer");
       const statusWrap = this.el("div", "sns-footer-status");
+      this.footerStatusEl = statusWrap;
       if (snapshot.statusMessage) {
         const toneClass = snapshot.statusTone === "error" ? "is-error" : "is-info";
         statusWrap.appendChild(
@@ -3631,7 +3897,7 @@
             ["/  n / N", "Find task / Next & prev"],
             ["J / K", "Reorder liquid task"],
             ["+ / -", "Step duration"],
-            ["s / S", "Toggle Stone / Reschedule time"],
+            ["s / S", "Toggle Stone at position / Set time"],
             ["r", "Rename task"],
             ["x / Space", "Mark done"],
             ["d", "Defer to Later"],

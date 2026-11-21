@@ -38,6 +38,10 @@ class FakeElement implements DomElement {
   public readonly attrs = new Map<string, string>();
   public readonly listeners = new Map<string, Array<(event: any) => void>>();
   public focused = false;
+  public selectionStart: number | null = null;
+  public selectionEnd: number | null = null;
+  public parent: FakeElement | null = null;
+  public isRootContainer = false;
   public readonly style: DomStyle = { transform: '', opacity: '' };
   private readonly classes = new Set<string>();
   private ownerDoc: FakeDocument | null = null;
@@ -96,15 +100,33 @@ class FakeElement implements DomElement {
     return this.children[0] ?? null;
   }
 
+  get isConnected(): boolean {
+    let cur: FakeElement | null = this;
+    while (cur) {
+      if (cur.isRootContainer) {
+        return true;
+      }
+      cur = cur.parent;
+    }
+    return false;
+  }
+
   appendChild<T extends DomElement>(node: T): T {
-    this.children.push(node as unknown as FakeElement);
+    const child = node as unknown as FakeElement;
+    child.parent = this;
+    this.children.push(child);
     return node;
   }
 
   removeChild<T extends DomElement>(child: T): T {
-    const idx = this.children.indexOf(child as unknown as FakeElement);
+    const target = child as unknown as FakeElement;
+    const idx = this.children.indexOf(target);
     if (idx !== -1) {
       this.children.splice(idx, 1);
+      target.parent = null;
+      if (this.ownerDoc && this.ownerDoc.activeElement && target.contains(this.ownerDoc.activeElement)) {
+        this.ownerDoc.activeElement = null;
+      }
     }
     return child;
   }
@@ -135,10 +157,19 @@ class FakeElement implements DomElement {
   }
 
   focus(): void {
+    // Mirror real browser/Electron behavior: focusing a detached node is a no-op!
+    if (!this.isConnected) {
+      return;
+    }
     this.focused = true;
     if (this.ownerDoc) {
       this.ownerDoc.activeElement = this;
     }
+  }
+
+  setSelectionRange(start: number, end: number): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
   }
 
   contains(other: DomElement | null): boolean {
@@ -353,7 +384,8 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
   it('drives Brain Dump, Pointer Swipe Triage, Stone anchoring, Ghost materialization, Later drawer, and Note open', async () => {
     const vault = new InMemoryVault();
     const doc = new FakeDocument();
-    const container = new FakeElement('div');
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
     const openedPaths: string[] = [];
     let savedSettings: ObsidianPluginSettings | null = null;
     let currentTime = at(17, 23);
@@ -423,10 +455,17 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
     expect(controller.viewModel.getSnapshot().laterTasks).toHaveLength(1);
 
-    // Phase 3: Inline Stone anchoring on "Megbeszélés" (id: 2026-11-19-1723-ui02-item)
+    // Phase 3: Clicking toggle-anchor immediately anchors "Megbeszélés" at its current position (17:53),
+    // and clicking its time badge opens the inline reschedule editor to move it to 18:00.
     const meetingId = '2026-11-19-1723-ui02-item';
     container.byAction('toggle-anchor', meetingId).dispatch('click');
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks[meetingId]?.anchored).toBe(true);
+    expect(controller.engine.state.tasks[meetingId]?.due).toBe('2026-11-19T17:53:00');
+
+    container.byAction('reschedule-anchor', meetingId).dispatch('click');
     const anchorInput = container.byRole('anchor-input');
+    expect(doc.activeElement).toBe(anchorInput);
     anchorInput.value = '18:00';
     anchorInput.dispatch('input');
     anchorInput.dispatch('keydown', { key: 'Enter' });
@@ -666,6 +705,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     const vault = new InMemoryVault();
     const doc = new FakeDocument();
     const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
     const openedPaths: string[] = [];
     let currentTime = at(17, 23);
     let seq = 0;
@@ -715,9 +755,14 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     await press('h'); // Someday Idea -> Later (transitions to Agenda)
     expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
 
-    // Phase 3: Agenda Vim navigation + Stone anchor + Ghost materialize + Reorder + Duration + Open + Undo
-    await press('j'); // select Standup (index 1)
-    await press('s'); // open inline Stone anchor input
+    // Phase 3: Agenda Vim navigation + Stone anchor at current position ('s') + Reschedule ('S') + Ghost materialize
+    await press('j'); // select Standup (index 1, at 17:53 - 18:23)
+    await press('s'); // immediately anchors Standup at its current timeline position (17:53, NOT now 17:23)
+    expect(controller.engine.state.tasks['2026-11-19-1723-kb02-item']?.anchored).toBe(true);
+    expect(controller.engine.state.tasks['2026-11-19-1723-kb02-item']?.due).toBe(
+      '2026-11-19T17:53:00',
+    );
+    await press('S'); // open inline Stone reschedule input (must be connected & focused!)
     const anchorInput = container.byRole('anchor-input');
     expect(doc.activeElement).toBe(anchorInput);
     anchorInput.value = '18:00';
@@ -775,6 +820,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     // Background clock tick MUST NOT steal focus from another Obsidian pane
     const externalNoteInput = new FakeElement('textarea', doc);
+    externalNoteInput.isRootContainer = true;
     externalNoteInput.focus();
     expect(doc.activeElement).toBe(externalNoteInput);
 
@@ -789,6 +835,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     const vault = new InMemoryVault();
     const doc = new FakeDocument();
     const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
     let currentTime = at(17, 23);
     let visible = true;
     let seq = 0;
@@ -904,6 +951,99 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     cachedReadCalls.length = 0;
     await controller.reloadFromVault();
     expect(cachedReadCalls.length).toBe(3);
+
+    controller.unload();
+  });
+
+  it('never unmounts or loses focus on Brain Dump or inline inputs across submits, clock ticks, and unchanged VaultSync echoes', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let currentTime = new Date(2026, 10, 21, 23, 40, 0, 0);
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => currentTime,
+      idGenerator: () => `2026-11-21-2340-fc0${++seq}-item`,
+    });
+
+    await controller.load();
+    const renderer = controller.mountView(container, doc);
+
+    // 1. Dump input is connected and focused immediately
+    const dumpInput = container.byRole('dump-input');
+    expect(dumpInput.isConnected).toBe(true);
+    expect(doc.activeElement).toBe(dumpInput);
+
+    // 2. Submitting thoughts updates Phase 1 in-place: the EXACT SAME <input> DOM node stays mounted & focused
+    dumpInput.value = 'First late task';
+    dumpInput.dispatch('input');
+    dumpInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+    expect(container.byRole('dump-input')).toBe(dumpInput);
+    expect(doc.activeElement).toBe(dumpInput);
+
+    dumpInput.value = 'Second midnight task';
+    dumpInput.dispatch('input');
+    dumpInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+    expect(container.byRole('dump-input')).toBe(dumpInput);
+    expect(doc.activeElement).toBe(dumpInput);
+
+    // 3. Typing a partial draft + minute rollover clock tick MUST NOT unmount dumpInput or drop cursor/draft
+    dumpInput.value = 'Work in progress idea';
+    dumpInput.dispatch('input');
+    dumpInput.setSelectionRange(7, 7);
+    currentTime = new Date(2026, 10, 21, 23, 41, 0, 0);
+    controller.viewModel.tick();
+
+    expect(container.byRole('dump-input')).toBe(dumpInput);
+    expect(dumpInput.value).toBe('Work in progress idea');
+    expect(doc.activeElement).toBe(dumpInput);
+    expect(container.byRole('clock').textContent).toBe('23:41');
+
+    // 4. Silent unchanged VaultSync reload (e.g. delayed OS FS watcher echo) MUST NOT unmount dumpInput or lose focus
+    await controller.viewModel.reloadFromVault({ silentIfUnchanged: true });
+    expect(container.byRole('dump-input')).toBe(dumpInput);
+    expect(doc.activeElement).toBe(dumpInput);
+
+    // 5. Move to Agenda and verify inline quick-append ('a') focuses AFTER attachment and survives minute ticks
+    dumpInput.dispatch('keydown', { key: 'Escape' });
+    await flushMicrotasks();
+    await controller.viewModel.acceptAllTriage();
+
+    container.dispatch('keydown', { key: 'a', target: container });
+    const appendInput = container.byRole('append-input');
+    expect(appendInput.isConnected).toBe(true);
+    expect(doc.activeElement).toBe(appendInput);
+
+    appendInput.value = 'Half-typed append';
+    appendInput.dispatch('input');
+    currentTime = new Date(2026, 10, 21, 23, 42, 0, 0);
+    controller.viewModel.tick();
+    expect(container.byRole('append-input')).toBe(appendInput);
+    expect(doc.activeElement).toBe(appendInput);
+    expect(container.byRole('clock').textContent).toBe('23:42');
+
+    // Cancel append & verify anchoring second task (00:12 next day!) binds to 2026-11-22T00:12:00, not now!
+    appendInput.dispatch('keydown', { key: 'Escape' });
+    container.dispatch('keydown', { key: 'j', target: container });
+    container.dispatch('keydown', { key: 's', target: container });
+    await flushMicrotasks();
+
+    const secondTask = controller.engine.state.tasks['2026-11-21-2340-fc02-item']!;
+    expect(secondTask.anchored).toBe(true);
+    expect(secondTask.due).toBe('2026-11-22T00:12:00');
+
+    // focusPrimary() restores dump input focus cleanly when switching back to Dump tab
+    await controller.viewModel.setPhase('dump');
+    doc.activeElement = null;
+    renderer.focusPrimary();
+    expect(doc.activeElement).toBe(container.byRole('dump-input'));
 
     controller.unload();
   });

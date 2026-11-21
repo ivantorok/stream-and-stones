@@ -46,6 +46,7 @@ declare module 'obsidian' {
   }
 
   export interface Workspace {
+    readonly activeLeaf?: WorkspaceLeaf | null;
     getLeavesOfType(viewType: string): WorkspaceLeaf[];
     getLeaf(newLeaf?: boolean | 'tab' | 'split' | 'window'): WorkspaceLeaf;
     getRightLeaf(split: boolean): WorkspaceLeaf | null;
@@ -56,6 +57,7 @@ declare module 'obsidian' {
       newLeaf?: boolean | 'tab' | 'split' | 'window',
     ): Promise<void>;
     onLayoutReady(callback: () => void): void;
+    on(name: 'active-leaf-change', callback: (leaf: WorkspaceLeaf | null) => void): EventRef;
   }
 
   export interface App {
@@ -114,6 +116,7 @@ declare module 'obsidian' {
     loadData(): Promise<unknown>;
     saveData(data: unknown): Promise<void>;
     registerView(type: string, viewCreator: (leaf: WorkspaceLeaf) => ItemView): void;
+    registerEvent(eventRef: EventRef): void;
     addRibbonIcon(icon: string, title: string, callback: () => void | Promise<void>): HTMLElement;
     addCommand(command: Command): Command;
     addSettingTab(settingTab: PluginSettingTab): void;

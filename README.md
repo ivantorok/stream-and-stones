@@ -109,7 +109,7 @@ Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obs
 | Agenda | `/` / `n` / `N` | Search & jump to task / Next & previous match |
 | Agenda | `J` / `K` | Reorder selected liquid task down / up |
 | Agenda | `+` / `-` (`]` / `[`) | Step duration along discrete UX scale |
-| Agenda | `s` / `S` | Toggle Stone anchor / Reschedule Stone (`HH:MM`) |
+| Agenda | `s` / `S` | Toggle Stone at current position / Reschedule Stone (`HH:MM`) |
 | Agenda | `o` / `r` / `i` | Open `.md` in `$EDITOR` / Rename / Toggle inspector |
 | Agenda | `m` / `Enter` | Materialize Ghost gap (or open/inspect task) |
 | Agenda | `x` / `Space` / `d` | Mark task done / Defer to Later |
