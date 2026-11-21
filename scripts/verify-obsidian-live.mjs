@@ -1,0 +1,459 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, rm } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const rootDir = resolve(__dirname, '..');
+const PLUGIN_ID = 'stream-and-stones';
+
+function parseArgs(argv) {
+  const opts = {
+    vault: process.env.OBSIDIAN_VAULT || null,
+    screenshotsDir: null,
+    skipDeploy: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--vault' && argv[i + 1]) {
+      opts.vault = argv[++i];
+    } else if (arg === '--screenshots' && argv[i + 1]) {
+      opts.screenshotsDir = resolve(argv[++i]);
+    } else if (arg === '--no-deploy') {
+      opts.skipDeploy = true;
+    } else if (arg === '--help' || arg === '-h') {
+      process.stdout.write(
+        [
+          'Usage: node scripts/verify-obsidian-live.mjs [options]',
+          '',
+          'Runs a full end-to-end verification of the Stream & Stones plugin inside',
+          'the real running Obsidian desktop app via Obsidian CLI.',
+          'Uses a temporary isolated folder inside the vault and cleans it up completely.',
+          '',
+          'Options:',
+          '  --vault <name>         Target Obsidian vault name (default: active vault)',
+          '  --screenshots <dir>    Capture real Obsidian PNG screenshots of all 3 phases',
+          '  --no-deploy            Verify currently installed plugin without rebuilding/deploying',
+          '',
+        ].join('\n'),
+      );
+      process.exit(0);
+    }
+  }
+  return opts;
+}
+
+const opts = parseArgs(process.argv.slice(2));
+
+function obs(args) {
+  const fullArgs = opts.vault ? [`vault=${opts.vault}`, ...args] : args;
+  return execFileSync('obsidian', fullArgs, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function evalObs(jsBody) {
+  const wrapped = `(async () => {\n${jsBody}\n})()`;
+  const raw = obs(['eval', `code=${wrapped}`]);
+  const cleaned = raw.startsWith('=> ') ? raw.slice(3) : raw;
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    return cleaned;
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) {
+    throw new Error(`ASSERTION FAILED: ${message}`);
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+function pass(step, detail) {
+  process.stdout.write(`  [PASS] ${step}${detail ? ` — ${detail}` : ''}\n`);
+}
+
+if (!opts.skipDeploy) {
+  const deployArgs = [resolve(rootDir, 'scripts', 'obsidian-deploy.mjs')];
+  if (opts.vault) {
+    deployArgs.push('--vault', opts.vault);
+  }
+  execFileSync(process.execPath, deployArgs, { stdio: 'inherit' });
+}
+
+if (opts.screenshotsDir) {
+  await mkdir(opts.screenshotsDir, { recursive: true });
+}
+
+const vaultName = obs(['vault', 'info=name']);
+const vaultPath = obs(['vault', 'info=path']);
+const obsidianVersion = obs(['version']);
+const tempFolder = `_sns-e2e-${Date.now()}`;
+const tempFolderAbs = resolve(vaultPath, tempFolder);
+
+process.stdout.write(
+  `\nRunning Live Obsidian CLI Verification on Obsidian ${obsidianVersion} (vault: "${vaultName}", isolated folder: "${tempFolder}")\n\n`,
+);
+
+// Snapshot previous settings & leaves so we leave the vault clean
+let previousSettings = null;
+let openedTestLeaf = false;
+
+try {
+  // 1. Attach debugger, clear errors, verify plugin & commands
+  obs(['dev:debug', 'on']);
+  obs(['dev:errors', 'clear']);
+
+  const commands = obs(['commands', `filter=${PLUGIN_ID}`])
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (const expectedCmd of [
+    `${PLUGIN_ID}:open-stream-and-stones-view`,
+    `${PLUGIN_ID}:open-brain-dump`,
+    `${PLUGIN_ID}:open-triage`,
+    `${PLUGIN_ID}:open-agenda`,
+    `${PLUGIN_ID}:reload-from-vault`,
+  ]) {
+    assert(commands.includes(expectedCmd), `Missing Obsidian command: ${expectedCmd}`);
+  }
+  pass('1. Plugin loaded & commands registered', `${commands.length} commands`);
+
+  // Save previous plugin settings and point to isolated temp folder
+  previousSettings = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    if (!plugin || !plugin.controller) throw new Error('Plugin controller missing');
+    const prev = { ...plugin.controller.settings };
+    // Close any pre-existing stream-and-stones leaves so we test fresh activation
+    for (const leaf of app.workspace.getLeavesOfType('stream-and-stones-view')) {
+      leaf.detach();
+    }
+    await plugin.controller.updateSettings({ tasksFolder: ${JSON.stringify(tempFolder)} });
+    return JSON.stringify(prev);
+  `);
+
+  // 2. Open view via real Obsidian command & verify DOM mount + main tab placement
+  obs(['command', `id=${PLUGIN_ID}:open-stream-and-stones-view`]);
+  openedTestLeaf = true;
+  await sleep(250);
+
+  const rootCount = Number(obs(['dev:dom', 'selector=.sns-root', 'total']));
+  assert(rootCount >= 1, `Expected .sns-root in Obsidian DOM, got ${rootCount}`);
+  pass('2. View activated via Obsidian command', `.sns-root mounted (${rootCount})`);
+
+  // 3. Phase 1: Brain Dump via live DOM input + Enter -> verify real flat .md files via CLI
+  const dumpResult = evalObs(`
+    async function dumpThought(text) {
+      const root = document.querySelector('.sns-root');
+      if (!root) throw new Error('Missing .sns-root');
+      const input = root.querySelector('[data-role="dump-input"]');
+      if (!input) throw new Error('Missing dump-input');
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 120));
+    }
+
+    await dumpThought('Review release notes');
+    await dumpThought('Team sync meeting');
+    await dumpThought('Ship v1 announcement');
+    await dumpThought('Write migration checklist');
+    await dumpThought('Read architecture essay');
+
+    const root = document.querySelector('.sns-root');
+    const captureBtn = root.querySelector('[data-action="dump-submit"]');
+    const primaryBg = captureBtn ? getComputedStyle(captureBtn).backgroundColor : '';
+    const queueText = root.querySelector('[data-role="dump-queue-count"]')?.textContent ?? '';
+    return JSON.stringify({ queueText, primaryBg });
+  `);
+
+  assert(
+    dumpResult.queueText.includes('5'),
+    `Expected 5 queued items in Brain Dump, got "${dumpResult.queueText}"`,
+  );
+  assert(
+    dumpResult.primaryBg && dumpResult.primaryBg !== 'rgba(0, 0, 0, 0)',
+    `Expected styled primary button background, got "${dumpResult.primaryBg}"`,
+  );
+
+  if (opts.screenshotsDir) {
+    obs(['dev:screenshot', `path=${resolve(opts.screenshotsDir, 'live-01-brain-dump.png')}`]);
+  }
+
+  const createdFiles = obs(['files', `folder=${tempFolder}`, 'ext=md'])
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  assert(createdFiles.length === 5, `Expected 5 flat .md files, got ${createdFiles.length}`);
+
+  const sampleContent = obs(['read', `path=${createdFiles[0]}`]);
+  assert(
+    sampleContent.includes('status: todo') && sampleContent.includes('anchored: false'),
+    `Unexpected task YAML frontmatter:\n${sampleContent}`,
+  );
+  pass('3. Phase 1 Brain Dump → flat .md files', `${createdFiles.length} real Vault notes verified`);
+
+  // 4. Phase 2: Triage via live DOM (Finish Dump -> Pointer Swipe Right + Left -> verify 0 subfolders)
+  evalObs(`
+    const root = document.querySelector('.sns-root');
+    root.querySelector('[data-action="finish-dump"]').click();
+    await new Promise((r) => setTimeout(r, 120));
+    return JSON.stringify({ phase: document.querySelector('.sns-root')?.getAttribute('data-phase') });
+  `);
+
+  if (opts.screenshotsDir) {
+    obs(['dev:screenshot', `path=${resolve(opts.screenshotsDir, 'live-02-swipe-triage.png')}`]);
+  }
+
+  const triageResult = evalObs(`
+    async function swipeCard(deltaX) {
+      const card = document.querySelector('.sns-root [data-role="triage-card"]');
+      if (!card) throw new Error('Missing triage card');
+      card.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, clientX: 300, clientY: 200, button: 0, bubbles: true }));
+      card.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 300 + deltaX, clientY: 200, bubbles: true }));
+      card.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 300 + deltaX, clientY: 200, bubbles: true }));
+      await new Promise((r) => setTimeout(r, 120));
+    }
+
+    // 1. Review release notes -> Swipe Right (Now)
+    await swipeCard(120);
+    // 2. Team sync meeting -> Swipe Right (Now)
+    await swipeCard(120);
+    // 3. Ship v1 announcement -> Swipe Right (Now)
+    await swipeCard(120);
+    // 4. Write migration checklist -> Swipe Left (Later)
+    await swipeCard(-120);
+    // 5. Read architecture essay -> Swipe Left (Later)
+    await swipeCard(-120);
+
+    return JSON.stringify({ phase: document.querySelector('.sns-root')?.getAttribute('data-phase') });
+  `);
+
+  assert(
+    triageResult.phase === 'agenda',
+    `Expected Agenda phase after triaging all 5 cards, got "${triageResult.phase}"`,
+  );
+
+  const subfolders = obs(['folders', `folder=${tempFolder}`])
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((f) => f && f !== tempFolder);
+  assert(
+    subfolders.length === 0,
+    `Flat Markdown violation! Unexpected subfolders: ${subfolders.join(', ')}`,
+  );
+  pass('4. Phase 2 Pointer Swipe Triage', '3 Now + 2 Later, 0 subfolders created');
+
+  // 5. Phase 3: Anchor Stone (+37m -> 7m Ghost), link subtask [[wikilink]] rollup, verify DOM & CSS
+  const agendaInfo = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    const now = vm.getNow();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stoneDate = new Date(now.getTime() + 37 * 60_000);
+    const stoneDueInput =
+      stoneDate.getDate() === now.getDate()
+        ? pad(stoneDate.getHours()) + ':' + pad(stoneDate.getMinutes())
+        : stoneDate.getFullYear() +
+          '-' +
+          pad(stoneDate.getMonth() + 1) +
+          '-' +
+          pad(stoneDate.getDate()) +
+          'T' +
+          pad(stoneDate.getHours()) +
+          ':' +
+          pad(stoneDate.getMinutes()) +
+          ':00';
+
+    const nowIds = [...vm.engine.state.nowOrder];
+    const laterIds = [...vm.engine.state.laterOrder];
+    const stoneId = nowIds[1];
+    const shipId = nowIds[2];
+    const subId = laterIds[0];
+
+    await vm.anchorStone(stoneId, stoneDueInput);
+    await vm.stepDuration(shipId, 'down'); // 30 -> 25
+    await vm.stepDuration(shipId, 'down'); // 25 -> 20
+    await vm.stepDuration(subId, 'down'); // 30 -> 25
+    await vm.stepDuration(subId, 'down'); // 25 -> 20
+    await vm.stepDuration(subId, 'down'); // 20 -> 15
+    await vm.updateTaskBody(shipId, '# Ship v1 announcement\\n\\nSubtask: [[' + subId + ']]\\n');
+    await new Promise((r) => setTimeout(r, 100));
+
+    const root = document.querySelector('.sns-root');
+    const cards = [...root.querySelectorAll('.sns-slot-card')];
+    const slots = cards.map((c) => ({
+      kind: c.getAttribute('data-slot-kind'),
+      anchored: c.getAttribute('data-anchored'),
+      time: c.querySelector('[data-role="slot-time"]')?.textContent ?? '',
+      duration: c.querySelector('[data-role="slot-duration"]')?.textContent ?? '',
+      title: c.querySelector('.sns-slot-title')?.textContent ?? c.querySelector('.sns-ghost-label')?.textContent ?? '',
+    }));
+
+    // Visual layout & CSS specificity assertions on real Electron rendering!
+    const titleBtn = root.querySelector('button.sns-slot-title');
+    const titleStyle = titleBtn ? getComputedStyle(titleBtn) : null;
+    const overflowViolations = [];
+    for (const card of cards) {
+      const cardRect = card.getBoundingClientRect();
+      for (const btn of card.querySelectorAll('button')) {
+        const r = btn.getBoundingClientRect();
+        if (r.right > cardRect.right + 2 || r.left < cardRect.left - 2) {
+          overflowViolations.push({ text: btn.textContent, btnRight: r.right, cardRight: cardRect.right });
+        }
+      }
+    }
+
+    return JSON.stringify({
+      stonePath: plugin.controller.getTaskFilePath(stoneId),
+      slots,
+      titleBg: titleStyle?.backgroundColor ?? '',
+      titleShadow: titleStyle?.boxShadow ?? '',
+      overflowViolations,
+    });
+  `);
+
+  assert(agendaInfo.slots.length === 4, `Expected 4 timeline slots, got ${agendaInfo.slots.length}`);
+  assert(
+    agendaInfo.slots[1].kind === 'ghost' && agendaInfo.slots[1].duration === '7m',
+    `Expected 7m Ghost slot at index 1, got ${JSON.stringify(agendaInfo.slots[1])}`,
+  );
+  assert(
+    agendaInfo.slots[2].anchored === 'true',
+    `Expected anchored Stone at index 2, got ${JSON.stringify(agendaInfo.slots[2])}`,
+  );
+  assert(
+    agendaInfo.slots[3].duration === '35m (20m + 1)',
+    `Expected rollup duration "35m (20m + 1)", got "${agendaInfo.slots[3].duration}"`,
+  );
+  pass(
+    '5. Phase 3 Agenda (Stream, Ghost, Stone & Rollup)',
+    agendaInfo.slots.map((s) => `${s.time} ${s.kind === 'ghost' ? 'GHOST' : s.title} [${s.duration}]`).join(' | '),
+  );
+
+  assert(
+    agendaInfo.titleBg === 'rgba(0, 0, 0, 0)' && agendaInfo.titleShadow === 'none',
+    `Obsidian global button style leaked onto .sns-slot-title! bg="${agendaInfo.titleBg}", shadow="${agendaInfo.titleShadow}"`,
+  );
+  assert(
+    agendaInfo.overflowViolations.length === 0,
+    `Card layout overflow detected: ${JSON.stringify(agendaInfo.overflowViolations)}`,
+  );
+  pass('6. Live Electron CSS & layout invariants', 'transparent title button, 0 card overflows');
+
+  if (opts.screenshotsDir) {
+    obs(['dev:screenshot', `path=${resolve(opts.screenshotsDir, 'live-03-agenda.png')}`]);
+  }
+
+  // 7. External edit via Obsidian CLI `property:set` -> VaultSyncController live reload
+  obs(['property:set', `path=${agendaInfo.stonePath}`, 'name=duration', 'value=45', 'type=number']);
+  await sleep(500);
+
+  const afterExternalSync = evalObs(`
+    const root = document.querySelector('.sns-root');
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const cards = [...root.querySelectorAll('.sns-slot-card')];
+    return JSON.stringify({
+      warnings: plugin.controller.viewModel.getSnapshot().warnings,
+      stoneDuration: cards[2]?.querySelector('[data-role="slot-duration"]')?.textContent ?? '',
+    });
+  `);
+
+  assert(
+    afterExternalSync.warnings.length === 0,
+    `Unexpected parse warnings after property:set: ${JSON.stringify(afterExternalSync.warnings)}`,
+  );
+  assert(
+    afterExternalSync.stoneDuration === '45m',
+    `Expected Stone duration to live-update to "45m" via VaultSyncController, got "${afterExternalSync.stoneDuration}"`,
+  );
+  pass('7. External Obsidian CLI property:set → live VaultSync', 'Stone updated 30m → 45m with 0 warnings');
+
+  // 8. 1-Click Ghost Materialization in real DOM + Undo deletes .md file and restores Ghost
+  const ghostFlow = evalObs(`
+    const ghostCard = document.querySelector('.sns-root [data-slot-kind="ghost"]');
+    if (!ghostCard) throw new Error('Ghost card missing');
+    ghostCard.click();
+    await new Promise((r) => setTimeout(r, 80));
+
+    const ghostInput = document.querySelector('.sns-root [data-role="ghost-input"]');
+    if (!ghostInput) throw new Error('Ghost inline input did not open');
+    ghostInput.value = 'Quick inbox sweep';
+    ghostInput.dispatchEvent(new Event('input', { bubbles: true }));
+    ghostInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 150));
+
+    const root = document.querySelector('.sns-root');
+    const ghostsAfterMaterialize = root.querySelectorAll('[data-slot-kind="ghost"]').length;
+    const titlesAfterMaterialize = [...root.querySelectorAll('.sns-slot-title')].map((el) => el.textContent);
+    return JSON.stringify({ ghostsAfterMaterialize, titlesAfterMaterialize });
+  `);
+
+  assert(ghostFlow.ghostsAfterMaterialize === 0, 'Expected Ghost to disappear after materialization');
+  assert(
+    ghostFlow.titlesAfterMaterialize.includes('Quick inbox sweep'),
+    `Expected materialized task in Agenda DOM, got ${JSON.stringify(ghostFlow.titlesAfterMaterialize)}`,
+  );
+
+  const filesAfterMaterialize = obs(['files', `folder=${tempFolder}`, 'ext=md'])
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  assert(filesAfterMaterialize.length === 6, `Expected 6 .md files after Ghost materialization, got ${filesAfterMaterialize.length}`);
+
+  if (opts.screenshotsDir) {
+    obs(['dev:screenshot', `path=${resolve(opts.screenshotsDir, 'live-04-ghost-materialized.png')}`]);
+  }
+
+  // Click Undo -> removes materialized .md file & restores Ghost!
+  const afterUndo = evalObs(`
+    document.querySelector('.sns-root [data-action="undo"]').click();
+    await new Promise((r) => setTimeout(r, 150));
+    return JSON.stringify({
+      ghostsAfterUndo: document.querySelectorAll('.sns-root [data-slot-kind="ghost"]').length,
+    });
+  `);
+  assert(afterUndo.ghostsAfterUndo === 1, `Expected Ghost to return after Undo, got ${afterUndo.ghostsAfterUndo}`);
+
+  const filesAfterUndo = obs(['files', `folder=${tempFolder}`, 'ext=md'])
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  assert(filesAfterUndo.length === 5, `Expected 5 .md files after Undo, got ${filesAfterUndo.length}`);
+  pass('8. 1-Click Ghost materialization + Undo sync', '5 → 6 → 5 flat .md files, Ghost restored');
+
+  // 9. Verify zero runtime errors in Obsidian console
+  const errorsOut = obs(['dev:errors']);
+  assert(
+    errorsOut.includes('No errors captured'),
+    `Obsidian runtime errors captured:\n${errorsOut}`,
+  );
+  pass('9. Zero Obsidian runtime errors', 'dev:errors clean');
+
+  process.stdout.write('\nALL 9/9 LIVE OBSIDIAN CLI VERIFICATION CHECKS PASSED!\n');
+} finally {
+  // Always restore user settings, detach temporary test tab, and delete isolated temp folder
+  try {
+    if (previousSettings) {
+      evalObs(`
+        const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+        if (plugin && plugin.controller) {
+          await plugin.controller.updateSettings(${JSON.stringify(previousSettings)});
+        }
+        if (${JSON.stringify(openedTestLeaf)}) {
+          for (const leaf of app.workspace.getLeavesOfType('stream-and-stones-view')) {
+            leaf.detach();
+          }
+        }
+      `);
+    }
+  } catch {
+    // Best-effort restore
+  }
+  await rm(tempFolderAbs, { recursive: true, force: true });
+}

@@ -21,6 +21,17 @@ export interface PluginControllerOptions {
   readonly syncDebounceMs?: number;
   readonly openTaskFile?: (vaultPath: string) => void | Promise<void>;
   readonly idGenerator?: (title: string, timestamp: Date) => string;
+  /**
+   * Optional Obsidian `workspace.onLayoutReady` hook. When provided, vault file watchers
+   * start only after layout is ready (avoiding startup indexing event storms) and a silent
+   * vault reload runs once ready so cold-start files are never missed.
+   */
+  readonly onLayoutReady?: (callback: () => void) => void;
+  /**
+   * Optional visibility predicate (e.g. `!document.hidden`) so backgrounded mobile tabs
+   * skip idle clock ticks until resumed.
+   */
+  readonly isVisible?: () => boolean;
 }
 
 /**
@@ -39,6 +50,7 @@ export class StreamAndStonesPluginController {
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private readonly mountedViews = new Set<StreamAndStonesViewRenderer>();
   private unloaded = false;
+  private layoutReady = false;
 
   constructor(private readonly options: PluginControllerOptions) {}
 
@@ -69,10 +81,35 @@ export class StreamAndStonesPluginController {
 
   async load(): Promise<void> {
     this.unloaded = false;
+    this.layoutReady = !this.options.onLayoutReady;
     const rawSettings = await this.options.loadSettings();
     this._settings = sanitizeObsidianSettings(rawSettings);
     await this.initializeWorkspace();
     this.restartTickTimer();
+
+    if (this.options.onLayoutReady) {
+      this.options.onLayoutReady(() => {
+        if (this.unloaded) {
+          return;
+        }
+        this.layoutReady = true;
+        this._syncController?.start();
+        if (this._engine && this._viewModel) {
+          const engine = this._engine;
+          const vm = this._viewModel;
+          void engine
+            .reload()
+            .then(() => {
+              if (!this.unloaded && this._viewModel === vm) {
+                vm.tick();
+              }
+            })
+            .catch(() => {
+              // Silent background startup catch-up.
+            });
+        }
+      });
+    }
   }
 
   private async initializeWorkspace(): Promise<void> {
@@ -92,7 +129,9 @@ export class StreamAndStonesPluginController {
     const sync = new VaultSyncController(this.options.vault, repo, vm, {
       debounceMs: this.options.syncDebounceMs,
     });
-    sync.start();
+    if (this.layoutReady) {
+      sync.start();
+    }
 
     this._repository = repo;
     this._engine = engine;
@@ -114,9 +153,21 @@ export class StreamAndStonesPluginController {
     }
     this.tickTimer = setInterval(() => {
       if (!this.unloaded && this._viewModel) {
+        if (this.options.isVisible && !this.options.isVisible()) {
+          return;
+        }
         this._viewModel.tick();
       }
     }, this._settings.tickIntervalMs);
+  }
+
+  /**
+   * Immediately checks present-time primacy when the app/tab returns to the foreground.
+   */
+  tickNow(): void {
+    if (!this.unloaded && this._viewModel) {
+      this._viewModel.tick();
+    }
   }
 
   async updateSettings(patch: Partial<ObsidianPluginSettings>): Promise<ObsidianPluginSettings> {

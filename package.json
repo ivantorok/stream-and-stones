@@ -14,10 +14,12 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "build:obsidian": "node scripts/build-obsidian.mjs",
+    "obsidian:deploy": "node scripts/obsidian-deploy.mjs",
     "build:demo": "node scripts/build-demo.mjs",
     "demo": "npm run build:demo && node scripts/serve-demo.mjs",
     "seed-demo": "npm run build && node scripts/seed-demo.mjs",
     "verify": "npm run build && node scripts/verify-product.mjs",
+    "verify:obsidian": "node scripts/verify-obsidian-live.mjs",
     "capture:demos": "npm run build && npm run build:demo && node scripts/capture-demos.mjs",
     "tui": "npm run build && node dist/tui/cli.js"
   },

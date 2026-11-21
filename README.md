@@ -12,6 +12,7 @@ A calm, deterministic daily planner powered by plain flat Markdown (`.md`) files
 |---|---|
 | **Try visually in your browser (zero Obsidian setup)** | `npm install && npm run demo` → open `http://127.0.0.1:4173/` (or open [demo/index.html](demo/index.html)) |
 | **Verify all 10 user stories automatically (10 sec)** | `npm run verify` |
+| **Deploy & live-verify in real Obsidian via Obsidian CLI** | `npm run obsidian:deploy -- --open` and `npm run verify:obsidian` |
 | **Try the interactive Vim TUI with sample tasks** | `npm run seed-demo && npm run tui -- ./demo-tasks` |
 | **Read the User Manual** | [docs/USER-MANUAL.md](docs/USER-MANUAL.md) |
 | **Browse Simple User Stories (US-01 – US-10)** | [docs/USER-STORIES.md](docs/USER-STORIES.md) |
@@ -66,6 +67,8 @@ npm run typecheck          # Strict TypeScript check
 npm run verify             # End-to-end verification of all 10 User Stories on real .md files
 npm run build              # Compile TypeScript to dist/
 npm run build:obsidian     # Build installable Obsidian plugin to dist/obsidian-plugin/
+npm run obsidian:deploy    # Build, install, enable & hot-reload in active Obsidian vault via Obsidian CLI
+npm run verify:obsidian    # End-to-end live verification inside real Obsidian via Obsidian CLI
 npm run build:demo         # Build standalone browser playground to demo/
 npm run demo               # Launch interactive browser playground at http://127.0.0.1:4173/
 npm run seed-demo          # Seed sample flat .md tasks into ./demo-tasks
@@ -77,7 +80,15 @@ node dist/tui/cli.js ./tasks --dump-timeline --json
 
 ### Installing the Obsidian Plugin
 
-Run `npm run build:obsidian` and copy `dist/obsidian-plugin/` into `<your-vault>/.obsidian/plugins/stream-and-stones/`. Enable **Stream & Stones (Patak és Kövek)** in Obsidian Settings → Community Plugins.
+**With Obsidian CLI (automatic build, install, enable & hot-reload):**
+
+```bash
+npm run obsidian:deploy -- --open
+```
+
+Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obsidian` to execute a full 9-check live end-to-end verification (DOM, flat `.md` creation, pointer swipe triage, Ghost/Stone/Rollup, `obsidian property:set` external Vault sync, Ghost materialization + Undo, CSS/layout checks, and zero `dev:errors`) inside your running Obsidian instance using an isolated temporary folder that is cleaned up automatically.
+
+**Manual installation:** Run `npm run build:obsidian` and copy `dist/obsidian-plugin/` into `<your-vault>/.obsidian/plugins/stream-and-stones/`. Enable **Stream & Stones (Patak és Kövek)** in Obsidian Settings → Community Plugins.
 
 ---
 
@@ -87,18 +98,18 @@ Run `npm run build:obsidian` and copy `dist/obsidian-plugin/` into `<your-vault>
 |---|---|---|
 | Global | `1` / `2` / `3` | Switch to Brain Dump / Triage / Agenda |
 | Global | `u` / `Ctrl+r` | Undo / Redo (synced to `.md` files) |
-| Global | `R` | Reload Markdown tasks from disk |
+| Global | `L` / `R` | Toggle Later drawer / Reload Markdown tasks from disk |
 | Global | `?` / `q` | Toggle Help / Quit |
-| Brain Dump | `Enter` / `Ctrl+u` | Capture thought immediately as `.md` file / Clear line |
+| Brain Dump | `Enter` / `Ctrl+w` / `Ctrl+u` | Capture thought as `.md` / Delete word / Clear line |
 | Brain Dump | `done` + `Enter`, `Esc`, `Tab` | Finish Brain Dump → Triage / Agenda |
 | Triage | `l` / `→` | Swipe Right → Now (Agenda) |
 | Triage | `h` / `←` | Swipe Left → Later |
-| Triage | `A` / `a` | Accept All into Now / Append thought |
-| Agenda | `j` / `k` / `g` / `G` | Navigate timeline slots (with scroll windowing) |
+| Triage | `A` / `a` / `r` | Accept All into Now / Append thought / Rename card |
+| Agenda | `j` / `k` / `g` / `G` / `^d` / `^u` | Navigate timeline slots (line / ends / half-page) |
+| Agenda | `/` / `n` / `N` | Search & jump to task / Next & previous match |
 | Agenda | `J` / `K` | Reorder selected liquid task down / up |
 | Agenda | `+` / `-` (`]` / `[`) | Step duration along discrete UX scale |
-| Agenda | `s` | Anchor as Stone (`HH:MM`) or unanchor to Liquid |
-| Agenda | `r` / `i` | Rename selected task / Toggle task inspector |
-| Agenda | `m` / `Enter` | Materialize selected Ghost gap into a task |
-| Agenda | `x` / `Space` | Mark task done |
-| Agenda | `d` / `L` | Defer to Later / Toggle Later drawer |
+| Agenda | `s` / `S` | Toggle Stone anchor / Reschedule Stone (`HH:MM`) |
+| Agenda | `o` / `r` / `i` | Open `.md` in `$EDITOR` / Rename / Toggle inspector |
+| Agenda | `m` / `Enter` | Materialize Ghost gap (or open/inspect task) |
+| Agenda | `x` / `Space` / `d` | Mark task done / Defer to Later |

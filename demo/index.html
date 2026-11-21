@@ -3,56 +3,51 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Stream &amp; Stones ("Patak és Kövek") — Interactive Playground</title>
+    <title>Stream &amp; Stones</title>
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./demo.css" />
   </head>
   <body>
     <header class="demo-topbar">
       <div class="demo-brand">
-        <span class="demo-logo">🌊</span>
-        <div>
-          <h1>Stream &amp; Stones <span class="demo-sub">Patak és Kövek</span></h1>
-          <p id="demo-scenario-desc" class="demo-desc">
-            Zero-install interactive playground running the exact Checkpoint v1 Core + Obsidian View UI.
-          </p>
-        </div>
+        <h1>Stream &amp; Stones</h1>
+        <select
+          id="demo-scenario-select"
+          class="demo-select"
+          aria-label="Demo scenario"
+        ></select>
       </div>
 
       <div class="demo-controls">
-        <label class="demo-field">
-          <span>Scenario</span>
-          <select id="demo-scenario-select" class="demo-select"></select>
-        </label>
-
-        <div class="demo-clock-group" title="Simulate Present-Time Primacy by stepping the clock">
-          <span class="demo-clock-label">⏱ <strong id="demo-clock-readout">17:23</strong></span>
-          <button type="button" id="clock-minus-5" class="demo-ctrl-btn">-5m</button>
-          <button type="button" id="clock-plus-1" class="demo-ctrl-btn">+1m</button>
-          <button type="button" id="clock-plus-5" class="demo-ctrl-btn">+5m</button>
-          <button type="button" id="clock-plus-15" class="demo-ctrl-btn">+15m</button>
+        <div class="demo-clock-group" title="Step simulated present time">
+          <span id="demo-clock-readout" class="demo-clock-label">17:23</span>
+          <button type="button" id="clock-minus-5" class="demo-ctrl-btn">-5</button>
+          <button type="button" id="clock-plus-1" class="demo-ctrl-btn">+1</button>
+          <button type="button" id="clock-plus-5" class="demo-ctrl-btn">+5</button>
+          <button type="button" id="clock-plus-15" class="demo-ctrl-btn">+15</button>
           <button type="button" id="clock-live" class="demo-ctrl-btn">Live</button>
         </div>
 
+        <button type="button" id="demo-vault-toggle" class="demo-ctrl-btn is-active" title="Toggle Vault Inspector">
+          Vault
+        </button>
         <button type="button" id="demo-reset-btn" class="demo-ctrl-btn">Reset</button>
-        <button type="button" id="demo-theme-btn" class="demo-ctrl-btn">Light Theme</button>
+        <button type="button" id="demo-theme-btn" class="demo-ctrl-btn" title="Toggle light/dark theme">
+          Light
+        </button>
       </div>
     </header>
 
     <div id="demo-caption-banner" class="demo-caption-banner" hidden></div>
 
-    <main class="demo-grid">
-      <section class="demo-pane demo-pane-plugin" aria-label="Obsidian Plugin View">
-        <div class="pane-header">
-          <span class="pane-title">Obsidian Plugin View</span>
-          <span class="pane-badge">Real <code>StreamAndStonesViewRenderer</code></span>
-        </div>
+    <main id="demo-grid" class="demo-grid">
+      <section class="demo-pane demo-pane-plugin" aria-label="Stream and Stones View">
         <div id="sns-plugin-mount" class="plugin-mount"></div>
       </section>
 
-      <aside class="demo-pane demo-pane-vault" aria-label="Live Flat Markdown Vault Inspector">
+      <aside id="demo-pane-vault" class="demo-pane demo-pane-vault" aria-label="Flat Markdown Vault">
         <div class="pane-header">
-          <span class="pane-title">Flat Markdown Vault (<code>StreamAndStones/</code>)</span>
+          <span class="pane-title">StreamAndStones/</span>
           <span id="vault-file-count" class="pane-badge">0 files</span>
         </div>
 
@@ -63,7 +58,7 @@
             <div class="vault-editor-bar">
               <code id="vault-selected-path" class="vault-selected-path">No file selected</code>
               <button type="button" id="vault-save-external" class="demo-ctrl-btn demo-ctrl-accent">
-                Save External Edit
+                Save Edit
               </button>
             </div>
             <textarea
@@ -72,9 +67,7 @@
               spellcheck="false"
               aria-label="Raw Markdown file contents"
             ></textarea>
-            <div id="vault-external-status" class="vault-external-status">
-              Tip: Click any task title on the left to inspect its flat <code>.md</code> file, or edit YAML here and click Save External Edit to watch VaultSync reload it!
-            </div>
+            <div id="vault-external-status" class="vault-external-status"></div>
           </div>
         </div>
       </aside>

@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import type { EngineState, TaskSlot, TimelineSlot } from '../core/index.js';
 import type { PersistentEngine } from '../adapters/index.js';
 import {
@@ -16,6 +17,12 @@ export interface KeyEvent {
   meta?: boolean;
 }
 
+export interface TuiControllerOptions {
+  readonly onOpenTaskFile?: (filePath: string) => void | Promise<void>;
+}
+
+const HALF_PAGE_STEP = 10;
+
 function isPrintableChar(key: KeyEvent): boolean {
   if (key.ctrl || key.meta) {
     return false;
@@ -29,17 +36,24 @@ function isPrintableChar(key: KeyEvent): boolean {
   return code >= 0x20 && code !== 0x7f;
 }
 
+function deleteLastWord(text: string): string {
+  return text.replace(/\s*\S+\s*$/, '');
+}
+
 export class TuiController {
   public readonly ui: TuiUiState;
   private readonly nowFn: () => Date;
+  private readonly onOpenTaskFile?: (filePath: string) => void | Promise<void>;
 
   constructor(
     public readonly engine: PersistentEngine,
     workspaceDir: string,
     nowFn: () => Date = () => new Date(),
+    options: TuiControllerOptions = {},
   ) {
     this.ui = createInitialUiState(workspaceDir);
     this.nowFn = nowFn;
+    this.onOpenTaskFile = options.onOpenTaskFile;
   }
 
   getNow(): Date {
@@ -55,6 +69,86 @@ export class TuiController {
   private setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
     this.ui.statusMessage = message;
     this.ui.statusTone = tone;
+  }
+
+  private resolveTaskFilePath(taskId: string): string {
+    const repo = this.engine.repository as { getTaskFilePath?: (id: string) => string };
+    if (typeof repo.getTaskFilePath === 'function') {
+      return repo.getTaskFilePath(taskId);
+    }
+    return join(this.ui.workspaceDir, `${taskId}.md`);
+  }
+
+  private async openTaskInEditor(taskId: string): Promise<void> {
+    if (!this.onOpenTaskFile) {
+      this.ui.showInspector = !this.ui.showInspector;
+      this.setStatus(this.ui.showInspector ? 'Opened task inspector.' : 'Closed task inspector.');
+      return;
+    }
+    const filePath = this.resolveTaskFilePath(taskId);
+    await this.onOpenTaskFile(filePath);
+    await this.reloadWorkspace();
+  }
+
+  private findSearchMatches(query: string): number[] {
+    const needle = query.trim().toLowerCase();
+    if (needle.length === 0) {
+      return [];
+    }
+    const matches: number[] = [];
+    if (this.ui.showLater) {
+      const laterIds = getActiveLaterTaskIds(this.engine.state);
+      for (let i = 0; i < laterIds.length; i++) {
+        const task = this.engine.state.tasks[laterIds[i]!];
+        if (task && task.title.toLowerCase().includes(needle)) {
+          matches.push(i);
+        }
+      }
+      return matches;
+    }
+    const slots = this.getTimeline();
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i]!;
+      if (slot.kind === 'task' && slot.task.title.toLowerCase().includes(needle)) {
+        matches.push(i);
+      } else if (slot.kind === 'ghost' && 'ghost gap'.includes(needle)) {
+        matches.push(i);
+      }
+    }
+    return matches;
+  }
+
+  private jumpToSearchMatch(direction: 1 | -1, includeCurrent = false): void {
+    const matches = this.findSearchMatches(this.ui.searchQuery);
+    if (matches.length === 0) {
+      this.setStatus(`No match for "/${this.ui.searchQuery}".`, 'error');
+      return;
+    }
+
+    const current = this.ui.showLater ? this.ui.laterSelectedIndex : this.ui.selectedIndex;
+    let target: number;
+
+    if (direction === 1) {
+      const next = matches.find((idx) => (includeCurrent ? idx >= current : idx > current));
+      target = next ?? matches[0]!;
+    } else {
+      let prev: number | undefined;
+      for (let i = matches.length - 1; i >= 0; i--) {
+        if (includeCurrent ? matches[i]! <= current : matches[i]! < current) {
+          prev = matches[i]!;
+          break;
+        }
+      }
+      target = prev ?? matches[matches.length - 1]!;
+    }
+
+    if (this.ui.showLater) {
+      this.ui.laterSelectedIndex = target;
+    } else {
+      this.ui.selectedIndex = target;
+    }
+    const pos = matches.indexOf(target) + 1;
+    this.setStatus(`/${this.ui.searchQuery} (${pos}/${matches.length})`);
   }
 
   async handleKey(key: KeyEvent): Promise<'continue' | 'quit'> {
@@ -81,6 +175,10 @@ export class TuiController {
       return this.handleDumpKey(key);
     }
 
+    if (this.ui.showLater) {
+      return this.handleGlobalOrLaterKey(key);
+    }
+
     if (phase === 'triage') {
       return this.handleTriageKey(key);
     }
@@ -102,6 +200,11 @@ export class TuiController {
 
     if (key.ctrl && key.name === 'u') {
       this.ui.dumpBuffer = '';
+      return 'continue';
+    }
+
+    if (key.ctrl && key.name === 'w') {
+      this.ui.dumpBuffer = deleteLastWord(this.ui.dumpBuffer);
       return 'continue';
     }
 
@@ -158,6 +261,11 @@ export class TuiController {
       return;
     }
 
+    if (key.ctrl && key.name === 'w') {
+      this.ui.inputMode = { ...mode, buffer: deleteLastWord(mode.buffer) };
+      return;
+    }
+
     if (key.name === 'backspace') {
       this.ui.inputMode = { ...mode, buffer: mode.buffer.slice(0, -1) };
       return;
@@ -168,7 +276,14 @@ export class TuiController {
       this.ui.inputMode = { kind: 'none' };
 
       try {
-        if (mode.kind === 'append') {
+        if (mode.kind === 'search') {
+          this.ui.searchQuery = value;
+          if (value.length === 0) {
+            this.setStatus('Search cleared.');
+          } else {
+            this.jumpToSearchMatch(1, true);
+          }
+        } else if (mode.kind === 'append') {
           if (value.length === 0) {
             this.setStatus('Empty thought ignored.');
             return;
@@ -225,8 +340,21 @@ export class TuiController {
       this.setStatus('Switched to Agenda.');
       return 'continue';
     }
+    if (seq === 'L') {
+      this.ui.showLater = true;
+      this.setStatus('Opened Later list.');
+      return 'continue';
+    }
     if (seq === 'a') {
       this.ui.inputMode = { kind: 'append', buffer: '' };
+      return 'continue';
+    }
+    if (seq === 'r') {
+      const topId = this.engine.state.triageQueue[0];
+      const topTask = topId ? this.engine.state.tasks[topId] : undefined;
+      if (topTask) {
+        this.ui.inputMode = { kind: 'rename', taskId: topTask.id, buffer: topTask.title };
+      }
       return 'continue';
     }
     if (seq === 'R') {
@@ -275,7 +403,7 @@ export class TuiController {
     return 'continue';
   }
 
-  private async handleAgendaKey(key: KeyEvent): Promise<'continue' | 'quit'> {
+  private async handleGlobalOrLaterKey(key: KeyEvent): Promise<'continue' | 'quit'> {
     const seq = key.sequence ?? '';
 
     if (seq === 'q') {
@@ -287,14 +415,23 @@ export class TuiController {
     }
     if (seq === '1') {
       this.ui.showLater = false;
+      this.ui.searchQuery = '';
       await this.engine.setPhase('dump');
       this.setStatus('Switched to Brain Dump.');
       return 'continue';
     }
     if (seq === '2') {
       this.ui.showLater = false;
+      this.ui.searchQuery = '';
       await this.engine.setPhase('triage');
       this.setStatus('Switched to Triage.');
+      return 'continue';
+    }
+    if (seq === '3') {
+      this.ui.showLater = false;
+      this.ui.searchQuery = '';
+      await this.engine.setPhase('agenda');
+      this.setStatus('Switched to Agenda.');
       return 'continue';
     }
     if (seq === 'u') {
@@ -316,18 +453,84 @@ export class TuiController {
       return 'continue';
     }
     if (seq === 'L') {
-      this.ui.showLater = !this.ui.showLater;
-      this.setStatus(this.ui.showLater ? 'Opened Later list.' : 'Returned to Agenda timeline.');
+      this.ui.showLater = false;
+      this.ui.searchQuery = '';
+      this.setStatus('Returned to Agenda timeline.');
+      return 'continue';
+    }
+
+    return this.handleLaterDrawerKey(key);
+  }
+
+  private async handleAgendaKey(key: KeyEvent): Promise<'continue' | 'quit'> {
+    const seq = key.sequence ?? '';
+
+    if (seq === 'q') {
+      return 'quit';
+    }
+    if (seq === '?') {
+      this.ui.showHelp = true;
+      return 'continue';
+    }
+    if (seq === '1') {
+      this.ui.showLater = false;
+      this.ui.searchQuery = '';
+      await this.engine.setPhase('dump');
+      this.setStatus('Switched to Brain Dump.');
+      return 'continue';
+    }
+    if (seq === '2') {
+      this.ui.showLater = false;
+      this.ui.searchQuery = '';
+      await this.engine.setPhase('triage');
+      this.setStatus('Switched to Triage.');
+      return 'continue';
+    }
+    if (key.name === 'escape' && this.ui.searchQuery.length > 0) {
+      this.ui.searchQuery = '';
+      this.setStatus('Search cleared.');
+      return 'continue';
+    }
+    if (seq === 'u' && !key.ctrl) {
+      await this.engine.undo();
+      this.setStatus('Undid last action.');
+      return 'continue';
+    }
+    if (key.ctrl && key.name === 'r') {
+      await this.engine.redo();
+      this.setStatus('Redid action.');
+      return 'continue';
+    }
+    if (seq === 'a') {
+      this.ui.inputMode = { kind: 'append', buffer: '' };
+      return 'continue';
+    }
+    if (seq === '/') {
+      this.ui.inputMode = { kind: 'search', buffer: '' };
+      return 'continue';
+    }
+    if (seq === 'n' && this.ui.searchQuery.length > 0) {
+      this.jumpToSearchMatch(1, false);
+      return 'continue';
+    }
+    if (seq === 'N' && this.ui.searchQuery.length > 0) {
+      this.jumpToSearchMatch(-1, false);
+      return 'continue';
+    }
+    if (seq === 'R') {
+      await this.reloadWorkspace();
+      return 'continue';
+    }
+    if (seq === 'L') {
+      this.ui.showLater = true;
+      this.ui.searchQuery = '';
+      this.setStatus('Opened Later list.');
       return 'continue';
     }
     if (seq === 'i') {
       this.ui.showInspector = !this.ui.showInspector;
       this.setStatus(this.ui.showInspector ? 'Opened task inspector.' : 'Closed task inspector.');
       return 'continue';
-    }
-
-    if (this.ui.showLater) {
-      return this.handleLaterDrawerKey(key);
     }
 
     const slots = this.getTimeline();
@@ -342,6 +545,18 @@ export class TuiController {
     if (seq === 'k' || key.name === 'up') {
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.max(0, this.ui.selectedIndex - 1);
+      }
+      return 'continue';
+    }
+    if (key.ctrl && key.name === 'd') {
+      if (slots.length > 0) {
+        this.ui.selectedIndex = Math.min(slots.length - 1, this.ui.selectedIndex + HALF_PAGE_STEP);
+      }
+      return 'continue';
+    }
+    if (key.ctrl && key.name === 'u') {
+      if (slots.length > 0) {
+        this.ui.selectedIndex = Math.max(0, this.ui.selectedIndex - HALF_PAGE_STEP);
       }
       return 'continue';
     }
@@ -399,9 +614,19 @@ export class TuiController {
       return 'continue';
     }
 
-    if (seq === 'd') {
+    if (seq === 'd' && !key.ctrl) {
       await this.engine.deferNowToLater(task.id);
       this.setStatus(`Deferred "${task.title}" to Later.`);
+      return 'continue';
+    }
+
+    if (seq === 'S') {
+      this.ui.inputMode = {
+        kind: 'anchor',
+        taskId: task.id,
+        taskTitle: task.title,
+        buffer: formatHHMM(selected.start),
+      };
       return 'continue';
     }
 
@@ -429,9 +654,14 @@ export class TuiController {
       return 'continue';
     }
 
+    if (seq === 'o' || key.name === 'return' || key.name === 'enter') {
+      await this.openTaskInEditor(task.id);
+      return 'continue';
+    }
+
     if (seq === 'J' || seq === 'K') {
       if (task.anchored) {
-        this.setStatus('Stones are ordered chronologically by due time (press s to unanchor).');
+        this.setStatus('Stones are ordered chronologically by due time (press S to reschedule or s to unanchor).');
         return 'continue';
       }
       await this.reorderLiquidRelative(task.id, seq === 'J' ? 1 : -1);
@@ -493,8 +723,26 @@ export class TuiController {
     clampUiSelection(this.ui, this.engine.state, this.getTimeline());
 
     if (key.name === 'escape') {
+      if (this.ui.searchQuery.length > 0) {
+        this.ui.searchQuery = '';
+        this.setStatus('Search cleared.');
+        return 'continue';
+      }
       this.ui.showLater = false;
       this.setStatus('Returned to Agenda timeline.');
+      return 'continue';
+    }
+
+    if (seq === '/') {
+      this.ui.inputMode = { kind: 'search', buffer: '' };
+      return 'continue';
+    }
+    if (seq === 'n' && this.ui.searchQuery.length > 0) {
+      this.jumpToSearchMatch(1, false);
+      return 'continue';
+    }
+    if (seq === 'N' && this.ui.searchQuery.length > 0) {
+      this.jumpToSearchMatch(-1, false);
       return 'continue';
     }
 
@@ -509,6 +757,33 @@ export class TuiController {
       if (laterIds.length > 0) {
         this.ui.laterSelectedIndex = Math.max(0, this.ui.laterSelectedIndex - 1);
       }
+      return 'continue';
+    }
+
+    if (key.ctrl && key.name === 'd') {
+      if (laterIds.length > 0) {
+        this.ui.laterSelectedIndex = Math.min(
+          laterIds.length - 1,
+          this.ui.laterSelectedIndex + HALF_PAGE_STEP,
+        );
+      }
+      return 'continue';
+    }
+
+    if (key.ctrl && key.name === 'u') {
+      if (laterIds.length > 0) {
+        this.ui.laterSelectedIndex = Math.max(0, this.ui.laterSelectedIndex - HALF_PAGE_STEP);
+      }
+      return 'continue';
+    }
+
+    if (seq === 'g') {
+      this.ui.laterSelectedIndex = 0;
+      return 'continue';
+    }
+
+    if (seq === 'G') {
+      this.ui.laterSelectedIndex = Math.max(0, laterIds.length - 1);
       return 'continue';
     }
 
@@ -528,6 +803,17 @@ export class TuiController {
       const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
       await this.engine.setStatus(selectedId, 'done');
       this.setStatus(`Marked "${title}" done.`);
+      return 'continue';
+    }
+
+    if (seq === 'r') {
+      const title = this.engine.state.tasks[selectedId]?.title ?? '';
+      this.ui.inputMode = { kind: 'rename', taskId: selectedId, buffer: title };
+      return 'continue';
+    }
+
+    if (seq === 'o') {
+      await this.openTaskInEditor(selectedId);
       return 'continue';
     }
 

@@ -32,6 +32,7 @@ class FakeElement implements DomElement {
   public placeholder?: string;
   public type?: string;
   public disabled?: boolean;
+  public tabIndex?: number;
   public title = '';
   public readonly children: FakeElement[] = [];
   public readonly attrs = new Map<string, string>();
@@ -39,6 +40,7 @@ class FakeElement implements DomElement {
   public focused = false;
   public readonly style: DomStyle = { transform: '', opacity: '' };
   private readonly classes = new Set<string>();
+  private ownerDoc: FakeDocument | null = null;
 
   public readonly classList: DomClassList = {
     add: (...tokens: string[]) => {
@@ -72,8 +74,9 @@ class FakeElement implements DomElement {
     contains: (token: string) => this.classes.has(token),
   };
 
-  constructor(tagName: string) {
+  constructor(tagName: string, ownerDoc: FakeDocument | null = null) {
     this.tagName = tagName.toUpperCase();
+    this.ownerDoc = ownerDoc;
   }
 
   get className(): string {
@@ -133,10 +136,29 @@ class FakeElement implements DomElement {
 
   focus(): void {
     this.focused = true;
+    if (this.ownerDoc) {
+      this.ownerDoc.activeElement = this;
+    }
+  }
+
+  contains(other: DomElement | null): boolean {
+    if (!other) {
+      return false;
+    }
+    if (other === this) {
+      return true;
+    }
+    for (const child of this.children) {
+      if (child.contains(other)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   dispatch(type: string, event: Record<string, unknown> = {}): void {
     const ev = {
+      target: this,
       preventDefault: () => {},
       stopPropagation: () => {},
       ...event,
@@ -183,8 +205,10 @@ class FakeElement implements DomElement {
 }
 
 class FakeDocument implements DomDocument {
+  public activeElement: DomElement | null = null;
+
   createElement(tagName: string): FakeElement {
-    return new FakeElement(tagName);
+    return new FakeElement(tagName, this);
   }
 }
 
@@ -570,5 +594,317 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('defers VaultSyncController until onLayoutReady and catches late-indexed files silently', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div');
+    let layoutReadyCb: (() => void) | null = null;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => at(17, 23),
+      onLayoutReady: (cb) => {
+        layoutReadyCb = cb;
+      },
+    });
+
+    await controller.load();
+    controller.mountView(container, doc);
+
+    // Before layout is ready, no vault watchers are registered (avoids startup create storms)
+    expect(vault.activeListenerCount).toBe(0);
+    expect(controller.viewModel.getSnapshot().timeline).toHaveLength(0);
+
+    // Simulate Obsidian finishing vault indexing before layout ready fires
+    await vault.create(
+      'Tasks/2026-11-19-1723-cold-task.md',
+      [
+        '---',
+        'id: "2026-11-19-1723-cold-task"',
+        'title: "Cold start task"',
+        'status: todo',
+        'anchored: false',
+        'duration: 25',
+        'links: []',
+        '---',
+        '',
+        '# Cold start task',
+        '',
+      ].join('\n'),
+    );
+    await vault.adapter.write(
+      'Tasks/.stream-and-stones.json',
+      JSON.stringify({
+        version: 1,
+        phase: 'agenda',
+        triageQueue: [],
+        nowOrder: ['2026-11-19-1723-cold-task'],
+        laterOrder: [],
+      }),
+    );
+
+    // Fire onLayoutReady -> attaches watchers and silently catches up cold-start tasks
+    expect(layoutReadyCb).not.toBeNull();
+    layoutReadyCb!();
+    await flushMicrotasks();
+
+    expect(vault.activeListenerCount).toBe(4);
+    const snap = controller.viewModel.getSnapshot();
+    expect(snap.phase).toBe('agenda');
+    expect(snap.timeline).toHaveLength(1);
+    expect(snap.statusMessage).toBeNull();
+
+    controller.unload();
+    expect(vault.activeListenerCount).toBe(0);
+  });
+
+  it('supports a complete keyboard-first workflow across all phases without stealing focus on background ticks', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    const openedPaths: string[] = [];
+    let currentTime = at(17, 23);
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => currentTime,
+      openTaskFile: (path) => {
+        openedPaths.push(path);
+      },
+      idGenerator: () => `2026-11-19-1723-kb0${++seq}-item`,
+    });
+
+    await controller.load();
+    controller.mountView(container, doc);
+
+    const press = async (key: string, mods: Record<string, unknown> = {}): Promise<void> => {
+      container.dispatch('keydown', { key, target: container, ...mods });
+      await flushMicrotasks();
+    };
+
+    // Phase 1: Dump input auto-focuses; Ctrl+u clears; Enter captures; Escape transitions to Triage
+    const dumpFirst = container.byRole('dump-input');
+    expect(doc.activeElement).toBe(dumpFirst);
+    dumpFirst.value = 'Mistyped';
+    dumpFirst.dispatch('input');
+    dumpFirst.dispatch('keydown', { key: 'u', ctrlKey: true });
+    expect(dumpFirst.value).toBe('');
+
+    for (const title of ['Task Alpha', 'Standup', 'Task Beta', 'Someday Idea']) {
+      const inp = container.byRole('dump-input');
+      inp.value = title;
+      inp.dispatch('input');
+      inp.dispatch('keydown', { key: 'Enter' });
+      await flushMicrotasks();
+    }
+    container.byRole('dump-input').dispatch('keydown', { key: 'Escape' });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+
+    // Phase 2: Triage keyboard shortcuts (l = Now, h = Later, a = quick append, A = Accept All)
+    await press('l'); // Task Alpha -> Now
+    await press('l'); // Standup -> Now
+    await press('l'); // Task Beta -> Now
+    await press('h'); // Someday Idea -> Later (transitions to Agenda)
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+
+    // Phase 3: Agenda Vim navigation + Stone anchor + Ghost materialize + Reorder + Duration + Open + Undo
+    await press('j'); // select Standup (index 1)
+    await press('s'); // open inline Stone anchor input
+    const anchorInput = container.byRole('anchor-input');
+    expect(doc.activeElement).toBe(anchorInput);
+    anchorInput.value = '18:00';
+    anchorInput.dispatch('input');
+    anchorInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+
+    // Timeline: Task Alpha (0), Ghost 7m (1), Stone Standup (2), Task Beta (3)
+    // Selection follows Standup (index 2); move up with 'k' to Ghost (index 1) and press Enter
+    await press('k');
+    await press('Enter');
+    const ghostInput = container.byRole('ghost-input');
+    expect(doc.activeElement).toBe(ghostInput);
+    ghostInput.value = 'Inbox zero';
+    ghostInput.dispatch('input');
+    ghostInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+
+    expect(formatTimeline(controller.engine.getTimeline(currentTime))).toBe(
+      [
+        '17:23 - 17:53 [TASK] Task Alpha (30m)',
+        '17:53 - 18:00 [TASK] Inbox zero (7m)',
+        '18:00 - 18:30 [TASK] [KŐ] Standup (30m)',
+        '18:30 - 19:00 [TASK] Task Beta (30m)',
+      ].join('\n'),
+    );
+
+    // Jump to top ('g'), step duration up ('+'), rename ('r'), open note ('o')
+    await press('g');
+    await press('+');
+    expect(controller.engine.state.tasks['2026-11-19-1723-kb01-item']?.duration).toBe(45);
+
+    await press('u'); // Undo duration step back to 30m
+    expect(controller.engine.state.tasks['2026-11-19-1723-kb01-item']?.duration).toBe(30);
+
+    await press('r', { ctrlKey: true }); // Redo back to 45m
+    expect(controller.engine.state.tasks['2026-11-19-1723-kb01-item']?.duration).toBe(45);
+
+    await press('o');
+    expect(openedPaths).toEqual(['Tasks/2026-11-19-1723-kb01-item.md']);
+
+    // Toggle Later drawer ('L'), promote with 'l', close with 'Escape'
+    await press('L');
+    expect(container.byRole('later-drawer')).toBeTruthy();
+    await press('l');
+    expect(controller.viewModel.getSnapshot().laterTasks).toHaveLength(0);
+    await press('Escape');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'later-drawer')).toHaveLength(0);
+
+    // Toggle shortcuts overlay ('?') and dismiss with 'Escape'
+    await press('?');
+    expect(container.byRole('help-overlay')).toBeTruthy();
+    await press('Escape');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'help-overlay')).toHaveLength(0);
+
+    // Background clock tick MUST NOT steal focus from another Obsidian pane
+    const externalNoteInput = new FakeElement('textarea', doc);
+    externalNoteInput.focus();
+    expect(doc.activeElement).toBe(externalNoteInput);
+
+    currentTime = at(17, 25);
+    controller.viewModel.tick();
+    expect(doc.activeElement).toBe(externalNoteInput);
+
+    controller.unload();
+  });
+
+  it('optimizes mobile & desktop performance: skips same-minute ticks, updates selection in-place, defers mid-swipe renders, and caches parsed Vault files', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    let currentTime = at(17, 23);
+    let visible = true;
+    let seq = 0;
+
+    // Spy on cachedRead to verify ObsidianVaultRepository prefers mobile-fast cachedRead
+    const cachedReadCalls: string[] = [];
+    (vault as ObsidianVault).cachedRead = async (file) => {
+      cachedReadCalls.push(file.path);
+      return vault.read(file);
+    };
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 5_000 }),
+      saveSettings: async () => {},
+      nowFn: () => currentTime,
+      isVisible: () => visible,
+      idGenerator: () => `2026-11-19-1723-pf0${++seq}-item`,
+    });
+
+    await controller.load();
+    controller.mountView(container, doc);
+
+    // Seed 3 tasks into Triage
+    for (const title of ['Alpha Task', 'Beta Meeting', 'Gamma Task']) {
+      await controller.viewModel.submitDumpLine(title);
+    }
+    await controller.viewModel.finishDump();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+
+    // 1. Mid-swipe drag defers background ticks so card DOM is never destroyed under the finger
+    const triageCard = container.byRole('triage-card');
+    triageCard.dispatch('pointerdown', { pointerId: 7, clientX: 100, clientY: 50, button: 0 });
+    triageCard.dispatch('pointermove', { pointerId: 7, clientX: 190, clientY: 50 });
+    expect(triageCard.style.transform).toContain('translate3d(90px, 0, 0)');
+    expect(triageCard.classList.contains('swipe-now')).toBe(true);
+
+    // Advance minute while dragging -> DOM root must NOT be rebuilt mid-drag
+    const rootBeforeTick = container.children[0];
+    currentTime = at(17, 24);
+    controller.viewModel.tick();
+    expect(container.children[0]).toBe(rootBeforeTick);
+
+    // Cancel drag -> deferred tick flushes cleanly
+    triageCard.dispatch('pointercancel', { pointerId: 7, clientX: 190, clientY: 50 });
+    expect(container.byRole('clock').textContent).toBe('17:24');
+
+    // Move all 3 tasks into Agenda
+    await controller.viewModel.acceptAllTriage();
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+
+    // 2. Minute-boundary tick guard: ticking within the same minute emits 0 times
+    let emitCount = 0;
+    const unsub = controller.viewModel.subscribe(() => {
+      emitCount++;
+    });
+    emitCount = 0; // reset after initial subscribe call
+
+    // Same minute (17:24:15, 17:24:30, 17:24:59) -> 0 emissions!
+    currentTime = new Date(2026, 10, 19, 17, 24, 15, 0);
+    controller.viewModel.tick();
+    currentTime = new Date(2026, 10, 19, 17, 24, 59, 0);
+    controller.viewModel.tick();
+    expect(emitCount).toBe(0);
+
+    // Next minute (17:25:00) -> emits once!
+    currentTime = at(17, 25);
+    controller.viewModel.tick();
+    expect(emitCount).toBe(1);
+
+    // Hidden mobile tab skips tickNow check via isVisible on interval, resumes via tickNow
+    visible = false;
+    currentTime = at(17, 26);
+    controller.tickNow();
+    expect(emitCount).toBe(2);
+    unsub();
+
+    // 3. In-place selection navigation ('j' / 'k' / 'G' / 'g') reuses exact DOM nodes (0 teardown)
+    const agendaRoot = container.children[0];
+    const cards = container.queryAll((el) => el.getAttribute('data-slot-kind') === 'task');
+    expect(cards).toHaveLength(3);
+    expect(cards[0]!.getAttribute('data-selected')).toBe('true');
+
+    container.dispatch('keydown', { key: 'j', target: container });
+    expect(container.children[0]).toBe(agendaRoot); // NO DOM rebuild!
+    expect(cards[0]!.getAttribute('data-selected')).toBe('false');
+    expect(cards[1]!.getAttribute('data-selected')).toBe('true');
+
+    // 4. Desktop search ('/') + 'n' jump + Stone reschedule ('S')
+    container.dispatch('keydown', { key: '/', target: container });
+    const searchInput = container.byRole('search-input');
+    searchInput.value = 'gamma';
+    searchInput.dispatch('input');
+    searchInput.dispatch('keydown', { key: 'Enter' });
+    expect(
+      container
+        .queryAll((el) => el.getAttribute('data-slot-kind') === 'task')[2]!
+        .getAttribute('data-selected'),
+    ).toBe('true');
+
+    // Reschedule via 'S'
+    container.dispatch('keydown', { key: 'S', target: container });
+    const anchorInput = container.byRole('anchor-input');
+    anchorInput.value = '19:00';
+    anchorInput.dispatch('input');
+    anchorInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks['2026-11-19-1723-pf03-item']?.due).toBe(
+      '2026-11-19T19:00:00',
+    );
+
+    // 5. Vault reload uses cachedRead in parallel and returns all tasks cleanly
+    cachedReadCalls.length = 0;
+    await controller.reloadFromVault();
+    expect(cachedReadCalls.length).toBe(3);
+
+    controller.unload();
   });
 });

@@ -118,7 +118,8 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
 }
 
 export default class StreamAndStonesPlugin extends Plugin {
-  private controller!: StreamAndStonesPluginController;
+  public controller!: StreamAndStonesPluginController;
+  private visibilityListener: (() => void) | null = null;
 
   async onload(): Promise<void> {
     this.controller = new StreamAndStonesPluginController({
@@ -126,11 +127,24 @@ export default class StreamAndStonesPlugin extends Plugin {
       loadSettings: () => this.loadData(),
       saveSettings: (settings) => this.saveData(settings),
       openTaskFile: async (vaultPath) => {
-        await this.app.workspace.openLinkText(vaultPath, '', false);
+        await this.app.workspace.openLinkText(vaultPath, '', 'tab');
       },
+      onLayoutReady: (callback) => {
+        this.app.workspace.onLayoutReady(callback);
+      },
+      isVisible: () => typeof document === 'undefined' || !document.hidden,
     });
 
     await this.controller.load();
+
+    if (typeof document !== 'undefined') {
+      this.visibilityListener = () => {
+        if (!document.hidden) {
+          this.controller?.tickNow();
+        }
+      };
+      document.addEventListener('visibilitychange', this.visibilityListener);
+    }
 
     this.registerView(
       STREAM_AND_STONES_VIEW_TYPE,
@@ -187,12 +201,16 @@ export default class StreamAndStonesPlugin extends Plugin {
   }
 
   onunload(): void {
+    if (this.visibilityListener && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityListener);
+      this.visibilityListener = null;
+    }
     this.controller?.unload();
   }
 
   async activateView(): Promise<void> {
     const existing = this.app.workspace.getLeavesOfType(STREAM_AND_STONES_VIEW_TYPE);
-    const leaf = existing[0] ?? this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf(true);
+    const leaf = existing[0] ?? this.app.workspace.getLeaf('tab');
     await leaf.setViewState({ type: STREAM_AND_STONES_VIEW_TYPE, active: true });
     this.app.workspace.revealLeaf(leaf);
   }

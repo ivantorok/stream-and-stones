@@ -14,7 +14,8 @@ export type InputMode =
       readonly kind: 'rename';
       readonly taskId: string;
       readonly buffer: string;
-    };
+    }
+  | { readonly kind: 'search'; readonly buffer: string };
 
 export interface TuiUiState {
   dumpBuffer: string;
@@ -25,6 +26,7 @@ export interface TuiUiState {
   showHelp: boolean;
   showInspector: boolean;
   inputMode: InputMode;
+  searchQuery: string;
   statusMessage: string | null;
   statusTone: 'info' | 'error';
   workspaceDir: string;
@@ -40,6 +42,7 @@ export function createInitialUiState(workspaceDir: string): TuiUiState {
     showHelp: false,
     showInspector: false,
     inputMode: { kind: 'none' },
+    searchQuery: '',
     statusMessage: null,
     statusTone: 'info',
     workspaceDir,

@@ -12,6 +12,8 @@ await mkdir(outDir, { recursive: true });
 await build({
   entryPoints: [resolve(rootDir, 'src', 'obsidian', 'main.ts')],
   bundle: true,
+  minify: true,
+  treeShaking: true,
   format: 'cjs',
   target: 'es2022',
   platform: 'browser',

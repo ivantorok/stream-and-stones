@@ -70,6 +70,9 @@ async function bootstrap(): Promise<void> {
   const externalStatusEl = document.getElementById('vault-external-status');
   const bannerEl = document.getElementById('demo-caption-banner');
   const themeBtn = document.getElementById('demo-theme-btn');
+  const vaultToggleBtn = document.getElementById('demo-vault-toggle');
+  const demoGridEl = document.getElementById('demo-grid');
+  const vaultPaneEl = document.getElementById('demo-pane-vault');
 
   if (!pluginMount) {
     throw new Error('Missing #sns-plugin-mount element');
@@ -269,7 +272,17 @@ async function bootstrap(): Promise<void> {
   themeBtn?.addEventListener('click', () => {
     const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
     document.documentElement.dataset.theme = next;
-    themeBtn.textContent = next === 'light' ? 'Dark Theme' : 'Light Theme';
+    themeBtn.textContent = next === 'light' ? 'Dark' : 'Light';
+  });
+
+  vaultToggleBtn?.addEventListener('click', () => {
+    if (!vaultPaneEl || !demoGridEl) {
+      return;
+    }
+    const nextHidden = !vaultPaneEl.hidden;
+    vaultPaneEl.hidden = nextHidden;
+    demoGridEl.classList.toggle('is-solo', nextHidden);
+    vaultToggleBtn.classList.toggle('is-active', !nextHidden);
   });
 
   saveExternalBtn?.addEventListener('click', async () => {

@@ -68,9 +68,26 @@ Quick checks inside the TUI:
 
 ---
 
-## 4. Obsidian Plugin Check (2 minutes)
+## 4. Real Obsidian Plugin Check (via Obsidian CLI — 10 seconds)
 
-If you use Obsidian:
+If you have Obsidian running with the **Obsidian CLI** (`obsidian`) enabled:
+
+```bash
+# Build, install, enable, and live-reload into your active vault
+npm run obsidian:deploy -- --open
+
+# Run automated 9-check E2E verification inside the real Obsidian app
+# (uses an isolated temporary folder and cleans up automatically)
+npm run verify:obsidian
+```
+
+To also capture real Obsidian screenshots of all 3 phases during verification:
+
+```bash
+npm run verify:obsidian -- --screenshots ./obsidian-screenshots
+```
+
+Or install manually without Obsidian CLI:
 
 ```bash
 npm run build:obsidian

@@ -84,16 +84,28 @@ function parseWorkspaceMeta(raw: string): WorkspaceMeta | null {
  * - Stores ordering & triage metadata in `.stream-and-stones.json` via `vault.adapter`.
  * - Tracks self-initiated writes so external vault watchers avoid redundant reload loops.
  */
+const READ_CONCURRENCY = 16;
+
+interface ParsedFileCacheEntry {
+  readonly raw: string;
+  readonly task: TaskNode;
+}
+
 export class ObsidianVaultRepository implements TaskRepository {
   public readonly tasksFolder: string;
   private readonly idToPath = new Map<string, string>();
   private readonly activeWrites = new Set<string>();
+  private readonly parsedCache = new Map<string, ParsedFileCacheEntry>();
 
   constructor(
     private readonly vault: ObsidianVault,
     tasksFolder: string,
   ) {
     this.tasksFolder = normalizeVaultFolder(tasksFolder);
+  }
+
+  private readFileFast(file: ObsidianTFile): Promise<string> {
+    return this.vault.cachedRead ? this.vault.cachedRead(file) : this.vault.read(file);
   }
 
   getTaskPath(taskId: string): string {
@@ -155,15 +167,44 @@ export class ObsidianVaultRepository implements TaskRepository {
       .filter((file) => this.isManagedMarkdownPath(file.path))
       .sort((a, b) => a.path.localeCompare(b.path));
 
+    const livePaths = new Set<string>();
     for (const file of files) {
-      try {
-        const content = await this.vault.read(file);
-        const task = parseTaskMarkdown(content);
-        this.idToPath.set(task.id, file.path);
-        tasks.push(task);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        warnings.push(`Skipped "${file.path}": ${message}`);
+      livePaths.add(file.path);
+    }
+    for (const cachedPath of this.parsedCache.keys()) {
+      if (!livePaths.has(cachedPath)) {
+        this.parsedCache.delete(cachedPath);
+      }
+    }
+
+    for (let offset = 0; offset < files.length; offset += READ_CONCURRENCY) {
+      const batch = files.slice(offset, offset + READ_CONCURRENCY);
+      const batchResults = await Promise.all(
+        batch.map(async (file): Promise<{ task?: TaskNode; warning?: string; path: string }> => {
+          try {
+            const content = await this.readFileFast(file);
+            const cached = this.parsedCache.get(file.path);
+            if (cached && cached.raw === content) {
+              return { task: cached.task, path: file.path };
+            }
+            const task = parseTaskMarkdown(content);
+            this.parsedCache.set(file.path, { raw: content, task });
+            return { task, path: file.path };
+          } catch (err) {
+            this.parsedCache.delete(file.path);
+            const message = err instanceof Error ? err.message : String(err);
+            return { warning: `Skipped "${file.path}": ${message}`, path: file.path };
+          }
+        }),
+      );
+
+      for (const result of batchResults) {
+        if (result.task) {
+          this.idToPath.set(result.task.id, result.path);
+          tasks.push(result.task);
+        } else if (result.warning) {
+          warnings.push(result.warning);
+        }
       }
     }
 
@@ -184,11 +225,13 @@ export class ObsidianVaultRepository implements TaskRepository {
         await this.vault.create(targetPath, markdown);
       }
     });
+    this.parsedCache.set(targetPath, { raw: markdown, task });
   }
 
   async deleteTask(taskId: string): Promise<void> {
     const targetPath = this.getTaskPath(taskId);
     this.idToPath.delete(taskId);
+    this.parsedCache.delete(targetPath);
     const existing = this.vault.getAbstractFileByPath(targetPath);
     if (!existing) {
       return;

@@ -50,7 +50,12 @@ declare module 'obsidian' {
     getLeaf(newLeaf?: boolean | 'tab' | 'split' | 'window'): WorkspaceLeaf;
     getRightLeaf(split: boolean): WorkspaceLeaf | null;
     revealLeaf(leaf: WorkspaceLeaf): void;
-    openLinkText(linktext: string, sourcePath: string, newLeaf?: boolean): Promise<void>;
+    openLinkText(
+      linktext: string,
+      sourcePath: string,
+      newLeaf?: boolean | 'tab' | 'split' | 'window',
+    ): Promise<void>;
+    onLayoutReady(callback: () => void): void;
   }
 
   export interface App {

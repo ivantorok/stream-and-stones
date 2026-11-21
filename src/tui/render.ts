@@ -23,7 +23,6 @@ const ANSI = {
   red: '\x1b[31m',
   magenta: '\x1b[35m',
   gray: '\x1b[90m',
-  bgBlue: '\x1b[44m',
   white: '\x1b[37m',
 } as const;
 
@@ -31,6 +30,10 @@ const ANSI_REGEX = /\x1b\[[0-9;]*m/g;
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_REGEX, '');
+}
+
+function visibleLength(text: string): number {
+  return stripAnsi(text).length;
 }
 
 function truncate(text: string, maxLen: number): string {
@@ -67,45 +70,65 @@ function renderHeader(
       ? `${ANSI.bold}${ANSI.cyan}[${num}] ${label}${ANSI.reset}`
       : `${ANSI.gray}[${num}] ${label}${ANSI.reset}`;
 
+  const dumpLabel = cols >= 92 ? 'Brain Dump' : 'Dump';
+  const brand = cols >= 84 ? `${ANSI.bold}Stream & Stones${ANSI.reset}` : `${ANSI.bold}S&S${ANSI.reset}`;
+
   const tabs = [
-    tab('1', 'Brain Dump', state.phase === 'dump'),
-    tab('2', `Triage (${triageCount})`, state.phase === 'triage'),
-    tab('3', `Agenda (${activeNowCount})`, state.phase === 'agenda' && !ui.showLater),
+    tab('1', dumpLabel, state.phase === 'dump'),
+    tab('2', triageCount > 0 ? `Triage (${triageCount})` : 'Triage', state.phase === 'triage' && !ui.showLater),
+    tab('3', activeNowCount > 0 ? `Agenda (${activeNowCount})` : 'Agenda', state.phase === 'agenda' && !ui.showLater),
   ].join('  ');
+
+  const left = `${brand}  ${tabs}`;
 
   const laterBadge = ui.showLater
     ? `${ANSI.bold}${ANSI.magenta}[L] Later (${activeLaterCount})${ANSI.reset}`
-    : `${ANSI.gray}Later: ${activeLaterCount}${ANSI.reset}`;
+    : activeLaterCount > 0
+      ? `${ANSI.gray}Later ${activeLaterCount}${ANSI.reset}`
+      : '';
 
-  const historyBadge = `${canUndo ? ANSI.white : ANSI.gray}u${ANSI.reset}/${
-    canRedo ? ANSI.white : ANSI.gray
-  }^r${ANSI.reset}`;
+  const historyBadge =
+    canUndo || canRedo
+      ? `${canUndo ? ANSI.white : ANSI.gray}u${ANSI.reset}/${canRedo ? ANSI.white : ANSI.gray}^r${ANSI.reset}`
+      : '';
 
-  const titleLine = `${ANSI.bold}Stream & Stones${ANSI.reset}  ${tabs}  ${laterBadge}  ${ANSI.yellow}⏱ ${formatHHMM(now)}${ANSI.reset}  ${historyBadge}`;
-  const dirLine = `${ANSI.gray}Workspace: ${truncate(ui.workspaceDir, Math.max(10, cols - 12))}${ANSI.reset}`;
+  const clock = `${ANSI.yellow}${formatHHMM(now)}${ANSI.reset}`;
+  const rightParts = [laterBadge, historyBadge, clock].filter(Boolean);
+  const right = rightParts.join('  ');
 
-  return [titleLine, dirLine, horizontalRule(cols)];
+  const gap = cols - visibleLength(left) - visibleLength(right);
+  let titleLine: string;
+  if (gap >= 2) {
+    titleLine = `${left}${' '.repeat(gap)}${right}`;
+  } else {
+    // Tight terminal fallback: drop optional history/brand padding so header never wraps
+    const compactLeft = tabs;
+    const compactRight = laterBadge ? `${laterBadge}  ${clock}` : clock;
+    const compactGap = Math.max(1, cols - visibleLength(compactLeft) - visibleLength(compactRight));
+    titleLine = `${compactLeft}${' '.repeat(compactGap)}${compactRight}`;
+  }
+
+  return [titleLine, horizontalRule(cols)];
 }
 
 function renderDumpPhase(state: EngineState, ui: TuiUiState, cols: number): string[] {
   const lines: string[] = [
-    `${ANSI.bold}Phase 1: Brain Dump${ANSI.reset}  ${ANSI.gray}(1 line = 1 thought · immediate .md file · type "done" or Esc/Tab to Triage)${ANSI.reset}`,
     '',
-    `${ANSI.cyan}❯${ANSI.reset} ${ui.dumpBuffer}${ANSI.inverse} ${ANSI.reset}`,
+    `${ANSI.cyan}›${ANSI.reset} ${ui.dumpBuffer}${ANSI.inverse} ${ANSI.reset}`,
     '',
   ];
 
   if (ui.capturedThisSession.length > 0) {
-    lines.push(`${ANSI.gray}Captured this session (${ui.capturedThisSession.length}):${ANSI.reset}`);
+    lines.push(`${ANSI.gray}Captured (${ui.capturedThisSession.length})${ANSI.reset}`);
     const recent = ui.capturedThisSession.slice(-10);
     for (const id of recent) {
       const task = state.tasks[id];
       if (task) {
-        lines.push(`  ${ANSI.green}•${ANSI.reset} ${truncate(task.title, cols - 6)}`);
+        lines.push(`  ${ANSI.gray}·${ANSI.reset} ${truncate(task.title, cols - 6)}`);
       }
     }
   } else {
-    lines.push(`${ANSI.gray}Type a thought and press Enter. Zero distractions.${ANSI.reset}`);
+    lines.push(`${ANSI.gray}Write a thought and press Enter.${ANSI.reset}`);
   }
 
   return lines;
@@ -113,38 +136,31 @@ function renderDumpPhase(state: EngineState, ui: TuiUiState, cols: number): stri
 
 function renderTriagePhase(state: EngineState, cols: number): string[] {
   const queue = state.triageQueue;
-  const lines: string[] = [
-    `${ANSI.bold}Phase 2: Triage${ANSI.reset}  ${ANSI.gray}(← h: Later · → l: Now · A: Accept All · a: Append)${ANSI.reset}`,
-    '',
-  ];
+  const lines: string[] = [''];
 
   if (queue.length === 0) {
-    lines.push(`${ANSI.green}Triage queue is clear!${ANSI.reset}`);
-    lines.push(`${ANSI.gray}Press [3] for Agenda, [1] for Brain Dump, or [a] to append a thought.${ANSI.reset}`);
+    lines.push(`${ANSI.green}Queue clear.${ANSI.reset}`);
+    lines.push(`${ANSI.gray}[3] Agenda · [1] Dump · [a] Append${ANSI.reset}`);
     return lines;
   }
 
   const topId = queue[0]!;
   const task = state.tasks[topId];
-  const cardWidth = Math.min(Math.max(36, cols - 8), 76);
+  const cardWidth = Math.min(Math.max(36, cols - 8), 72);
   const border = '─'.repeat(cardWidth - 2);
 
-  lines.push(`${ANSI.gray}Item 1 of ${queue.length}${ANSI.reset}`);
+  lines.push(`${ANSI.gray}1 / ${queue.length}  ·  ${task?.duration ?? 30}m${ANSI.reset}`);
   lines.push(`┌${border}┐`);
   lines.push(`│ ${ANSI.bold}${truncate(task?.title ?? topId, cardWidth - 4).padEnd(cardWidth - 4)}${ANSI.reset} │`);
-  lines.push(
-    `│ ${ANSI.gray}${`Duration: ${task?.duration ?? 30}m   File: ${topId}.md`.slice(0, cardWidth - 4).padEnd(cardWidth - 4)}${ANSI.reset} │`,
-  );
   lines.push(`└${border}┘`);
   lines.push('');
   lines.push(
-    `  ${ANSI.magenta}[h / ←] Later${ANSI.reset}        ${ANSI.green}[l / →] Now${ANSI.reset}        ${ANSI.cyan}[A] Accept All (${queue.length})${ANSI.reset}`,
+    `  ${ANSI.magenta}[h] ← Later${ANSI.reset}      ${ANSI.cyan}[A] All (${queue.length})${ANSI.reset}      ${ANSI.green}Now → [l]${ANSI.reset}`,
   );
 
   if (queue.length > 1) {
     lines.push('');
-    lines.push(`${ANSI.gray}Up next:${ANSI.reset}`);
-    for (const id of queue.slice(1, 6)) {
+    for (const id of queue.slice(1, 5)) {
       const upcoming = state.tasks[id];
       lines.push(`  ${ANSI.gray}· ${truncate(upcoming?.title ?? id, cols - 6)}${ANSI.reset}`);
     }
@@ -165,7 +181,6 @@ function computeScrollWindow(total: number, selectedIndex: number, maxVisible: n
     return { start: 0, end: total, hiddenAbove: 0, hiddenBelow: 0 };
   }
 
-  // Reserve up to 2 lines for above/below indicators when scrolling
   let capacity = Math.max(1, maxVisible);
   let start = Math.max(0, selectedIndex - Math.floor(capacity / 2));
   let end = Math.min(total, start + capacity);
@@ -173,7 +188,6 @@ function computeScrollWindow(total: number, selectedIndex: number, maxVisible: n
     start = Math.max(0, end - capacity);
   }
 
-  // Re-adjust capacity accounting for visible overflow indicator lines
   const indicators = (start > 0 ? 1 : 0) + (end < total ? 1 : 0);
   if (indicators > 0 && maxVisible > indicators) {
     capacity = maxVisible - indicators;
@@ -216,7 +230,7 @@ function renderInspector(
 
   const task = slot.task;
   const taskMap = toTaskMap(Object.values(state.tasks));
-  const descendants = getReachableTodoDescendants(task.id, taskMap);
+  const descendants = task.links.length > 0 ? getReachableTodoDescendants(task.id, taskMap) : [];
   const childSum = slot.durationMinutes - task.duration;
   const stoneInfo = task.anchored && task.due ? ` · Stone due: ${task.due}` : ' · Liquid';
 
@@ -252,20 +266,10 @@ function renderAgendaPhase(
   cols: number,
   bodyBudget: number,
 ): string[] {
-  if (ui.showLater) {
-    return renderLaterDrawer(state, ui, cols, bodyBudget);
-  }
-
-  const lines: string[] = [
-    `${ANSI.bold}Phase 3: Agenda ("Patak és Kövek")${ANSI.reset}  ${ANSI.gray}(Uniform cards · Strict liquid order · Present-time primacy)${ANSI.reset}`,
-    '',
-  ];
+  const lines: string[] = [''];
 
   if (slots.length === 0) {
-    lines.push(`${ANSI.gray}Your stream is empty.${ANSI.reset}`);
-    lines.push(
-      `${ANSI.gray}Press [1] for Brain Dump, [a] to append a thought, or [L] to pull from Later.${ANSI.reset}`,
-    );
+    lines.push(`${ANSI.gray}Stream is clear. [1] Dump · [a] Append · [L] Later${ANSI.reset}`);
     return lines;
   }
 
@@ -275,6 +279,7 @@ function renderAgendaPhase(
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
   const window = computeScrollWindow(slots.length, ui.selectedIndex, listBudget);
   const taskMap = toTaskMap(Object.values(state.tasks));
+  const needle = ui.searchQuery.trim().toLowerCase();
 
   if (window.hiddenAbove > 0) {
     lines.push(`${ANSI.gray}  ▲ ${window.hiddenAbove} more above${ANSI.reset}`);
@@ -287,7 +292,7 @@ function renderAgendaPhase(
     const range = `${formatHHMM(slot.start)} - ${formatHHMM(slot.end)}`;
 
     if (slot.kind === 'ghost') {
-      const label = `${range} [GHOST] Ghost gap (${slot.durationMinutes}m) — press m/Enter to materialize`;
+      const label = `${range} [GHOST] Ghost gap (${slot.durationMinutes}m)`;
       const formatted = isSelected
         ? `${pointer} ${ANSI.inverse}${ANSI.yellow}${truncate(label, cols - 4)}${ANSI.reset}`
         : `${pointer} ${ANSI.dim}${ANSI.yellow}${truncate(label, cols - 4)}${ANSI.reset}`;
@@ -302,10 +307,13 @@ function renderAgendaPhase(
     const tag = slot.anchored ? '[KŐ]  ' : '[TASK]';
     const rawLine = `${range} ${tag} ${slot.task.title} (${slot.durationMinutes}m${extraRollup})`;
     const clipped = truncate(rawLine, cols - 4);
+    const isMatch = needle.length > 0 && slot.task.title.toLowerCase().includes(needle);
 
     if (isSelected) {
       const color = slot.anchored ? ANSI.magenta : ANSI.cyan;
       lines.push(`${pointer} ${ANSI.inverse}${color}${clipped}${ANSI.reset}`);
+    } else if (isMatch) {
+      lines.push(`${pointer} ${ANSI.yellow}${clipped}${ANSI.reset}`);
     } else if (slot.anchored) {
       lines.push(`${pointer} ${ANSI.magenta}${ANSI.bold}${clipped}${ANSI.reset}`);
     } else {
@@ -336,17 +344,18 @@ function renderLaterDrawer(
 ): string[] {
   const laterIds = getActiveLaterTaskIds(state);
   const lines: string[] = [
-    `${ANSI.bold}${ANSI.magenta}Later List${ANSI.reset}  ${ANSI.gray}(j/k: move · l/Enter: promote to Now · x: done · L/Esc: back)${ANSI.reset}`,
+    `${ANSI.bold}${ANSI.magenta}Later (${laterIds.length})${ANSI.reset}`,
     '',
   ];
 
   if (laterIds.length === 0) {
-    lines.push(`${ANSI.gray}No tasks in Later.${ANSI.reset}`);
+    lines.push(`${ANSI.gray}Nothing deferred.${ANSI.reset}`);
     return lines;
   }
 
   const listBudget = Math.max(1, bodyBudget - lines.length);
   const window = computeScrollWindow(laterIds.length, ui.laterSelectedIndex, listBudget);
+  const needle = ui.searchQuery.trim().toLowerCase();
 
   if (window.hiddenAbove > 0) {
     lines.push(`${ANSI.gray}  ▲ ${window.hiddenAbove} more above${ANSI.reset}`);
@@ -359,9 +368,14 @@ function renderLaterDrawer(
     const pointer = isSelected ? `${ANSI.magenta}▸${ANSI.reset}` : ' ';
     const stoneTag = task.anchored ? '[KŐ] ' : '';
     const text = truncate(`${stoneTag}${task.title} (${task.duration}m)`, cols - 4);
-    lines.push(
-      isSelected ? `${pointer} ${ANSI.inverse}${ANSI.magenta}${text}${ANSI.reset}` : `${pointer} ${text}`,
-    );
+    const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);
+    if (isSelected) {
+      lines.push(`${pointer} ${ANSI.inverse}${ANSI.magenta}${text}${ANSI.reset}`);
+    } else if (isMatch) {
+      lines.push(`${pointer} ${ANSI.yellow}${text}${ANSI.reset}`);
+    } else {
+      lines.push(`${pointer} ${text}`);
+    }
   }
 
   if (window.hiddenBelow > 0) {
@@ -377,35 +391,29 @@ function renderHelpOverlay(): string[] {
     '',
     `${ANSI.bold}Global:${ANSI.reset}`,
     '  1 / 2 / 3      Switch phase (Brain Dump / Triage / Agenda)',
+    '  L              Toggle Later drawer',
     '  u / Ctrl+r     Undo / Redo (synced to Markdown files)',
     '  R              Reload Markdown tasks from disk',
-    '  ?              Toggle this help screen',
-    '  q / Ctrl+c     Quit',
+    '  ? / q / ^c     Toggle help / Quit',
     '',
     `${ANSI.bold}Phase 1 — Brain Dump:${ANSI.reset}`,
     '  Enter          Capture thought immediately to a flat .md file',
-    '  Ctrl+u         Clear current input line',
-    '  "done" + Enter Finish Brain Dump and enter Triage / Agenda',
-    '  Esc / Tab      Finish Brain Dump',
+    '  Ctrl+w / ^u    Delete last word / Clear line',
+    '  "done"/Esc/Tab Finish Brain Dump → Triage / Agenda',
     '',
     `${ANSI.bold}Phase 2 — Triage:${ANSI.reset}`,
-    '  l / →          Swipe Right → Now (Agenda)',
-    '  h / ←          Swipe Left  → Later',
-    '  A              Accept All remaining items into Now',
-    '  a              Append a new thought',
+    '  l / →  h / ←   Swipe Right → Now  /  Swipe Left → Later',
+    '  A / a / r      Accept All / Append thought / Rename card',
     '',
-    `${ANSI.bold}Phase 3 — Agenda ("Patak és Kövek"):${ANSI.reset}`,
-    '  j / k          Move selection down / up (g / G: top / bottom)',
+    `${ANSI.bold}Phase 3 — Agenda ("Patak és Kövek") & Later:${ANSI.reset}`,
+    '  j/k  g/G ^d/^u Move selection (line / ends / half-page)',
+    '  /  n / N       Search tasks / Next & previous match',
     '  J / K          Reorder selected liquid task down / up',
     '  + / - (] / [)  Step duration up / down (Checkpoint v1 UX scale)',
-    '  s              Anchor as Stone (HH:MM) or unanchor back to Liquid',
-    '  r              Rename selected task',
-    '  i              Toggle task inspector (file, rollup & linked subtasks)',
-    '  m / Enter      Materialize selected Ghost gap into a concrete task',
-    '  x / Space      Mark task done',
-    '  d              Defer task to Later',
-    '  L              Toggle Later drawer (promote with l / Enter)',
-    '  a              Append new thought to Triage',
+    '  s / S          Toggle Stone anchor / Reschedule Stone time',
+    '  r / i / o      Rename / Task inspector / Open .md in $EDITOR',
+    '  m / Enter      Materialize Ghost (or open/inspect task)',
+    '  x / Space / d  Mark done / Defer to Later (l: promote in Later)',
     '',
     `${ANSI.gray}Press Esc, ?, or q to close help.${ANSI.reset}`,
   ];
@@ -416,19 +424,27 @@ function renderPrompt(ui: TuiUiState): string | null {
   if (mode.kind === 'none') {
     return null;
   }
+  if (mode.kind === 'search') {
+    return `${ANSI.yellow}/${ANSI.reset}${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: jump · Esc: cancel)${ANSI.reset}`;
+  }
   if (mode.kind === 'append') {
-    return `${ANSI.cyan}Append thought:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: save · Ctrl+u: clear · Esc: cancel)${ANSI.reset}`;
+    return `${ANSI.cyan}Append:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: save · ^w/^u: edit · Esc: cancel)${ANSI.reset}`;
   }
   if (mode.kind === 'materialize') {
-    return `${ANSI.yellow}Materialize Ghost (${mode.ghost.durationMinutes}m):${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: create · Esc: cancel)${ANSI.reset}`;
+    return `${ANSI.yellow}Fill ${mode.ghost.durationMinutes}m gap:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: create · Esc: cancel)${ANSI.reset}`;
   }
   if (mode.kind === 'rename') {
-    return `${ANSI.cyan}Rename task:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: save · Ctrl+u: clear · Esc: cancel)${ANSI.reset}`;
+    return `${ANSI.cyan}Rename:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: save · ^w/^u: edit · Esc: cancel)${ANSI.reset}`;
   }
-  return `${ANSI.magenta}Stone due time (HH:MM or ISO) for "${mode.taskTitle}":${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: anchor · Esc: cancel)${ANSI.reset}`;
+  return `${ANSI.magenta}Stone time (HH:MM) for "${mode.taskTitle}":${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: set · Esc: cancel)${ANSI.reset}`;
 }
 
-function renderFooter(state: EngineState, ui: TuiUiState, cols: number): string[] {
+function renderFooter(
+  state: EngineState,
+  ui: TuiUiState,
+  slots: readonly TimelineSlot[],
+  cols: number,
+): string[] {
   const lines: string[] = [horizontalRule(cols)];
 
   const prompt = renderPrompt(ui);
@@ -443,14 +459,24 @@ function renderFooter(state: EngineState, ui: TuiUiState, cols: number): string[
 
   let hints: string;
   if (state.phase === 'dump') {
-    hints = 'Enter: capture thought · Ctrl+u: clear · "done"/Esc/Tab: Triage · Ctrl+c: quit';
-  } else if (state.phase === 'triage') {
-    hints = 'h/←: Later · l/→: Now · A: Accept All · a: Append · R: Reload · u/^r: Undo/Redo · ?: Help · q: Quit';
+    hints = 'Enter: capture · ^w: del word · ^u: clear · Esc/Tab: triage · ^c: quit';
   } else if (ui.showLater) {
-    hints = 'j/k: nav · l/Enter: promote to Now · x: done · L/Esc: Agenda · R: Reload · u/^r: Undo/Redo · q: Quit';
+    hints = ui.searchQuery
+      ? `/${ui.searchQuery} · n/N: next · l: now · x: done · o: edit · Esc: clear`
+      : 'j/k: nav · l: now · x: done · r: rename · o: edit · /: find · L/Esc: back';
+  } else if (state.phase === 'triage') {
+    hints = 'h: later · l: now · A: all · a: add · r: rename · L: later · u: undo · ?: keys';
   } else {
-    hints =
-      'j/k: nav · J/K: move · +/-: dur · s: stone · r: rename · i: info · m: ghost · x: done · d: later · L: Later · R: reload · ?: help · q: quit';
+    const selected = slots[ui.selectedIndex];
+    if (ui.searchQuery) {
+      hints = `/${ui.searchQuery} · n/N: match · Esc: clear · Enter: open/fill · ?: keys`;
+    } else if (selected?.kind === 'ghost') {
+      hints = 'm/Enter: fill gap · j/k: nav · /: find · a: add · u: undo · ?: keys · q: quit';
+    } else if (selected?.kind === 'task' && selected.anchored) {
+      hints = 'j/k: nav · +/-: dur · S: time · s: liquid · o: edit · x: done · d: later · ?: keys';
+    } else {
+      hints = 'j/k: nav · J/K: move · +/-: dur · s: stone · o: edit · x: done · d: later · ?: keys';
+    }
   }
 
   lines.push(`${ANSI.gray}${truncate(hints, cols)}${ANSI.reset}`);
@@ -473,7 +499,7 @@ export function renderTui(
   const cols = Math.max(40, viewport.cols);
 
   const header = renderHeader(state, ui, now, canUndo, canRedo, cols);
-  const footer = renderFooter(state, ui, cols);
+  const footer = renderFooter(state, ui, slots, cols);
   const bodyBudget = Math.max(4, viewport.rows - header.length - footer.length);
 
   let body: string[];
@@ -481,6 +507,8 @@ export function renderTui(
     body = renderHelpOverlay();
   } else if (state.phase === 'dump') {
     body = renderDumpPhase(state, ui, cols);
+  } else if (ui.showLater) {
+    body = renderLaterDrawer(state, ui, cols, bodyBudget);
   } else if (state.phase === 'triage') {
     body = renderTriagePhase(state, cols);
   } else {

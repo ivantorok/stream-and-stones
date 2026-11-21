@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { watch, type FSWatcher } from 'node:fs';
 import readline from 'node:readline';
 import { FsTaskRepository, PersistentEngine } from '../adapters/index.js';
 import { TuiController, type KeyEvent } from './controller.js';
@@ -12,7 +14,16 @@ export interface RunTuiOptions {
 
 const ENTER_ALT_SCREEN = '\x1b[?1049h\x1b[?25l';
 const EXIT_ALT_SCREEN = '\x1b[?25h\x1b[?1049l';
-const CLEAR_HOME = '\x1b[2J\x1b[H';
+const SYNC_START = '\x1b[?2026h';
+const SYNC_END = '\x1b[?2026l';
+const CURSOR_HOME = '\x1b[H';
+const CLEAR_EOL = '\x1b[K';
+const CLEAR_BELOW = '\x1b[J';
+
+function formatSynchronizedFrame(frame: string): string {
+  const lines = frame.split('\n').join(`${CLEAR_EOL}\n`);
+  return `${SYNC_START}${CURSOR_HOME}${lines}${CLEAR_EOL}${CLEAR_BELOW}${SYNC_END}`;
+}
 
 export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   const stdin = options.stdin ?? process.stdin;
@@ -27,14 +38,54 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
 
   const repository = new FsTaskRepository(options.workspaceDir);
   const { engine, warnings } = await PersistentEngine.open(repository);
-  const controller = new TuiController(engine, options.workspaceDir);
+
+  let closed = false;
+  let lastFrame = '';
+  let lastSelfActionAt = 0;
+  let watcher: FSWatcher | null = null;
+  let watchDebounce: ReturnType<typeof setTimeout> | null = null;
+  let externalEditActive = false;
+
+  const openInExternalEditor = (filePath: string): void => {
+    const editorCmd = (process.env.VISUAL || process.env.EDITOR || 'vi').trim();
+    const parts = editorCmd.split(/\s+/).filter(Boolean);
+    const bin = parts[0] || 'vi';
+    const args = [...parts.slice(1), filePath];
+
+    externalEditActive = true;
+    try {
+      if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
+        stdin.setRawMode(false);
+      }
+      stdin.pause();
+      stdout.write(EXIT_ALT_SCREEN);
+
+      spawnSync(bin, args, { stdio: 'inherit' });
+    } finally {
+      stdout.write(ENTER_ALT_SCREEN);
+      if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
+        stdin.setRawMode(true);
+      }
+      stdin.resume();
+      lastFrame = '';
+      lastSelfActionAt = Date.now();
+      externalEditActive = false;
+    }
+  };
+
+  const controller = new TuiController(engine, options.workspaceDir, () => new Date(), {
+    onOpenTaskFile: openInExternalEditor,
+  });
 
   if (warnings.length > 0) {
     controller.ui.statusMessage = `Loaded with ${warnings.length} skipped file(s).`;
     controller.ui.statusTone = 'error';
   }
 
-  const draw = (): void => {
+  const draw = (force = false): void => {
+    if (closed || externalEditActive) {
+      return;
+    }
     const now = controller.getNow();
     const slots = controller.getTimeline();
     const cols = stdout.columns || 100;
@@ -48,10 +99,13 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       engine.canRedo,
       { cols, rows },
     );
-    stdout.write(CLEAR_HOME + frame);
+    if (!force && frame === lastFrame) {
+      return;
+    }
+    lastFrame = frame;
+    stdout.write(formatSynchronizedFrame(frame));
   };
 
-  let closed = false;
   let processing = Promise.resolve();
 
   await new Promise<void>((resolve) => {
@@ -61,8 +115,14 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       }
       closed = true;
       clearInterval(timer);
+      if (watchDebounce !== null) {
+        clearTimeout(watchDebounce);
+        watchDebounce = null;
+      }
+      watcher?.close();
+      watcher = null;
       stdin.off('keypress', onKeypress);
-      stdout.off('resize', draw);
+      stdout.off('resize', onResize);
       process.off('SIGINT', onSignal);
       process.off('SIGTERM', onSignal);
       if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
@@ -77,8 +137,12 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       cleanup();
     };
 
+    const onResize = (): void => {
+      draw(true);
+    };
+
     const onKeypress = (_str: string, key: readline.Key): void => {
-      if (closed) {
+      if (closed || externalEditActive) {
         return;
       }
       const event: KeyEvent = {
@@ -94,7 +158,9 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
           if (closed) {
             return;
           }
+          lastSelfActionAt = Date.now();
           const action = await controller.handleKey(event);
+          lastSelfActionAt = Date.now();
           if (action === 'quit') {
             cleanup();
           } else {
@@ -114,15 +180,57 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       }
     }, tickMs);
 
+    try {
+      watcher = watch(options.workspaceDir, (_eventType, filename) => {
+        if (closed || externalEditActive) {
+          return;
+        }
+        const name = typeof filename === 'string' ? filename : '';
+        if (name.startsWith('.tmp-')) {
+          return;
+        }
+        if (name.length > 0 && !name.endsWith('.md') && name !== '.stream-and-stones.json') {
+          return;
+        }
+        // Ignore fs events caused by our own recent writes
+        if (Date.now() - lastSelfActionAt < 250) {
+          return;
+        }
+        if (watchDebounce !== null) {
+          clearTimeout(watchDebounce);
+        }
+        watchDebounce = setTimeout(() => {
+          watchDebounce = null;
+          if (closed || externalEditActive) {
+            return;
+          }
+          processing = processing
+            .then(async () => {
+              if (closed || externalEditActive) {
+                return;
+              }
+              await engine.reload();
+              controller.getTimeline();
+              draw();
+            })
+            .catch(() => {
+              // Silent background sync guard
+            });
+        }, 150);
+      });
+    } catch {
+      // fs.watch may be unavailable on some virtual filesystems; manual R reload still works.
+    }
+
     readline.emitKeypressEvents(stdin);
     stdin.setRawMode(true);
     stdin.resume();
     stdin.on('keypress', onKeypress);
-    stdout.on('resize', draw);
+    stdout.on('resize', onResize);
     process.on('SIGINT', onSignal);
     process.on('SIGTERM', onSignal);
 
     stdout.write(ENTER_ALT_SCREEN);
-    draw();
+    draw(true);
   });
 }

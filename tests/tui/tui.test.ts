@@ -220,4 +220,96 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(controller.ui.statusMessage).toContain('Reloaded 12 task(s)');
     expect(engine.state.tasks[engine.state.nowOrder[11]!]?.title).toBe('Final Milestone');
   });
+
+  it('supports keyboard-first search (/, n/N), Stone reschedule (S), Ctrl+w word delete, $EDITOR open (o), and wrap-proof 80-col minimalism', async () => {
+    let seq = 0;
+    const openedFiles: string[] = [];
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-k${String(++seq).padStart(3, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23), {
+      onOpenTaskFile: (filePath) => {
+        openedFiles.push(filePath);
+      },
+    });
+
+    // Ctrl+w deletes only the last word in Brain Dump
+    await typeText(controller, 'Draft release typo');
+    await press(controller, { name: 'w', ctrl: true });
+    expect(controller.ui.dumpBuffer).toBe('Draft release');
+    await press(controller, { name: 'return' });
+
+    await typeText(controller, 'Design sync');
+    await press(controller, { name: 'return' });
+    await typeText(controller, 'Ship release');
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'escape' });
+
+    // Triage rename ('r') + Accept All ('A')
+    await press(controller, { sequence: 'r' });
+    await press(controller, { name: 'u', ctrl: true });
+    await typeText(controller, 'Review release');
+    await press(controller, { name: 'return' });
+    await press(controller, { sequence: 'A' });
+    expect(engine.state.phase).toBe('agenda');
+
+    // Vim search '/' + 'n' / 'N' cycles matching tasks
+    await press(controller, { sequence: '/' });
+    await typeText(controller, 'release');
+    await press(controller, { name: 'return' });
+    expect(controller.ui.selectedIndex).toBe(0); // Review release
+    await press(controller, { sequence: 'n' });
+    expect(controller.ui.selectedIndex).toBe(2); // Ship release
+    await press(controller, { sequence: 'N' });
+    expect(controller.ui.selectedIndex).toBe(0); // back to Review release
+    await press(controller, { name: 'escape' });
+    expect(controller.ui.searchQuery).toBe('');
+
+    // Anchor 'Design sync' (index 1) at 18:00, then reschedule directly with 'S' to 18:15
+    await press(controller, { sequence: 'j' });
+    await press(controller, { sequence: 's' });
+    await press(controller, { name: 'u', ctrl: true });
+    await typeText(controller, '18:00');
+    await press(controller, { name: 'return' });
+
+    const stoneIdx = controller.getTimeline().findIndex((s) => s.kind === 'task' && s.anchored);
+    controller.ui.selectedIndex = stoneIdx;
+    await press(controller, { sequence: 'S' });
+    expect(controller.ui.inputMode.kind).toBe('anchor');
+    await press(controller, { name: 'u', ctrl: true });
+    await typeText(controller, '18:15');
+    await press(controller, { name: 'return' });
+
+    const rescheduledStone = controller.getTimeline().find((s) => s.kind === 'task' && s.anchored);
+    expect(rescheduledStone?.kind).toBe('task');
+    if (rescheduledStone?.kind === 'task') {
+      expect(rescheduledStone.task.due).toBe('2026-11-19T18:15:00');
+    }
+
+    // Pressing 'o' opens the task's flat .md file in external editor
+    const targetIdx = controller.getTimeline().findIndex((s) => s.kind === 'task' && s.anchored);
+    controller.ui.selectedIndex = targetIdx;
+    await press(controller, { sequence: 'o' });
+    expect(openedFiles).toHaveLength(1);
+    expect(openedFiles[0]).toMatch(/\.md$/);
+
+    // Header and footer never exceed an 80-column terminal width
+    const frame80 = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    const lines = frame80.split('\n');
+    expect(lines).toHaveLength(24);
+    for (const line of lines) {
+      expect(line.length).toBeLessThanOrEqual(80);
+    }
+  });
 });

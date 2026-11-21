@@ -83,6 +83,11 @@ export interface DomPointerEvent extends DomEvent {
 
 export interface DomKeyboardEvent extends DomEvent {
   readonly key: string;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly shiftKey?: boolean;
+  readonly altKey?: boolean;
+  readonly target?: DomElement | null;
 }
 
 export interface DomElement {
@@ -95,6 +100,7 @@ export interface DomElement {
   placeholder?: string;
   type?: string;
   disabled?: boolean;
+  tabIndex?: number;
   title: string;
   appendChild<T extends DomElement>(node: T): T;
   removeChild<T extends DomElement>(child: T): T;
@@ -104,11 +110,15 @@ export interface DomElement {
   addEventListener(type: string, listener: (event: any) => void): void;
   removeEventListener(type: string, listener: (event: any) => void): void;
   focus?(): void;
+  blur?(): void;
+  contains?(other: DomElement | null): boolean;
+  scrollIntoView?(options?: { block?: 'nearest' | 'center' | 'start' | 'end' }): void;
   setPointerCapture?(pointerId: number): void;
   releasePointerCapture?(pointerId: number): void;
 }
 
 export interface DomDocument {
+  readonly activeElement?: DomElement | null;
   createElement(tagName: string): DomElement;
 }
 
@@ -144,6 +154,7 @@ export interface ObsidianVault {
   getMarkdownFiles(): ObsidianTFile[];
   getAbstractFileByPath(path: string): ObsidianTAbstractFile | null;
   read(file: ObsidianTFile): Promise<string>;
+  cachedRead?(file: ObsidianTFile): Promise<string>;
   create(path: string, data: string): Promise<ObsidianTFile>;
   modify(file: ObsidianTFile, data: string): Promise<void>;
   delete(file: ObsidianTAbstractFile): Promise<void>;
