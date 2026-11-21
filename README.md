@@ -10,7 +10,7 @@ Hexagonal TypeScript implementation of the **Checkpoint v1** specification ([doc
   - **Storage Ports & Time Utilities (`TaskRepository`, `reconcileEngineState`, `parseDueInput`)** — clean hexagonal boundary for persistence adapters.
 - **Direct File IO Adapter (`src/adapters/`)** — flat `.md` file persistence (`FsTaskRepository` + `PersistentEngine`) with atomic writes, immediate file creation on Brain Dump, `.stream-and-stones.json` ordering metadata, disk reload reconciliation (`reload()`), and zero `now/` or `later/` folder moves.
 - **Interactive TUI Client (`src/tui/`)** — zero-dependency ANSI terminal UI with Vim keybindings across Brain Dump, Triage, and Agenda phases, live clock tick, viewport scrolling, task inspector (`i`), inline rename (`r`), disk reload (`R`), Stone anchoring (`HH:MM`), Ghost materialization, Later drawer, and scriptable CLI flags (`--dump-timeline`, `--json`, `--add`).
-- **Obsidian Plugin Layer (`src/obsidian/`, `obsidian/`)** — flat Vault persistence adapter (`ObsidianVaultRepository`), reactive headless view model (`ObsidianViewModel`) with touch/swipe triage (`resolveSwipeDecision`), debounced external Vault file-sync controller (`VaultSyncController`), plus `obsidian/manifest.json` and `obsidian/styles.css`.
+- **Obsidian Plugin (`src/obsidian/`, `obsidian/`)** — flat Vault persistence adapter (`ObsidianVaultRepository`), reactive ViewModel (`ObsidianViewModel`), debounced external Vault file-sync (`VaultSyncController`), interactive 3-phase DOM renderer (`StreamAndStonesViewRenderer`) with pointer/touch swipe triage, uniform-height Agenda cards, 1-click Ghost materialization, inline Stone anchoring & rename, Later drawer, plugin lifecycle/settings controller (`StreamAndStonesPluginController`), real Obsidian `Plugin`/`ItemView`/`PluginSettingTab` entry point (`src/obsidian/main.ts`), and bundle build script (`npm run build:obsidian` → `dist/obsidian-plugin/{main.js,manifest.json,styles.css}`).
 
 ## Commands
 
@@ -19,11 +19,16 @@ npm install
 npm test
 npm run typecheck
 npm run build
+npm run build:obsidian   # Outputs installable Obsidian plugin to dist/obsidian-plugin/
 npm run tui -- ./tasks
 node dist/tui/cli.js ./tasks --add "Quick thought"
 node dist/tui/cli.js ./tasks --dump-timeline
 node dist/tui/cli.js ./tasks --dump-timeline --json
 ```
+
+### Installing the Obsidian Plugin
+
+Run `npm run build:obsidian` and copy `dist/obsidian-plugin/` into `<your-vault>/.obsidian/plugins/stream-and-stones/`. Enable **Stream & Stones (Patak és Kövek)** in Obsidian Settings → Community Plugins.
 
 ## TUI Keybindings (Vim)
 

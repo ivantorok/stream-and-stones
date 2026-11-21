@@ -1,0 +1,29 @@
+import { copyFile, mkdir } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const rootDir = resolve(__dirname, '..');
+const outDir = resolve(rootDir, 'dist', 'obsidian-plugin');
+
+await mkdir(outDir, { recursive: true });
+
+await build({
+  entryPoints: [resolve(rootDir, 'src', 'obsidian', 'main.ts')],
+  bundle: true,
+  format: 'cjs',
+  target: 'es2022',
+  platform: 'browser',
+  external: ['obsidian'],
+  outfile: resolve(outDir, 'main.js'),
+  sourcemap: false,
+  logLevel: 'info',
+});
+
+await Promise.all([
+  copyFile(resolve(rootDir, 'obsidian', 'manifest.json'), resolve(outDir, 'manifest.json')),
+  copyFile(resolve(rootDir, 'obsidian', 'styles.css'), resolve(outDir, 'styles.css')),
+]);
+
+process.stdout.write(`Built Obsidian plugin bundle in ${outDir}\n`);

@@ -7,10 +7,12 @@
   padding: 12px;
   height: 100%;
   box-sizing: border-box;
+  overflow-y: auto;
 }
 
 .sns-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -18,33 +20,203 @@
   padding-bottom: 8px;
 }
 
-.sns-tabs {
+.sns-tabs,
+.sns-toolbar {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
-.sns-tab {
-  padding: 4px 10px;
-  border-radius: 6px;
-  cursor: pointer;
+.sns-clock {
+  font-family: var(--font-monospace);
+  font-size: 0.9em;
+  color: var(--text-muted);
+  padding: 0 4px;
 }
 
-.sns-tab.is-active {
+.sns-tab,
+.sns-btn,
+.sns-icon-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  cursor: pointer;
+  font-size: 0.88em;
+}
+
+.sns-icon-btn {
+  padding: 2px 7px;
+  font-size: 0.84em;
+}
+
+.sns-tab.is-active,
+.sns-btn.is-active,
+.sns-btn-primary {
   background: var(--interactive-accent);
+  border-color: var(--interactive-accent);
   color: var(--text-on-accent);
   font-weight: 600;
 }
 
-/* Uniform card height (Checkpoint v1 Section 3.1: never calendar-stretched) */
+.sns-btn:disabled,
+.sns-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sns-status {
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 0.85em;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+}
+
+.sns-status.is-error {
+  border-color: var(--color-red);
+  color: var(--color-red);
+}
+
+.sns-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1 1 auto;
+}
+
+.sns-hint,
+.sns-empty {
+  color: var(--text-muted);
+  font-size: 0.9em;
+  margin: 0;
+}
+
+.sns-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.sns-input,
+.sns-inline-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.sns-inline-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+}
+
+.sns-inline-input {
+  padding: 3px 8px;
+  max-width: 180px;
+}
+
+.sns-section-label {
+  font-size: 0.8em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.sns-mini-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--text-muted);
+  font-size: 0.9em;
+}
+
+/* Phase 2: Touch / Swipe Triage */
+.sns-triage-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sns-triage-card {
+  padding: 24px 20px;
+  border-radius: 12px;
+  border: 2px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  touch-action: pan-y;
+  user-select: none;
+  cursor: grab;
+  transition: transform 120ms ease-out, border-color 120ms ease-out;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: center;
+}
+
+.sns-triage-card.is-dragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+.sns-triage-card.swipe-now {
+  border-color: var(--color-green);
+}
+
+.sns-triage-card.swipe-later {
+  border-color: var(--color-purple);
+}
+
+.sns-triage-meta,
+.sns-triage-hint {
+  font-size: 0.82em;
+  color: var(--text-muted);
+}
+
+.sns-triage-title {
+  font-size: 1.15em;
+  font-weight: 600;
+}
+
+.sns-triage-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+
+.sns-btn-now {
+  border-color: var(--color-green);
+}
+
+.sns-btn-later {
+  border-color: var(--color-purple);
+}
+
+/* Phase 3: Uniform-height Agenda cards (Checkpoint v1 Section 3.1) */
+.sns-timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .sns-slot-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   min-height: 48px;
   padding: 8px 12px;
   border-radius: 8px;
   border: 1px solid var(--background-modifier-border);
   background: var(--background-secondary);
+  box-sizing: border-box;
 }
 
 .sns-slot-card.is-stone {
@@ -65,21 +237,82 @@
   color: var(--text-normal);
 }
 
-/* Touch / Swipe Triage Card */
-.sns-triage-card {
-  padding: 24px 20px;
-  border-radius: 12px;
-  border: 1px solid var(--background-modifier-border);
+.sns-slot-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sns-slot-time {
+  font-family: var(--font-monospace);
+  font-size: 0.85em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.sns-badge-stone {
+  font-size: 0.78em;
+  font-weight: 700;
+  color: var(--color-purple);
+  white-space: nowrap;
+}
+
+.sns-slot-title {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sns-slot-title:hover {
+  text-decoration: underline;
+}
+
+.sns-slot-duration {
+  font-family: var(--font-monospace);
+  font-size: 0.82em;
+  color: var(--text-muted);
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.sns-slot-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Later Drawer */
+.sns-later-drawer {
+  border-top: 1px solid var(--background-modifier-border);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sns-later-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sns-later-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
   background: var(--background-secondary);
-  touch-action: pan-y;
-  user-select: none;
-  transition: transform 120ms ease-out;
-}
-
-.sns-triage-card.swipe-now {
-  border-color: var(--color-green);
-}
-
-.sns-triage-card.swipe-later {
-  border-color: var(--color-purple);
+  border: 1px solid var(--background-modifier-border);
 }

@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
+    "build:obsidian": "node scripts/build-obsidian.mjs",
     "tui": "npm run build && node dist/tui/cli.js"
   },
   "devDependencies": {

@@ -1,7 +1,19 @@
 export {
   DEFAULT_OBSIDIAN_SETTINGS,
+  MAX_SWIPE_THRESHOLD_PX,
+  MAX_TICK_INTERVAL_MS,
+  MIN_SWIPE_THRESHOLD_PX,
+  MIN_TICK_INTERVAL_MS,
   OBSIDIAN_META_FILENAME,
   STREAM_AND_STONES_VIEW_TYPE,
+  sanitizeObsidianSettings,
+  type DomClassList,
+  type DomDocument,
+  type DomElement,
+  type DomEvent,
+  type DomKeyboardEvent,
+  type DomPointerEvent,
+  type DomStyle,
   type ObsidianDataAdapter,
   type ObsidianEventRef,
   type ObsidianPluginSettings,
@@ -26,3 +38,11 @@ export {
   type ObsidianViewSnapshot,
 } from './view-model.js';
 export { VaultSyncController, type VaultSyncOptions } from './vault-sync.js';
+export {
+  StreamAndStonesViewRenderer,
+  type StreamAndStonesRendererOptions,
+} from './renderer.js';
+export {
+  StreamAndStonesPluginController,
+  type PluginControllerOptions,
+} from './plugin-controller.js';

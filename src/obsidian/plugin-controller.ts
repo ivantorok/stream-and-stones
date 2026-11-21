@@ -1,0 +1,198 @@
+import type { TaskNode, WorkflowPhase } from '../core/index.js';
+import { PersistentEngine } from '../adapters/persistent-engine.js';
+import { StreamAndStonesViewRenderer } from './renderer.js';
+import {
+  DEFAULT_OBSIDIAN_SETTINGS,
+  sanitizeObsidianSettings,
+  type DomDocument,
+  type DomElement,
+  type ObsidianPluginSettings,
+  type ObsidianVault,
+} from './types.js';
+import { ObsidianVaultRepository } from './vault-repository.js';
+import { VaultSyncController } from './vault-sync.js';
+import { ObsidianViewModel } from './view-model.js';
+
+export interface PluginControllerOptions {
+  readonly vault: ObsidianVault;
+  readonly loadSettings: () => Promise<unknown>;
+  readonly saveSettings: (settings: ObsidianPluginSettings) => Promise<void>;
+  readonly nowFn?: () => Date;
+  readonly syncDebounceMs?: number;
+  readonly openTaskFile?: (vaultPath: string) => void | Promise<void>;
+  readonly idGenerator?: (title: string, timestamp: Date) => string;
+}
+
+/**
+ * Runtime-agnostic controller managing the full Obsidian plugin lifecycle:
+ * - Settings loading, sanitization, persistence, and live reconfiguration
+ * - Vault repository, PersistentEngine, ObsidianViewModel, and VaultSyncController wiring
+ * - Present-time primacy clock tick timer
+ * - Mounted view tracking & automatic rebinding on folder changes
+ */
+export class StreamAndStonesPluginController {
+  private _settings: ObsidianPluginSettings = { ...DEFAULT_OBSIDIAN_SETTINGS };
+  private _repository: ObsidianVaultRepository | null = null;
+  private _engine: PersistentEngine | null = null;
+  private _viewModel: ObsidianViewModel | null = null;
+  private _syncController: VaultSyncController | null = null;
+  private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly mountedViews = new Set<StreamAndStonesViewRenderer>();
+  private unloaded = false;
+
+  constructor(private readonly options: PluginControllerOptions) {}
+
+  get settings(): ObsidianPluginSettings {
+    return this._settings;
+  }
+
+  get repository(): ObsidianVaultRepository {
+    if (!this._repository) {
+      throw new Error('Plugin controller has not been loaded yet.');
+    }
+    return this._repository;
+  }
+
+  get engine(): PersistentEngine {
+    if (!this._engine) {
+      throw new Error('Plugin controller has not been loaded yet.');
+    }
+    return this._engine;
+  }
+
+  get viewModel(): ObsidianViewModel {
+    if (!this._viewModel) {
+      throw new Error('Plugin controller has not been loaded yet.');
+    }
+    return this._viewModel;
+  }
+
+  async load(): Promise<void> {
+    this.unloaded = false;
+    const rawSettings = await this.options.loadSettings();
+    this._settings = sanitizeObsidianSettings(rawSettings);
+    await this.initializeWorkspace();
+    this.restartTickTimer();
+  }
+
+  private async initializeWorkspace(): Promise<void> {
+    if (this._syncController) {
+      this._syncController.dispose();
+      this._syncController = null;
+    }
+
+    const repo = new ObsidianVaultRepository(this.options.vault, this._settings.tasksFolder);
+    const { engine, warnings } = await PersistentEngine.open(repo, {
+      idGenerator: this.options.idGenerator,
+    });
+    const vm = new ObsidianViewModel(engine, {
+      nowFn: this.options.nowFn,
+      initialWarnings: warnings,
+    });
+    const sync = new VaultSyncController(this.options.vault, repo, vm, {
+      debounceMs: this.options.syncDebounceMs,
+    });
+    sync.start();
+
+    this._repository = repo;
+    this._engine = engine;
+    this._viewModel = vm;
+    this._syncController = sync;
+
+    for (const view of this.mountedViews) {
+      view.rebindViewModel(vm);
+    }
+  }
+
+  private restartTickTimer(): void {
+    if (this.tickTimer !== null) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+    if (this.unloaded) {
+      return;
+    }
+    this.tickTimer = setInterval(() => {
+      if (!this.unloaded && this._viewModel) {
+        this._viewModel.tick();
+      }
+    }, this._settings.tickIntervalMs);
+  }
+
+  async updateSettings(patch: Partial<ObsidianPluginSettings>): Promise<ObsidianPluginSettings> {
+    const prev = this._settings;
+    const next = sanitizeObsidianSettings({ ...prev, ...patch });
+    this._settings = next;
+    await this.options.saveSettings(next);
+
+    if (next.tasksFolder !== prev.tasksFolder) {
+      await this.initializeWorkspace();
+    }
+    if (next.tickIntervalMs !== prev.tickIntervalMs) {
+      this.restartTickTimer();
+    }
+    if (next.swipeThresholdPx !== prev.swipeThresholdPx) {
+      for (const view of this.mountedViews) {
+        view.updateOptions({ swipeThresholdPx: next.swipeThresholdPx });
+      }
+    }
+
+    return this._settings;
+  }
+
+  mountView(container: DomElement, doc: DomDocument): StreamAndStonesViewRenderer {
+    const renderer = new StreamAndStonesViewRenderer(container, doc, this.viewModel, {
+      swipeThresholdPx: this._settings.swipeThresholdPx,
+      onOpenTask: (taskId) => this.openTask(taskId),
+    });
+    this.mountedViews.add(renderer);
+    return renderer;
+  }
+
+  unmountView(renderer: StreamAndStonesViewRenderer): void {
+    this.mountedViews.delete(renderer);
+    renderer.dispose();
+  }
+
+  getTaskFilePath(taskId: string): string {
+    return this.repository.getTaskPath(taskId);
+  }
+
+  async openTask(taskId: string): Promise<void> {
+    if (!this.options.openTaskFile) {
+      return;
+    }
+    await this.options.openTaskFile(this.getTaskFilePath(taskId));
+  }
+
+  async quickCapture(rawTitle: string): Promise<TaskNode | null> {
+    return this.viewModel.submitDumpLine(rawTitle);
+  }
+
+  async openPhase(phase: WorkflowPhase): Promise<void> {
+    await this.viewModel.setPhase(phase);
+  }
+
+  async reloadFromVault(): Promise<void> {
+    await this.viewModel.reloadFromVault();
+  }
+
+  unload(): void {
+    if (this.unloaded) {
+      return;
+    }
+    this.unloaded = true;
+    if (this.tickTimer !== null) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+    if (this._syncController) {
+      this._syncController.dispose();
+      this._syncController = null;
+    }
+    for (const view of [...this.mountedViews]) {
+      view.dispose();
+    }
+    this.mountedViews.clear();
+  }
+}

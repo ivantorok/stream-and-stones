@@ -124,9 +124,14 @@ export class ObsidianVaultRepository implements TaskRepository {
     if (this.tasksFolder.length === 0) {
       return;
     }
-    const existing = this.vault.getAbstractFileByPath(this.tasksFolder);
-    if (!existing) {
-      await this.vault.createFolder(this.tasksFolder);
+    const segments = this.tasksFolder.split('/').filter((s) => s.length > 0);
+    let current = '';
+    for (const segment of segments) {
+      current = current.length > 0 ? `${current}/${segment}` : segment;
+      const existing = this.vault.getAbstractFileByPath(current);
+      if (!existing) {
+        await this.vault.createFolder(current);
+      }
     }
   }
 

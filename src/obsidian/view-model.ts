@@ -9,7 +9,7 @@ import {
   type TaskStatus,
   type WorkflowPhase,
 } from '../core/index.js';
-import type { PersistentEngine } from '../adapters/index.js';
+import type { PersistentEngine } from '../adapters/persistent-engine.js';
 import { DEFAULT_OBSIDIAN_SETTINGS } from './types.js';
 
 export interface ObsidianTaskSlotView {
@@ -368,12 +368,18 @@ export class ObsidianViewModel {
   }
 
   async undo(): Promise<void> {
+    if (!this.engine.canUndo) {
+      return;
+    }
     await this.engine.undo();
     this.setStatus('Undid last action.');
     this.emit();
   }
 
   async redo(): Promise<void> {
+    if (!this.engine.canRedo) {
+      return;
+    }
     await this.engine.redo();
     this.setStatus('Redid action.');
     this.emit();

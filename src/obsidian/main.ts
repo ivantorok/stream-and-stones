@@ -1,0 +1,199 @@
+import {
+  ItemView,
+  Notice,
+  Plugin,
+  PluginSettingTab,
+  Setting,
+  type App,
+  type WorkspaceLeaf,
+} from 'obsidian';
+import { StreamAndStonesPluginController } from './plugin-controller.js';
+import type { StreamAndStonesViewRenderer } from './renderer.js';
+import {
+  DEFAULT_OBSIDIAN_SETTINGS,
+  STREAM_AND_STONES_VIEW_TYPE,
+  type DomDocument,
+  type DomElement,
+} from './types.js';
+
+class StreamAndStonesItemView extends ItemView {
+  private renderer: StreamAndStonesViewRenderer | null = null;
+
+  constructor(
+    leaf: WorkspaceLeaf,
+    private readonly controller: StreamAndStonesPluginController,
+  ) {
+    super(leaf);
+  }
+
+  getViewType(): string {
+    return STREAM_AND_STONES_VIEW_TYPE;
+  }
+
+  getDisplayText(): string {
+    return 'Stream & Stones';
+  }
+
+  getIcon(): string {
+    return 'waves';
+  }
+
+  async onOpen(): Promise<void> {
+    const container = this.contentEl as unknown as DomElement;
+    const doc = this.contentEl.ownerDocument as unknown as DomDocument;
+    this.renderer = this.controller.mountView(container, doc);
+  }
+
+  async onClose(): Promise<void> {
+    if (this.renderer) {
+      this.controller.unmountView(this.renderer);
+      this.renderer = null;
+    }
+  }
+}
+
+class StreamAndStonesSettingTab extends PluginSettingTab {
+  constructor(
+    app: App,
+    plugin: StreamAndStonesPlugin,
+    private readonly controller: StreamAndStonesPluginController,
+  ) {
+    super(app, plugin);
+  }
+
+  display(): void {
+    const { containerEl } = this;
+    containerEl.innerHTML = '';
+
+    const heading = containerEl.ownerDocument.createElement('h2');
+    heading.textContent = 'Stream & Stones (Patak és Kövek)';
+    containerEl.appendChild(heading);
+
+    new Setting(containerEl)
+      .setName('Tasks folder')
+      .setDesc(
+        'Flat Vault folder where task Markdown files are stored (leave empty for Vault root). No now/ or later/ subfolders are ever created.',
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder(DEFAULT_OBSIDIAN_SETTINGS.tasksFolder)
+          .setValue(this.controller.settings.tasksFolder)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({ tasksFolder: value });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Clock tick interval (ms)')
+      .setDesc(
+        'How frequently present-time primacy recalculates the Agenda timeline (1000–300000 ms).',
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder(String(DEFAULT_OBSIDIAN_SETTINGS.tickIntervalMs))
+          .setValue(String(this.controller.settings.tickIntervalMs))
+          .onChange(async (value) => {
+            const parsed = Number(value);
+            if (Number.isFinite(parsed)) {
+              await this.controller.updateSettings({ tickIntervalMs: parsed });
+            }
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Triage swipe threshold (px)')
+      .setDesc('Horizontal pointer/touch drag distance required to commit a Left/Right triage swipe.')
+      .addText((text) =>
+        text
+          .setPlaceholder(String(DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx))
+          .setValue(String(this.controller.settings.swipeThresholdPx))
+          .onChange(async (value) => {
+            const parsed = Number(value);
+            if (Number.isFinite(parsed)) {
+              await this.controller.updateSettings({ swipeThresholdPx: parsed });
+            }
+          }),
+      );
+  }
+}
+
+export default class StreamAndStonesPlugin extends Plugin {
+  private controller!: StreamAndStonesPluginController;
+
+  async onload(): Promise<void> {
+    this.controller = new StreamAndStonesPluginController({
+      vault: this.app.vault,
+      loadSettings: () => this.loadData(),
+      saveSettings: (settings) => this.saveData(settings),
+      openTaskFile: async (vaultPath) => {
+        await this.app.workspace.openLinkText(vaultPath, '', false);
+      },
+    });
+
+    await this.controller.load();
+
+    this.registerView(
+      STREAM_AND_STONES_VIEW_TYPE,
+      (leaf) => new StreamAndStonesItemView(leaf, this.controller),
+    );
+
+    this.addRibbonIcon('waves', 'Open Stream & Stones', () => {
+      void this.activateView();
+    });
+
+    this.addCommand({
+      id: 'open-stream-and-stones-view',
+      name: 'Open Stream & Stones view',
+      callback: () => this.activateView(),
+    });
+
+    this.addCommand({
+      id: 'open-brain-dump',
+      name: 'Open Phase 1: Brain Dump',
+      callback: async () => {
+        await this.controller.openPhase('dump');
+        await this.activateView();
+      },
+    });
+
+    this.addCommand({
+      id: 'open-triage',
+      name: 'Open Phase 2: Triage',
+      callback: async () => {
+        await this.controller.openPhase('triage');
+        await this.activateView();
+      },
+    });
+
+    this.addCommand({
+      id: 'open-agenda',
+      name: 'Open Phase 3: Agenda',
+      callback: async () => {
+        await this.controller.openPhase('agenda');
+        await this.activateView();
+      },
+    });
+
+    this.addCommand({
+      id: 'reload-from-vault',
+      name: 'Reload tasks from Vault',
+      callback: async () => {
+        await this.controller.reloadFromVault();
+        new Notice('Stream & Stones synced with Vault.');
+      },
+    });
+
+    this.addSettingTab(new StreamAndStonesSettingTab(this.app, this, this.controller));
+  }
+
+  onunload(): void {
+    this.controller?.unload();
+  }
+
+  async activateView(): Promise<void> {
+    const existing = this.app.workspace.getLeavesOfType(STREAM_AND_STONES_VIEW_TYPE);
+    const leaf = existing[0] ?? this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf(true);
+    await leaf.setViewState({ type: STREAM_AND_STONES_VIEW_TYPE, active: true });
+    this.app.workspace.revealLeaf(leaf);
+  }
+}
