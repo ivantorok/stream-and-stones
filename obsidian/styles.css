@@ -1,0 +1,85 @@
+/* Stream & Stones ("Patak és Kövek") — Obsidian View Styles */
+
+.sns-root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.sns-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  padding-bottom: 8px;
+}
+
+.sns-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.sns-tab {
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.sns-tab.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
+/* Uniform card height (Checkpoint v1 Section 3.1: never calendar-stretched) */
+.sns-slot-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.sns-slot-card.is-stone {
+  border-left: 4px solid var(--color-purple);
+  background: var(--background-secondary-alt);
+  font-weight: 600;
+}
+
+.sns-slot-card.is-ghost {
+  border: 1px dashed var(--color-yellow);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.sns-slot-card.is-ghost:hover {
+  border-color: var(--interactive-accent);
+  color: var(--text-normal);
+}
+
+/* Touch / Swipe Triage Card */
+.sns-triage-card {
+  padding: 24px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  touch-action: pan-y;
+  user-select: none;
+  transition: transform 120ms ease-out;
+}
+
+.sns-triage-card.swipe-now {
+  border-color: var(--color-green);
+}
+
+.sns-triage-card.swipe-later {
+  border-color: var(--color-purple);
+}

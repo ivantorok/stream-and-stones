@@ -1,0 +1,214 @@
+import {
+  parseTaskMarkdown,
+  serializeTaskMarkdown,
+  toFilename,
+  type LoadTasksResult,
+  type TaskNode,
+  type TaskRepository,
+  type WorkspaceMeta,
+} from '../core/index.js';
+import {
+  OBSIDIAN_META_FILENAME,
+  type ObsidianTAbstractFile,
+  type ObsidianTFile,
+  type ObsidianVault,
+} from './types.js';
+
+export function normalizeVaultFolder(folder: string): string {
+  return folder.trim().replace(/^\/+|\/+$/g, '');
+}
+
+export function joinVaultPath(folder: string, filename: string): string {
+  const normalized = normalizeVaultFolder(folder);
+  return normalized.length > 0 ? `${normalized}/${filename}` : filename;
+}
+
+export function isDirectChildInFolder(filePath: string, folder: string): boolean {
+  const normalizedFolder = normalizeVaultFolder(folder);
+  const cleanPath = filePath.replace(/^\/+/, '');
+  if (normalizedFolder.length === 0) {
+    return !cleanPath.includes('/');
+  }
+  const prefix = `${normalizedFolder}/`;
+  if (!cleanPath.startsWith(prefix)) {
+    return false;
+  }
+  const remainder = cleanPath.slice(prefix.length);
+  return remainder.length > 0 && !remainder.includes('/');
+}
+
+function isTFile(file: ObsidianTAbstractFile | null): file is ObsidianTFile {
+  return file !== null && 'extension' in file;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function parseWorkspaceMeta(raw: string): WorkspaceMeta | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) {
+      return null;
+    }
+    const phase = parsed.phase;
+    if (phase !== 'dump' && phase !== 'triage' && phase !== 'agenda') {
+      return null;
+    }
+    if (
+      !isStringArray(parsed.triageQueue) ||
+      !isStringArray(parsed.nowOrder) ||
+      !isStringArray(parsed.laterOrder)
+    ) {
+      return null;
+    }
+    return {
+      version: 1,
+      phase,
+      triageQueue: [...parsed.triageQueue],
+      nowOrder: [...parsed.nowOrder],
+      laterOrder: [...parsed.laterOrder],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Obsidian Vault persistence adapter implementing the Checkpoint v1 flat Markdown rules:
+ * - Reads and writes direct `.md` children inside `tasksFolder` (never creates `now/` or `later/` subfolders).
+ * - Stores ordering & triage metadata in `.stream-and-stones.json` via `vault.adapter`.
+ * - Tracks self-initiated writes so external vault watchers avoid redundant reload loops.
+ */
+export class ObsidianVaultRepository implements TaskRepository {
+  public readonly tasksFolder: string;
+  private readonly idToPath = new Map<string, string>();
+  private readonly activeWrites = new Set<string>();
+
+  constructor(
+    private readonly vault: ObsidianVault,
+    tasksFolder: string,
+  ) {
+    this.tasksFolder = normalizeVaultFolder(tasksFolder);
+  }
+
+  getTaskPath(taskId: string): string {
+    return this.idToPath.get(taskId) ?? joinVaultPath(this.tasksFolder, toFilename(taskId));
+  }
+
+  getMetaPath(): string {
+    return joinVaultPath(this.tasksFolder, OBSIDIAN_META_FILENAME);
+  }
+
+  isManagedMarkdownPath(path: string): boolean {
+    const clean = path.replace(/^\/+/, '');
+    if (!clean.endsWith('.md')) {
+      return false;
+    }
+    const filename = clean.includes('/') ? clean.slice(clean.lastIndexOf('/') + 1) : clean;
+    if (filename.startsWith('.')) {
+      return false;
+    }
+    return isDirectChildInFolder(clean, this.tasksFolder);
+  }
+
+  isSelfWrite(path: string): boolean {
+    return this.activeWrites.has(path.replace(/^\/+/, ''));
+  }
+
+  private async ensureFolderExists(): Promise<void> {
+    if (this.tasksFolder.length === 0) {
+      return;
+    }
+    const existing = this.vault.getAbstractFileByPath(this.tasksFolder);
+    if (!existing) {
+      await this.vault.createFolder(this.tasksFolder);
+    }
+  }
+
+  private async withSelfWriteGuard<T>(path: string, operation: () => Promise<T>): Promise<T> {
+    const clean = path.replace(/^\/+/, '');
+    this.activeWrites.add(clean);
+    try {
+      return await operation();
+    } finally {
+      this.activeWrites.delete(clean);
+    }
+  }
+
+  async loadTasks(): Promise<LoadTasksResult> {
+    const tasks: TaskNode[] = [];
+    const warnings: string[] = [];
+    this.idToPath.clear();
+
+    const files = this.vault
+      .getMarkdownFiles()
+      .filter((file) => this.isManagedMarkdownPath(file.path))
+      .sort((a, b) => a.path.localeCompare(b.path));
+
+    for (const file of files) {
+      try {
+        const content = await this.vault.read(file);
+        const task = parseTaskMarkdown(content);
+        this.idToPath.set(task.id, file.path);
+        tasks.push(task);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        warnings.push(`Skipped "${file.path}": ${message}`);
+      }
+    }
+
+    return { tasks, warnings };
+  }
+
+  async saveTask(task: TaskNode): Promise<void> {
+    await this.ensureFolderExists();
+    const targetPath = this.getTaskPath(task.id);
+    this.idToPath.set(task.id, targetPath);
+    const markdown = serializeTaskMarkdown(task);
+
+    await this.withSelfWriteGuard(targetPath, async () => {
+      const existing = this.vault.getAbstractFileByPath(targetPath);
+      if (isTFile(existing)) {
+        await this.vault.modify(existing, markdown);
+      } else {
+        await this.vault.create(targetPath, markdown);
+      }
+    });
+  }
+
+  async deleteTask(taskId: string): Promise<void> {
+    const targetPath = this.getTaskPath(taskId);
+    this.idToPath.delete(taskId);
+    const existing = this.vault.getAbstractFileByPath(targetPath);
+    if (!existing) {
+      return;
+    }
+    await this.withSelfWriteGuard(targetPath, async () => {
+      await this.vault.delete(existing);
+    });
+  }
+
+  async loadWorkspaceMeta(): Promise<WorkspaceMeta | null> {
+    const metaPath = this.getMetaPath();
+    const exists = await this.vault.adapter.exists(metaPath);
+    if (!exists) {
+      return null;
+    }
+    const raw = await this.vault.adapter.read(metaPath);
+    return parseWorkspaceMeta(raw);
+  }
+
+  async saveWorkspaceMeta(meta: WorkspaceMeta): Promise<void> {
+    await this.ensureFolderExists();
+    const metaPath = this.getMetaPath();
+    const json = JSON.stringify(meta, null, 2) + '\n';
+    await this.withSelfWriteGuard(metaPath, async () => {
+      await this.vault.adapter.write(metaPath, json);
+    });
+  }
+}

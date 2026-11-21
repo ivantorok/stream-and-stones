@@ -1,0 +1,392 @@
+import {
+  floorToMinute,
+  formatHHMM,
+  getReachableTodoDescendants,
+  parseDueInput,
+  toTaskMap,
+  type GhostSlot,
+  type TaskNode,
+  type TaskStatus,
+  type WorkflowPhase,
+} from '../core/index.js';
+import type { PersistentEngine } from '../adapters/index.js';
+import { DEFAULT_OBSIDIAN_SETTINGS } from './types.js';
+
+export interface ObsidianTaskSlotView {
+  readonly kind: 'task';
+  readonly task: TaskNode;
+  readonly start: Date;
+  readonly end: Date;
+  readonly startFormatted: string;
+  readonly endFormatted: string;
+  readonly ownDurationMinutes: number;
+  readonly rollupDurationMinutes: number;
+  readonly linkedTodoCount: number;
+  readonly anchored: boolean;
+}
+
+export interface ObsidianGhostSlotView {
+  readonly kind: 'ghost';
+  readonly ghost: GhostSlot;
+  readonly start: Date;
+  readonly end: Date;
+  readonly startFormatted: string;
+  readonly endFormatted: string;
+  readonly durationMinutes: number;
+}
+
+export type ObsidianTimelineSlotView = ObsidianTaskSlotView | ObsidianGhostSlotView;
+
+export interface ObsidianViewSnapshot {
+  readonly phase: WorkflowPhase;
+  readonly now: Date;
+  readonly nowFormatted: string;
+  readonly triageCard: TaskNode | null;
+  readonly triageCount: number;
+  readonly triageUpcoming: readonly TaskNode[];
+  readonly timeline: readonly ObsidianTimelineSlotView[];
+  readonly laterTasks: readonly TaskNode[];
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly warnings: readonly string[];
+  readonly statusMessage: string | null;
+  readonly statusTone: 'info' | 'error';
+}
+
+export type ObsidianSnapshotListener = (snapshot: ObsidianViewSnapshot) => void;
+
+/**
+ * Resolves a horizontal touch/pointer drag delta into a Triage swipe decision:
+ * - Swipe Right (`deltaX >= thresholdPx`) -> `'now'`
+ * - Swipe Left (`deltaX <= -thresholdPx`) -> `'later'`
+ * - Below threshold -> `null` (snap back)
+ */
+export function resolveSwipeDecision(
+  deltaX: number,
+  thresholdPx: number = DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx,
+): 'now' | 'later' | null {
+  if (deltaX >= thresholdPx) {
+    return 'now';
+  }
+  if (deltaX <= -thresholdPx) {
+    return 'later';
+  }
+  return null;
+}
+
+/**
+ * Headless reactive ViewModel for the Obsidian Stream & Stones plugin view.
+ * Decouples UI rendering (Svelte, React, or native Obsidian DOM) from the PersistentEngine.
+ */
+export class ObsidianViewModel {
+  private readonly listeners = new Set<ObsidianSnapshotListener>();
+  private readonly nowFn: () => Date;
+  private warnings: readonly string[];
+  private statusMessage: string | null = null;
+  private statusTone: 'info' | 'error' = 'info';
+
+  constructor(
+    public readonly engine: PersistentEngine,
+    options: {
+      nowFn?: () => Date;
+      initialWarnings?: readonly string[];
+    } = {},
+  ) {
+    this.nowFn = options.nowFn ?? (() => new Date());
+    this.warnings = options.initialWarnings ?? [];
+    if (this.warnings.length > 0) {
+      this.statusMessage = `Loaded with ${this.warnings.length} skipped file(s).`;
+      this.statusTone = 'error';
+    }
+  }
+
+  subscribe(listener: ObsidianSnapshotListener): () => void {
+    this.listeners.add(listener);
+    listener(this.getSnapshot());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    const snapshot = this.getSnapshot();
+    for (const listener of this.listeners) {
+      listener(snapshot);
+    }
+  }
+
+  private setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
+    this.statusMessage = message;
+    this.statusTone = tone;
+  }
+
+  getNow(): Date {
+    return floorToMinute(this.nowFn());
+  }
+
+  getSnapshot(): ObsidianViewSnapshot {
+    const state = this.engine.state;
+    const now = this.getNow();
+    const rawSlots = this.engine.getTimeline(now);
+    const taskMap = toTaskMap(Object.values(state.tasks));
+
+    const timeline: ObsidianTimelineSlotView[] = rawSlots.map((slot) => {
+      if (slot.kind === 'ghost') {
+        return {
+          kind: 'ghost',
+          ghost: slot,
+          start: slot.start,
+          end: slot.end,
+          startFormatted: formatHHMM(slot.start),
+          endFormatted: formatHHMM(slot.end),
+          durationMinutes: slot.durationMinutes,
+        };
+      }
+      const linkedTodoCount = getReachableTodoDescendants(slot.task.id, taskMap).length;
+      return {
+        kind: 'task',
+        task: slot.task,
+        start: slot.start,
+        end: slot.end,
+        startFormatted: formatHHMM(slot.start),
+        endFormatted: formatHHMM(slot.end),
+        ownDurationMinutes: slot.task.duration,
+        rollupDurationMinutes: slot.durationMinutes,
+        linkedTodoCount,
+        anchored: slot.anchored,
+      };
+    });
+
+    const topTriageId = state.triageQueue[0];
+    const triageCard = topTriageId ? (state.tasks[topTriageId] ?? null) : null;
+    const triageUpcoming: TaskNode[] = [];
+    for (const id of state.triageQueue.slice(1, 6)) {
+      const task = state.tasks[id];
+      if (task) {
+        triageUpcoming.push(task);
+      }
+    }
+
+    const laterTasks: TaskNode[] = [];
+    for (const id of state.laterOrder) {
+      const task = state.tasks[id];
+      if (task && task.status === 'todo') {
+        laterTasks.push(task);
+      }
+    }
+
+    return {
+      phase: state.phase,
+      now,
+      nowFormatted: formatHHMM(now),
+      triageCard,
+      triageCount: state.triageQueue.length,
+      triageUpcoming,
+      timeline,
+      laterTasks,
+      canUndo: this.engine.canUndo,
+      canRedo: this.engine.canRedo,
+      warnings: this.warnings,
+      statusMessage: this.statusMessage,
+      statusTone: this.statusTone,
+    };
+  }
+
+  /** Triggers a timeline recalculation for present-time primacy ticks. */
+  tick(): void {
+    this.emit();
+  }
+
+  async submitDumpLine(rawLine: string): Promise<TaskNode | null> {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0) {
+      return null;
+    }
+    if (trimmed.toLowerCase() === 'done') {
+      await this.finishDump();
+      return null;
+    }
+    const task = await this.engine.captureThought(trimmed, this.nowFn());
+    this.setStatus(`Captured "${task.title}" → ${task.id}.md`);
+    this.emit();
+    return task;
+  }
+
+  async finishDump(): Promise<void> {
+    await this.engine.finishDump();
+    this.setStatus(
+      this.engine.state.phase === 'triage'
+        ? `Entered Triage (${this.engine.state.triageQueue.length} item(s)).`
+        : 'Entered Agenda.',
+    );
+    this.emit();
+  }
+
+  async setPhase(phase: WorkflowPhase): Promise<void> {
+    await this.engine.setPhase(phase);
+    this.emit();
+  }
+
+  async triageDecision(decision: 'now' | 'later'): Promise<void> {
+    const topId = this.engine.state.triageQueue[0];
+    if (!topId) {
+      return;
+    }
+    const title = this.engine.state.tasks[topId]?.title ?? topId;
+    await this.engine.triageNext(decision);
+    this.setStatus(decision === 'now' ? `→ Now: "${title}"` : `← Later: "${title}"`);
+    this.emit();
+  }
+
+  async handleSwipeEnd(
+    deltaX: number,
+    thresholdPx: number = DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx,
+  ): Promise<'now' | 'later' | null> {
+    const decision = resolveSwipeDecision(deltaX, thresholdPx);
+    if (decision) {
+      await this.triageDecision(decision);
+    }
+    return decision;
+  }
+
+  async acceptAllTriage(): Promise<void> {
+    const count = this.engine.state.triageQueue.length;
+    if (count === 0) {
+      await this.engine.setPhase('agenda');
+    } else {
+      await this.engine.acceptAllTriage();
+      this.setStatus(`Accepted all ${count} item(s) into Now.`);
+    }
+    this.emit();
+  }
+
+  async appendThought(rawTitle: string): Promise<TaskNode | null> {
+    const trimmed = rawTitle.trim();
+    if (trimmed.length === 0) {
+      return null;
+    }
+    const task = await this.engine.appendThought(trimmed, this.nowFn());
+    this.setStatus(`Appended "${task.title}" to Triage.`);
+    this.emit();
+    return task;
+  }
+
+  async reorderLiquid(taskId: string, delta: -1 | 1): Promise<void> {
+    const state = this.engine.state;
+    const target = state.tasks[taskId];
+    if (!target || target.anchored || target.status !== 'todo') {
+      return;
+    }
+
+    const liquidIndices: number[] = [];
+    for (let i = 0; i < state.nowOrder.length; i++) {
+      const id = state.nowOrder[i]!;
+      const task = state.tasks[id];
+      if (task && task.status === 'todo' && !task.anchored) {
+        liquidIndices.push(i);
+      }
+    }
+
+    const pos = liquidIndices.findIndex((idx) => state.nowOrder[idx] === taskId);
+    const nextPos = pos + delta;
+    if (pos === -1 || nextPos < 0 || nextPos >= liquidIndices.length) {
+      return;
+    }
+
+    await this.engine.reorderNow(taskId, liquidIndices[nextPos]!);
+    this.setStatus(`Moved "${target.title}" ${delta > 0 ? 'down' : 'up'}.`);
+    this.emit();
+  }
+
+  async stepDuration(taskId: string, direction: 'up' | 'down'): Promise<void> {
+    await this.engine.stepTaskDuration(taskId, direction);
+    const updated = this.engine.state.tasks[taskId];
+    if (updated) {
+      this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+    }
+    this.emit();
+  }
+
+  async anchorStone(taskId: string, rawDueInput: string): Promise<void> {
+    try {
+      const dueIso = parseDueInput(rawDueInput, this.getNow());
+      await this.engine.setAnchored(taskId, true, dueIso);
+      const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+      this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+      this.emit();
+      throw err;
+    }
+    this.emit();
+  }
+
+  async unanchorStone(taskId: string): Promise<void> {
+    await this.engine.setAnchored(taskId, false);
+    const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+    this.setStatus(`Unanchored "${title}" back to Liquid.`);
+    this.emit();
+  }
+
+  async materializeGhost(ghost: GhostSlot, rawTitle: string): Promise<TaskNode> {
+    const task = await this.engine.materializeGhost(ghost, rawTitle, this.nowFn());
+    this.setStatus(`Materialized Ghost (${task.duration}m) → "${task.title}".`);
+    this.emit();
+    return task;
+  }
+
+  async setTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
+    const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+    await this.engine.setStatus(taskId, status);
+    this.setStatus(status === 'done' ? `Marked "${title}" done.` : `Reopened "${title}".`);
+    this.emit();
+  }
+
+  async deferToLater(taskId: string): Promise<void> {
+    const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+    await this.engine.deferNowToLater(taskId);
+    this.setStatus(`Deferred "${title}" to Later.`);
+    this.emit();
+  }
+
+  async promoteToNow(taskId: string): Promise<void> {
+    const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+    await this.engine.promoteLaterToNow(taskId);
+    this.setStatus(`Promoted "${title}" to Now.`);
+    this.emit();
+  }
+
+  async renameTask(taskId: string, rawTitle: string): Promise<void> {
+    await this.engine.updateTaskTitle(taskId, rawTitle);
+    this.setStatus(`Renamed task → "${rawTitle.trim()}".`);
+    this.emit();
+  }
+
+  async updateTaskBody(taskId: string, body: string): Promise<void> {
+    await this.engine.updateTaskBody(taskId, body);
+    this.emit();
+  }
+
+  async undo(): Promise<void> {
+    await this.engine.undo();
+    this.setStatus('Undid last action.');
+    this.emit();
+  }
+
+  async redo(): Promise<void> {
+    await this.engine.redo();
+    this.setStatus('Redid action.');
+    this.emit();
+  }
+
+  async reloadFromVault(): Promise<void> {
+    const { warnings } = await this.engine.reload();
+    this.warnings = warnings;
+    if (warnings.length > 0) {
+      this.setStatus(`Synced from Vault (${warnings.length} skipped file(s)).`, 'error');
+    } else {
+      this.setStatus('Synced with Obsidian Vault.');
+    }
+    this.emit();
+  }
+}
