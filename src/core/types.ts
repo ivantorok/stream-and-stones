@@ -1,0 +1,133 @@
+export type TaskStatus = 'todo' | 'done';
+
+export interface TaskNode {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  anchored: boolean;
+  due?: string;
+  duration: number;
+  links: string[];
+  body?: string;
+}
+
+export interface TaskSlot {
+  kind: 'task';
+  task: TaskNode;
+  start: Date;
+  end: Date;
+  durationMinutes: number;
+  anchored: boolean;
+}
+
+export interface GhostSlot {
+  kind: 'ghost';
+  start: Date;
+  end: Date;
+  durationMinutes: number;
+  /**
+   * The liquid task ID that jumped over the stone creating this gap,
+   * or undefined if this gap precedes a trailing stone with no following liquid task.
+   */
+  beforeLiquidTaskId?: string;
+  /**
+   * The anchored stone task ID immediately following this Ghost gap.
+   */
+  beforeStoneTaskId: string;
+}
+
+export type TimelineSlot = TaskSlot | GhostSlot;
+
+export const DEFAULT_DURATION_MINUTES = 30;
+
+/**
+ * Discrete UX stepping scale (in minutes):
+ * 1, 2, 5, 10, 15, 20, 25, 30, 45, 50 min, then 1, 1.5, 2, 3, 4, 5 hours.
+ */
+export const DURATION_STEPS_MINUTES = [
+  1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,
+] as const;
+
+export function stepDurationUp(currentMinutes: number): number {
+  for (const step of DURATION_STEPS_MINUTES) {
+    if (step > currentMinutes) {
+      return step;
+    }
+  }
+  return DURATION_STEPS_MINUTES[DURATION_STEPS_MINUTES.length - 1]!;
+}
+
+export function stepDurationDown(currentMinutes: number): number {
+  for (let i = DURATION_STEPS_MINUTES.length - 1; i >= 0; i--) {
+    const step = DURATION_STEPS_MINUTES[i]!;
+    if (step < currentMinutes) {
+      return step;
+    }
+  }
+  return DURATION_STEPS_MINUTES[0]!;
+}
+
+const SLUG_MAX_LENGTH = 60;
+const RANDOM_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+
+/**
+ * Produces a filesystem- and Obsidian-fuzzy-search-friendly ASCII slug.
+ */
+export function sanitizeSlug(rawText: string): string {
+  const normalized = rawText
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, SLUG_MAX_LENGTH)
+    .replace(/-+$/g, '');
+
+  return normalized.length > 0 ? normalized : 'untitled';
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+export function generateRandomSuffix(
+  length = 4,
+  randomFn: () => number = Math.random,
+): string {
+  let result = '';
+  for (let i = 0; i < length; i++) {
+    const idx = Math.floor(randomFn() * RANDOM_ALPHABET.length) % RANDOM_ALPHABET.length;
+    result += RANDOM_ALPHABET[idx]!;
+  }
+  return result;
+}
+
+/**
+ * Generates a deterministic task ID:
+ * YYYY-MM-DD-HHmm-abcd-[sanitized-szoveg]
+ */
+export function generateTaskId(
+  rawText: string,
+  timestamp: Date,
+  suffix?: string,
+): string {
+  const yyyy = String(timestamp.getFullYear());
+  const mm = pad2(timestamp.getMonth() + 1);
+  const dd = pad2(timestamp.getDate());
+  const hh = pad2(timestamp.getHours());
+  const min = pad2(timestamp.getMinutes());
+  const code = suffix ?? generateRandomSuffix(4);
+  const slug = sanitizeSlug(rawText);
+  return `${yyyy}-${mm}-${dd}-${hh}${min}-${code}-${slug}`;
+}
+
+export function toFilename(taskId: string): string {
+  return taskId.endsWith('.md') ? taskId : `${taskId}.md`;
+}
+
+export function normalizeDuration(duration: number | undefined): number {
+  if (duration === undefined || !Number.isFinite(duration) || duration < 0) {
+    return DEFAULT_DURATION_MINUTES;
+  }
+  return duration;
+}

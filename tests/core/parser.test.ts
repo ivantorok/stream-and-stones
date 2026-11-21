@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DURATION_STEPS_MINUTES,
+  extractWikilinks,
+  generateTaskId,
+  parseTaskMarkdown,
+  sanitizeSlug,
+  serializeTaskMarkdown,
+  stepDurationDown,
+  stepDurationUp,
+  toFilename,
+  type TaskNode,
+} from '../../src/core/index.js';
+
+describe('Parser, serializer, IDs & duration stepping', () => {
+  it('parses strict Checkpoint v1 YAML frontmatter and extracts deduplicated wikilinks', () => {
+    const md = [
+      '---',
+      'id: "2026-11-19-1723-a1b2-feladat-slug"',
+      'title: "A nyers szöveg pontosan úgy, ahogy beírtad"',
+      'status: todo                      # Szigorúan: todo | done',
+      'anchored: true                    # Kő',
+      'due: "2026-11-19T18:00:00"',
+      'duration: 45',
+      'links: []',
+      '---',
+      '',
+      '# A nyers szöveg pontosan úgy, ahogy beírtad',
+      '',
+      'Kapcsolódó: [[subtask-1]], [[subtask-2|Második]], [[subtask-1#Részletek]]',
+    ].join('\n');
+
+    const task = parseTaskMarkdown(md);
+    expect(task.id).toBe('2026-11-19-1723-a1b2-feladat-slug');
+    expect(task.title).toBe('A nyers szöveg pontosan úgy, ahogy beírtad');
+    expect(task.status).toBe('todo');
+    expect(task.anchored).toBe(true);
+    expect(task.due).toBe('2026-11-19T18:00:00');
+    expect(task.duration).toBe(45);
+    expect(task.links).toEqual(['subtask-1', 'subtask-2']);
+  });
+
+  it('round-trips a TaskNode through serializeTaskMarkdown and parseTaskMarkdown', () => {
+    const original: TaskNode = {
+      id: '2026-11-19-1723-a1b2-megbeszeles',
+      title: 'Megbeszélés "fontos" ügyben',
+      status: 'todo',
+      anchored: true,
+      due: '2026-11-19T18:00:00',
+      duration: 30,
+      links: ['prep-1', 'prep-2'],
+      body: '# Megbeszélés "fontos" ügyben\n\n- [[prep-1]]\n- [[prep-2|Előkészítés]]\n',
+    };
+
+    const serialized = serializeTaskMarkdown(original);
+    const parsed = parseTaskMarkdown(serialized);
+
+    expect(parsed).toEqual(original);
+  });
+
+  it('rejects invalid status or anchored tasks missing due', () => {
+    const badStatus = [
+      '---',
+      'id: "x"',
+      'title: "Bad"',
+      'status: in-progress',
+      'anchored: false',
+      'duration: 30',
+      'links: []',
+      '---',
+      '# Bad',
+    ].join('\n');
+    expect(() => parseTaskMarkdown(badStatus)).toThrow(/status/i);
+
+    const missingDue = [
+      '---',
+      'id: "x"',
+      'title: "Stone"',
+      'status: todo',
+      'anchored: true',
+      'duration: 30',
+      'links: []',
+      '---',
+      '# Stone',
+    ].join('\n');
+    expect(() => parseTaskMarkdown(missingDue)).toThrow(/due/i);
+  });
+
+  it('extracts wikilinks cleanly with alias and heading stripping', () => {
+    expect(
+      extractWikilinks('See [[alpha]], [[beta#heading]], [[alpha|dup]], and [[gamma#sec|Alias]].'),
+    ).toEqual(['alpha', 'beta', 'gamma']);
+  });
+
+  it('generates deterministic filenames and Hungarian-safe ASCII slugs', () => {
+    expect(sanitizeSlug('Árvíztűrő tükörfúrógép! 2026')).toBe('arvizturo-tukorfurogep-2026');
+    expect(sanitizeSlug('   !!!   ')).toBe('untitled');
+
+    const id = generateTaskId('Feladat slug', new Date(2026, 10, 19, 17, 23), 'a1b2');
+    expect(id).toBe('2026-11-19-1723-a1b2-feladat-slug');
+    expect(toFilename(id)).toBe('2026-11-19-1723-a1b2-feladat-slug.md');
+  });
+
+  it('follows the exact Checkpoint v1 UX duration stepping scale', () => {
+    expect([...DURATION_STEPS_MINUTES]).toEqual([
+      1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,
+    ]);
+    expect(stepDurationUp(30)).toBe(45);
+    expect(stepDurationUp(300)).toBe(300);
+    expect(stepDurationDown(30)).toBe(25);
+    expect(stepDurationDown(1)).toBe(1);
+  });
+});

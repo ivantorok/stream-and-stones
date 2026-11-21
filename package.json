@@ -1,0 +1,18 @@
+{
+  "name": "stream-and-stones",
+  "version": "0.1.0",
+  "description": "Stream & Stones (Patak és Kövek) — pure TypeScript deterministic task engine",
+  "type": "module",
+  "main": "./dist/core/index.js",
+  "types": "./dist/core/index.d.ts",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

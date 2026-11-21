@@ -1,0 +1,190 @@
+import { calculateRollupDuration, toTaskMap, type TaskCollection } from './graph.js';
+import type { GhostSlot, TaskNode, TaskSlot, TimelineSlot } from './types.js';
+
+const MS_PER_MINUTE = 60_000;
+
+interface ResolvedStone {
+  task: TaskNode;
+  startMs: number;
+  endMs: number;
+  durationMinutes: number;
+}
+
+interface LiquidEntry {
+  task: TaskNode;
+  durationMinutes: number;
+}
+
+function parseStoneDueMs(task: TaskNode): number {
+  if (!task.due) {
+    throw new Error(`Anchored task "${task.id}" is missing a required "due" timestamp.`);
+  }
+  const parsed = Date.parse(task.due);
+  if (Number.isNaN(parsed)) {
+    throw new Error(`Anchored task "${task.id}" has an invalid "due" timestamp: "${task.due}".`);
+  }
+  return parsed;
+}
+
+function createTaskSlot(
+  task: TaskNode,
+  startMs: number,
+  endMs: number,
+  durationMinutes: number,
+): TaskSlot {
+  return {
+    kind: 'task',
+    task,
+    start: new Date(startMs),
+    end: new Date(endMs),
+    durationMinutes,
+    anchored: task.anchored,
+  };
+}
+
+function createGhostSlot(
+  startMs: number,
+  endMs: number,
+  beforeStoneTaskId: string,
+  beforeLiquidTaskId?: string,
+): GhostSlot {
+  const durationMinutes = Math.round((endMs - startMs) / MS_PER_MINUTE);
+  const slot: GhostSlot = {
+    kind: 'ghost',
+    start: new Date(startMs),
+    end: new Date(endMs),
+    durationMinutes,
+    beforeStoneTaskId,
+  };
+  if (beforeLiquidTaskId !== undefined) {
+    slot.beforeLiquidTaskId = beforeLiquidTaskId;
+  }
+  return slot;
+}
+
+/**
+ * Calculates the deterministic "Patak és Kövek" (Stream & Stones) timeline.
+ *
+ * Rules (Checkpoint v1, Section 3 & 5):
+ * 1. Present-time primacy: `currentTime` pushes every item forward, including overdue stones.
+ * 2. Stone-stone collisions: stones push later overlapping stones forward; liquid tasks never push stones.
+ * 3. Strict ordering: liquid tasks never overtake each other (no Tetris jumping).
+ * 4. Full jump & Ghost slots: if a liquid task's rollup duration does not fit before the next stone,
+ *    it jumps completely past the stone, leaving an ephemeral Ghost slot for the gap.
+ */
+export function calculateTimeline(
+  tasks: readonly TaskNode[],
+  currentTime: Date,
+  taskLookup?: TaskCollection,
+): TimelineSlot[] {
+  const nowMs = currentTime.getTime();
+  if (Number.isNaN(nowMs)) {
+    throw new Error('Invalid currentTime provided to calculateTimeline.');
+  }
+
+  const lookupMap = toTaskMap(taskLookup ?? tasks);
+  const activeTasks = tasks.filter((task) => task.status === 'todo');
+
+  // 1. Collect stones and sort chronologically (preserving input order on ties)
+  const rawStones: Array<{ task: TaskNode; dueMs: number; index: number }> = [];
+  const liquidTasks: LiquidEntry[] = [];
+
+  for (let i = 0; i < activeTasks.length; i++) {
+    const task = activeTasks[i]!;
+    if (task.anchored) {
+      rawStones.push({ task, dueMs: parseStoneDueMs(task), index: i });
+    } else {
+      const durationMinutes = calculateRollupDuration(task.id, lookupMap);
+      liquidTasks.push({ task, durationMinutes });
+    }
+  }
+
+  rawStones.sort((a, b) => (a.dueMs !== b.dueMs ? a.dueMs - b.dueMs : a.index - b.index));
+
+  // 2. Push stones by now() and resolve stone-stone collisions
+  const resolvedStones: ResolvedStone[] = [];
+  let stoneCursorMs = nowMs;
+
+  for (const entry of rawStones) {
+    const durationMinutes = calculateRollupDuration(entry.task.id, lookupMap);
+    const startMs = Math.max(entry.dueMs, stoneCursorMs);
+    const endMs = startMs + durationMinutes * MS_PER_MINUTE;
+    resolvedStones.push({
+      task: entry.task,
+      startMs,
+      endMs,
+      durationMinutes,
+    });
+    stoneCursorMs = endMs;
+  }
+
+  // 3. Stream liquid tasks strictly in order with full stone-jumping and Ghost generation
+  const slots: TimelineSlot[] = [];
+  let cursorMs = nowMs;
+  let stoneIdx = 0;
+
+  for (const liquid of liquidTasks) {
+    const liquidDurationMs = liquid.durationMinutes * MS_PER_MINUTE;
+
+    while (stoneIdx < resolvedStones.length) {
+      const stone = resolvedStones[stoneIdx]!;
+
+      if (cursorMs >= stone.startMs) {
+        slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
+        cursorMs = stone.endMs;
+        stoneIdx++;
+        continue;
+      }
+
+      const gapMs = stone.startMs - cursorMs;
+      if (liquidDurationMs <= gapMs) {
+        break;
+      }
+
+      // Liquid task does not fit in the gap: emit Ghost, then emit Stone, and jump past it
+      slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id, liquid.task.id));
+      slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
+      cursorMs = stone.endMs;
+      stoneIdx++;
+    }
+
+    const endMs = cursorMs + liquidDurationMs;
+    slots.push(createTaskSlot(liquid.task, cursorMs, endMs, liquid.durationMinutes));
+    cursorMs = endMs;
+  }
+
+  // 4. Close any remaining stones and preceding gaps
+  while (stoneIdx < resolvedStones.length) {
+    const stone = resolvedStones[stoneIdx]!;
+    if (cursorMs < stone.startMs) {
+      slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id));
+    }
+    slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
+    cursorMs = stone.endMs;
+    stoneIdx++;
+  }
+
+  return slots;
+}
+
+function formatHHMM(date: Date): string {
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+/**
+ * Formats a timeline into the human-readable verification log format from Section 5.
+ */
+export function formatTimeline(slots: readonly TimelineSlot[]): string {
+  return slots
+    .map((slot) => {
+      const range = `${formatHHMM(slot.start)} - ${formatHHMM(slot.end)}`;
+      if (slot.kind === 'ghost') {
+        return `${range} [GHOST] Ghost (${slot.durationMinutes}m)`;
+      }
+      const stoneTag = slot.anchored ? ' [KŐ]' : '';
+      return `${range} [TASK]${stoneTag} ${slot.task.title} (${slot.durationMinutes}m)`;
+    })
+    .join('\n');
+}
