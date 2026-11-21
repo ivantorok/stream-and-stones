@@ -35,6 +35,7 @@ export {
   createEmptyState,
   type CoreStateMachineOptions,
   type EngineState,
+  type QuickAddPlacement,
   type WorkflowPhase,
 } from './state.js';
 

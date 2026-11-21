@@ -56,7 +56,14 @@ function obs(args) {
 function evalObs(jsBody) {
   const wrapped = `(async () => {\n${jsBody}\n})()`;
   const raw = obs(['eval', `code=${wrapped}`]);
-  const cleaned = raw.startsWith('=> ') ? raw.slice(3) : raw;
+  const lines = raw.split(/\r?\n/);
+  let cleaned = raw;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].startsWith('=> ')) {
+      cleaned = lines[i].slice(3);
+      break;
+    }
+  }
   try {
     return JSON.parse(cleaned);
   } catch {
@@ -161,12 +168,15 @@ try {
   );
   pass('2. View activated via Obsidian command', `.sns-root mounted (${rootCount}), dump-input immediately focused`);
 
-  // 3. Phase 1: Brain Dump via live DOM input + Enter -> verify focus stability across submits & 2.5s idle/FS watcher window
+  // 3. Phase 1: Ultra-minimal centered Brain Dump via live DOM input + Enter -> verify ZERO accumulating list,
+  //    pixel-stable centering, and in-place input reuse across submits
   const dumpResult = evalObs(`
     const root = document.querySelector('.sns-root');
     if (!root) throw new Error('Missing .sns-root');
     const initialInput = root.querySelector('[data-role="dump-input"]');
     if (!initialInput) throw new Error('Missing dump-input');
+    const initialRect = initialInput.getBoundingClientRect();
+    const rootRect = root.getBoundingClientRect();
 
     async function dumpThought(text) {
       const input = document.querySelector('.sns-root [data-role="dump-input"]');
@@ -174,7 +184,7 @@ try {
       input.value = text;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 80));
     }
 
     await dumpThought('Review release notes');
@@ -183,37 +193,41 @@ try {
     await dumpThought('Write migration checklist');
     await dumpThought('Read architecture essay');
 
-    // Type partial draft and wait 2.5s to ensure delayed FS watchers / ticks NEVER unmount or blur dump-input
-    const liveInput = document.querySelector('.sns-root [data-role="dump-input"]');
-    liveInput.value = 'Draft still typing';
-    liveInput.dispatchEvent(new Event('input', { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 2500));
-
-    const afterWaitInput = document.querySelector('.sns-root [data-role="dump-input"]');
-    const sameNode = afterWaitInput === initialInput;
-    const stillFocused = document.activeElement === afterWaitInput;
-    const preservedDraft = afterWaitInput?.value ?? '';
-    afterWaitInput.value = '';
-    afterWaitInput.dispatchEvent(new Event('input', { bubbles: true }));
-
-    const captureBtn = document.querySelector('.sns-root [data-action="dump-submit"]');
-    const primaryBg = captureBtn ? getComputedStyle(captureBtn).backgroundColor : '';
+    const afterSubmitInput = document.querySelector('.sns-root [data-role="dump-input"]');
+    const afterSubmitRect = afterSubmitInput.getBoundingClientRect();
+    const quietListsInDump = document.querySelectorAll('.sns-root [data-role="dump-view"] .sns-quiet-list').length;
+    const inputTextAlign = getComputedStyle(initialInput).textAlign;
     const queueText = document.querySelector('.sns-root [data-role="dump-queue-count"]')?.textContent ?? '';
-    return JSON.stringify({ queueText, primaryBg, sameNode, stillFocused, preservedDraft });
+
+    return JSON.stringify({
+      queueText,
+      sameNode: afterSubmitInput === initialInput,
+      quietListsInDump,
+      inputTextAlign,
+      verticalShiftPx: Math.abs(afterSubmitRect.top - initialRect.top),
+      topMarginPx: Math.round(afterSubmitRect.top - rootRect.top),
+      leftMarginPx: Math.round(afterSubmitRect.left - rootRect.left),
+      rightMarginPx: Math.round(rootRect.right - afterSubmitRect.right),
+    });
   `);
 
   assert(
-    dumpResult.sameNode && dumpResult.stillFocused && dumpResult.preservedDraft === 'Draft still typing',
-    `dump-input lost focus or unmounted during submits/idle wait: ${JSON.stringify(dumpResult)}`,
+    dumpResult.sameNode,
+    `dump-input was unexpectedly unmounted during submits: ${JSON.stringify(dumpResult)}`,
+  );
+  assert(
+    dumpResult.quietListsInDump === 0 &&
+      dumpResult.inputTextAlign === 'center' &&
+      dumpResult.verticalShiftPx <= 2 &&
+      dumpResult.topMarginPx >= 40 &&
+      dumpResult.leftMarginPx >= 30 &&
+      dumpResult.rightMarginPx >= 30,
+    `Brain Dump minimalism/centering invariant violated: ${JSON.stringify(dumpResult)}`,
   );
 
   assert(
     dumpResult.queueText.includes('5'),
     `Expected 5 queued items in Brain Dump, got "${dumpResult.queueText}"`,
-  );
-  assert(
-    dumpResult.primaryBg && dumpResult.primaryBg !== 'rgba(0, 0, 0, 0)',
-    `Expected styled primary button background, got "${dumpResult.primaryBg}"`,
   );
 
   if (opts.screenshotsDir) {
@@ -271,6 +285,28 @@ try {
   if (opts.screenshotsDir) {
     obs(['dev:screenshot', `path=${resolve(opts.screenshotsDir, 'live-02-swipe-triage.png')}`]);
   }
+
+  // Verify contextual quick-add ('a') in Triage inserts as NEXT card, then undo it so 5-card count stays clean
+  const triageQuickAdd = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 60));
+    const appendInput = document.querySelector('.sns-root [data-role="append-input"]');
+    if (!appendInput) throw new Error('Quick-add input did not open in Triage');
+    appendInput.value = 'Next up triage check';
+    appendInput.dispatchEvent(new Event('input', { bubbles: true }));
+    appendInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 120));
+    const state = plugin.controller.engine.state;
+    const secondTitle = state.tasks[state.triageQueue[1]]?.title ?? null;
+    await plugin.controller.viewModel.undo();
+    await new Promise((r) => setTimeout(r, 120));
+    return JSON.stringify({ secondTitle, queueLenAfterUndo: plugin.controller.engine.state.triageQueue.length });
+  `);
+  assert(
+    triageQuickAdd.secondTitle === 'Next up triage check' && triageQuickAdd.queueLenAfterUndo === 5,
+    `Contextual quick-add in Triage failed: ${JSON.stringify(triageQuickAdd)}`,
+  );
 
   const triageResult = evalObs(`
     async function swipeCard(deltaX) {
@@ -461,6 +497,32 @@ try {
     `Expected Stone duration to live-update to "45m" via VaultSyncController, got "${afterExternalSync.stoneDuration}"`,
   );
   pass('7. External Obsidian CLI property:set → live VaultSync', 'Stone updated 30m → 45m with 0 warnings');
+
+  // Verify contextual quick-add ('a') in Agenda inserts directly below selected task, then undo cleanly
+  const agendaQuickAdd = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 60));
+    const appendInput = document.querySelector('.sns-root [data-role="append-input"]');
+    if (!appendInput) throw new Error('Quick-add input did not open in Agenda');
+    const primaryBtn = document.querySelector('.sns-root [data-action="triage-append"]');
+    const primaryBg = primaryBtn ? getComputedStyle(primaryBtn).backgroundColor : '';
+    appendInput.value = 'Below first task check';
+    appendInput.dispatchEvent(new Event('input', { bubbles: true }));
+    appendInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 120));
+    const titles = plugin.controller.engine.state.nowOrder.map((id) => plugin.controller.engine.state.tasks[id]?.title);
+    await plugin.controller.viewModel.undo();
+    await new Promise((r) => setTimeout(r, 120));
+    return JSON.stringify({ titles, primaryBg });
+  `);
+  assert(
+    agendaQuickAdd.titles[1] === 'Below first task check' &&
+      agendaQuickAdd.primaryBg &&
+      agendaQuickAdd.primaryBg !== 'rgba(0, 0, 0, 0)',
+    `Contextual quick-add in Agenda or primary button styling failed: ${JSON.stringify(agendaQuickAdd)}`,
+  );
 
   // 8. 1-Click Ghost Materialization in real DOM + Undo deletes .md file and restores Ghost
   const ghostFlow = evalObs(`

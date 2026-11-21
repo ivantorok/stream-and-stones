@@ -5,6 +5,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 100%;
   padding: 12px 20px 10px;
   box-sizing: border-box;
   overflow-y: auto;
@@ -36,8 +37,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
+  min-height: 38px;
   border-bottom: 1px solid var(--background-modifier-border);
   padding-bottom: 8px;
+  box-sizing: border-box;
 }
 
 .sns-tabs,
@@ -234,30 +237,70 @@
   color: var(--text-muted);
 }
 
-/* Phase 1: Zen Brain Dump */
+.sns-is-hidden {
+  display: none !important;
+}
+
+/* Phase 1: Ultra-Minimal Centered Brain Dump (thick margins on all sides, zero list below) */
+.sns-root[data-phase='dump'] .sns-header {
+  border-bottom-color: transparent;
+  opacity: 0.72;
+  transition: opacity 160ms ease;
+}
+
+.sns-root[data-phase='dump'] .sns-header:hover,
+.sns-root[data-phase='dump'] .sns-header:focus-within {
+  opacity: 1;
+}
+
+.sns-root[data-phase='dump'] .sns-footer {
+  border-top-color: transparent;
+  opacity: 0.65;
+  transition: opacity 160ms ease;
+}
+
+.sns-root[data-phase='dump'] .sns-footer:hover {
+  opacity: 1;
+}
+
 .sns-dump-section {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: clamp(56px, 14vh, 140px) clamp(40px, 12vw, 120px);
+}
+
+.sns-dump-stage {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 14px;
-  padding-top: 28px;
 }
 
 .sns-dump-prompt {
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 2px 10px;
+  justify-content: center;
+  padding: 8px 4px 12px;
   border-bottom: 1.5px solid var(--background-modifier-border);
-  transition: border-color 140ms ease;
+  transition: border-color 140ms ease, opacity 140ms ease;
 }
 
 .sns-dump-prompt:focus-within {
   border-bottom-color: var(--interactive-accent);
 }
 
-.sns-dump-prompt.is-normal .sns-prompt-glyph {
-  color: var(--text-muted);
-  opacity: 0.6;
+.sns-dump-prompt.is-normal {
+  opacity: 0.65;
+  border-bottom-style: dashed;
 }
 
 .sns-prompt-glyph {
@@ -270,14 +313,17 @@
 }
 
 .sns-root input.sns-dump-input {
+  width: 100%;
   flex: 1 1 auto;
   min-width: 0;
   border: none;
   background: transparent;
   box-shadow: none;
   color: var(--text-normal);
-  font-size: 1.12em;
-  padding: 4px 0;
+  font-size: 1.25em;
+  letter-spacing: -0.01em;
+  text-align: center;
+  padding: 6px 0;
   outline: none;
 }
 
@@ -287,24 +333,19 @@
   outline: none;
 }
 
-.sns-dump-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
 .sns-dump-meta {
+  height: 22px;
+  min-height: 22px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
 }
 
 .sns-dump-count {
   font-family: var(--font-monospace);
-  font-size: 0.8em;
+  font-size: 0.78em;
   color: var(--text-muted);
-  opacity: 0.8;
+  opacity: 0.65;
 }
 
 .sns-quiet-list {
@@ -789,12 +830,15 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px 14px;
-  min-height: 24px;
+  min-height: 32px;
+  box-sizing: border-box;
 }
 
 .sns-footer-status {
   flex: 1 1 160px;
   min-width: 0;
+  min-height: 20px;
+  line-height: 20px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -909,5 +953,13 @@
 
   .sns-slot-main {
     gap: 7px;
+  }
+
+  .sns-dump-section {
+    padding: clamp(36px, 12vh, 88px) clamp(24px, 9vw, 56px);
+  }
+
+  .sns-root input.sns-dump-input {
+    font-size: 1.12em;
   }
 }

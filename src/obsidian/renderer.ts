@@ -1,4 +1,10 @@
-import type { EngineState, GhostSlot, TaskNode, WorkflowPhase } from '../core/index.js';
+import type {
+  EngineState,
+  GhostSlot,
+  QuickAddPlacement,
+  TaskNode,
+  WorkflowPhase,
+} from '../core/index.js';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
   type DomDocument,
@@ -111,6 +117,8 @@ export class StreamAndStonesViewRenderer {
   private dumpDraft = '';
   private dumpNormalMode = false;
   private appendDraft = '';
+  private appendPlacement: QuickAddPlacement = { target: 'triage-next' };
+  private appendPlaceholder = 'Add next in Triage…';
   private searchDraft = '';
   private searchQuery = '';
   private anchoringTaskId: string | null = null;
@@ -128,12 +136,12 @@ export class StreamAndStonesViewRenderer {
   private dumpPromptEl: DomElement | null = null;
   private dumpInputEl: DomElement | null = null;
   private dumpCountEl: DomElement | null = null;
-  private dumpPreviewHostEl: DomElement | null = null;
   private footerStatusEl: DomElement | null = null;
   private triageTabEl: DomElement | null = null;
   private triageCountBadgeEl: DomElement | null = null;
   private laterToggleBtnEl: DomElement | null = null;
   private undoBtnEl: DomElement | null = null;
+  private redoBtnEl: DomElement | null = null;
   private activeInlineInputEl: DomElement | null = null;
   private slotCardEls: DomElement[] = [];
   private slotTimeEls: DomElement[] = [];
@@ -145,7 +153,6 @@ export class StreamAndStonesViewRenderer {
   private lastRenderedState: EngineState | null = null;
   private lastRenderedLaterOpen = false;
   private lastRenderedHelpOpen = false;
-  private lastRenderedCanRedo = false;
   private isDraggingCard = false;
   private swipeRafId: number | null = null;
   private deferredSnapshot: ObsidianViewSnapshot | null = null;
@@ -183,12 +190,12 @@ export class StreamAndStonesViewRenderer {
     this.dumpPromptEl = null;
     this.dumpInputEl = null;
     this.dumpCountEl = null;
-    this.dumpPreviewHostEl = null;
     this.footerStatusEl = null;
     this.triageTabEl = null;
     this.triageCountBadgeEl = null;
     this.laterToggleBtnEl = null;
     this.undoBtnEl = null;
+    this.redoBtnEl = null;
     this.activeInlineInputEl = null;
     this.slotCardEls = [];
     this.slotTimeEls = [];
@@ -200,7 +207,6 @@ export class StreamAndStonesViewRenderer {
     this.lastRenderedState = null;
     this.lastRenderedLaterOpen = false;
     this.lastRenderedHelpOpen = false;
-    this.lastRenderedCanRedo = false;
   }
 
   /**
@@ -245,6 +251,9 @@ export class StreamAndStonesViewRenderer {
 
   private setDumpNormalMode(normal: boolean, snapshot: ObsidianViewSnapshot): void {
     this.dumpNormalMode = normal;
+    if (!normal) {
+      this.pendingFocusTarget = null;
+    }
     if (this.dumpPromptEl) {
       this.dumpPromptEl.classList.toggle('is-normal', normal);
       this.dumpPromptEl.setAttribute('data-dump-mode', normal ? 'normal' : 'insert');
@@ -523,12 +532,58 @@ export class StreamAndStonesViewRenderer {
     this.render(this.viewModel.getSnapshot());
   }
 
-  private openAppendEditor(): void {
+  private resolveAppendContext(snapshot: ObsidianViewSnapshot): {
+    placement: QuickAddPlacement;
+    placeholder: string;
+  } {
+    if (this.laterDrawerOpen) {
+      const selectedLater = snapshot.laterTasks[this.laterSelectedIndex];
+      return {
+        placement: { target: 'later-after', afterTaskId: selectedLater?.id ?? null },
+        placeholder: selectedLater ? 'Add task below selected (Later)…' : 'Add task to Later…',
+      };
+    }
+
+    if (snapshot.phase === 'triage') {
+      return {
+        placement: { target: 'triage-next' },
+        placeholder: 'Add next in Triage…',
+      };
+    }
+
+    const selected = snapshot.timeline[this.selectedIndex];
+    if (selected?.kind === 'task' && !selected.anchored) {
+      return {
+        placement: { target: 'now-after', afterTaskId: selected.task.id },
+        placeholder: 'Add task below cursor…',
+      };
+    }
+    if (selected) {
+      const nextLiquid = snapshot.timeline
+        .slice(this.selectedIndex + 1)
+        .find((s): s is ObsidianTaskSlotView => s.kind === 'task' && !s.anchored);
+      return {
+        placement: nextLiquid
+          ? { target: 'now-after', beforeTaskId: nextLiquid.task.id }
+          : { target: 'now-after' },
+        placeholder: 'Add task below cursor…',
+      };
+    }
+    return {
+      placement: { target: 'now-after' },
+      placeholder: 'Add task to Agenda…',
+    };
+  }
+
+  private openAppendEditor(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
     this.clearInlineEditors();
+    const context = this.resolveAppendContext(snapshot);
+    this.appendPlacement = context.placement;
+    this.appendPlaceholder = context.placeholder;
     this.appendOpen = true;
     this.appendDraft = '';
     this.pendingFocusTarget = 'append';
-    this.render(this.viewModel.getSnapshot());
+    this.render(snapshot);
   }
 
   private handleKeyDown(ev: DomKeyboardEvent): void {
@@ -559,14 +614,21 @@ export class StreamAndStonesViewRenderer {
     // Mod+Z / Ctrl+R Undo & Redo
     if (mod && key.toLowerCase() === 'z') {
       ev.preventDefault();
-      this.pendingFocusTarget = 'root';
-      this.runAsync(() => (ev.shiftKey ? this.viewModel.redo() : this.viewModel.undo()));
+      const canRun = ev.shiftKey ? snapshot.canRedo : snapshot.canUndo;
+      if (canRun) {
+        this.pendingFocusTarget =
+          snapshot.phase === 'dump' && !this.dumpNormalMode ? 'dump' : 'root';
+        this.runAsync(() => (ev.shiftKey ? this.viewModel.redo() : this.viewModel.undo()));
+      }
       return;
     }
     if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === 'r') {
       ev.preventDefault();
-      this.pendingFocusTarget = 'root';
-      this.runAsync(() => this.viewModel.redo());
+      if (snapshot.canRedo) {
+        this.pendingFocusTarget =
+          snapshot.phase === 'dump' && !this.dumpNormalMode ? 'dump' : 'root';
+        this.runAsync(() => this.viewModel.redo());
+      }
       return;
     }
 
@@ -624,13 +686,17 @@ export class StreamAndStonesViewRenderer {
     // Global Undo / Sync / Later / Quick Append
     if (key === 'u') {
       ev.preventDefault();
-      this.pendingFocusTarget = 'root';
-      this.runAsync(() => this.viewModel.undo());
+      if (snapshot.canUndo) {
+        this.pendingFocusTarget =
+          snapshot.phase === 'dump' && !this.dumpNormalMode ? 'dump' : 'root';
+        this.runAsync(() => this.viewModel.undo());
+      }
       return;
     }
     if (key === 'R') {
       ev.preventDefault();
-      this.pendingFocusTarget = 'root';
+      this.pendingFocusTarget =
+        snapshot.phase === 'dump' && !this.dumpNormalMode ? 'dump' : 'root';
       this.runAsync(() => this.viewModel.reloadFromVault());
       return;
     }
@@ -644,13 +710,18 @@ export class StreamAndStonesViewRenderer {
 
     // Later drawer keyboard navigation takes priority when open
     if (this.laterDrawerOpen) {
+      if (key === 'a') {
+        ev.preventDefault();
+        this.openAppendEditor(snapshot);
+        return;
+      }
       this.handleLaterKeyDown(ev, snapshot);
       return;
     }
 
     if (key === 'a' && snapshot.phase !== 'dump') {
       ev.preventDefault();
-      this.openAppendEditor();
+      this.openAppendEditor(snapshot);
       return;
     }
 
@@ -890,7 +961,7 @@ export class StreamAndStonesViewRenderer {
 
     if (key === 'J' || (key === 'ArrowDown' && ev.shiftKey)) {
       ev.preventDefault();
-      if (!selected.anchored) {
+      if (!selected.anchored && this.canReorderLiquid(snapshot, task.id, 1)) {
         this.selectedSlotKey = `task:${task.id}`;
         this.pendingFocusTarget = 'root';
         this.runAsync(() => this.viewModel.reorderLiquid(task.id, 1));
@@ -900,7 +971,7 @@ export class StreamAndStonesViewRenderer {
 
     if (key === 'K' || (key === 'ArrowUp' && ev.shiftKey)) {
       ev.preventDefault();
-      if (!selected.anchored) {
+      if (!selected.anchored && this.canReorderLiquid(snapshot, task.id, -1)) {
         this.selectedSlotKey = `task:${task.id}`;
         this.pendingFocusTarget = 'root';
         this.runAsync(() => this.viewModel.reorderLiquid(task.id, -1));
@@ -1033,6 +1104,10 @@ export class StreamAndStonesViewRenderer {
     if (this.undoBtnEl) {
       this.undoBtnEl.disabled = !snapshot.canUndo;
     }
+    if (this.redoBtnEl) {
+      this.redoBtnEl.disabled = !snapshot.canRedo;
+      this.redoBtnEl.classList.toggle('sns-is-hidden', !snapshot.canRedo);
+    }
     if (this.triageTabEl) {
       if (snapshot.triageCount > 0) {
         if (!this.triageCountBadgeEl) {
@@ -1048,22 +1123,7 @@ export class StreamAndStonesViewRenderer {
     }
     if (this.dumpCountEl) {
       this.dumpCountEl.textContent =
-        snapshot.triageCount === 0 ? 'Empty queue' : `${snapshot.triageCount} queued`;
-    }
-    if (this.dumpPreviewHostEl) {
-      clearElement(this.dumpPreviewHostEl);
-      const previewItems: TaskNode[] = [];
-      if (snapshot.triageCard) {
-        previewItems.push(snapshot.triageCard);
-      }
-      previewItems.push(...snapshot.triageUpcoming);
-      if (previewItems.length > 0) {
-        const list = this.el('ul', 'sns-quiet-list');
-        for (const task of previewItems) {
-          list.appendChild(this.el('li', 'sns-quiet-item', task.title));
-        }
-        this.dumpPreviewHostEl.appendChild(list);
-      }
+        snapshot.triageCount === 0 ? '' : `${snapshot.triageCount} queued`;
     }
     if (this.footerStatusEl) {
       clearElement(this.footerStatusEl);
@@ -1078,9 +1138,13 @@ export class StreamAndStonesViewRenderer {
     }
     const target = this.pendingFocusTarget;
     this.pendingFocusTarget = null;
+    const dumpIsActivelyFocused =
+      this.dumpInputEl !== null &&
+      this.doc.activeElement === this.dumpInputEl &&
+      !this.dumpNormalMode;
     if (target === 'dump' && this.dumpInputEl) {
       this.dumpInputEl.focus?.();
-    } else if (target === 'root' && this.rootEl) {
+    } else if (target === 'root' && this.rootEl && !dumpIsActivelyFocused) {
       this.rootEl.focus?.();
     }
   }
@@ -1137,21 +1201,34 @@ export class StreamAndStonesViewRenderer {
       this.rootEl !== null &&
       snapshot.phase === this.lastRenderedPhase &&
       this.laterDrawerOpen === this.lastRenderedLaterOpen &&
-      this.helpOpen === this.lastRenderedHelpOpen &&
-      snapshot.canRedo === this.lastRenderedCanRedo;
+      this.helpOpen === this.lastRenderedHelpOpen;
 
-    // Fast path 1: Clock-only tick when not displaying a live Agenda or while an inline input is open
+    // Fast path 0: Never tear down an open inline input (quick-add, rename, stone time, ghost, search)
+    // due to background clock ticks or VaultSync updates while the user is actively typing.
+    if (
+      sameChrome &&
+      this.hasOpenInlineEditor() &&
+      this.activeInlineInputEl !== null &&
+      this.activeInlineInputEl.isConnected !== false &&
+      (this.pendingFocusTarget === null || this.pendingFocusTarget === 'root')
+    ) {
+      this.pendingFocusTarget = null;
+      if (this.clockEl) {
+        this.clockEl.textContent = snapshot.nowFormatted;
+      }
+      this.deferredSnapshot = snapshot;
+      return;
+    }
+
+    // Fast path 1: Clock-only tick when not displaying a live Agenda
     if (
       sameChrome &&
       this.clockEl !== null &&
       engineState === this.lastRenderedState &&
-      (snapshot.phase !== 'agenda' || this.hasOpenInlineEditor()) &&
+      snapshot.phase !== 'agenda' &&
       this.pendingFocusTarget === null
     ) {
       this.clockEl.textContent = snapshot.nowFormatted;
-      if (snapshot.phase === 'agenda' && this.hasOpenInlineEditor()) {
-        this.deferredSnapshot = snapshot;
-      }
       return;
     }
 
@@ -1253,7 +1330,7 @@ export class StreamAndStonesViewRenderer {
     const body = this.el('div', 'sns-body');
     shell.appendChild(body);
 
-    if (this.appendOpen && snapshot.phase !== 'dump') {
+    if (this.appendOpen && (snapshot.phase !== 'dump' || this.laterDrawerOpen)) {
       const { bar, input } = this.renderQuickAppendBar();
       this.activeInlineInputEl = input;
       focusTargets.set('append', input);
@@ -1295,7 +1372,6 @@ export class StreamAndStonesViewRenderer {
     this.lastRenderedState = engineState;
     this.lastRenderedLaterOpen = this.laterDrawerOpen;
     this.lastRenderedHelpOpen = this.helpOpen;
-    this.lastRenderedCanRedo = snapshot.canRedo;
 
     // Restore focus cleanly without stealing focus from other Obsidian panes during background ticks
     const target = this.pendingFocusTarget;
@@ -1384,7 +1460,11 @@ export class StreamAndStonesViewRenderer {
       'sns-ghost-icon',
       'undo',
       () => {
-        this.pendingFocusTarget = 'root';
+        if (!this.viewModel.getSnapshot().canUndo) {
+          return;
+        }
+        this.pendingFocusTarget =
+          this.lastRenderedPhase === 'dump' && !this.dumpNormalMode ? 'dump' : 'root';
         this.runAsync(() => this.viewModel.undo());
       },
       { disabled: !snapshot.canUndo, title: 'Undo (u)' },
@@ -1392,20 +1472,22 @@ export class StreamAndStonesViewRenderer {
     this.undoBtnEl = undoBtn;
     toolbar.appendChild(undoBtn);
 
-    if (snapshot.canRedo) {
-      toolbar.appendChild(
-        this.button(
-          '↷',
-          'sns-ghost-icon',
-          'redo',
-          () => {
-            this.pendingFocusTarget = 'root';
-            this.runAsync(() => this.viewModel.redo());
-          },
-          { title: 'Redo (Ctrl+r)' },
-        ),
-      );
-    }
+    const redoBtn = this.button(
+      '↷',
+      `sns-ghost-icon${snapshot.canRedo ? '' : ' sns-is-hidden'}`,
+      'redo',
+      () => {
+        if (!this.viewModel.getSnapshot().canRedo) {
+          return;
+        }
+        this.pendingFocusTarget =
+          this.lastRenderedPhase === 'dump' && !this.dumpNormalMode ? 'dump' : 'root';
+        this.runAsync(() => this.viewModel.redo());
+      },
+      { disabled: !snapshot.canRedo, title: 'Redo (Ctrl+r)' },
+    );
+    this.redoBtnEl = redoBtn;
+    toolbar.appendChild(redoBtn);
 
     toolbar.appendChild(
       this.button(
@@ -1413,7 +1495,8 @@ export class StreamAndStonesViewRenderer {
         'sns-ghost-icon',
         'reload',
         () => {
-          this.pendingFocusTarget = 'root';
+          this.pendingFocusTarget =
+            this.lastRenderedPhase === 'dump' && !this.dumpNormalMode ? 'dump' : 'root';
           this.runAsync(() => this.viewModel.reloadFromVault());
         },
         { title: 'Sync from Vault (R)' },
@@ -1472,10 +1555,20 @@ export class StreamAndStonesViewRenderer {
     return { button: btn, countEl };
   }
 
+  private canReorderLiquid(snapshot: ObsidianViewSnapshot, taskId: string, delta: -1 | 1): boolean {
+    const liquidIds = snapshot.timeline
+      .filter((s): s is ObsidianTaskSlotView => s.kind === 'task' && !s.anchored)
+      .map((s) => s.task.id);
+    const pos = liquidIds.indexOf(taskId);
+    const nextPos = pos + delta;
+    return pos !== -1 && nextPos >= 0 && nextPos < liquidIds.length;
+  }
+
   private renderDumpPhase(
     snapshot: ObsidianViewSnapshot,
   ): { section: DomElement; input: DomElement } {
     const section = this.el('div', 'sns-dump-section', undefined, { 'data-role': 'dump-view' });
+    const stage = this.el('div', 'sns-dump-stage', undefined, { 'data-role': 'dump-stage' });
 
     const promptRow = this.el(
       'div',
@@ -1487,11 +1580,11 @@ export class StreamAndStonesViewRenderer {
       },
     );
     this.dumpPromptEl = promptRow;
-    promptRow.appendChild(this.el('span', 'sns-prompt-glyph', '›'));
 
     const input = this.el('input', 'sns-dump-input', undefined, {
       'data-role': 'dump-input',
       'data-focus-key': 'dump',
+      enterkeyhint: 'send',
     });
     input.type = 'text';
     input.placeholder = 'Write a thought…';
@@ -1499,7 +1592,11 @@ export class StreamAndStonesViewRenderer {
 
     const submit = (): void => {
       const value = input.value ?? '';
-      const isDone = value.trim().toLowerCase() === 'done';
+      const trimmed = value.trim();
+      if (trimmed.length === 0) {
+        return;
+      }
+      const isDone = trimmed.toLowerCase() === 'done';
       this.dumpDraft = '';
       this.dumpNormalMode = false;
       input.value = '';
@@ -1508,11 +1605,13 @@ export class StreamAndStonesViewRenderer {
     };
 
     input.addEventListener('focus', () => {
+      this.pendingFocusTarget = null;
       if (this.dumpNormalMode && !this.disposed) {
         this.setDumpNormalMode(false, this.viewModel.getSnapshot());
       }
     });
     input.addEventListener('input', () => {
+      this.pendingFocusTarget = null;
       this.dumpDraft = input.value ?? '';
     });
     input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
@@ -1553,57 +1652,26 @@ export class StreamAndStonesViewRenderer {
     });
 
     promptRow.appendChild(input);
-
-    const promptActions = this.el('div', 'sns-dump-actions');
-    promptActions.appendChild(
-      this.button('Add', 'sns-btn-primary sns-btn-compact', 'dump-submit', submit, {
-        title: 'Capture thought (Enter)',
-      }),
-    );
-    promptActions.appendChild(
-      this.button(
-        'Triage →',
-        'sns-ghost-btn',
-        'finish-dump',
-        () => {
-          this.dumpNormalMode = false;
-          this.pendingFocusTarget = 'root';
-          this.runAsync(() => this.viewModel.finishDump());
-        },
-        { title: 'Move to Triage (Tab / Esc Esc)' },
-      ),
-    );
-    promptRow.appendChild(promptActions);
-    section.appendChild(promptRow);
+    stage.appendChild(promptRow);
 
     const metaRow = this.el('div', 'sns-dump-meta');
     const countEl = this.el(
       'span',
       'sns-dump-count',
-      snapshot.triageCount === 0 ? 'Empty queue' : `${snapshot.triageCount} queued`,
+      snapshot.triageCount === 0 ? '' : `${snapshot.triageCount} queued`,
       { 'data-role': 'dump-queue-count' },
     );
     this.dumpCountEl = countEl;
     metaRow.appendChild(countEl);
-    section.appendChild(metaRow);
+    stage.appendChild(metaRow);
 
-    const previewHost = this.el('div', 'sns-dump-preview-host');
-    this.dumpPreviewHostEl = previewHost;
-    const previewItems: TaskNode[] = [];
-    if (snapshot.triageCard) {
-      previewItems.push(snapshot.triageCard);
-    }
-    previewItems.push(...snapshot.triageUpcoming);
-
-    if (previewItems.length > 0) {
-      const list = this.el('ul', 'sns-quiet-list');
-      for (const task of previewItems) {
-        list.appendChild(this.el('li', 'sns-quiet-item', task.title));
+    section.addEventListener('click', () => {
+      if (!this.disposed && !this.dumpNormalMode && this.doc.activeElement !== input) {
+        input.focus?.();
       }
-      previewHost.appendChild(list);
-    }
-    section.appendChild(previewHost);
+    });
 
+    section.appendChild(stage);
     return { section, input };
   }
 
@@ -1616,11 +1684,12 @@ export class StreamAndStonesViewRenderer {
       'data-focus-key': 'append',
     });
     input.type = 'text';
-    input.placeholder = 'Append thought to Triage…';
+    input.placeholder = this.appendPlaceholder;
     input.value = this.appendDraft;
 
     const commit = (): void => {
       const value = input.value ?? '';
+      const placement = this.appendPlacement;
       this.appendDraft = '';
       input.value = '';
       if (value.trim().length === 0) {
@@ -1631,7 +1700,26 @@ export class StreamAndStonesViewRenderer {
       }
       this.appendOpen = false;
       this.pendingFocusTarget = 'root';
-      this.runAsync(() => this.viewModel.appendThought(value));
+      this.runAsync(async () => {
+        const created = await this.viewModel.appendThought(value, placement);
+        if (!created || this.disposed) {
+          return;
+        }
+        const fresh = this.viewModel.getSnapshot();
+        if (placement.target === 'now-after') {
+          const insertedIdx = fresh.timeline.findIndex(
+            (slot) => slot.kind === 'task' && slot.task.id === created.id,
+          );
+          if (insertedIdx !== -1) {
+            this.selectSlotAt(insertedIdx, fresh);
+          }
+        } else if (placement.target === 'later-after') {
+          const insertedIdx = fresh.laterTasks.findIndex((t) => t.id === created.id);
+          if (insertedIdx !== -1) {
+            this.selectLaterAt(insertedIdx, fresh);
+          }
+        }
+      });
     };
 
     const cancel = (): void => {
@@ -1704,7 +1792,7 @@ export class StreamAndStonesViewRenderer {
       this.searchOpen = false;
       this.searchDraft = '';
       this.pendingFocusTarget = 'root';
-      this.render(snapshot);
+      this.render(this.viewModel.getSnapshot());
     };
 
     input.addEventListener('input', () => {
@@ -1929,7 +2017,9 @@ export class StreamAndStonesViewRenderer {
 
       const committed = !cancelled && Math.abs(deltaX) >= this.swipeThresholdPx;
       if (!cancelled && deltaX !== 0) {
-        this.pendingFocusTarget = 'root';
+        if (committed) {
+          this.pendingFocusTarget = 'root';
+        }
         this.runAsync(() => this.viewModel.handleSwipeEnd(deltaX, this.swipeThresholdPx));
       }
       if (!committed && pending) {
@@ -2655,9 +2745,9 @@ export class StreamAndStonesViewRenderer {
     return [
       { key: 'j/k', label: 'nav' },
       { key: 'J/K', label: 'move' },
+      { key: 'a', label: 'add' },
       { key: '+/-', label: 'dur' },
       { key: 's', label: 'stone' },
-      { key: '/', label: 'find' },
       { key: 'x', label: 'done' },
       { key: '?', label: 'keys' },
     ];
@@ -2694,7 +2784,7 @@ export class StreamAndStonesViewRenderer {
       if (!this.disposed) {
         this.helpOpen = false;
         this.pendingFocusTarget = 'root';
-        this.render(snapshot);
+        this.render(this.viewModel.getSnapshot());
       }
     });
 
@@ -2713,7 +2803,7 @@ export class StreamAndStonesViewRenderer {
         () => {
           this.helpOpen = false;
           this.pendingFocusTarget = 'root';
-          this.render(snapshot);
+          this.render(this.viewModel.getSnapshot());
         },
         { title: 'Close (Esc / ?)' },
       ),
@@ -2727,7 +2817,7 @@ export class StreamAndStonesViewRenderer {
           ['1 / 2 / 3', 'Switch Dump / Triage / Agenda'],
           ['Alt+1/2/3', 'Jump directly (even while typing)'],
           ['Tab / S-Tab', 'Cycle phase forward / backward'],
-          ['a', 'Quick-append thought'],
+          ['a', 'Quick-add here (below cursor / next in Triage)'],
           ['L', 'Toggle Later drawer'],
           ['u / ^r', 'Undo / Redo'],
           ['R', 'Sync from Vault'],

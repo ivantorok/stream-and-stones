@@ -439,7 +439,8 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(controller.ui.inputMode.kind).toBe('confirm-quit');
     expect(await press(controller, { sequence: 'n' })).toBe('continue');
 
-    // Fresh TUI session opened on existing workspace shows pre-existing queued triage items in Brain Dump
+    // Fresh TUI session opened on existing workspace renders ultra-minimal centered Brain Dump
+    // WITHOUT accumulating captured/queued task titles underneath the input!
     const reopened = await PersistentEngine.open(repo);
     const reopenedController = new TuiController(reopened.engine, tempDir, () => at(17, 23));
     const reopenedDump = stripAnsi(
@@ -453,9 +454,96 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
         { cols: 80, rows: 24 },
       ),
     );
-    expect(reopenedDump).toContain('Queued for Triage (1)');
-    expect(reopenedDump).toContain('Buy 2 apples at 3pm');
+    expect(reopenedDump).toContain('1 queued');
+    expect(reopenedDump).not.toContain('Buy 2 apples at 3pm');
+
+    // Prompt must be vertically centered (generous top margin) and horizontally centered with thick margins
+    const dumpLines = reopenedDump.split('\n');
+    const promptRowIdx = dumpLines.findIndex((line) => line.includes('Write a thought…'));
+    expect(promptRowIdx).toBeGreaterThanOrEqual(8);
+    expect(promptRowIdx).toBeLessThanOrEqual(14);
+    const leadingSpaces = dumpLines[promptRowIdx]!.match(/^ */)?.[0].length ?? 0;
+    expect(leadingSpaces).toBeGreaterThanOrEqual(10);
 
     expect(await press(controller, { name: 'c', ctrl: true })).toBe('quit');
+  });
+
+  it('inserts quick-added thoughts contextually in Triage (next in queue), Agenda (below cursor / Stone), and Later', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-qa${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    for (const title of ['Alpha', 'Beta', 'Gamma']) {
+      await typeText(controller, title);
+      await press(controller, { name: 'return' });
+    }
+    await press(controller, { name: 'tab' }); // -> Triage (showing Alpha; Beta, Gamma queued)
+    expect(engine.state.phase).toBe('triage');
+
+    // Quick-add in Triage -> inserts as the NEXT item right after Alpha (index 1, before Beta!)
+    await press(controller, { sequence: 'a' });
+    expect(controller.ui.inputMode.kind).toBe('append');
+    await typeText(controller, 'Urgent Triage Idea');
+    await press(controller, { name: 'return' });
+    expect(engine.state.triageQueue.map((id) => engine.state.tasks[id]?.title)).toEqual([
+      'Alpha',
+      'Urgent Triage Idea',
+      'Beta',
+      'Gamma',
+    ]);
+
+    // Move all into Agenda
+    await press(controller, { sequence: 'A' });
+    expect(engine.state.phase).toBe('agenda');
+
+    // Cursor is on Alpha (index 0) -> quick-add inserts directly below Alpha (index 1) and selects it
+    await press(controller, { sequence: 'a' });
+    await typeText(controller, 'Right Below Alpha');
+    await press(controller, { name: 'return' });
+    expect(engine.state.nowOrder.map((id) => engine.state.tasks[id]?.title)).toEqual([
+      'Alpha',
+      'Right Below Alpha',
+      'Urgent Triage Idea',
+      'Beta',
+      'Gamma',
+    ]);
+    expect(controller.ui.selectedIndex).toBe(1);
+
+    // Anchor Gamma (last in nowOrder) as a Stone at 17:53 (visually between Alpha and Right Below Alpha)
+    // Wait: set Beta (index 3) as a Stone at 18:23 (right after Right Below Alpha) and add below that Stone!
+    controller.ui.selectedIndex = 2; // Urgent Triage Idea (18:23 - 18:53)
+    await press(controller, { sequence: 's' }); // anchor at 18:23
+    const stoneIdx = controller
+      .getTimeline()
+      .findIndex((s) => s.kind === 'task' && s.task.title === 'Urgent Triage Idea');
+    controller.ui.selectedIndex = stoneIdx;
+    await press(controller, { sequence: 'a' });
+    await typeText(controller, 'Right Below Stone');
+    await press(controller, { name: 'return' });
+
+    const titlesAfterStoneAdd = controller
+      .getTimeline()
+      .filter((s) => s.kind === 'task')
+      .map((s) => s.task.title);
+    const stonePosAfter = titlesAfterStoneAdd.indexOf('Urgent Triage Idea');
+    expect(titlesAfterStoneAdd[stonePosAfter + 1]).toBe('Right Below Stone');
+
+    // Defer Gamma to Later, open Later drawer, quick-add directly below Gamma
+    const gammaIdx = controller
+      .getTimeline()
+      .findIndex((s) => s.kind === 'task' && s.task.title === 'Gamma');
+    controller.ui.selectedIndex = gammaIdx;
+    await press(controller, { sequence: 'd' });
+    await press(controller, { sequence: 'L' });
+    await press(controller, { sequence: 'a' });
+    await typeText(controller, 'Later Addition');
+    await press(controller, { name: 'return' });
+    expect(engine.state.laterOrder.map((id) => engine.state.tasks[id]?.title)).toEqual([
+      'Gamma',
+      'Later Addition',
+    ]);
   });
 });

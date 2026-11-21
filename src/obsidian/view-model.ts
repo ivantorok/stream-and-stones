@@ -6,6 +6,7 @@ import {
   toTaskMap,
   type EngineState,
   type GhostSlot,
+  type QuickAddPlacement,
   type TaskNode,
   type TaskStatus,
   type WorkflowPhase,
@@ -277,13 +278,24 @@ export class ObsidianViewModel {
     this.emit();
   }
 
-  async appendThought(rawTitle: string): Promise<TaskNode | null> {
+  async appendThought(
+    rawTitle: string,
+    placement: QuickAddPlacement = { target: 'triage-next' },
+  ): Promise<TaskNode | null> {
     const trimmed = rawTitle.trim();
     if (trimmed.length === 0) {
       return null;
     }
-    const task = await this.engine.appendThought(trimmed, this.nowFn());
-    this.setStatus(`Appended "${task.title}" to Triage.`);
+    const task = await this.engine.insertThought(trimmed, placement, this.nowFn());
+    if (placement.target === 'now-after') {
+      this.setStatus(`Added "${task.title}" to Agenda.`);
+    } else if (placement.target === 'later-after') {
+      this.setStatus(`Added "${task.title}" to Later.`);
+    } else if (placement.target === 'triage-next') {
+      this.setStatus(`Added "${task.title}" next in Triage.`);
+    } else {
+      this.setStatus(`Appended "${task.title}" to Triage.`);
+    }
     this.emit();
     return task;
   }

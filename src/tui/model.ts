@@ -1,8 +1,13 @@
-import type { EngineState, GhostSlot, TimelineSlot } from '../core/index.js';
+import type { EngineState, GhostSlot, QuickAddPlacement, TimelineSlot } from '../core/index.js';
 
 export type InputMode =
   | { readonly kind: 'none' }
-  | { readonly kind: 'append'; readonly buffer: string }
+  | {
+      readonly kind: 'append';
+      readonly buffer: string;
+      readonly placement: QuickAddPlacement;
+      readonly promptLabel: string;
+    }
   | { readonly kind: 'materialize'; readonly ghost: GhostSlot; readonly buffer: string }
   | {
       readonly kind: 'anchor';

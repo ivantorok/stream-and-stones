@@ -5,6 +5,7 @@ import {
   type CoreStateMachineOptions,
   type EngineState,
   type GhostSlot,
+  type QuickAddPlacement,
   type TaskNode,
   type TaskRepository,
   type TimelineSlot,
@@ -152,8 +153,20 @@ export class PersistentEngine {
     return this.run(() => this.machine.captureThought(rawTitle, timestamp));
   }
 
-  async appendThought(rawTitle: string, timestamp: Date = new Date()): Promise<TaskNode> {
-    return this.run(() => this.machine.appendThought(rawTitle, timestamp));
+  async insertThought(
+    rawTitle: string,
+    placement: QuickAddPlacement,
+    timestamp: Date = new Date(),
+  ): Promise<TaskNode> {
+    return this.run(() => this.machine.insertThought(rawTitle, placement, timestamp));
+  }
+
+  async appendThought(
+    rawTitle: string,
+    timestamp: Date = new Date(),
+    placement: QuickAddPlacement = { target: 'triage-next' },
+  ): Promise<TaskNode> {
+    return this.run(() => this.machine.appendThought(rawTitle, timestamp, placement));
   }
 
   async finishDump(): Promise<EngineState> {

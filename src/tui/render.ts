@@ -111,39 +111,64 @@ function renderHeader(
   return [titleLine, horizontalRule(cols)];
 }
 
-function renderDumpPhase(state: EngineState, ui: TuiUiState, cols: number): string[] {
-  const promptLine = ui.dumpEditing
-    ? `${ANSI.cyan}›${ANSI.reset} ${ui.dumpBuffer}${ANSI.inverse} ${ANSI.reset}`
-    : `${ANSI.gray}›${ANSI.reset} ${ui.dumpBuffer.length > 0 ? ui.dumpBuffer : `${ANSI.gray}(press i to write)${ANSI.reset}`}  ${ANSI.yellow}[NORMAL]${ANSI.reset}`;
+function centerLine(text: string, cols: number): string {
+  const len = visibleLength(text);
+  const padLeft = Math.max(0, Math.floor((cols - len) / 2));
+  return `${' '.repeat(padLeft)}${text}`;
+}
 
-  const lines: string[] = ['', promptLine, ''];
+function renderDumpPhase(
+  state: EngineState,
+  ui: TuiUiState,
+  cols: number,
+  bodyBudget: number,
+): string[] {
+  // Generous margins on all four sides — input stays continuously centered, zero accumulating list below
+  const sideMargin = Math.max(4, Math.min(Math.floor(cols * 0.16), Math.floor((cols - 20) / 2)));
+  const maxContentWidth = Math.max(16, cols - sideMargin * 2);
+  const maxDraftWidth = Math.max(10, maxContentWidth - 4);
 
-  if (ui.capturedThisSession.length > 0) {
-    lines.push(`${ANSI.gray}Captured (${ui.capturedThisSession.length})${ANSI.reset}`);
-    const recent = ui.capturedThisSession.slice(-10);
-    for (const id of recent) {
-      const task = state.tasks[id];
-      if (task) {
-        lines.push(`  ${ANSI.gray}·${ANSI.reset} ${truncate(task.title, cols - 6)}`);
-      }
-    }
-  } else if (state.triageQueue.length > 0) {
-    lines.push(`${ANSI.gray}Queued for Triage (${state.triageQueue.length})${ANSI.reset}`);
-    const queued = state.triageQueue.slice(0, 10);
-    for (const id of queued) {
-      const task = state.tasks[id];
-      if (task) {
-        lines.push(`  ${ANSI.gray}·${ANSI.reset} ${truncate(task.title, cols - 6)}`);
-      }
-    }
+  const visibleDraft =
+    ui.dumpBuffer.length > maxDraftWidth
+      ? `…${ui.dumpBuffer.slice(-(maxDraftWidth - 1))}`
+      : ui.dumpBuffer;
+
+  let promptContent: string;
+  if (ui.dumpEditing) {
+    promptContent =
+      visibleDraft.length > 0
+        ? `${visibleDraft}${ANSI.inverse} ${ANSI.reset}`
+        : `${ANSI.gray}Write a thought…${ANSI.reset}${ANSI.inverse} ${ANSI.reset}`;
   } else {
-    lines.push(
-      ui.dumpEditing
-        ? `${ANSI.gray}Write a thought and press Enter.${ANSI.reset}`
-        : `${ANSI.gray}Normal mode — press 2 (Triage), 3 (Agenda), or i to write.${ANSI.reset}`,
-    );
+    const shown =
+      visibleDraft.length > 0 ? visibleDraft : `${ANSI.gray}(press i to write)${ANSI.reset}`;
+    promptContent = `${shown}  ${ANSI.yellow}[NORMAL]${ANSI.reset}`;
   }
 
+  const ruleWidth = Math.min(44, maxContentWidth);
+  const underline = `${ANSI.gray}${'─'.repeat(ruleWidth)}${ANSI.reset}`;
+
+  let quietLine: string;
+  if (!ui.dumpEditing) {
+    quietLine = `${ANSI.gray}${truncate('i: write · 2: triage · 3: agenda', maxContentWidth)}${ANSI.reset}`;
+  } else if (state.triageQueue.length > 0) {
+    quietLine = `${ANSI.gray}${state.triageQueue.length} queued${ANSI.reset}`;
+  } else {
+    quietLine = '';
+  }
+
+  const block = [
+    centerLine(promptContent, cols),
+    centerLine(underline, cols),
+    quietLine.length > 0 ? centerLine(quietLine, cols) : '',
+  ];
+
+  const topPad = Math.max(1, Math.floor((bodyBudget - block.length) / 2));
+  const lines: string[] = [];
+  for (let i = 0; i < topPad; i++) {
+    lines.push('');
+  }
+  lines.push(...block);
   return lines;
 }
 
@@ -419,10 +444,11 @@ function renderHelpOverlay(): string[] {
     '',
     `${ANSI.bold}Phase 2 — Triage:${ANSI.reset}`,
     '  l / →  h / ←   Swipe Right → Now  /  Swipe Left → Later',
-    '  A / a / r / o  Accept All / Append / Rename / Open in $EDITOR',
+    '  A / a / r / o  Accept All / Add next / Rename / Open in $EDITOR',
     '',
     `${ANSI.bold}Phase 3 — Agenda ("Patak és Kövek") & Later:${ANSI.reset}`,
     '  j/k  g/G ^d/^u Move selection (line / ends / half-page)',
+    '  a              Quick-add directly below cursor (or in Later)',
     '  /  n / N       Search tasks / Next & previous match',
     '  J / K          Reorder selected liquid task down / up',
     '  + / - (] / [)  Step duration up / down (Checkpoint v1 UX scale)',
@@ -447,7 +473,7 @@ function renderPrompt(ui: TuiUiState): string | null {
     return `${ANSI.yellow}/${ANSI.reset}${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: jump · Esc: cancel)${ANSI.reset}`;
   }
   if (mode.kind === 'append') {
-    return `${ANSI.cyan}Append:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: save · ^w/^u: edit · Esc: cancel)${ANSI.reset}`;
+    return `${ANSI.cyan}${mode.promptLabel}:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: save · ^w/^u: edit · Esc: cancel)${ANSI.reset}`;
   }
   if (mode.kind === 'materialize') {
     return `${ANSI.yellow}Fill ${mode.ghost.durationMinutes}m gap:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: create · Esc: cancel)${ANSI.reset}`;
@@ -529,7 +555,7 @@ export function renderTui(
   if (ui.showHelp) {
     body = renderHelpOverlay();
   } else if (state.phase === 'dump') {
-    body = renderDumpPhase(state, ui, cols);
+    body = renderDumpPhase(state, ui, cols, bodyBudget);
   } else if (ui.showLater) {
     body = renderLaterDrawer(state, ui, cols, bodyBudget);
   } else if (state.phase === 'triage') {

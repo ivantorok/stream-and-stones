@@ -191,4 +191,69 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
       ].join('\n'),
     );
   });
+
+  it('inserts quick-added thoughts contextually: next in Triage, directly below cursor in Agenda, and in Later (with Undo/Redo)', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: () => `ctx-${++seq}`,
+    });
+
+    const a = machine.captureThought('First', at(17, 23));
+    const b = machine.captureThought('Second', at(17, 23));
+    const c = machine.captureThought('Third', at(17, 23));
+    machine.finishDump();
+
+    // Triage: insertThought('triage-next') places the new item right after the active card (index 1)
+    const urgentTriage = machine.insertThought('Next in Triage', { target: 'triage-next' }, at(17, 23));
+    expect(machine.state.triageQueue).toEqual([a.id, urgentTriage.id, b.id, c.id]);
+
+    // Accept all into Agenda: [First, Next in Triage, Second, Third]
+    machine.acceptAllTriage();
+    expect(machine.state.nowOrder).toEqual([a.id, urgentTriage.id, b.id, c.id]);
+
+    // Agenda: insert directly below First (index 0 -> inserted at index 1)
+    const belowFirst = machine.insertThought(
+      'Right Below First',
+      { target: 'now-after', afterTaskId: a.id },
+      at(17, 23),
+    );
+    expect(machine.state.nowOrder).toEqual([a.id, belowFirst.id, urgentTriage.id, b.id, c.id]);
+
+    // Agenda: insert immediately before Second (used when cursor is on an anchored Stone / Ghost before Second)
+    const beforeSecond = machine.insertThought(
+      'Right Before Second',
+      { target: 'now-after', beforeTaskId: b.id },
+      at(17, 23),
+    );
+    expect(machine.state.nowOrder).toEqual([
+      a.id,
+      belowFirst.id,
+      urgentTriage.id,
+      beforeSecond.id,
+      b.id,
+      c.id,
+    ]);
+
+    // Undo removes beforeSecond cleanly, Redo restores at the exact same slot
+    machine.undo();
+    expect(machine.state.nowOrder).toEqual([a.id, belowFirst.id, urgentTriage.id, b.id, c.id]);
+    machine.redo();
+    expect(machine.state.nowOrder).toEqual([
+      a.id,
+      belowFirst.id,
+      urgentTriage.id,
+      beforeSecond.id,
+      b.id,
+      c.id,
+    ]);
+
+    // Later: defer Third and insert directly below it in Later
+    machine.deferNowToLater(c.id);
+    const laterBelow = machine.insertThought(
+      'Later Follow-up',
+      { target: 'later-after', afterTaskId: c.id },
+      at(17, 23),
+    );
+    expect(machine.state.laterOrder).toEqual([c.id, laterBelow.id]);
+  });
 });

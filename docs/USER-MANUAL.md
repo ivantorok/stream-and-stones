@@ -32,8 +32,9 @@ All cards in the Agenda have the **same uniform height** so a 5-minute errand an
 ### Phase 1: Brain Dump (Zero Distractions)
 
 Type whatever is on your mind — one thought per line — and press **Enter**.
+- The input stays calmly centered with generous margins on all sides — captured thoughts are saved immediately without piling up a distracting list below.
 - Every line immediately creates a real flat `.md` file (for example: `2026-11-21-1723-a1b2-review-release-notes.md`).
-- When your head is clear, type `done` and press **Enter** (or click **Done → Triage**).
+- When your head is clear, press **`Tab`** (or **`Alt+2` / `Alt+3`**, **`Esc`** → `2`/`3`, or type `done` + **Enter**) to move to Triage or Agenda.
 
 ![Phase 1: Brain Dump with live flat Markdown files](media/obsidian-01-brain-dump.png)
 
@@ -43,7 +44,7 @@ You see one card at a time so you never feel overwhelmed by a wall of tasks:
 - **Swipe Right** (or click **Now →** / press `l` in TUI): put it in today's stream.
 - **Swipe Left** (or click **← Later** / press `h` in TUI): park it in your Later list — **without moving files into subfolders**.
 - Click **Accept All** (or press `A`) to send every remaining card straight to today's Agenda.
-- Remembered something new? Type it in the **Append** bar at the bottom.
+- Remembered something new? Press **`a`** to quick-add it directly as the **next** card in Triage (or directly **below your cursor** in Agenda / Later).
 - Changed your mind? Click **Undo** (or press `u`).
 
 ![Phase 2: Touch and pointer Swipe Triage](media/obsidian-02-swipe-triage.png)
@@ -124,8 +125,9 @@ npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
 | **Brain Dump** | `done` + `Enter`, `Esc Esc`, `Ctrl+d` | Finish Brain Dump → Triage / Agenda |
 | **Triage** | `l` or `→` | Swipe Right → **Now** (Agenda) |
 | **Triage** | `h` or `←` | Swipe Left → **Later** |
-| **Triage** | `A` / `a` / `r` / `o` | Accept All / Append thought / Rename card / Open `.md` |
+| **Triage** | `A` / `a` / `r` / `o` | Accept All / Add next in queue / Rename card / Open `.md` |
 | **Agenda** | `j` / `k` / `g` / `G` | Move selection down / up / top / bottom |
+| **Agenda** | `a` | Quick-add directly below cursor |
 | **Agenda** | `J` / `K` | Reorder selected liquid task down / up |
 | **Agenda** | `+` / `-` (or `]` / `[`) | Step duration up / down |
 | **Agenda** | `s` / `S` | Toggle `[KŐ]` Stone at current position / Set Stone time (`HH:MM`) |

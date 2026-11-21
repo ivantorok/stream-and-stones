@@ -758,10 +758,74 @@
       return this.commit(next);
     }
     /**
-     * Appends a new thought directly into the triage queue while in Triage or Agenda.
+     * Inserts a new thought at an explicit contextual position (e.g. next in Triage,
+     * directly below the cursor in Agenda, or below the selected item in Later).
      */
-    appendThought(rawTitle, timestamp = /* @__PURE__ */ new Date()) {
-      return this.captureThought(rawTitle, timestamp);
+    insertThought(rawTitle, placement, timestamp = /* @__PURE__ */ new Date()) {
+      const title = rawTitle.trim();
+      if (title.length === 0) {
+        throw new Error("Cannot capture an empty thought.");
+      }
+      const id = this.idGenerator(title, timestamp);
+      const body = `# ${title}
+`;
+      const task = {
+        id,
+        title,
+        status: "todo",
+        anchored: false,
+        duration: DEFAULT_DURATION_MINUTES,
+        links: extractWikilinks(body),
+        body
+      };
+      const next = cloneState(this.current);
+      next.tasks[id] = task;
+      if (placement.target === "triage-next") {
+        if (next.triageQueue.length === 0) {
+          next.triageQueue.push(id);
+        } else {
+          next.triageQueue.splice(1, 0, id);
+        }
+      } else if (placement.target === "triage-end") {
+        next.triageQueue.push(id);
+      } else if (placement.target === "now-after") {
+        if (placement.afterTaskId) {
+          const idx = next.nowOrder.indexOf(placement.afterTaskId);
+          if (idx !== -1) {
+            next.nowOrder.splice(idx + 1, 0, id);
+          } else {
+            next.nowOrder.push(id);
+          }
+        } else if (placement.beforeTaskId) {
+          const idx = next.nowOrder.indexOf(placement.beforeTaskId);
+          if (idx !== -1) {
+            next.nowOrder.splice(idx, 0, id);
+          } else {
+            next.nowOrder.push(id);
+          }
+        } else {
+          next.nowOrder.push(id);
+        }
+      } else {
+        if (placement.afterTaskId) {
+          const idx = next.laterOrder.indexOf(placement.afterTaskId);
+          if (idx !== -1) {
+            next.laterOrder.splice(idx + 1, 0, id);
+          } else {
+            next.laterOrder.push(id);
+          }
+        } else {
+          next.laterOrder.push(id);
+        }
+      }
+      this.commit(next);
+      return task;
+    }
+    /**
+     * Quick-adds a new thought contextually (defaults to next in the Triage queue).
+     */
+    appendThought(rawTitle, timestamp = /* @__PURE__ */ new Date(), placement = { target: "triage-next" }) {
+      return this.insertThought(rawTitle, placement, timestamp);
     }
     /**
      * Phase 2 (Triage): Swipe right -> Now, swipe left -> Later.
@@ -1123,8 +1187,11 @@
     async captureThought(rawTitle, timestamp = /* @__PURE__ */ new Date()) {
       return this.run(() => this.machine.captureThought(rawTitle, timestamp));
     }
-    async appendThought(rawTitle, timestamp = /* @__PURE__ */ new Date()) {
-      return this.run(() => this.machine.appendThought(rawTitle, timestamp));
+    async insertThought(rawTitle, placement, timestamp = /* @__PURE__ */ new Date()) {
+      return this.run(() => this.machine.insertThought(rawTitle, placement, timestamp));
+    }
+    async appendThought(rawTitle, timestamp = /* @__PURE__ */ new Date(), placement = { target: "triage-next" }) {
+      return this.run(() => this.machine.appendThought(rawTitle, timestamp, placement));
     }
     async finishDump() {
       return this.run(() => this.machine.finishDump());
@@ -1566,13 +1633,21 @@
       }
       this.emit();
     }
-    async appendThought(rawTitle) {
+    async appendThought(rawTitle, placement = { target: "triage-next" }) {
       const trimmed = rawTitle.trim();
       if (trimmed.length === 0) {
         return null;
       }
-      const task = await this.engine.appendThought(trimmed, this.nowFn());
-      this.setStatus(`Appended "${task.title}" to Triage.`);
+      const task = await this.engine.insertThought(trimmed, placement, this.nowFn());
+      if (placement.target === "now-after") {
+        this.setStatus(`Added "${task.title}" to Agenda.`);
+      } else if (placement.target === "later-after") {
+        this.setStatus(`Added "${task.title}" to Later.`);
+      } else if (placement.target === "triage-next") {
+        this.setStatus(`Added "${task.title}" next in Triage.`);
+      } else {
+        this.setStatus(`Appended "${task.title}" to Triage.`);
+      }
       this.emit();
       return task;
     }
@@ -1859,6 +1934,8 @@
     dumpDraft = "";
     dumpNormalMode = false;
     appendDraft = "";
+    appendPlacement = { target: "triage-next" };
+    appendPlaceholder = "Add next in Triage\u2026";
     searchDraft = "";
     searchQuery = "";
     anchoringTaskId = null;
@@ -1875,12 +1952,12 @@
     dumpPromptEl = null;
     dumpInputEl = null;
     dumpCountEl = null;
-    dumpPreviewHostEl = null;
     footerStatusEl = null;
     triageTabEl = null;
     triageCountBadgeEl = null;
     laterToggleBtnEl = null;
     undoBtnEl = null;
+    redoBtnEl = null;
     activeInlineInputEl = null;
     slotCardEls = [];
     slotTimeEls = [];
@@ -1892,7 +1969,6 @@
     lastRenderedState = null;
     lastRenderedLaterOpen = false;
     lastRenderedHelpOpen = false;
-    lastRenderedCanRedo = false;
     isDraggingCard = false;
     swipeRafId = null;
     deferredSnapshot = null;
@@ -1913,12 +1989,12 @@
       this.dumpPromptEl = null;
       this.dumpInputEl = null;
       this.dumpCountEl = null;
-      this.dumpPreviewHostEl = null;
       this.footerStatusEl = null;
       this.triageTabEl = null;
       this.triageCountBadgeEl = null;
       this.laterToggleBtnEl = null;
       this.undoBtnEl = null;
+      this.redoBtnEl = null;
       this.activeInlineInputEl = null;
       this.slotCardEls = [];
       this.slotTimeEls = [];
@@ -1930,7 +2006,6 @@
       this.lastRenderedState = null;
       this.lastRenderedLaterOpen = false;
       this.lastRenderedHelpOpen = false;
-      this.lastRenderedCanRedo = false;
     }
     /**
      * Focuses the primary interactive element for the current phase (the Brain Dump input,
@@ -1964,6 +2039,9 @@
     }
     setDumpNormalMode(normal, snapshot) {
       this.dumpNormalMode = normal;
+      if (!normal) {
+        this.pendingFocusTarget = null;
+      }
       if (this.dumpPromptEl) {
         this.dumpPromptEl.classList.toggle("is-normal", normal);
         this.dumpPromptEl.setAttribute("data-dump-mode", normal ? "normal" : "insert");
@@ -2205,12 +2283,48 @@
       this.pendingFocusTarget = "ghost";
       this.render(this.viewModel.getSnapshot());
     }
-    openAppendEditor() {
+    resolveAppendContext(snapshot) {
+      if (this.laterDrawerOpen) {
+        const selectedLater = snapshot.laterTasks[this.laterSelectedIndex];
+        return {
+          placement: { target: "later-after", afterTaskId: selectedLater?.id ?? null },
+          placeholder: selectedLater ? "Add task below selected (Later)\u2026" : "Add task to Later\u2026"
+        };
+      }
+      if (snapshot.phase === "triage") {
+        return {
+          placement: { target: "triage-next" },
+          placeholder: "Add next in Triage\u2026"
+        };
+      }
+      const selected = snapshot.timeline[this.selectedIndex];
+      if (selected?.kind === "task" && !selected.anchored) {
+        return {
+          placement: { target: "now-after", afterTaskId: selected.task.id },
+          placeholder: "Add task below cursor\u2026"
+        };
+      }
+      if (selected) {
+        const nextLiquid = snapshot.timeline.slice(this.selectedIndex + 1).find((s) => s.kind === "task" && !s.anchored);
+        return {
+          placement: nextLiquid ? { target: "now-after", beforeTaskId: nextLiquid.task.id } : { target: "now-after" },
+          placeholder: "Add task below cursor\u2026"
+        };
+      }
+      return {
+        placement: { target: "now-after" },
+        placeholder: "Add task to Agenda\u2026"
+      };
+    }
+    openAppendEditor(snapshot = this.viewModel.getSnapshot()) {
       this.clearInlineEditors();
+      const context = this.resolveAppendContext(snapshot);
+      this.appendPlacement = context.placement;
+      this.appendPlaceholder = context.placeholder;
       this.appendOpen = true;
       this.appendDraft = "";
       this.pendingFocusTarget = "append";
-      this.render(this.viewModel.getSnapshot());
+      this.render(snapshot);
     }
     handleKeyDown(ev) {
       if (this.disposed) {
@@ -2233,14 +2347,19 @@
       }
       if (mod && key.toLowerCase() === "z") {
         ev.preventDefault();
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => ev.shiftKey ? this.viewModel.redo() : this.viewModel.undo());
+        const canRun = ev.shiftKey ? snapshot.canRedo : snapshot.canUndo;
+        if (canRun) {
+          this.pendingFocusTarget = snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
+          this.runAsync(() => ev.shiftKey ? this.viewModel.redo() : this.viewModel.undo());
+        }
         return;
       }
       if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "r") {
         ev.preventDefault();
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.redo());
+        if (snapshot.canRedo) {
+          this.pendingFocusTarget = snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
+          this.runAsync(() => this.viewModel.redo());
+        }
         return;
       }
       const altPhase = getAltPhaseShortcut(ev);
@@ -2286,13 +2405,15 @@
       }
       if (key === "u") {
         ev.preventDefault();
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.undo());
+        if (snapshot.canUndo) {
+          this.pendingFocusTarget = snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
+          this.runAsync(() => this.viewModel.undo());
+        }
         return;
       }
       if (key === "R") {
         ev.preventDefault();
-        this.pendingFocusTarget = "root";
+        this.pendingFocusTarget = snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
         this.runAsync(() => this.viewModel.reloadFromVault());
         return;
       }
@@ -2304,12 +2425,17 @@
         return;
       }
       if (this.laterDrawerOpen) {
+        if (key === "a") {
+          ev.preventDefault();
+          this.openAppendEditor(snapshot);
+          return;
+        }
         this.handleLaterKeyDown(ev, snapshot);
         return;
       }
       if (key === "a" && snapshot.phase !== "dump") {
         ev.preventDefault();
-        this.openAppendEditor();
+        this.openAppendEditor(snapshot);
         return;
       }
       if (snapshot.phase === "dump") {
@@ -2512,7 +2638,7 @@
       const task = selected.task;
       if (key === "J" || key === "ArrowDown" && ev.shiftKey) {
         ev.preventDefault();
-        if (!selected.anchored) {
+        if (!selected.anchored && this.canReorderLiquid(snapshot, task.id, 1)) {
           this.selectedSlotKey = `task:${task.id}`;
           this.pendingFocusTarget = "root";
           this.runAsync(() => this.viewModel.reorderLiquid(task.id, 1));
@@ -2521,7 +2647,7 @@
       }
       if (key === "K" || key === "ArrowUp" && ev.shiftKey) {
         ev.preventDefault();
-        if (!selected.anchored) {
+        if (!selected.anchored && this.canReorderLiquid(snapshot, task.id, -1)) {
           this.selectedSlotKey = `task:${task.id}`;
           this.pendingFocusTarget = "root";
           this.runAsync(() => this.viewModel.reorderLiquid(task.id, -1));
@@ -2631,6 +2757,10 @@
       if (this.undoBtnEl) {
         this.undoBtnEl.disabled = !snapshot.canUndo;
       }
+      if (this.redoBtnEl) {
+        this.redoBtnEl.disabled = !snapshot.canRedo;
+        this.redoBtnEl.classList.toggle("sns-is-hidden", !snapshot.canRedo);
+      }
       if (this.triageTabEl) {
         if (snapshot.triageCount > 0) {
           if (!this.triageCountBadgeEl) {
@@ -2645,22 +2775,7 @@
         }
       }
       if (this.dumpCountEl) {
-        this.dumpCountEl.textContent = snapshot.triageCount === 0 ? "Empty queue" : `${snapshot.triageCount} queued`;
-      }
-      if (this.dumpPreviewHostEl) {
-        clearElement(this.dumpPreviewHostEl);
-        const previewItems = [];
-        if (snapshot.triageCard) {
-          previewItems.push(snapshot.triageCard);
-        }
-        previewItems.push(...snapshot.triageUpcoming);
-        if (previewItems.length > 0) {
-          const list = this.el("ul", "sns-quiet-list");
-          for (const task of previewItems) {
-            list.appendChild(this.el("li", "sns-quiet-item", task.title));
-          }
-          this.dumpPreviewHostEl.appendChild(list);
-        }
+        this.dumpCountEl.textContent = snapshot.triageCount === 0 ? "" : `${snapshot.triageCount} queued`;
       }
       if (this.footerStatusEl) {
         clearElement(this.footerStatusEl);
@@ -2675,9 +2790,10 @@
       }
       const target = this.pendingFocusTarget;
       this.pendingFocusTarget = null;
+      const dumpIsActivelyFocused = this.dumpInputEl !== null && this.doc.activeElement === this.dumpInputEl && !this.dumpNormalMode;
       if (target === "dump" && this.dumpInputEl) {
         this.dumpInputEl.focus?.();
-      } else if (target === "root" && this.rootEl) {
+      } else if (target === "root" && this.rootEl && !dumpIsActivelyFocused) {
         this.rootEl.focus?.();
       }
     }
@@ -2716,12 +2832,17 @@
         this.dumpNormalMode = false;
       }
       const engineState = this.viewModel.engine.state;
-      const sameChrome = this.rootEl !== null && snapshot.phase === this.lastRenderedPhase && this.laterDrawerOpen === this.lastRenderedLaterOpen && this.helpOpen === this.lastRenderedHelpOpen && snapshot.canRedo === this.lastRenderedCanRedo;
-      if (sameChrome && this.clockEl !== null && engineState === this.lastRenderedState && (snapshot.phase !== "agenda" || this.hasOpenInlineEditor()) && this.pendingFocusTarget === null) {
-        this.clockEl.textContent = snapshot.nowFormatted;
-        if (snapshot.phase === "agenda" && this.hasOpenInlineEditor()) {
-          this.deferredSnapshot = snapshot;
+      const sameChrome = this.rootEl !== null && snapshot.phase === this.lastRenderedPhase && this.laterDrawerOpen === this.lastRenderedLaterOpen && this.helpOpen === this.lastRenderedHelpOpen;
+      if (sameChrome && this.hasOpenInlineEditor() && this.activeInlineInputEl !== null && this.activeInlineInputEl.isConnected !== false && (this.pendingFocusTarget === null || this.pendingFocusTarget === "root")) {
+        this.pendingFocusTarget = null;
+        if (this.clockEl) {
+          this.clockEl.textContent = snapshot.nowFormatted;
         }
+        this.deferredSnapshot = snapshot;
+        return;
+      }
+      if (sameChrome && this.clockEl !== null && engineState === this.lastRenderedState && snapshot.phase !== "agenda" && this.pendingFocusTarget === null) {
+        this.clockEl.textContent = snapshot.nowFormatted;
         return;
       }
       if (sameChrome && this.clockEl !== null && engineState === this.lastRenderedState && snapshot.phase === "agenda" && !this.hasOpenInlineEditor() && this.pendingFocusTarget === null && this.updateAgendaClockInPlace(snapshot)) {
@@ -2789,7 +2910,7 @@
       shell.appendChild(this.renderHeader(snapshot));
       const body = this.el("div", "sns-body");
       shell.appendChild(body);
-      if (this.appendOpen && snapshot.phase !== "dump") {
+      if (this.appendOpen && (snapshot.phase !== "dump" || this.laterDrawerOpen)) {
         const { bar, input } = this.renderQuickAppendBar();
         this.activeInlineInputEl = input;
         focusTargets.set("append", input);
@@ -2823,7 +2944,6 @@
       this.lastRenderedState = engineState;
       this.lastRenderedLaterOpen = this.laterDrawerOpen;
       this.lastRenderedHelpOpen = this.helpOpen;
-      this.lastRenderedCanRedo = snapshot.canRedo;
       const target = this.pendingFocusTarget;
       this.pendingFocusTarget = null;
       let resolvedFocusKey = null;
@@ -2897,34 +3017,38 @@
         "sns-ghost-icon",
         "undo",
         () => {
-          this.pendingFocusTarget = "root";
+          if (!this.viewModel.getSnapshot().canUndo) {
+            return;
+          }
+          this.pendingFocusTarget = this.lastRenderedPhase === "dump" && !this.dumpNormalMode ? "dump" : "root";
           this.runAsync(() => this.viewModel.undo());
         },
         { disabled: !snapshot.canUndo, title: "Undo (u)" }
       );
       this.undoBtnEl = undoBtn;
       toolbar.appendChild(undoBtn);
-      if (snapshot.canRedo) {
-        toolbar.appendChild(
-          this.button(
-            "\u21B7",
-            "sns-ghost-icon",
-            "redo",
-            () => {
-              this.pendingFocusTarget = "root";
-              this.runAsync(() => this.viewModel.redo());
-            },
-            { title: "Redo (Ctrl+r)" }
-          )
-        );
-      }
+      const redoBtn = this.button(
+        "\u21B7",
+        `sns-ghost-icon${snapshot.canRedo ? "" : " sns-is-hidden"}`,
+        "redo",
+        () => {
+          if (!this.viewModel.getSnapshot().canRedo) {
+            return;
+          }
+          this.pendingFocusTarget = this.lastRenderedPhase === "dump" && !this.dumpNormalMode ? "dump" : "root";
+          this.runAsync(() => this.viewModel.redo());
+        },
+        { disabled: !snapshot.canRedo, title: "Redo (Ctrl+r)" }
+      );
+      this.redoBtnEl = redoBtn;
+      toolbar.appendChild(redoBtn);
       toolbar.appendChild(
         this.button(
           "\u21BB",
           "sns-ghost-icon",
           "reload",
           () => {
-            this.pendingFocusTarget = "root";
+            this.pendingFocusTarget = this.lastRenderedPhase === "dump" && !this.dumpNormalMode ? "dump" : "root";
             this.runAsync(() => this.viewModel.reloadFromVault());
           },
           { title: "Sync from Vault (R)" }
@@ -2971,8 +3095,15 @@
       });
       return { button: btn, countEl };
     }
+    canReorderLiquid(snapshot, taskId, delta) {
+      const liquidIds = snapshot.timeline.filter((s) => s.kind === "task" && !s.anchored).map((s) => s.task.id);
+      const pos = liquidIds.indexOf(taskId);
+      const nextPos = pos + delta;
+      return pos !== -1 && nextPos >= 0 && nextPos < liquidIds.length;
+    }
     renderDumpPhase(snapshot) {
       const section = this.el("div", "sns-dump-section", void 0, { "data-role": "dump-view" });
+      const stage = this.el("div", "sns-dump-stage", void 0, { "data-role": "dump-stage" });
       const promptRow = this.el(
         "div",
         `sns-dump-prompt${this.dumpNormalMode ? " is-normal" : ""}`,
@@ -2983,17 +3114,21 @@
         }
       );
       this.dumpPromptEl = promptRow;
-      promptRow.appendChild(this.el("span", "sns-prompt-glyph", "\u203A"));
       const input = this.el("input", "sns-dump-input", void 0, {
         "data-role": "dump-input",
-        "data-focus-key": "dump"
+        "data-focus-key": "dump",
+        enterkeyhint: "send"
       });
       input.type = "text";
       input.placeholder = "Write a thought\u2026";
       input.value = this.dumpDraft;
       const submit = () => {
         const value = input.value ?? "";
-        const isDone = value.trim().toLowerCase() === "done";
+        const trimmed = value.trim();
+        if (trimmed.length === 0) {
+          return;
+        }
+        const isDone = trimmed.toLowerCase() === "done";
         this.dumpDraft = "";
         this.dumpNormalMode = false;
         input.value = "";
@@ -3001,11 +3136,13 @@
         this.runAsync(() => this.viewModel.submitDumpLine(value));
       };
       input.addEventListener("focus", () => {
+        this.pendingFocusTarget = null;
         if (this.dumpNormalMode && !this.disposed) {
           this.setDumpNormalMode(false, this.viewModel.getSnapshot());
         }
       });
       input.addEventListener("input", () => {
+        this.pendingFocusTarget = null;
         this.dumpDraft = input.value ?? "";
       });
       input.addEventListener("keydown", (ev) => {
@@ -3045,52 +3182,23 @@
         }
       });
       promptRow.appendChild(input);
-      const promptActions = this.el("div", "sns-dump-actions");
-      promptActions.appendChild(
-        this.button("Add", "sns-btn-primary sns-btn-compact", "dump-submit", submit, {
-          title: "Capture thought (Enter)"
-        })
-      );
-      promptActions.appendChild(
-        this.button(
-          "Triage \u2192",
-          "sns-ghost-btn",
-          "finish-dump",
-          () => {
-            this.dumpNormalMode = false;
-            this.pendingFocusTarget = "root";
-            this.runAsync(() => this.viewModel.finishDump());
-          },
-          { title: "Move to Triage (Tab / Esc Esc)" }
-        )
-      );
-      promptRow.appendChild(promptActions);
-      section.appendChild(promptRow);
+      stage.appendChild(promptRow);
       const metaRow = this.el("div", "sns-dump-meta");
       const countEl = this.el(
         "span",
         "sns-dump-count",
-        snapshot.triageCount === 0 ? "Empty queue" : `${snapshot.triageCount} queued`,
+        snapshot.triageCount === 0 ? "" : `${snapshot.triageCount} queued`,
         { "data-role": "dump-queue-count" }
       );
       this.dumpCountEl = countEl;
       metaRow.appendChild(countEl);
-      section.appendChild(metaRow);
-      const previewHost = this.el("div", "sns-dump-preview-host");
-      this.dumpPreviewHostEl = previewHost;
-      const previewItems = [];
-      if (snapshot.triageCard) {
-        previewItems.push(snapshot.triageCard);
-      }
-      previewItems.push(...snapshot.triageUpcoming);
-      if (previewItems.length > 0) {
-        const list = this.el("ul", "sns-quiet-list");
-        for (const task of previewItems) {
-          list.appendChild(this.el("li", "sns-quiet-item", task.title));
+      stage.appendChild(metaRow);
+      section.addEventListener("click", () => {
+        if (!this.disposed && !this.dumpNormalMode && this.doc.activeElement !== input) {
+          input.focus?.();
         }
-        previewHost.appendChild(list);
-      }
-      section.appendChild(previewHost);
+      });
+      section.appendChild(stage);
       return { section, input };
     }
     renderQuickAppendBar() {
@@ -3101,10 +3209,11 @@
         "data-focus-key": "append"
       });
       input.type = "text";
-      input.placeholder = "Append thought to Triage\u2026";
+      input.placeholder = this.appendPlaceholder;
       input.value = this.appendDraft;
       const commit = () => {
         const value = input.value ?? "";
+        const placement = this.appendPlacement;
         this.appendDraft = "";
         input.value = "";
         if (value.trim().length === 0) {
@@ -3115,7 +3224,26 @@
         }
         this.appendOpen = false;
         this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.appendThought(value));
+        this.runAsync(async () => {
+          const created = await this.viewModel.appendThought(value, placement);
+          if (!created || this.disposed) {
+            return;
+          }
+          const fresh = this.viewModel.getSnapshot();
+          if (placement.target === "now-after") {
+            const insertedIdx = fresh.timeline.findIndex(
+              (slot) => slot.kind === "task" && slot.task.id === created.id
+            );
+            if (insertedIdx !== -1) {
+              this.selectSlotAt(insertedIdx, fresh);
+            }
+          } else if (placement.target === "later-after") {
+            const insertedIdx = fresh.laterTasks.findIndex((t) => t.id === created.id);
+            if (insertedIdx !== -1) {
+              this.selectLaterAt(insertedIdx, fresh);
+            }
+          }
+        });
       };
       const cancel = () => {
         this.appendOpen = false;
@@ -3180,7 +3308,7 @@
         this.searchOpen = false;
         this.searchDraft = "";
         this.pendingFocusTarget = "root";
-        this.render(snapshot);
+        this.render(this.viewModel.getSnapshot());
       };
       input.addEventListener("input", () => {
         this.searchDraft = input.value ?? "";
@@ -3368,7 +3496,9 @@
         this.deferredSnapshot = null;
         const committed = !cancelled && Math.abs(deltaX) >= this.swipeThresholdPx;
         if (!cancelled && deltaX !== 0) {
-          this.pendingFocusTarget = "root";
+          if (committed) {
+            this.pendingFocusTarget = "root";
+          }
           this.runAsync(() => this.viewModel.handleSwipeEnd(deltaX, this.swipeThresholdPx));
         }
         if (!committed && pending) {
@@ -4010,9 +4140,9 @@
       return [
         { key: "j/k", label: "nav" },
         { key: "J/K", label: "move" },
+        { key: "a", label: "add" },
         { key: "+/-", label: "dur" },
         { key: "s", label: "stone" },
-        { key: "/", label: "find" },
         { key: "x", label: "done" },
         { key: "?", label: "keys" }
       ];
@@ -4044,7 +4174,7 @@
         if (!this.disposed) {
           this.helpOpen = false;
           this.pendingFocusTarget = "root";
-          this.render(snapshot);
+          this.render(this.viewModel.getSnapshot());
         }
       });
       const dialog = this.el("div", "sns-help-dialog");
@@ -4061,7 +4191,7 @@
           () => {
             this.helpOpen = false;
             this.pendingFocusTarget = "root";
-            this.render(snapshot);
+            this.render(this.viewModel.getSnapshot());
           },
           { title: "Close (Esc / ?)" }
         )
@@ -4074,7 +4204,7 @@
             ["1 / 2 / 3", "Switch Dump / Triage / Agenda"],
             ["Alt+1/2/3", "Jump directly (even while typing)"],
             ["Tab / S-Tab", "Cycle phase forward / backward"],
-            ["a", "Quick-append thought"],
+            ["a", "Quick-add here (below cursor / next in Triage)"],
             ["L", "Toggle Later drawer"],
             ["u / ^r", "Undo / Redo"],
             ["R", "Sync from Vault"],

@@ -1183,6 +1183,149 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(container.byRole('dump-prompt').getAttribute('data-dump-mode')).toBe('insert');
     expect(doc.activeElement).toBe(container.byRole('dump-input'));
 
+    // 4) Brain Dump stays ultra-minimal: NEVER accumulates a list below the centered input,
+    //    and Undo/Redo + empty Enter NEVER unmount dump-input or drop focus!
+    const persistentDump = container.byRole('dump-input');
+    expect(container.queryAll((el) => el.classList.contains('sns-quiet-list'))).toHaveLength(0);
+    persistentDump.value = '   ';
+    persistentDump.dispatch('input');
+    persistentDump.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+    expect(container.byRole('dump-input')).toBe(persistentDump);
+
+    persistentDump.value = 'Minimal thought';
+    persistentDump.dispatch('input');
+    persistentDump.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.classList.contains('sns-quiet-list'))).toHaveLength(0);
+    expect(container.byRole('dump-input')).toBe(persistentDump);
+    expect(doc.activeElement).toBe(persistentDump);
+
+    // Undo & Redo while in Dump MUST NOT rebuild the DOM or unmount dump-input
+    await controller.viewModel.undo();
+    expect(container.byRole('dump-input')).toBe(persistentDump);
+    await controller.viewModel.redo();
+    expect(container.byRole('dump-input')).toBe(persistentDump);
+
+    // 5) Contextual quick-add ('a'): next in Triage, directly below cursor in Agenda, and inline editor survives external VaultSync!
+    persistentDump.value = 'Second triage item';
+    persistentDump.dispatch('input');
+    persistentDump.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+
+    persistentDump.dispatch('keydown', { key: 'Tab' }); // -> Triage (Minimal thought, Second triage item)
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+
+    container.dispatch('keydown', { key: 'a', target: container });
+    const triageAppend = container.byRole('append-input');
+    expect(doc.activeElement).toBe(triageAppend);
+    triageAppend.value = 'Inserted Next in Triage';
+    triageAppend.dispatch('input');
+    // Simulate external Vault file creation while typing in append-input -> MUST NOT unmount append-input!
+    await vault.create(
+      'Tasks/2026-11-21-2345-ext1-external.md',
+      [
+        '---',
+        'id: "2026-11-21-2345-ext1-external"',
+        'title: "External Sync Note"',
+        'status: todo',
+        'anchored: false',
+        'duration: 15',
+        'links: []',
+        '---',
+        '',
+        '# External Sync Note',
+        '',
+      ].join('\n'),
+    );
+    await controller.viewModel.reloadFromVault({ silentIfUnchanged: true });
+    expect(container.byRole('append-input')).toBe(triageAppend);
+    expect(doc.activeElement).toBe(triageAppend);
+
+    triageAppend.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+    expect(
+      controller.engine.state.triageQueue.slice(0, 3).map((id) => controller.engine.state.tasks[id]?.title),
+    ).toEqual(['Minimal thought', 'Inserted Next in Triage', 'Second triage item']);
+
+    // Switch to Agenda -> select index 0 -> press 'a' -> inserts directly below selected task in nowOrder
+    container.dispatch('keydown', { key: '3', target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+    container.dispatch('keydown', { key: 'g', target: container });
+    container.dispatch('keydown', { key: 'a', target: container });
+    const agendaAppend = container.byRole('append-input');
+    agendaAppend.value = 'Below Cursor Task';
+    agendaAppend.dispatch('input');
+    agendaAppend.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+
+    // First late task (23:42-00:12) is followed by anchored Stone Second midnight task (00:12-00:42),
+    // so Below Cursor Task is inserted at nowOrder[1] right below First late task and flows around the Stone.
+    const nowTitles = controller.engine.state.nowOrder.map(
+      (id) => controller.engine.state.tasks[id]?.title,
+    );
+    expect(nowTitles[0]).toBe('First late task');
+    expect(nowTitles[1]).toBe('Below Cursor Task');
+
+    // Unanchor Second midnight task so all tasks are liquid; inserting below First late task now places
+    // the new item visually at timeline index 1 too.
+    await controller.viewModel.unanchorStone('2026-11-21-2340-fc02-item');
+    container.dispatch('keydown', { key: 'g', target: container });
+    container.dispatch('keydown', { key: 'a', target: container });
+    const agendaAppend2 = container.byRole('append-input');
+    agendaAppend2.value = 'Visually Second Task';
+    agendaAppend2.dispatch('input');
+    agendaAppend2.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+
+    const agendaTitles = controller.viewModel
+      .getSnapshot()
+      .timeline.filter((s) => s.kind === 'task')
+      .map((s) => s.task.title);
+    expect(agendaTitles[0]).toBe('First late task');
+    expect(agendaTitles[1]).toBe('Visually Second Task');
+    expect(agendaTitles[2]).toBe('Below Cursor Task');
+
+    // Verify boundary reorder in Agenda does NOT leak pendingFocusTarget onto a later minute tick
+    // (must neither steal focus from an external Obsidian pane nor rebuild Agenda DOM)
+    container.dispatch('keydown', { key: 'g', target: container });
+    const agendaSlotBeforeBoundary = container.queryAll((el) =>
+      el.classList.contains('sns-slot-card'),
+    )[0];
+    container.dispatch('keydown', { key: 'K', target: container }); // no-op at top boundary
+    await flushMicrotasks();
+    const externalNoteInput = doc.createElement('textarea');
+    externalNoteInput.isRootContainer = true;
+    externalNoteInput.focus();
+    expect(doc.activeElement).toBe(externalNoteInput);
+    currentTime = new Date(2026, 10, 21, 23, 44, 0, 0);
+    controller.viewModel.tick();
+    expect(doc.activeElement).toBe(externalNoteInput);
+    expect(container.queryAll((el) => el.classList.contains('sns-slot-card'))[0]).toBe(
+      agendaSlotBeforeBoundary,
+    );
+
+    // Switching to Dump + minute rollover NEVER leaks a stale pendingFocusTarget
+    // that would steal focus back to root while typing in Brain Dump
+    container.dispatch('keydown', { key: '1', target: container });
+    await flushMicrotasks();
+    const dumpAfterBoundary = container.byRole('dump-input');
+    dumpAfterBoundary.value = 'Still typing past minute boundary';
+    dumpAfterBoundary.dispatch('input');
+    currentTime = new Date(2026, 10, 21, 23, 45, 0, 0);
+    controller.viewModel.tick();
+    expect(container.byRole('dump-input')).toBe(dumpAfterBoundary);
+    expect(doc.activeElement).toBe(dumpAfterBoundary);
+    expect(dumpAfterBoundary.value).toBe('Still typing past minute boundary');
+
+    // Clicking empty Brain Dump whitespace keeps focus cleanly on dump-input in Insert mode
+    externalNoteInput.focus();
+    expect(doc.activeElement).toBe(externalNoteInput);
+    container.byRole('dump-view').dispatch('click');
+    expect(doc.activeElement).toBe(dumpAfterBoundary);
+
     controller.unload();
   });
 });

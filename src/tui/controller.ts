@@ -1,5 +1,11 @@
 import { join } from 'node:path';
-import type { EngineState, TaskSlot, TimelineSlot, WorkflowPhase } from '../core/index.js';
+import type {
+  EngineState,
+  QuickAddPlacement,
+  TaskSlot,
+  TimelineSlot,
+  WorkflowPhase,
+} from '../core/index.js';
 import type { PersistentEngine } from '../adapters/index.js';
 import {
   clampUiSelection,
@@ -177,6 +183,53 @@ export class TuiController {
   private requestQuit(): 'continue' {
     this.ui.inputMode = { kind: 'confirm-quit' };
     return 'continue';
+  }
+
+  private openAppendPrompt(): void {
+    if (this.ui.showLater) {
+      const laterIds = getActiveLaterTaskIds(this.engine.state);
+      const selectedLaterId = laterIds[this.ui.laterSelectedIndex] ?? null;
+      this.ui.inputMode = {
+        kind: 'append',
+        buffer: '',
+        placement: { target: 'later-after', afterTaskId: selectedLaterId },
+        promptLabel: selectedLaterId ? 'Add below (Later)' : 'Add to Later',
+      };
+      return;
+    }
+
+    if (this.engine.state.phase === 'triage') {
+      this.ui.inputMode = {
+        kind: 'append',
+        buffer: '',
+        placement: { target: 'triage-next' },
+        promptLabel: 'Add next (Triage)',
+      };
+      return;
+    }
+
+    const slots = this.getTimeline();
+    const selected = slots[this.ui.selectedIndex];
+    let placement: QuickAddPlacement;
+    if (selected?.kind === 'task' && !selected.anchored) {
+      placement = { target: 'now-after', afterTaskId: selected.task.id };
+    } else if (selected) {
+      const nextLiquid = slots
+        .slice(this.ui.selectedIndex + 1)
+        .find((s): s is TaskSlot => s.kind === 'task' && !s.anchored);
+      placement = nextLiquid
+        ? { target: 'now-after', beforeTaskId: nextLiquid.task.id }
+        : { target: 'now-after' };
+    } else {
+      placement = { target: 'now-after' };
+    }
+
+    this.ui.inputMode = {
+      kind: 'append',
+      buffer: '',
+      placement,
+      promptLabel: selected ? 'Add below cursor' : 'Add to Agenda',
+    };
   }
 
   private async switchToPhase(phase: WorkflowPhase): Promise<void> {
@@ -425,8 +478,26 @@ export class TuiController {
             this.setStatus('Empty thought ignored.');
             return 'continue';
           }
-          const task = await this.engine.appendThought(value, this.nowFn());
-          this.setStatus(`Appended "${task.title}" to Triage.`);
+          const task = await this.engine.insertThought(value, mode.placement, this.nowFn());
+          if (mode.placement.target === 'now-after') {
+            const nextSlots = this.getTimeline();
+            const insertedIdx = nextSlots.findIndex(
+              (s) => s.kind === 'task' && s.task.id === task.id,
+            );
+            if (insertedIdx !== -1) {
+              this.ui.selectedIndex = insertedIdx;
+            }
+            this.setStatus(`Added "${task.title}" to Agenda.`);
+          } else if (mode.placement.target === 'later-after') {
+            const laterIds = getActiveLaterTaskIds(this.engine.state);
+            const insertedIdx = laterIds.indexOf(task.id);
+            if (insertedIdx !== -1) {
+              this.ui.laterSelectedIndex = insertedIdx;
+            }
+            this.setStatus(`Added "${task.title}" to Later.`);
+          } else {
+            this.setStatus(`Added "${task.title}" next in Triage.`);
+          }
         } else if (mode.kind === 'materialize') {
           if (value.length === 0) {
             this.setStatus('Empty title ignored.');
@@ -482,7 +553,7 @@ export class TuiController {
       return 'continue';
     }
     if (seq === 'a') {
-      this.ui.inputMode = { kind: 'append', buffer: '' };
+      this.openAppendPrompt();
       return 'continue';
     }
     if (seq === 'r') {
@@ -583,7 +654,7 @@ export class TuiController {
       return 'continue';
     }
     if (seq === 'a') {
-      this.ui.inputMode = { kind: 'append', buffer: '' };
+      this.openAppendPrompt();
       return 'continue';
     }
     if (seq === 'R') {
@@ -634,7 +705,7 @@ export class TuiController {
       return 'continue';
     }
     if (seq === 'a') {
-      this.ui.inputMode = { kind: 'append', buffer: '' };
+      this.openAppendPrompt();
       return 'continue';
     }
     if (seq === '/') {

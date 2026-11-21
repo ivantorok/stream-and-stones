@@ -14,6 +14,23 @@ import {
 
 export type WorkflowPhase = 'dump' | 'triage' | 'agenda';
 
+/**
+ * Target location for contextual quick-add insertion (`a`):
+ * - `triage-next`: immediately after the active Triage card (next in line, or index 0 if empty)
+ * - `triage-end`: end of the Triage queue (Phase 1 Brain Dump default)
+ * - `now-after`: directly below `afterTaskId` (or immediately before `beforeTaskId`, or end of `nowOrder`)
+ * - `later-after`: directly below `afterTaskId` (or end of `laterOrder`)
+ */
+export type QuickAddPlacement =
+  | { readonly target: 'triage-next' }
+  | { readonly target: 'triage-end' }
+  | {
+      readonly target: 'now-after';
+      readonly afterTaskId?: string | null;
+      readonly beforeTaskId?: string | null;
+    }
+  | { readonly target: 'later-after'; readonly afterTaskId?: string | null };
+
 export interface EngineState {
   readonly phase: WorkflowPhase;
   readonly tasks: Readonly<Record<string, TaskNode>>;
@@ -183,10 +200,86 @@ export class CoreStateMachine {
   }
 
   /**
-   * Appends a new thought directly into the triage queue while in Triage or Agenda.
+   * Inserts a new thought at an explicit contextual position (e.g. next in Triage,
+   * directly below the cursor in Agenda, or below the selected item in Later).
    */
-  appendThought(rawTitle: string, timestamp: Date = new Date()): TaskNode {
-    return this.captureThought(rawTitle, timestamp);
+  insertThought(
+    rawTitle: string,
+    placement: QuickAddPlacement,
+    timestamp: Date = new Date(),
+  ): TaskNode {
+    const title = rawTitle.trim();
+    if (title.length === 0) {
+      throw new Error('Cannot capture an empty thought.');
+    }
+
+    const id = this.idGenerator(title, timestamp);
+    const body = `# ${title}\n`;
+    const task: TaskNode = {
+      id,
+      title,
+      status: 'todo',
+      anchored: false,
+      duration: DEFAULT_DURATION_MINUTES,
+      links: extractWikilinks(body),
+      body,
+    };
+
+    const next = cloneState(this.current);
+    next.tasks[id] = task;
+
+    if (placement.target === 'triage-next') {
+      if (next.triageQueue.length === 0) {
+        next.triageQueue.push(id);
+      } else {
+        next.triageQueue.splice(1, 0, id);
+      }
+    } else if (placement.target === 'triage-end') {
+      next.triageQueue.push(id);
+    } else if (placement.target === 'now-after') {
+      if (placement.afterTaskId) {
+        const idx = next.nowOrder.indexOf(placement.afterTaskId);
+        if (idx !== -1) {
+          next.nowOrder.splice(idx + 1, 0, id);
+        } else {
+          next.nowOrder.push(id);
+        }
+      } else if (placement.beforeTaskId) {
+        const idx = next.nowOrder.indexOf(placement.beforeTaskId);
+        if (idx !== -1) {
+          next.nowOrder.splice(idx, 0, id);
+        } else {
+          next.nowOrder.push(id);
+        }
+      } else {
+        next.nowOrder.push(id);
+      }
+    } else {
+      if (placement.afterTaskId) {
+        const idx = next.laterOrder.indexOf(placement.afterTaskId);
+        if (idx !== -1) {
+          next.laterOrder.splice(idx + 1, 0, id);
+        } else {
+          next.laterOrder.push(id);
+        }
+      } else {
+        next.laterOrder.push(id);
+      }
+    }
+
+    this.commit(next);
+    return task;
+  }
+
+  /**
+   * Quick-adds a new thought contextually (defaults to next in the Triage queue).
+   */
+  appendThought(
+    rawTitle: string,
+    timestamp: Date = new Date(),
+    placement: QuickAddPlacement = { target: 'triage-next' },
+  ): TaskNode {
+    return this.insertThought(rawTitle, placement, timestamp);
   }
 
   /**
