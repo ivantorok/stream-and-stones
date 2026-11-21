@@ -103,4 +103,52 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     const afterDone = machine.getTimeline(at(17, 23));
     expect(afterDone.some((s) => s.kind === 'task' && s.task.id === a.id)).toBe(false);
   });
+
+  it('supports Later <-> Now transitions, title/body editing with wikilinks, and storage reconciliation', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: () => `task-${++seq}`,
+    });
+
+    const t1 = machine.captureThought('Alpha [[sub-1]]', at(17, 23));
+    const t2 = machine.captureThought('Beta', at(17, 23));
+    expect(t1.links).toEqual(['sub-1']);
+
+    machine.finishDump();
+    machine.acceptAllTriage();
+
+    machine.deferNowToLater(t2.id);
+    expect(machine.state.nowOrder).toEqual([t1.id]);
+    expect(machine.state.laterOrder).toEqual([t2.id]);
+
+    machine.promoteLaterToNow(t2.id);
+    expect(machine.state.nowOrder).toEqual([t1.id, t2.id]);
+    expect(machine.state.laterOrder).toEqual([]);
+
+    machine.updateTaskTitle(t1.id, 'Alpha Updated');
+    machine.updateTaskBody(t1.id, '# Alpha Updated\n\nSee [[sub-1]] and [[sub-2|Alias]]\n');
+    expect(machine.state.tasks[t1.id]?.title).toBe('Alpha Updated');
+    expect(machine.state.tasks[t1.id]?.links).toEqual(['sub-1', 'sub-2']);
+
+    expect(() => machine.setAnchored(t1.id, true, 'not-a-date')).toThrow(/invalid "due"/i);
+
+    const meta = machine.getWorkspaceMeta();
+    const extraTask = {
+      id: '2026-11-19-1725-zzzz-external',
+      title: 'External Markdown Note',
+      status: 'todo' as const,
+      anchored: false,
+      duration: 15,
+      links: [],
+      body: '# External Markdown Note\n',
+    };
+    const rehydrated = CoreStateMachine.fromStorage(
+      [machine.state.tasks[t1.id]!, extraTask],
+      meta,
+    );
+    // t2 was missing from disk so it is pruned; external unindexed note enters triageQueue
+    expect(rehydrated.state.nowOrder).toEqual([t1.id]);
+    expect(rehydrated.state.triageQueue).toEqual([extraTask.id]);
+    expect(rehydrated.state.phase).toBe('agenda');
+  });
 });

@@ -1,0 +1,223 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
+import { formatTimeline } from '../../src/core/index.js';
+import {
+  parseDueInput,
+  renderTui,
+  stripAnsi,
+  TuiController,
+  type KeyEvent,
+} from '../../src/tui/index.js';
+
+function at(hour: number, minute: number): Date {
+  return new Date(2026, 10, 19, hour, minute, 0, 0);
+}
+
+async function typeText(controller: TuiController, text: string): Promise<void> {
+  for (const ch of text) {
+    await controller.handleKey({ sequence: ch });
+  }
+}
+
+async function press(controller: TuiController, key: KeyEvent): Promise<'continue' | 'quit'> {
+  return controller.handleKey(key);
+}
+
+describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'stream-and-stones-tui-'));
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('parses HH:MM and full ISO due timestamps', () => {
+    const ref = at(17, 23);
+    expect(parseDueInput('18:00', ref)).toBe('2026-11-19T18:00:00');
+    expect(parseDueInput('9:05', ref)).toBe('2026-11-19T09:05:00');
+    expect(parseDueInput('2026-11-20T10:30:00', ref)).toBe('2026-11-20T10:30:00');
+    expect(() => parseDueInput('25:00', ref)).toThrow(/invalid time/i);
+    expect(() => parseDueInput('nonsense', ref)).toThrow(/invalid due/i);
+  });
+
+  it('drives Brain Dump -> Triage -> Agenda (Stone anchor, Ghost materialize, reorder, Later drawer)', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-t00${++seq}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    // Phase 1: Brain Dump
+    expect(engine.state.phase).toBe('dump');
+    await typeText(controller, 'Feladat A');
+    await press(controller, { name: 'return' });
+    await typeText(controller, 'Megbeszélés');
+    await press(controller, { name: 'return' });
+    await typeText(controller, 'Feladat B');
+    await press(controller, { name: 'return' });
+    await typeText(controller, 'Későbbi ötlet');
+    await press(controller, { name: 'return' });
+
+    // Typing 'done' transitions to Triage
+    await typeText(controller, 'done');
+    await press(controller, { name: 'return' });
+    expect(engine.state.phase).toBe('triage');
+    expect(engine.state.triageQueue.length).toBe(4);
+
+    // Phase 2: Triage with Vim keys (l = Now, h = Later, A = Accept All)
+    await press(controller, { sequence: 'l' }); // Feladat A -> Now
+    await press(controller, { sequence: 'l' }); // Megbeszélés -> Now
+    await press(controller, { sequence: 'l' }); // Feladat B -> Now
+    await press(controller, { sequence: 'h' }); // Későbbi ötlet -> Later
+    expect(engine.state.phase).toBe('agenda');
+    expect(engine.state.nowOrder.length).toBe(3);
+    expect(engine.state.laterOrder.length).toBe(1);
+
+    // Phase 3: Anchor Megbeszélés (index 1) as a Stone at 18:00
+    await press(controller, { sequence: 'j' }); // select Megbeszélés
+    await press(controller, { sequence: 's' }); // open anchor prompt (prefilled with 17:53)
+    expect(controller.ui.inputMode.kind).toBe('anchor');
+    // Clear prefilled "17:53" and type "18:00"
+    for (let i = 0; i < 5; i++) {
+      await press(controller, { name: 'backspace' });
+    }
+    await typeText(controller, '18:00');
+    await press(controller, { name: 'return' });
+
+    expect(formatTimeline(controller.getTimeline())).toBe(
+      [
+        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:53 - 18:00 [GHOST] Ghost (7m)',
+        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
+        '18:30 - 19:00 [TASK] Feladat B (30m)',
+      ].join('\n'),
+    );
+
+    // Verify rendered ANSI frame contains uniform agenda cards and Ghost indicator
+    const renderedAgenda = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 24 },
+      ),
+    );
+    expect(renderedAgenda).toContain('Stream & Stones');
+    expect(renderedAgenda).toContain('17:53 - 18:00 [GHOST] Ghost gap (7m)');
+    expect(renderedAgenda).toContain('18:00 - 18:30 [KŐ]   Megbeszélés (30m)');
+
+    // Cursor is at index 1 (now the Ghost slot!) -> press 'm' to materialize Ghost
+    await press(controller, { sequence: 'm' });
+    expect(controller.ui.inputMode.kind).toBe('materialize');
+    await typeText(controller, 'Gyors email');
+    await press(controller, { name: 'return' });
+
+    expect(formatTimeline(controller.getTimeline())).toBe(
+      [
+        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:53 - 18:00 [TASK] Gyors email (7m)',
+        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
+        '18:30 - 19:00 [TASK] Feladat B (30m)',
+      ].join('\n'),
+    );
+
+    // Open Later drawer with 'L', promote 'Későbbi ötlet' to Now with 'l', close drawer with 'L'
+    await press(controller, { sequence: 'L' });
+    expect(controller.ui.showLater).toBe(true);
+    await press(controller, { sequence: 'l' });
+    expect(engine.state.laterOrder.length).toBe(0);
+    expect(engine.state.nowOrder.length).toBe(5);
+    await press(controller, { sequence: 'L' });
+    expect(controller.ui.showLater).toBe(false);
+
+    // Help overlay toggle and quit
+    await press(controller, { sequence: '?' });
+    expect(controller.ui.showHelp).toBe(true);
+    await press(controller, { name: 'escape' });
+    expect(controller.ui.showHelp).toBe(false);
+    expect(await press(controller, { sequence: 'q' })).toBe('quit');
+  });
+
+  it('supports rename (r), inspector (i), disk reload (R), Ctrl+u clear, and viewport scroll windowing', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-s${String(++seq).padStart(3, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    // Ctrl+u clears dump buffer cleanly
+    await typeText(controller, 'Mistyped');
+    await press(controller, { name: 'u', ctrl: true });
+    expect(controller.ui.dumpBuffer).toBe('');
+
+    // Capture 12 tasks to verify scroll windowing on a compact terminal viewport
+    for (let i = 1; i <= 12; i++) {
+      await typeText(controller, `Task ${i}`);
+      await press(controller, { name: 'return' });
+    }
+    await press(controller, { name: 'escape' });
+    await press(controller, { sequence: 'A' }); // Accept All -> Agenda
+
+    expect(engine.state.phase).toBe('agenda');
+    expect(controller.getTimeline()).toHaveLength(12);
+
+    // Move selection to bottom (G) and render in a tight 14-row viewport
+    await press(controller, { sequence: 'G' });
+    expect(controller.ui.selectedIndex).toBe(11);
+
+    const compactFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 90, rows: 14 },
+      ),
+    );
+    expect(compactFrame).toContain('Task 12');
+    expect(compactFrame).toContain('more above');
+
+    // Rename Task 12 via 'r' + Ctrl+u
+    await press(controller, { sequence: 'r' });
+    expect(controller.ui.inputMode.kind).toBe('rename');
+    await press(controller, { name: 'u', ctrl: true });
+    await typeText(controller, 'Final Milestone');
+    await press(controller, { name: 'return' });
+    expect(engine.state.tasks[engine.state.nowOrder[11]!]?.title).toBe('Final Milestone');
+
+    // Toggle inspector panel ('i') and verify task details render
+    await press(controller, { sequence: 'i' });
+    expect(controller.ui.showInspector).toBe(true);
+    const inspectorFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 90, rows: 24 },
+      ),
+    );
+    expect(inspectorFrame).toContain('Inspector — Final Milestone');
+    expect(inspectorFrame).toContain('Duration: own 30m + 0m children = 30m rollup');
+
+    // Reload from disk ('R') preserves persisted rename
+    await press(controller, { sequence: 'R' });
+    expect(controller.ui.statusMessage).toContain('Reloaded 12 task(s)');
+    expect(engine.state.tasks[engine.state.nowOrder[11]!]?.title).toBe('Final Milestone');
+  });
+});

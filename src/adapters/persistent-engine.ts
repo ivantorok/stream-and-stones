@@ -1,0 +1,195 @@
+import {
+  CoreStateMachine,
+  diffModifiedTasks,
+  diffRemovedTaskIds,
+  type CoreStateMachineOptions,
+  type EngineState,
+  type GhostSlot,
+  type TaskNode,
+  type TaskRepository,
+  type TimelineSlot,
+  type WorkflowPhase,
+} from '../core/index.js';
+
+export interface OpenPersistentEngineResult {
+  readonly engine: PersistentEngine;
+  readonly warnings: readonly string[];
+}
+
+export interface ReloadPersistentEngineResult {
+  readonly state: EngineState;
+  readonly warnings: readonly string[];
+}
+
+/**
+ * Coordinates CoreStateMachine mutations with a TaskRepository port.
+ * Every state transition immediately persists changed/created `.md` files
+ * and updates workspace ordering metadata (including Undo / Redo).
+ */
+export class PersistentEngine {
+  private writeQueue: Promise<void> = Promise.resolve();
+  private _machine: CoreStateMachine;
+  private readonly machineOptions: Omit<CoreStateMachineOptions, 'initialState'>;
+
+  constructor(
+    machine: CoreStateMachine,
+    public readonly repository: TaskRepository,
+    machineOptions: Omit<CoreStateMachineOptions, 'initialState'> = {},
+  ) {
+    this._machine = machine;
+    this.machineOptions = machineOptions;
+  }
+
+  get machine(): CoreStateMachine {
+    return this._machine;
+  }
+
+  static async open(
+    repository: TaskRepository,
+    options: Omit<CoreStateMachineOptions, 'initialState'> = {},
+  ): Promise<OpenPersistentEngineResult> {
+    const [{ tasks, warnings }, meta] = await Promise.all([
+      repository.loadTasks(),
+      repository.loadWorkspaceMeta(),
+    ]);
+    const machine = CoreStateMachine.fromStorage(tasks, meta, options);
+    const engine = new PersistentEngine(machine, repository, options);
+    return { engine, warnings };
+  }
+
+  /**
+   * Waits for any in-flight persistence writes to finish, then reloads all Markdown files
+   * and workspace metadata from storage, reconciling external edits cleanly.
+   */
+  async reload(): Promise<ReloadPersistentEngineResult> {
+    await this.writeQueue;
+    const [{ tasks, warnings }, meta] = await Promise.all([
+      this.repository.loadTasks(),
+      this.repository.loadWorkspaceMeta(),
+    ]);
+    this._machine = CoreStateMachine.fromStorage(tasks, meta, this.machineOptions);
+    return { state: this._machine.state, warnings };
+  }
+
+  get state(): EngineState {
+    return this.machine.state;
+  }
+
+  get canUndo(): boolean {
+    return this.machine.canUndo;
+  }
+
+  get canRedo(): boolean {
+    return this.machine.canRedo;
+  }
+
+  getTimeline(currentTime: Date): TimelineSlot[] {
+    return this.machine.getTimeline(currentTime);
+  }
+
+  private async persistDiff(prev: EngineState, next: EngineState): Promise<void> {
+    if (prev === next) {
+      return;
+    }
+
+    const modified = diffModifiedTasks(prev, next);
+    const removedIds = diffRemovedTaskIds(prev, next);
+    const meta = this.machine.getWorkspaceMeta();
+
+    const task = async (): Promise<void> => {
+      for (const node of modified) {
+        await this.repository.saveTask(node);
+      }
+      if (this.repository.deleteTask) {
+        for (const removedId of removedIds) {
+          await this.repository.deleteTask(removedId);
+        }
+      }
+      await this.repository.saveWorkspaceMeta(meta);
+    };
+
+    const nextQueued = this.writeQueue.then(task, task);
+    this.writeQueue = nextQueued.catch(() => {});
+    await nextQueued;
+  }
+
+  private async run<T>(mutate: () => T): Promise<T> {
+    const prev = this.machine.state;
+    const result = mutate();
+    const next = this.machine.state;
+    await this.persistDiff(prev, next);
+    return result;
+  }
+
+  async captureThought(rawTitle: string, timestamp: Date = new Date()): Promise<TaskNode> {
+    return this.run(() => this.machine.captureThought(rawTitle, timestamp));
+  }
+
+  async appendThought(rawTitle: string, timestamp: Date = new Date()): Promise<TaskNode> {
+    return this.run(() => this.machine.appendThought(rawTitle, timestamp));
+  }
+
+  async finishDump(): Promise<EngineState> {
+    return this.run(() => this.machine.finishDump());
+  }
+
+  async setPhase(phase: WorkflowPhase): Promise<EngineState> {
+    return this.run(() => this.machine.setPhase(phase));
+  }
+
+  async triageNext(decision: 'now' | 'later'): Promise<EngineState> {
+    return this.run(() => this.machine.triageNext(decision));
+  }
+
+  async acceptAllTriage(): Promise<EngineState> {
+    return this.run(() => this.machine.acceptAllTriage());
+  }
+
+  async reorderNow(taskId: string, toIndex: number): Promise<EngineState> {
+    return this.run(() => this.machine.reorderNow(taskId, toIndex));
+  }
+
+  async deferNowToLater(taskId: string): Promise<EngineState> {
+    return this.run(() => this.machine.deferNowToLater(taskId));
+  }
+
+  async promoteLaterToNow(taskId: string): Promise<EngineState> {
+    return this.run(() => this.machine.promoteLaterToNow(taskId));
+  }
+
+  async stepTaskDuration(taskId: string, direction: 'up' | 'down'): Promise<EngineState> {
+    return this.run(() => this.machine.stepTaskDuration(taskId, direction));
+  }
+
+  async setAnchored(taskId: string, anchored: boolean, due?: string): Promise<EngineState> {
+    return this.run(() => this.machine.setAnchored(taskId, anchored, due));
+  }
+
+  async setStatus(taskId: string, status: 'todo' | 'done'): Promise<EngineState> {
+    return this.run(() => this.machine.setStatus(taskId, status));
+  }
+
+  async updateTaskTitle(taskId: string, rawTitle: string): Promise<EngineState> {
+    return this.run(() => this.machine.updateTaskTitle(taskId, rawTitle));
+  }
+
+  async updateTaskBody(taskId: string, body: string): Promise<EngineState> {
+    return this.run(() => this.machine.updateTaskBody(taskId, body));
+  }
+
+  async materializeGhost(
+    ghost: GhostSlot,
+    rawTitle: string,
+    timestamp: Date = new Date(),
+  ): Promise<TaskNode> {
+    return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp));
+  }
+
+  async undo(): Promise<EngineState> {
+    return this.run(() => this.machine.undo());
+  }
+
+  async redo(): Promise<EngineState> {
+    return this.run(() => this.machine.redo());
+  }
+}

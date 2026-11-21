@@ -5,13 +5,18 @@
   "type": "module",
   "main": "./dist/core/index.js",
   "types": "./dist/core/index.d.ts",
+  "bin": {
+    "stream-and-stones": "./dist/tui/cli.js"
+  },
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "build": "tsc"
+    "build": "tsc",
+    "tui": "npm run build && node dist/tui/cli.js"
   },
   "devDependencies": {
+    "@types/node": "^26.6.6",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   }

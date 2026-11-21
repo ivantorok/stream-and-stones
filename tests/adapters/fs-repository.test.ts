@@ -1,0 +1,165 @@
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  FsTaskRepository,
+  PersistentEngine,
+  WORKSPACE_META_FILENAME,
+} from '../../src/adapters/index.js';
+import { formatTimeline, parseTaskMarkdown } from '../../src/core/index.js';
+
+function at(hour: number, minute: number): Date {
+  return new Date(2026, 10, 19, hour, minute, 0, 0);
+}
+
+describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'stream-and-stones-'));
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('writes flat .md files immediately on Brain Dump without now/ or later/ subfolders and reloads cleanly', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => `2026-11-19-1723-a00${++seq}-${title.toLowerCase().replace(/\s+/g, '-')}`,
+    });
+
+    const a = await engine.captureThought('Feladat A', at(17, 23));
+    const meeting = await engine.captureThought('Megbeszélés', at(17, 23));
+    const b = await engine.captureThought('Feladat B', at(17, 23));
+
+    // Verify immediate flat .md file creation and zero subdirectories
+    const entries = await readdir(tempDir, { withFileTypes: true });
+    expect(entries.some((e) => e.isDirectory())).toBe(false);
+    const mdFiles = entries
+      .filter((e) => e.isFile() && e.name.endsWith('.md'))
+      .map((e) => e.name)
+      .sort();
+    expect(mdFiles).toEqual([`${a.id}.md`, `${b.id}.md`, `${meeting.id}.md`].sort());
+
+    // Verify Checkpoint v1 frontmatter round-trip directly from disk
+    const rawA = await readFile(join(tempDir, `${a.id}.md`), 'utf8');
+    const parsedA = parseTaskMarkdown(rawA);
+    expect(parsedA.id).toBe(a.id);
+    expect(parsedA.title).toBe('Feladat A');
+    expect(parsedA.status).toBe('todo');
+    expect(parsedA.anchored).toBe(false);
+    expect(parsedA.duration).toBe(30);
+
+    // Complete triage & anchor meeting as Stone
+    await engine.finishDump();
+    await engine.triageNext('now'); // A
+    await engine.triageNext('now'); // meeting
+    await engine.triageNext('now'); // B
+    await engine.setAnchored(meeting.id, true, '2026-11-19T18:00:00');
+
+    // Reopen from scratch in a new FsTaskRepository instance
+    const reopened = await PersistentEngine.open(new FsTaskRepository(tempDir));
+    expect(reopened.warnings).toEqual([]);
+    expect(reopened.engine.state.phase).toBe('agenda');
+    expect(reopened.engine.state.nowOrder).toEqual([a.id, meeting.id, b.id]);
+
+    const slots = reopened.engine.getTimeline(at(17, 23));
+    expect(formatTimeline(slots)).toBe(
+      [
+        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:53 - 18:00 [GHOST] Ghost (7m)',
+        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
+        '18:30 - 19:00 [TASK] Feladat B (30m)',
+      ].join('\n'),
+    );
+  });
+
+  it('keeps Undo and Redo synchronized with .md files on disk', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => '2026-11-19-1723-u123-undo-test',
+    });
+
+    const created = await engine.captureThought('Undo Test', at(17, 23));
+    const filePath = join(tempDir, `${created.id}.md`);
+
+    // File exists right after capture
+    expect(await readFile(filePath, 'utf8')).toContain('title: "Undo Test"');
+
+    // Undo deletes the undone task file; Redo recreates it
+    await engine.undo();
+    const afterUndo = await readdir(tempDir);
+    expect(afterUndo).not.toContain(`${created.id}.md`);
+    expect(afterUndo).toContain(WORKSPACE_META_FILENAME);
+
+    await engine.redo();
+    expect(await readFile(filePath, 'utf8')).toContain('title: "Undo Test"');
+  });
+
+  it('gracefully warns and skips non-task markdown files in the workspace folder', async () => {
+    await writeFile(join(tempDir, 'README.md'), '# Just a random note without frontmatter\n', 'utf8');
+    const repo = new FsTaskRepository(tempDir);
+    const { engine, warnings } = await PersistentEngine.open(repo);
+
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain('README.md');
+    expect(Object.keys(engine.state.tasks)).toEqual([]);
+  });
+
+  it('reloads external disk edits and newly added/deleted .md files cleanly', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => '2026-11-19-1723-ext1-initial',
+    });
+
+    const initial = await engine.captureThought('Initial Task', at(17, 23));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+
+    // Simulate external edit (e.g. from Obsidian): add a child task and link it from initial
+    const childMd = [
+      '---',
+      'id: "2026-11-19-1725-sub1-child"',
+      'title: "Subtask"',
+      'status: todo',
+      'anchored: false',
+      'duration: 15',
+      'links: []',
+      '---',
+      '',
+      '# Subtask',
+      '',
+    ].join('\n');
+    await writeFile(join(tempDir, '2026-11-19-1725-sub1-child.md'), childMd, 'utf8');
+
+    const updatedInitialMd = [
+      '---',
+      `id: "${initial.id}"`,
+      'title: "Initial Task (Edited)"',
+      'status: todo',
+      'anchored: false',
+      'duration: 20',
+      'links: ["2026-11-19-1725-sub1-child"]',
+      '---',
+      '',
+      '# Initial Task (Edited)',
+      '',
+      'Includes [[2026-11-19-1725-sub1-child]]',
+      '',
+    ].join('\n');
+    await writeFile(join(tempDir, `${initial.id}.md`), updatedInitialMd, 'utf8');
+
+    const { warnings } = await engine.reload();
+    expect(warnings).toEqual([]);
+    expect(engine.state.tasks[initial.id]?.title).toBe('Initial Task (Edited)');
+    expect(engine.state.triageQueue).toEqual(['2026-11-19-1725-sub1-child']);
+
+    // Timeline reflects updated own duration (20m) + linked subtask (15m) = 35m rollup
+    const slots = engine.getTimeline(at(17, 23));
+    expect(slots).toHaveLength(1);
+    expect(slots[0]?.durationMinutes).toBe(35);
+  });
+});

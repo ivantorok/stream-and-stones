@@ -1,0 +1,73 @@
+import type { EngineState, GhostSlot, TimelineSlot } from '../core/index.js';
+
+export type InputMode =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'append'; readonly buffer: string }
+  | { readonly kind: 'materialize'; readonly ghost: GhostSlot; readonly buffer: string }
+  | {
+      readonly kind: 'anchor';
+      readonly taskId: string;
+      readonly taskTitle: string;
+      readonly buffer: string;
+    }
+  | {
+      readonly kind: 'rename';
+      readonly taskId: string;
+      readonly buffer: string;
+    };
+
+export interface TuiUiState {
+  dumpBuffer: string;
+  capturedThisSession: string[];
+  selectedIndex: number;
+  laterSelectedIndex: number;
+  showLater: boolean;
+  showHelp: boolean;
+  showInspector: boolean;
+  inputMode: InputMode;
+  statusMessage: string | null;
+  statusTone: 'info' | 'error';
+  workspaceDir: string;
+}
+
+export function createInitialUiState(workspaceDir: string): TuiUiState {
+  return {
+    dumpBuffer: '',
+    capturedThisSession: [],
+    selectedIndex: 0,
+    laterSelectedIndex: 0,
+    showLater: false,
+    showHelp: false,
+    showInspector: false,
+    inputMode: { kind: 'none' },
+    statusMessage: null,
+    statusTone: 'info',
+    workspaceDir,
+  };
+}
+
+export function clampUiSelection(
+  ui: TuiUiState,
+  state: EngineState,
+  slots: readonly TimelineSlot[],
+): void {
+  if (slots.length === 0) {
+    ui.selectedIndex = 0;
+  } else {
+    ui.selectedIndex = Math.max(0, Math.min(ui.selectedIndex, slots.length - 1));
+  }
+
+  const activeLaterCount = getActiveLaterTaskIds(state).length;
+  if (activeLaterCount === 0) {
+    ui.laterSelectedIndex = 0;
+  } else {
+    ui.laterSelectedIndex = Math.max(0, Math.min(ui.laterSelectedIndex, activeLaterCount - 1));
+  }
+}
+
+export function getActiveLaterTaskIds(state: EngineState): string[] {
+  return state.laterOrder.filter((id) => {
+    const task = state.tasks[id];
+    return task !== undefined && task.status === 'todo';
+  });
+}

@@ -37,3 +37,15 @@ export {
   type EngineState,
   type WorkflowPhase,
 } from './state.js';
+
+export {
+  diffModifiedTasks,
+  diffRemovedTaskIds,
+  extractWorkspaceMeta,
+  reconcileEngineState,
+  type LoadTasksResult,
+  type TaskRepository,
+  type WorkspaceMeta,
+} from './ports.js';
+
+export { floorToMinute, formatHHMM, formatLocalIsoDate, parseDueInput } from './time.js';

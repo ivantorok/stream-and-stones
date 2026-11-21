@@ -1,0 +1,149 @@
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  parseTaskMarkdown,
+  serializeTaskMarkdown,
+  toFilename,
+  type LoadTasksResult,
+  type TaskNode,
+  type TaskRepository,
+  type WorkspaceMeta,
+} from '../core/index.js';
+
+export const WORKSPACE_META_FILENAME = '.stream-and-stones.json';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function parseWorkspaceMeta(raw: string): WorkspaceMeta | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) {
+      return null;
+    }
+    const phase = parsed.phase;
+    if (phase !== 'dump' && phase !== 'triage' && phase !== 'agenda') {
+      return null;
+    }
+    if (
+      !isStringArray(parsed.triageQueue) ||
+      !isStringArray(parsed.nowOrder) ||
+      !isStringArray(parsed.laterOrder)
+    ) {
+      return null;
+    }
+    return {
+      version: 1,
+      phase,
+      triageQueue: [...parsed.triageQueue],
+      nowOrder: [...parsed.nowOrder],
+      laterOrder: [...parsed.laterOrder],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Direct File IO adapter implementing the Checkpoint v1 flat Markdown rules:
+ * - Every task lives as a top-level `.md` file inside `rootDir`.
+ * - No `now/` or `later/` folder moves ever occur.
+ * - Workspace ordering & triage state are persisted in `.stream-and-stones.json`
+ *   so every `.md` file keeps strict Checkpoint v1 YAML frontmatter.
+ */
+export class FsTaskRepository implements TaskRepository {
+  private readonly idToFilename = new Map<string, string>();
+  private writeCounter = 0;
+
+  constructor(public readonly rootDir: string) {}
+
+  private async ensureRootDir(): Promise<void> {
+    await mkdir(this.rootDir, { recursive: true });
+  }
+
+  private async writeFileAtomic(targetPath: string, content: string): Promise<void> {
+    await this.ensureRootDir();
+    const tmpName = `.tmp-${process.pid}-${Date.now()}-${++this.writeCounter}`;
+    const tmpPath = join(this.rootDir, tmpName);
+    await writeFile(tmpPath, content, 'utf8');
+    await rename(tmpPath, targetPath);
+  }
+
+  getTaskFilePath(taskId: string): string {
+    const existingName = this.idToFilename.get(taskId);
+    return join(this.rootDir, existingName ?? toFilename(taskId));
+  }
+
+  getMetaFilePath(): string {
+    return join(this.rootDir, WORKSPACE_META_FILENAME);
+  }
+
+  async loadTasks(): Promise<LoadTasksResult> {
+    await this.ensureRootDir();
+    const entries = await readdir(this.rootDir, { withFileTypes: true });
+    const tasks: TaskNode[] = [];
+    const warnings: string[] = [];
+    this.idToFilename.clear();
+
+    const mdEntries = entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.md') && !entry.name.startsWith('.'))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of mdEntries) {
+      const fullPath = join(this.rootDir, entry.name);
+      try {
+        const content = await readFile(fullPath, 'utf8');
+        const task = parseTaskMarkdown(content);
+        this.idToFilename.set(task.id, entry.name);
+        tasks.push(task);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        warnings.push(`Skipped "${entry.name}": ${message}`);
+      }
+    }
+
+    return { tasks, warnings };
+  }
+
+  async saveTask(task: TaskNode): Promise<void> {
+    const filename = this.idToFilename.get(task.id) ?? toFilename(task.id);
+    this.idToFilename.set(task.id, filename);
+    const fullPath = join(this.rootDir, filename);
+    const markdown = serializeTaskMarkdown(task);
+    await this.writeFileAtomic(fullPath, markdown);
+  }
+
+  async deleteTask(taskId: string): Promise<void> {
+    const fullPath = this.getTaskFilePath(taskId);
+    this.idToFilename.delete(taskId);
+    try {
+      await unlink(fullPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw err;
+      }
+    }
+  }
+
+  async loadWorkspaceMeta(): Promise<WorkspaceMeta | null> {
+    try {
+      const raw = await readFile(this.getMetaFilePath(), 'utf8');
+      return parseWorkspaceMeta(raw);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async saveWorkspaceMeta(meta: WorkspaceMeta): Promise<void> {
+    const json = JSON.stringify(meta, null, 2) + '\n';
+    await this.writeFileAtomic(this.getMetaFilePath(), json);
+  }
+}

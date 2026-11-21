@@ -1,3 +1,5 @@
+import { extractWikilinks } from './parser.js';
+import { extractWorkspaceMeta, reconcileEngineState, type WorkspaceMeta } from './ports.js';
 import { calculateTimeline } from './timeline.js';
 import {
   DEFAULT_DURATION_MINUTES,
@@ -76,8 +78,23 @@ export class CoreStateMachine {
       options.idGenerator ?? ((title, timestamp) => generateTaskId(title, timestamp));
   }
 
+  static fromStorage(
+    tasks: readonly TaskNode[],
+    meta?: WorkspaceMeta | null,
+    options: Omit<CoreStateMachineOptions, 'initialState'> = {},
+  ): CoreStateMachine {
+    return new CoreStateMachine({
+      ...options,
+      initialState: reconcileEngineState(tasks, meta),
+    });
+  }
+
   get state(): EngineState {
     return this.current;
+  }
+
+  getWorkspaceMeta(): WorkspaceMeta {
+    return extractWorkspaceMeta(this.current);
   }
 
   get canUndo(): boolean {
@@ -125,14 +142,15 @@ export class CoreStateMachine {
     }
 
     const id = this.idGenerator(title, timestamp);
+    const body = `# ${title}\n`;
     const task: TaskNode = {
       id,
       title,
       status: 'todo',
       anchored: false,
       duration: DEFAULT_DURATION_MINUTES,
-      links: [],
-      body: `# ${title}\n`,
+      links: extractWikilinks(body),
+      body,
     };
 
     const next = cloneState(this.current);
@@ -140,6 +158,18 @@ export class CoreStateMachine {
     next.triageQueue.push(id);
     this.commit(next);
     return task;
+  }
+
+  /**
+   * Switches workflow phase explicitly (e.g. from TUI or Obsidian view tabs).
+   */
+  setPhase(phase: WorkflowPhase): EngineState {
+    if (this.current.phase === phase) {
+      return this.current;
+    }
+    const next = cloneState(this.current);
+    next.phase = phase;
+    return this.commit(next);
   }
 
   /**
@@ -238,6 +268,89 @@ export class CoreStateMachine {
   }
 
   /**
+   * Moves a task from `nowOrder` to `laterOrder`.
+   */
+  deferNowToLater(taskId: string): EngineState {
+    const idx = this.current.nowOrder.indexOf(taskId);
+    if (idx === -1) {
+      throw new Error(`Task "${taskId}" is not in the Now agenda.`);
+    }
+    const next = cloneState(this.current);
+    next.nowOrder.splice(idx, 1);
+    if (!next.laterOrder.includes(taskId)) {
+      next.laterOrder.push(taskId);
+    }
+    return this.commit(next);
+  }
+
+  /**
+   * Moves a task from `laterOrder` back into `nowOrder`.
+   */
+  promoteLaterToNow(taskId: string): EngineState {
+    const idx = this.current.laterOrder.indexOf(taskId);
+    if (idx === -1) {
+      throw new Error(`Task "${taskId}" is not in the Later list.`);
+    }
+    const next = cloneState(this.current);
+    next.laterOrder.splice(idx, 1);
+    if (!next.nowOrder.includes(taskId)) {
+      next.nowOrder.push(taskId);
+    }
+    return this.commit(next);
+  }
+
+  /**
+   * Updates a task's title cleanly.
+   */
+  updateTaskTitle(taskId: string, rawTitle: string): EngineState {
+    const existing = this.current.tasks[taskId];
+    if (!existing) {
+      throw new Error(`Task "${taskId}" not found.`);
+    }
+    const title = rawTitle.trim();
+    if (title.length === 0) {
+      throw new Error('Task title cannot be empty.');
+    }
+    if (existing.title === title) {
+      return this.current;
+    }
+
+    const next = cloneState(this.current);
+    next.tasks[taskId] = {
+      ...existing,
+      links: [...existing.links],
+      title,
+    };
+    return this.commit(next);
+  }
+
+  /**
+   * Updates a task's Markdown body and recomputes deduplicated wikilinks.
+   */
+  updateTaskBody(taskId: string, body: string): EngineState {
+    const existing = this.current.tasks[taskId];
+    if (!existing) {
+      throw new Error(`Task "${taskId}" not found.`);
+    }
+    const links = extractWikilinks(body);
+    if (
+      existing.body === body &&
+      existing.links.length === links.length &&
+      existing.links.every((l, i) => l === links[i])
+    ) {
+      return this.current;
+    }
+
+    const next = cloneState(this.current);
+    next.tasks[taskId] = {
+      ...existing,
+      body,
+      links,
+    };
+    return this.commit(next);
+  }
+
+  /**
    * Anchors a task as a Stone (`anchored: true` + `due`) or unanchors it back to Liquid.
    */
   setAnchored(taskId: string, anchored: boolean, due?: string): EngineState {
@@ -245,8 +358,13 @@ export class CoreStateMachine {
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
     }
-    if (anchored && !due) {
-      throw new Error(`Setting anchored=true on task "${taskId}" requires a "due" timestamp.`);
+    if (anchored) {
+      if (!due) {
+        throw new Error(`Setting anchored=true on task "${taskId}" requires a "due" timestamp.`);
+      }
+      if (Number.isNaN(Date.parse(due))) {
+        throw new Error(`Invalid "due" timestamp for task "${taskId}": "${due}".`);
+      }
     }
 
     const next = cloneState(this.current);
@@ -301,14 +419,15 @@ export class CoreStateMachine {
     }
 
     const id = this.idGenerator(title, timestamp);
+    const body = `# ${title}\n`;
     const task: TaskNode = {
       id,
       title,
       status: 'todo',
       anchored: false,
       duration: ghost.durationMinutes,
-      links: [],
-      body: `# ${title}\n`,
+      links: extractWikilinks(body),
+      body,
     };
 
     const next = cloneState(this.current);
