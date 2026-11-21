@@ -1,0 +1,239 @@
+import type {
+  ObsidianDataAdapter,
+  ObsidianEventRef,
+  ObsidianTAbstractFile,
+  ObsidianTFile,
+  ObsidianVault,
+  ObsidianVaultEventName,
+} from '../obsidian/types.js';
+
+type VaultListener = (file: ObsidianTAbstractFile, oldPath?: string) => void;
+
+export interface VaultSnapshotEntry {
+  readonly path: string;
+  readonly name: string;
+  readonly content: string;
+  readonly isMeta: boolean;
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+}
+
+function makeTFile(path: string): ObsidianTFile {
+  const clean = normalizePath(path);
+  const slashIdx = clean.lastIndexOf('/');
+  const name = slashIdx === -1 ? clean : clean.slice(slashIdx + 1);
+  const dotIdx = name.lastIndexOf('.');
+  const extension = dotIdx === -1 ? '' : name.slice(dotIdx + 1);
+  const basename = dotIdx === -1 ? name : name.slice(0, dotIdx);
+  return { path: clean, name, extension, basename };
+}
+
+/**
+ * In-memory implementation of the Obsidian Vault API for the standalone browser demo
+ * and verification scripts. Emits standard `create` / `modify` / `delete` / `rename`
+ * events and notifies UI observers whenever any file changes.
+ */
+export class BrowserMemoryVault implements ObsidianVault {
+  private readonly files = new Map<string, string>();
+  private readonly folders = new Set<string>();
+  private readonly eventListeners = new Map<
+    ObsidianVaultEventName,
+    Map<number, VaultListener>
+  >();
+  private readonly changeListeners = new Set<() => void>();
+  private nextEventId = 1;
+
+  public readonly adapter: ObsidianDataAdapter;
+
+  constructor() {
+    this.adapter = {
+      exists: async (normalizedPath: string): Promise<boolean> => {
+        return this.files.has(normalizePath(normalizedPath));
+      },
+      read: async (normalizedPath: string): Promise<string> => {
+        const clean = normalizePath(normalizedPath);
+        const content = this.files.get(clean);
+        if (content === undefined) {
+          throw new Error(`File not found: ${clean}`);
+        }
+        return content;
+      },
+      write: async (normalizedPath: string, data: string): Promise<void> => {
+        const clean = normalizePath(normalizedPath);
+        this.ensureParentFolders(clean);
+        this.files.set(clean, data);
+        this.notifyChange();
+      },
+    };
+  }
+
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private notifyChange(): void {
+    for (const listener of this.changeListeners) {
+      listener();
+    }
+  }
+
+  private emit(name: ObsidianVaultEventName, file: ObsidianTAbstractFile, oldPath?: string): void {
+    const map = this.eventListeners.get(name);
+    if (!map) {
+      return;
+    }
+    for (const listener of map.values()) {
+      listener(file, oldPath);
+    }
+  }
+
+  private ensureParentFolders(filePath: string): void {
+    const parts = filePath.split('/');
+    let current = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      current = current ? `${current}/${parts[i]}` : parts[i]!;
+      this.folders.add(current);
+    }
+  }
+
+  clear(): void {
+    this.files.clear();
+    this.folders.clear();
+    this.notifyChange();
+  }
+
+  listAllFiles(): VaultSnapshotEntry[] {
+    return [...this.files.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([path, content]) => {
+        const slashIdx = path.lastIndexOf('/');
+        const name = slashIdx === -1 ? path : path.slice(slashIdx + 1);
+        return {
+          path,
+          name,
+          content,
+          isMeta: name.startsWith('.'),
+        };
+      });
+  }
+
+  readRaw(path: string): string | undefined {
+    return this.files.get(normalizePath(path));
+  }
+
+  /**
+   * Simulates an external edit (e.g., editing the `.md` file in Obsidian or Vim),
+   * triggering Obsidian's `create` or `modify` Vault event.
+   */
+  async writeExternalFile(path: string, data: string): Promise<ObsidianTFile> {
+    const clean = normalizePath(path);
+    const existed = this.files.has(clean);
+    this.ensureParentFolders(clean);
+    this.files.set(clean, data);
+    const file = makeTFile(clean);
+    this.emit(existed ? 'modify' : 'create', file);
+    this.notifyChange();
+    return file;
+  }
+
+  getMarkdownFiles(): ObsidianTFile[] {
+    const result: ObsidianTFile[] = [];
+    for (const path of this.files.keys()) {
+      if (path.endsWith('.md')) {
+        result.push(makeTFile(path));
+      }
+    }
+    return result;
+  }
+
+  getAbstractFileByPath(path: string): ObsidianTAbstractFile | null {
+    const clean = normalizePath(path);
+    if (this.files.has(clean)) {
+      return makeTFile(clean);
+    }
+    if (this.folders.has(clean)) {
+      const slashIdx = clean.lastIndexOf('/');
+      const name = slashIdx === -1 ? clean : clean.slice(slashIdx + 1);
+      return { path: clean, name };
+    }
+    return null;
+  }
+
+  async read(file: ObsidianTFile): Promise<string> {
+    const clean = normalizePath(file.path);
+    const content = this.files.get(clean);
+    if (content === undefined) {
+      throw new Error(`File not found: ${clean}`);
+    }
+    return content;
+  }
+
+  async create(path: string, data: string): Promise<ObsidianTFile> {
+    const clean = normalizePath(path);
+    this.ensureParentFolders(clean);
+    this.files.set(clean, data);
+    const file = makeTFile(clean);
+    this.emit('create', file);
+    this.notifyChange();
+    return file;
+  }
+
+  async modify(file: ObsidianTFile, data: string): Promise<void> {
+    const clean = normalizePath(file.path);
+    this.files.set(clean, data);
+    this.emit('modify', file);
+    this.notifyChange();
+  }
+
+  async delete(file: ObsidianTAbstractFile): Promise<void> {
+    const clean = normalizePath(file.path);
+    this.files.delete(clean);
+    this.emit('delete', file);
+    this.notifyChange();
+  }
+
+  async createFolder(path: string): Promise<void> {
+    const clean = normalizePath(path);
+    if (clean.length > 0) {
+      this.folders.add(clean);
+    }
+  }
+
+  on(
+    name: 'create' | 'modify' | 'delete',
+    callback: (file: ObsidianTAbstractFile) => void,
+  ): ObsidianEventRef;
+  on(
+    name: 'rename',
+    callback: (file: ObsidianTAbstractFile, oldPath: string) => void,
+  ): ObsidianEventRef;
+  on(
+    name: ObsidianVaultEventName,
+    callback:
+      | ((file: ObsidianTAbstractFile) => void)
+      | ((file: ObsidianTAbstractFile, oldPath: string) => void),
+  ): ObsidianEventRef {
+    let map = this.eventListeners.get(name);
+    if (!map) {
+      map = new Map();
+      this.eventListeners.set(name, map);
+    }
+    const id = this.nextEventId++;
+    map.set(id, callback as VaultListener);
+    return { id };
+  }
+
+  offref(ref: ObsidianEventRef): void {
+    if (typeof ref.id !== 'number') {
+      return;
+    }
+    for (const map of this.eventListeners.values()) {
+      map.delete(ref.id);
+    }
+  }
+}

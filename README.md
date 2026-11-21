@@ -1,6 +1,48 @@
-# Stream & Stones (`stream-and-stones`)
+# Stream & Stones (`stream-and-stones`) — *"Patak és Kövek"*
 
-Hexagonal TypeScript implementation of the **Checkpoint v1** specification ([docs/checkpoint-v1-csomag.md](docs/checkpoint-v1-csomag.md)):
+A calm, deterministic daily planner powered by plain flat Markdown (`.md`) files — available as an **Interactive Browser Playground**, a **Vim Terminal Client (TUI)**, and an **Obsidian Plugin**.
+
+![Stream & Stones Obsidian & Playground Walkthrough](docs/media/demo-obsidian-walkthrough.gif)
+
+---
+
+## Try It & Verify It Works in 60 Seconds
+
+| Goal | Command / Link |
+|---|---|
+| **Try visually in your browser (zero Obsidian setup)** | `npm install && npm run demo` → open `http://127.0.0.1:4173/` (or open [demo/index.html](demo/index.html)) |
+| **Verify all 10 user stories automatically (10 sec)** | `npm run verify` |
+| **Try the interactive Vim TUI with sample tasks** | `npm run seed-demo && npm run tui -- ./demo-tasks` |
+| **Read the User Manual** | [docs/USER-MANUAL.md](docs/USER-MANUAL.md) |
+| **Browse Simple User Stories (US-01 – US-10)** | [docs/USER-STORIES.md](docs/USER-STORIES.md) |
+| **Follow the 5-Minute Verification Checklist** | [docs/VERIFY.md](docs/VERIFY.md) |
+| **Read the Checkpoint v1 Architecture Spec (HU)** | [docs/checkpoint-v1-csomag.md](docs/checkpoint-v1-csomag.md) |
+
+---
+
+## Screenshots & Demos
+
+### Obsidian Plugin & Browser Playground (3-Phase Flow)
+
+| Phase 1: Brain Dump (Instant `.md` files) | Phase 2: Touch / Pointer Swipe Triage |
+|---|---|
+| ![Brain Dump](docs/media/obsidian-01-brain-dump.png) | ![Swipe Triage](docs/media/obsidian-02-swipe-triage.png) |
+
+| Phase 3: Agenda (Ghost gap, `[KŐ]` Stone & Rollup) | 1-Click Ghost Materialization & Later Drawer |
+|---|---|
+| ![Agenda Stream and Stones](docs/media/obsidian-03-agenda-stream-and-stones.png) | ![Ghost Materialized and Later Drawer](docs/media/obsidian-04-ghost-materialized-and-later.png) |
+
+### Interactive Vim Terminal Client (TUI)
+
+![Vim TUI Walkthrough](docs/media/demo-tui-walkthrough.gif)
+
+| Brain Dump (`1`) | Triage (`2`) | Agenda + Task Inspector (`3`, `i`) |
+|---|---|---|
+| ![TUI Brain Dump](docs/media/tui-01-brain-dump.png) | ![TUI Triage](docs/media/tui-02-triage.png) | ![TUI Agenda Inspector](docs/media/tui-03-agenda-inspector.png) |
+
+---
+
+## Architecture (Hexagonal / Checkpoint v1)
 
 - **Zero-dependency core (`src/core/`)** — no Obsidian API, no Node `fs`, no browser/Node globals.
   - **Timeline Calculator (`calculateTimeline`)** — "Patak és Kövek" engine with present-time primacy, stone-stone collision resolution, strict liquid task ordering (no Tetris jumping), full stone jumps, and ephemeral Ghost slots.
@@ -10,17 +52,24 @@ Hexagonal TypeScript implementation of the **Checkpoint v1** specification ([doc
   - **Storage Ports & Time Utilities (`TaskRepository`, `reconcileEngineState`, `parseDueInput`)** — clean hexagonal boundary for persistence adapters.
 - **Direct File IO Adapter (`src/adapters/`)** — flat `.md` file persistence (`FsTaskRepository` + `PersistentEngine`) with atomic writes, immediate file creation on Brain Dump, `.stream-and-stones.json` ordering metadata, disk reload reconciliation (`reload()`), and zero `now/` or `later/` folder moves.
 - **Interactive TUI Client (`src/tui/`)** — zero-dependency ANSI terminal UI with Vim keybindings across Brain Dump, Triage, and Agenda phases, live clock tick, viewport scrolling, task inspector (`i`), inline rename (`r`), disk reload (`R`), Stone anchoring (`HH:MM`), Ghost materialization, Later drawer, and scriptable CLI flags (`--dump-timeline`, `--json`, `--add`).
-- **Obsidian Plugin (`src/obsidian/`, `obsidian/`)** — flat Vault persistence adapter (`ObsidianVaultRepository`), reactive ViewModel (`ObsidianViewModel`), debounced external Vault file-sync (`VaultSyncController`), interactive 3-phase DOM renderer (`StreamAndStonesViewRenderer`) with pointer/touch swipe triage, uniform-height Agenda cards, 1-click Ghost materialization, inline Stone anchoring & rename, Later drawer, plugin lifecycle/settings controller (`StreamAndStonesPluginController`), real Obsidian `Plugin`/`ItemView`/`PluginSettingTab` entry point (`src/obsidian/main.ts`), and bundle build script (`npm run build:obsidian` → `dist/obsidian-plugin/{main.js,manifest.json,styles.css}`).
+- **Obsidian Plugin (`src/obsidian/`, `obsidian/`)** — flat Vault persistence adapter (`ObsidianVaultRepository`), reactive ViewModel (`ObsidianViewModel`), debounced external Vault file-sync (`VaultSyncController`), interactive 3-phase DOM renderer (`StreamAndStonesViewRenderer`), plugin lifecycle/settings controller (`StreamAndStonesPluginController`), real Obsidian `Plugin`/`ItemView`/`PluginSettingTab` entry point (`src/obsidian/main.ts`), and bundle build script (`npm run build:obsidian` → `dist/obsidian-plugin/{main.js,manifest.json,styles.css}`).
+- **Standalone Browser Playground (`src/demo/`, `demo/`)** — runs the exact `StreamAndStonesViewRenderer` + `ObsidianViewModel` + `ObsidianVaultRepository` in any browser with a simulated clock and a live Flat Markdown Vault Inspector.
+
+---
 
 ## Commands
 
 ```bash
 npm install
-npm test
-npm run typecheck
-npm run build
-npm run build:obsidian   # Outputs installable Obsidian plugin to dist/obsidian-plugin/
-npm run tui -- ./tasks
+npm test                   # Run unit & integration test suite
+npm run typecheck          # Strict TypeScript check
+npm run verify             # End-to-end verification of all 10 User Stories on real .md files
+npm run build              # Compile TypeScript to dist/
+npm run build:obsidian     # Build installable Obsidian plugin to dist/obsidian-plugin/
+npm run build:demo         # Build standalone browser playground to demo/
+npm run demo               # Launch interactive browser playground at http://127.0.0.1:4173/
+npm run seed-demo          # Seed sample flat .md tasks into ./demo-tasks
+npm run tui -- ./tasks     # Open interactive Vim TUI on any flat folder
 node dist/tui/cli.js ./tasks --add "Quick thought"
 node dist/tui/cli.js ./tasks --dump-timeline
 node dist/tui/cli.js ./tasks --dump-timeline --json
@@ -29,6 +78,8 @@ node dist/tui/cli.js ./tasks --dump-timeline --json
 ### Installing the Obsidian Plugin
 
 Run `npm run build:obsidian` and copy `dist/obsidian-plugin/` into `<your-vault>/.obsidian/plugins/stream-and-stones/`. Enable **Stream & Stones (Patak és Kövek)** in Obsidian Settings → Community Plugins.
+
+---
 
 ## TUI Keybindings (Vim)
 

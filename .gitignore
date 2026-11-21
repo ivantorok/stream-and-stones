@@ -1,5 +1,6 @@
 node_modules/
 dist/
 coverage/
+demo-tasks/
 .DS_Store
 *.log

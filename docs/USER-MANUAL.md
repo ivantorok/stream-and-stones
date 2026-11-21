@@ -1,0 +1,208 @@
+# Stream & Stones ("Patak és Kövek") — User Manual
+
+Stream & Stones is a calm, honest daily planner built around plain Markdown (`.md`) files. Instead of stretching boxes across a rigid calendar grid, it treats your day like a **stream flowing around stones**.
+
+![Stream & Stones Interactive Walkthrough](media/demo-obsidian-walkthrough.gif)
+
+---
+
+## 1. The 30-Second Mental Model
+
+You only need to know four simple concepts:
+
+| Concept | What it is | How it behaves |
+|---|---|---|
+| **Liquid Task** (`[TASK]`) | Flexible work you want to do today | Flows in your chosen order from **right now** (`now()`). Never gets split in half, and smaller tasks never jump ahead of earlier ones (**no Tetris jumping**). |
+| **Stone** (`[KŐ]`) | A fixed-time commitment (e.g., `18:00` meeting) | Anchored at its `due` time. Liquid tasks flow around it. If two Stones overlap, the earlier Stone pushes the later Stone forward. |
+| **Ghost** (`[GHOST]`) | An empty gap before a Stone that is too small for the next Liquid task | Appears automatically with a dashed yellow border. **Click it (or press `m`)** to turn it into a real task, or ignore it — if the gap disappears, the Ghost vanishes without leaving junk files behind. |
+| **Present Time** (`⏱`) | The real current clock | Always pushes everything forward honestly. If a Stone's start time is in the past, Present Time pushes it to `now()`. |
+
+All cards in the Agenda have the **same uniform height** so a 5-minute errand and a 2-hour deep work block are equally easy to read and reorder.
+
+---
+
+## 2. The 3-Phase Daily Workflow
+
+```text
+[ 1. Brain Dump ] ──( "done" / Button )──► [ 2. Swipe Triage ] ──► [ 3. Agenda ("Patak és Kövek") ]
+  Empty your head                           Swipe Left = Later       Watch your day flow honestly
+  1 line = 1 .md file                       Swipe Right = Now        Stones, Ghosts & Rollup sums
+```
+
+### Phase 1: Brain Dump (Zero Distractions)
+
+Type whatever is on your mind — one thought per line — and press **Enter**.
+- Every line immediately creates a real flat `.md` file (for example: `2026-11-21-1723-a1b2-review-release-notes.md`).
+- When your head is clear, type `done` and press **Enter** (or click **Done → Triage**).
+
+![Phase 1: Brain Dump with live flat Markdown files](media/obsidian-01-brain-dump.png)
+
+### Phase 2: Swipe Triage (Now vs. Later)
+
+You see one card at a time so you never feel overwhelmed by a wall of tasks:
+- **Swipe Right** (or click **Now →** / press `l` in TUI): put it in today's stream.
+- **Swipe Left** (or click **← Later** / press `h` in TUI): park it in your Later list — **without moving files into subfolders**.
+- Click **Accept All** (or press `A`) to send every remaining card straight to today's Agenda.
+- Remembered something new? Type it in the **Append** bar at the bottom.
+- Changed your mind? Click **Undo** (or press `u`).
+
+![Phase 2: Touch and pointer Swipe Triage](media/obsidian-02-swipe-triage.png)
+
+### Phase 3: Agenda ("Patak és Kövek")
+
+Your day calculates itself automatically from the current clock:
+- **Liquid tasks** queue up one after another starting from `now()`.
+- Click **⚓** (or press `s` in TUI) and enter `HH:MM` (like `18:00`) to anchor a task as a **`[KŐ]` Stone**.
+- When the next liquid task doesn't fit before a Stone, it **jumps the entire Stone intact**, leaving a dashed **`Ghost`** gap you can fill with one click.
+- Use **−** / **+** to adjust duration along the human-friendly scale (`1, 2, 5, 10, 15, 20, 25, 30, 45, 50m`, then `1h, 1.5h, 2h, 3h, 4h, 5h`).
+- Use **↑** / **↓** (or `K` / `J` in TUI) to reorder liquid tasks.
+- Click **✓** to mark done, **✎** to rename, **Later** to defer, or **Later (N)** in the header to pull deferred tasks back into today.
+
+![Phase 3: Agenda showing Ghost gap, Stone meeting, and linked subtask Rollup](media/obsidian-03-agenda-stream-and-stones.png)
+
+Click any Ghost card to materialize it into a real `.md` task sized exactly to the gap, or open the **Later** drawer to promote parked items back into your stream:
+
+![Ghost materialized and Later drawer open](media/obsidian-04-ghost-materialized-and-later.png)
+
+---
+
+## 3. Three Ways to Run Stream & Stones
+
+### Option A: Interactive Browser Playground (Zero Setup)
+
+No Obsidian or terminal setup required — runs the exact Obsidian plugin UI side-by-side with a live Flat Markdown Vault Inspector and a simulated clock!
+
+```bash
+npm install
+npm run demo
+# Open http://127.0.0.1:4173/ in your browser
+```
+
+Or open [`demo/index.html`](../demo/index.html) directly after `npm run build:demo`.
+
+Inside the playground you can:
+1. Switch between 4 built-in **Scenarios** (*Stream & Stones Showcase*, *Swipe Triage Queue*, *Present-Time & Stone Collision*, *Fresh Brain Dump*).
+2. Click **`+1m` / `+5m` / `+15m`** in the clock bar to watch Present-Time Primacy push past Stones and absorb shrinking Ghost gaps in real time.
+3. Click any task title to inspect its `.md` YAML on the right, edit the raw Markdown directly, and click **Save External Edit** to watch `VaultSync` automatically reload your change.
+
+---
+
+### Option B: Terminal Client (Vim TUI)
+
+![Stream & Stones Vim TUI Walkthrough](media/demo-tui-walkthrough.gif)
+
+#### Quickstart with Sample Tasks
+
+```bash
+npm install
+npm run seed-demo                      # Creates ./demo-tasks with sample flat .md files
+node dist/tui/cli.js ./demo-tasks --dump-timeline
+npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
+```
+
+#### TUI Screenshots
+
+| Phase 1: Brain Dump | Phase 2: Triage |
+|---|---|
+| ![TUI Brain Dump](media/tui-01-brain-dump.png) | ![TUI Triage](media/tui-02-triage.png) |
+
+**Phase 3: Agenda with Task Inspector (`i`) showing BFS Rollup and linked subtasks:**
+
+![TUI Agenda and Task Inspector](media/tui-03-agenda-inspector.png)
+
+#### Printable TUI Keybinding Cheat Sheet
+
+| Scope | Key | Action |
+|---|---|---|
+| **Global** | `1` / `2` / `3` | Switch to Brain Dump / Triage / Agenda |
+| **Global** | `u` / `Ctrl+r` | Undo / Redo (synced immediately to `.md` files) |
+| **Global** | `R` | Reload `.md` files from disk after external edits |
+| **Global** | `?` / `q` | Toggle help screen / Quit |
+| **Brain Dump** | `Enter` / `Ctrl+u` | Capture thought to `.md` / Clear input line |
+| **Brain Dump** | `done` + `Enter`, `Esc`, `Tab` | Finish Brain Dump → Triage / Agenda |
+| **Triage** | `l` or `→` | Swipe Right → **Now** (Agenda) |
+| **Triage** | `h` or `←` | Swipe Left → **Later** |
+| **Triage** | `A` / `a` | Accept All into Now / Append new thought |
+| **Agenda** | `j` / `k` / `g` / `G` | Move selection down / up / top / bottom |
+| **Agenda** | `J` / `K` | Reorder selected liquid task down / up |
+| **Agenda** | `+` / `-` (or `]` / `[`) | Step duration up / down |
+| **Agenda** | `s` | Anchor as `[KŐ]` Stone (`HH:MM`) or unanchor to Liquid |
+| **Agenda** | `r` / `i` | Rename task / Toggle Task Inspector |
+| **Agenda** | `m` or `Enter` | Materialize selected Ghost gap into a task |
+| **Agenda** | `x` or `Space` | Mark task done |
+| **Agenda** | `d` / `L` | Defer to Later / Open Later drawer (`l` to promote) |
+
+#### Scriptable CLI Commands
+
+```bash
+# Quickly capture a thought from any terminal or hotkey without opening the TUI:
+node dist/tui/cli.js ./tasks --add "Call dentist tomorrow"
+
+# Print today's calculated stream (plain text or JSON for scripts/status bars):
+node dist/tui/cli.js ./tasks --dump-timeline
+node dist/tui/cli.js ./tasks --dump-timeline --json
+```
+
+---
+
+### Option C: Obsidian Plugin
+
+1. Build the installable plugin bundle:
+   ```bash
+   npm install
+   npm run build:obsidian
+   ```
+2. Copy the generated folder `dist/obsidian-plugin/` (containing `main.js`, `manifest.json`, and `styles.css`) into your vault at:
+   ```text
+   <your-vault>/.obsidian/plugins/stream-and-stones/
+   ```
+3. In Obsidian, go to **Settings → Community Plugins**, enable **Stream & Stones (Patak és Kövek)**.
+4. Click the **waves icon** in the left ribbon (or open the Command Palette and run **Open Stream & Stones view**).
+5. Optional settings (**Settings → Stream & Stones**):
+   - **Tasks folder**: Vault-relative flat folder (default `StreamAndStones`, or empty for vault root).
+   - **Clock tick interval (ms)**: How often Present-Time Primacy recalculates (default `5000` ms).
+   - **Triage swipe threshold (px)**: Drag distance to trigger a Left/Right swipe (default `72` px).
+
+---
+
+## 4. How Your Markdown Files Work (Zero Lock-In)
+
+Every task is a standard plain-text `.md` file stored in **one flat folder** (never moved into `now/` or `later/` subfolders):
+
+```markdown
+---
+id: "2026-11-21-1703-e5f6-ship-v1-announcement"
+title: "Ship v1 announcement"
+status: todo
+anchored: false
+duration: 20
+links:
+  - "2026-11-21-1704-g7h8-record-demo-gif"
+  - "2026-11-21-1705-i9j0-verify-install-steps"
+---
+
+# Ship v1 announcement
+
+- [[2026-11-21-1704-g7h8-record-demo-gif|Record demo GIF]]
+- [[2026-11-21-1705-i9j0-verify-install-steps|Verify install steps]]
+```
+
+### Automatic Subtask Rollup Duration
+- Add any `[[subtask-id]]` wikilink in a task's body.
+- Stream & Stones walks all reachable linked tasks with `status: todo` and dynamically sums their durations (`20m own + 15m + 15m = 50m`).
+- The calculated rollup is **never written back into the YAML** (your own `duration: 20` stays clean).
+- Circular links (`A → B → A`) are automatically detected and ignored without infinite loops.
+- When a subtask is marked `status: done`, its minutes immediately drop out of the parent's rollup!
+
+---
+
+## 5. Frequently Asked Questions
+
+**Q: Why didn't my 5-minute task jump into the 7-minute Ghost gap before my meeting?**
+By design! Stream & Stones enforces **Strict Liquid Order** — tasks never reorder themselves behind your back. If you want that 5-minute task before your meeting, move it up explicitly (`↑` / `K`) or click the Ghost gap to materialize a quick task there.
+
+**Q: Will Ghost gaps clutter my folder with empty files?**
+No. Ghosts exist purely in memory while the gap exists. A `.md` file is only created if you explicitly click/materialize the Ghost.
+
+**Q: What if I edit a `.md` file in another text editor or directly in Obsidian?**
+Obsidian automatically detects external edits via `VaultSync` (debounced) and reconciles the timeline. In the TUI, press **`R`** at any time to reload from disk.

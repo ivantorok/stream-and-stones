@@ -159,6 +159,9 @@
   flex-direction: column;
   gap: 10px;
   text-align: center;
+  width: min(100%, 460px);
+  margin: 8px auto;
+  box-sizing: border-box;
 }
 
 .sns-triage-card.is-dragging {

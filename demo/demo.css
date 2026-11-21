@@ -1,0 +1,317 @@
+/* Obsidian-compatible CSS variable palette + Standalone Playground layout */
+
+:root,
+:root[data-theme='dark'] {
+  --background-primary: #1e1e2e;
+  --background-secondary: #262637;
+  --background-secondary-alt: #2e2942;
+  --background-modifier-border: #3c3c54;
+  --text-normal: #e6e9f2;
+  --text-muted: #9ca3ba;
+  --text-on-accent: #ffffff;
+  --interactive-accent: #7c6df0;
+  --color-green: #4ade80;
+  --color-purple: #c084fc;
+  --color-yellow: #facc15;
+  --color-red: #f87171;
+  --font-monospace: ui-monospace, 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+  --page-bg: #151521;
+}
+
+:root[data-theme='light'] {
+  --background-primary: #ffffff;
+  --background-secondary: #f5f6fa;
+  --background-secondary-alt: #f1ecfd;
+  --background-modifier-border: #d8dce8;
+  --text-normal: #1e2230;
+  --text-muted: #5f667d;
+  --text-on-accent: #ffffff;
+  --interactive-accent: #6754e8;
+  --color-green: #16a34a;
+  --color-purple: #9333ea;
+  --color-yellow: #ca8a04;
+  --color-red: #dc2626;
+  --page-bg: #ebedf5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100vh;
+  background: var(--page-bg);
+  color: var(--text-normal);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+}
+
+.demo-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  background: var(--background-primary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.demo-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.demo-logo {
+  font-size: 24px;
+}
+
+.demo-brand h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.demo-sub {
+  font-weight: 400;
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-left: 6px;
+}
+
+.demo-desc {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  max-width: 640px;
+}
+
+.demo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.demo-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.demo-select,
+.demo-ctrl-btn {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.demo-ctrl-btn:hover {
+  border-color: var(--interactive-accent);
+}
+
+.demo-ctrl-accent {
+  background: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.demo-clock-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.demo-clock-label {
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  padding: 0 6px 0 2px;
+  color: var(--color-yellow);
+}
+
+.demo-caption-banner {
+  padding: 9px 18px;
+  background: linear-gradient(90deg, rgba(124, 109, 240, 0.2), rgba(192, 132, 252, 0.14));
+  border-bottom: 1px solid var(--interactive-accent);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+  letter-spacing: 0.01em;
+}
+
+.demo-grid {
+  display: grid;
+  grid-template-columns: minmax(480px, 1.35fr) minmax(360px, 1fr);
+  gap: 14px;
+  padding: 14px 18px;
+  max-width: 1440px;
+  width: 100%;
+  margin: 0 auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.demo-pane {
+  display: flex;
+  flex-direction: column;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.pane-title {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pane-badge {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+}
+
+.plugin-mount {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.vault-split {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.vault-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  max-height: 195px;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.vault-file-item {
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-normal);
+  font-family: var(--font-monospace);
+  font-size: 11.5px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-file-item:hover {
+  background: var(--background-secondary);
+}
+
+.vault-file-item.is-selected {
+  background: rgba(124, 109, 240, 0.22);
+  border-color: var(--interactive-accent);
+  font-weight: 600;
+}
+
+.vault-file-item.is-meta {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.vault-empty {
+  color: var(--text-muted);
+  font-size: 12px;
+  padding: 6px;
+}
+
+.vault-editor-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 8px;
+  gap: 8px;
+}
+
+.vault-editor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vault-selected-path {
+  font-family: var(--font-monospace);
+  font-size: 11.5px;
+  color: var(--color-purple);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-file-editor {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 180px;
+  resize: none;
+  padding: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.vault-external-status {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 920px) {
+  .demo-grid {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+}
