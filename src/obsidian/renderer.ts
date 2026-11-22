@@ -1,9 +1,19 @@
 import {
   cycleWorkflowPhase,
+  DEFAULT_KEYBINDINGS,
+  DEFAULT_MOBILE_GESTURES,
+  DEFAULT_MOUSE_CONTROLS,
   findLaterSearchMatches,
   findTimelineSearchMatches,
+  mergeKeybindings,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
+  sanitizeMobileGestures,
+  sanitizeMouseControls,
+  type KeybindingMap,
+  type KeybindingOverrides,
+  type MobileGestureSettings,
+  type MouseControlSettings,
   type QuickAddPlacement,
   type TaskNode,
   type WorkflowPhase,
@@ -49,6 +59,9 @@ import { renderTriagePhase } from './views/phase-triage.js';
 
 export interface StreamAndStonesRendererOptions {
   readonly swipeThresholdPx?: number;
+  readonly keybindings?: KeybindingMap | KeybindingOverrides;
+  readonly mouse?: Partial<MouseControlSettings>;
+  readonly mobile?: Partial<MobileGestureSettings>;
   readonly onOpenTask?: (taskId: string) => void | Promise<void>;
   readonly onExportAgenda?: () => void | Promise<unknown>;
 }
@@ -65,6 +78,9 @@ export interface StreamAndStonesRendererOptions {
 export class StreamAndStonesViewRenderer {
   private unsubscribe: (() => void) | null = null;
   private swipeThresholdPx: number;
+  private keybindings: KeybindingMap;
+  private mouse: MouseControlSettings;
+  private mobile: MobileGestureSettings;
   private onOpenTask?: (taskId: string) => void | Promise<void>;
   private onExportAgenda?: () => void | Promise<unknown>;
   private disposed = false;
@@ -112,7 +128,16 @@ export class StreamAndStonesViewRenderer {
     private viewModel: ObsidianViewModel,
     options: StreamAndStonesRendererOptions = {},
   ) {
-    this.swipeThresholdPx = options.swipeThresholdPx ?? DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx;
+    this.mobile = sanitizeMobileGestures(
+      options.mobile,
+      DEFAULT_MOBILE_GESTURES,
+      options.swipeThresholdPx ?? DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx,
+    );
+    this.swipeThresholdPx = this.mobile.swipeThresholdPx;
+    this.keybindings = options.keybindings
+      ? mergeKeybindings(options.keybindings)
+      : DEFAULT_KEYBINDINGS;
+    this.mouse = sanitizeMouseControls(options.mouse, DEFAULT_MOUSE_CONTROLS);
     this.onOpenTask = options.onOpenTask;
     this.onExportAgenda = options.onExportAgenda;
     this.host = this.createHostBridge();
@@ -136,6 +161,15 @@ export class StreamAndStonesViewRenderer {
       },
       get swipeThresholdPx() {
         return self.swipeThresholdPx;
+      },
+      get keybindings() {
+        return self.keybindings;
+      },
+      get mouse() {
+        return self.mouse;
+      },
+      get mobile() {
+        return self.mobile;
       },
       get onOpenTask() {
         return self.onOpenTask;
@@ -327,8 +361,25 @@ export class StreamAndStonesViewRenderer {
   }
 
   updateOptions(options: Partial<StreamAndStonesRendererOptions>): void {
-    if (options.swipeThresholdPx !== undefined) {
-      this.swipeThresholdPx = options.swipeThresholdPx;
+    if (options.mobile !== undefined || options.swipeThresholdPx !== undefined) {
+      this.mobile = sanitizeMobileGestures(
+        { ...this.mobile, ...(options.mobile ?? {}) },
+        this.mobile,
+        options.swipeThresholdPx,
+      );
+      if (options.swipeThresholdPx !== undefined && options.mobile?.swipeThresholdPx === undefined) {
+        this.mobile = sanitizeMobileGestures(
+          { ...this.mobile, swipeThresholdPx: options.swipeThresholdPx },
+          this.mobile,
+        );
+      }
+      this.swipeThresholdPx = this.mobile.swipeThresholdPx;
+    }
+    if (options.keybindings !== undefined) {
+      this.keybindings = mergeKeybindings(options.keybindings);
+    }
+    if (options.mouse !== undefined) {
+      this.mouse = sanitizeMouseControls({ ...this.mouse, ...options.mouse }, this.mouse);
     }
     if ('onOpenTask' in options) {
       this.onOpenTask = options.onOpenTask;

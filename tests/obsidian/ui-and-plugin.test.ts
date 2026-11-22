@@ -365,9 +365,14 @@ describe('Obsidian Settings Sanitization & Nested Folder Creation', () => {
         swipeThresholdPx: 999,
       }),
     ).toEqual({
+      ...DEFAULT_OBSIDIAN_SETTINGS,
       tasksFolder: 'Projects/StreamAndStones',
       tickIntervalMs: 1_000,
       swipeThresholdPx: 300,
+      mobile: {
+        ...DEFAULT_OBSIDIAN_SETTINGS.mobile,
+        swipeThresholdPx: 300,
+      },
     });
   });
 

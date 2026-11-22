@@ -1,5 +1,17 @@
 export { runTuiApp, type RunTuiOptions } from './app.js';
-export { TuiController, type KeyEvent } from './controller.js';
+export {
+  normalizeTuiKeyEvent,
+  TuiController,
+  type KeyEvent,
+  type TuiControllerOptions,
+} from './controller.js';
+export {
+  getDefaultUserSettingsPath,
+  loadTuiSettings,
+  saveTuiSettings,
+  TUI_SETTINGS_FILENAME,
+  type LoadTuiSettingsResult,
+} from './settings.js';
 export {
   clampUiSelection,
   createInitialUiState,

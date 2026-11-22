@@ -1,55 +1,98 @@
+import {
+  DEFAULT_DURATION_MINUTES,
+  DEFAULT_KEYBINDINGS,
+  DEFAULT_LOCALE,
+  DEFAULT_MOBILE_GESTURES,
+  DEFAULT_MOUSE_CONTROLS,
+  DEFAULT_TIME_ZONE,
+  MAX_SWIPE_THRESHOLD_PX_SETTING,
+  MAX_TICK_INTERVAL_MS_SETTING,
+  mergeKeybindings,
+  MIN_SWIPE_THRESHOLD_PX_SETTING,
+  MIN_TICK_INTERVAL_MS_SETTING,
+  sanitizeCoreSettings,
+  type KeybindingMap,
+  type LocaleCode,
+  type MobileGestureSettings,
+  type MouseControlSettings,
+  type TimeZoneId,
+} from '../core/index.js';
+
 export const STREAM_AND_STONES_VIEW_TYPE = 'stream-and-stones-view';
 export const OBSIDIAN_META_FILENAME = '.stream-and-stones.json';
 
 export interface ObsidianPluginSettings {
-  /** Vault-relative folder path storing flat task `.md` files (empty string = vault root). */
+  /** Vault-relative home folder path storing flat task `.md` files (empty string = vault root). */
   readonly tasksFolder: string;
+  /** Default Vault-relative folder for standalone exported Agenda `.md` files (empty = `tasksFolder`). */
+  readonly exportFolder: string;
   /** Live clock tick interval in milliseconds for present-time primacy updates. */
   readonly tickIntervalMs: number;
-  /** Horizontal pointer drag distance (px) required to commit a Triage swipe. */
+  /** Horizontal pointer drag distance (px) required to commit a Triage swipe (synced with `mobile.swipeThresholdPx`). */
   readonly swipeThresholdPx: number;
+  /** Default duration in minutes for newly created tasks. */
+  readonly defaultDurationMinutes: number;
+  /** Prepared i18n locale code (`'en'` only for now). */
+  readonly locale: LocaleCode;
+  /** Prepared timezone identifier (`'local'` only for now). */
+  readonly timeZone: TimeZoneId;
+  /** Custom keyboard shortcuts for Desktop (merged over defaults). */
+  readonly keybindings: KeybindingMap;
+  /** Custom mouse & pointer controls for Desktop. */
+  readonly mouse: MouseControlSettings;
+  /** Custom touch & swipe gesture controls for Mobile. */
+  readonly mobile: MobileGestureSettings;
 }
 
 export const DEFAULT_OBSIDIAN_SETTINGS: ObsidianPluginSettings = {
   tasksFolder: 'StreamAndStones',
+  exportFolder: '',
   tickIntervalMs: 5_000,
-  swipeThresholdPx: 72,
+  swipeThresholdPx: DEFAULT_MOBILE_GESTURES.swipeThresholdPx,
+  defaultDurationMinutes: DEFAULT_DURATION_MINUTES,
+  locale: DEFAULT_LOCALE,
+  timeZone: DEFAULT_TIME_ZONE,
+  keybindings: DEFAULT_KEYBINDINGS,
+  mouse: DEFAULT_MOUSE_CONTROLS,
+  mobile: DEFAULT_MOBILE_GESTURES,
 };
 
-export const MIN_TICK_INTERVAL_MS = 1_000;
-export const MAX_TICK_INTERVAL_MS = 300_000;
-export const MIN_SWIPE_THRESHOLD_PX = 24;
-export const MAX_SWIPE_THRESHOLD_PX = 300;
+export const MIN_TICK_INTERVAL_MS = MIN_TICK_INTERVAL_MS_SETTING;
+export const MAX_TICK_INTERVAL_MS = MAX_TICK_INTERVAL_MS_SETTING;
+export const MIN_SWIPE_THRESHOLD_PX = MIN_SWIPE_THRESHOLD_PX_SETTING;
+export const MAX_SWIPE_THRESHOLD_PX = MAX_SWIPE_THRESHOLD_PX_SETTING;
 
 /**
- * Sanitizes persisted plugin settings, clamping numeric bounds and normalizing folder paths.
+ * Sanitizes persisted plugin settings, clamping numeric bounds, normalizing folder paths,
+ * and merging custom keyboard/mouse/mobile control overrides over defaults.
  */
 export function sanitizeObsidianSettings(raw: unknown): ObsidianPluginSettings {
-  if (typeof raw !== 'object' || raw === null) {
-    return { ...DEFAULT_OBSIDIAN_SETTINGS };
-  }
-  const record = raw as Record<string, unknown>;
+  const core = sanitizeCoreSettings(raw, {
+    homeFolder: DEFAULT_OBSIDIAN_SETTINGS.tasksFolder,
+    exportFolder: DEFAULT_OBSIDIAN_SETTINGS.exportFolder,
+    locale: DEFAULT_OBSIDIAN_SETTINGS.locale,
+    timeZone: DEFAULT_OBSIDIAN_SETTINGS.timeZone,
+    tickIntervalMs: DEFAULT_OBSIDIAN_SETTINGS.tickIntervalMs,
+    defaultDurationMinutes: DEFAULT_OBSIDIAN_SETTINGS.defaultDurationMinutes,
+    keybindings: mergeKeybindings(DEFAULT_OBSIDIAN_SETTINGS.keybindings),
+    mouse: DEFAULT_OBSIDIAN_SETTINGS.mouse,
+    mobile: DEFAULT_OBSIDIAN_SETTINGS.mobile,
+  });
 
-  const tasksFolder =
-    typeof record.tasksFolder === 'string'
-      ? record.tasksFolder.trim().replace(/^\/+|\/+$/g, '')
-      : DEFAULT_OBSIDIAN_SETTINGS.tasksFolder;
-
-  const rawTick = typeof record.tickIntervalMs === 'number' ? record.tickIntervalMs : Number.NaN;
-  const tickIntervalMs = Number.isFinite(rawTick)
-    ? Math.max(MIN_TICK_INTERVAL_MS, Math.min(MAX_TICK_INTERVAL_MS, Math.round(rawTick)))
-    : DEFAULT_OBSIDIAN_SETTINGS.tickIntervalMs;
-
-  const rawSwipe =
-    typeof record.swipeThresholdPx === 'number' ? record.swipeThresholdPx : Number.NaN;
-  const swipeThresholdPx = Number.isFinite(rawSwipe)
-    ? Math.max(MIN_SWIPE_THRESHOLD_PX, Math.min(MAX_SWIPE_THRESHOLD_PX, Math.round(rawSwipe)))
-    : DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx;
+  const tasksFolder = core.homeFolder.replace(/^\/+|\/+$/g, '');
+  const exportFolder = core.exportFolder.replace(/^\/+|\/+$/g, '');
 
   return {
     tasksFolder,
-    tickIntervalMs,
-    swipeThresholdPx,
+    exportFolder,
+    tickIntervalMs: core.tickIntervalMs,
+    swipeThresholdPx: core.mobile.swipeThresholdPx,
+    defaultDurationMinutes: core.defaultDurationMinutes,
+    locale: core.locale,
+    timeZone: core.timeZone,
+    keybindings: core.keybindings,
+    mouse: core.mouse,
+    mobile: core.mobile,
   };
 }
 

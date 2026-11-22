@@ -21,18 +21,18 @@ export const TOUCH_EDGE_GUARD_PX = 24;
  */
 export const DRAG_START_SLOP_PX = 6;
 
-function isTouchEdgeGesture(ev: DomPointerEvent): boolean {
-  if (ev.pointerType !== 'touch') {
+function isTouchEdgeGesture(ev: DomPointerEvent, edgeGuardPx: number): boolean {
+  if (ev.pointerType !== 'touch' || edgeGuardPx <= 0) {
     return false;
   }
-  if (ev.clientX <= TOUCH_EDGE_GUARD_PX) {
+  if (ev.clientX <= edgeGuardPx) {
     return true;
   }
   const viewportWidth =
     typeof globalThis.innerWidth === 'number' && globalThis.innerWidth > 0
       ? globalThis.innerWidth
       : null;
-  if (viewportWidth !== null && ev.clientX >= viewportWidth - TOUCH_EDGE_GUARD_PX) {
+  if (viewportWidth !== null && ev.clientX >= viewportWidth - edgeGuardPx) {
     return true;
   }
   return false;
@@ -180,7 +180,7 @@ export function renderSwipeCard(
     if (ev.button !== undefined && ev.button !== 0) {
       return;
     }
-    if (isTouchEdgeGesture(ev)) {
+    if (isTouchEdgeGesture(ev, host.mobile.touchEdgeGuardPx)) {
       return;
     }
     activePointerId = ev.pointerId;
@@ -201,7 +201,8 @@ export function renderSwipeCard(
     if (dragLock === 'pending') {
       const absX = Math.abs(dx);
       const absY = Math.abs(dy);
-      if (absX < DRAG_START_SLOP_PX && absY < DRAG_START_SLOP_PX) {
+      const slop = host.mobile.dragStartSlopPx;
+      if (absX < slop && absY < slop) {
         return;
       }
       if (absY > absX) {
@@ -244,7 +245,13 @@ export function renderSwipeCard(
     activePointerId = null;
     dragLock = 'pending';
 
-    const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
+    const swipeAction =
+      deltaX >= host.swipeThresholdPx
+        ? host.mobile.swipeRightAction
+        : deltaX <= -host.swipeThresholdPx
+          ? host.mobile.swipeLeftAction
+          : 'none';
+    const committed = !cancelled && wasHorizontal && swipeAction !== 'none';
 
     if (wasHorizontal) {
       host.isDraggingCard = false;
@@ -271,7 +278,11 @@ export function renderSwipeCard(
       host.pendingFocusTarget = 'root';
       host.runAsync(async () => {
         try {
-          await host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx);
+          if (swipeAction === 'done') {
+            await host.viewModel.setTaskStatus(task.id, 'done');
+          } else {
+            await host.viewModel.triageDecision(swipeAction);
+          }
         } catch (err) {
           swipeSubmitted = false;
           card.style.opacity = '';

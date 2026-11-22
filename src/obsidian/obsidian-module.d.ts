@@ -96,11 +96,31 @@ declare module 'obsidian' {
     onChange(callback: (value: string) => void | Promise<void>): this;
   }
 
+  export interface DropdownComponent {
+    addOption(value: string, display: string): this;
+    setValue(value: string): this;
+    onChange(callback: (value: string) => void | Promise<void>): this;
+  }
+
+  export interface ToggleComponent {
+    setValue(value: boolean): this;
+    onChange(callback: (value: boolean) => void | Promise<void>): this;
+  }
+
+  export interface ButtonComponent {
+    setButtonText(name: string): this;
+    onClick(callback: () => void | Promise<void>): this;
+  }
+
   export class Setting {
     constructor(containerEl: HTMLElement);
     setName(name: string): this;
     setDesc(desc: string): this;
+    setHeading?(): this;
     addText(cb: (text: TextComponent) => void): this;
+    addDropdown?(cb: (dropdown: DropdownComponent) => void): this;
+    addToggle?(cb: (toggle: ToggleComponent) => void): this;
+    addButton?(cb: (button: ButtonComponent) => void): this;
   }
 
   export abstract class PluginSettingTab {

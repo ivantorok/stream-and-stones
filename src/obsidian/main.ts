@@ -7,6 +7,18 @@ import {
   type App,
   type WorkspaceLeaf,
 } from 'obsidian';
+import {
+  DEFAULT_KEYBINDINGS,
+  formatKeybindingList,
+  parseKeybindingListInput,
+  type ControlActionId,
+  type MobileSwipeAction,
+  type MobileTapTitleAction,
+  type MouseMiddleClickAction,
+  type MouseTimeClickAction,
+  type MouseTitleClickAction,
+  type MouseTitleDoubleClickAction,
+} from '../core/index.js';
 import { StreamAndStonesPluginController } from './plugin-controller.js';
 import type { StreamAndStonesViewRenderer } from './renderer.js';
 import {
@@ -134,6 +146,20 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName('Export folder')
+      .setDesc(
+        'Default Vault folder for standalone exported Agenda .md files (leave empty to use the Tasks folder).',
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder(this.controller.settings.tasksFolder || 'Vault root')
+          .setValue(this.controller.settings.exportFolder)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({ exportFolder: value });
+          }),
+      );
+
+    new Setting(containerEl)
       .setName('Clock tick interval (ms)')
       .setDesc(
         'How frequently present-time primacy recalculates the Agenda timeline (1000–300000 ms).',
@@ -154,21 +180,252 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName('Language & timezone (prepared)')
+      .setDesc(
+        `Currently English (${this.controller.settings.locale}) and local system timezone (${this.controller.settings.timeZone}). Settings schema is prepared for future locales and timezones.`,
+      );
+
+    const mouseHeading = containerEl.ownerDocument.createElement('h3');
+    mouseHeading.textContent = 'Desktop Mouse Controls';
+    containerEl.appendChild(mouseHeading);
+
+    new Setting(containerEl)
+      .setName('Task title click action')
+      .setDesc('Action when clicking a task title on desktop.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('open-edit', 'Open note for editing')
+          .addOption('open-sub-agenda', 'Open as sub-agenda')
+          .addOption('select-only', 'Select card only')
+          .setValue(this.controller.settings.mouse.titleClickAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mouse: {
+                ...this.controller.settings.mouse,
+                titleClickAction: value as MouseTitleClickAction,
+              },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Task title double-click action')
+      .setDesc('Action when double-clicking a task title on desktop.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('open-sub-agenda', 'Open as sub-agenda')
+          .addOption('open-edit', 'Open note for editing')
+          .addOption('rename', 'Inline rename')
+          .addOption('none', 'None')
+          .setValue(this.controller.settings.mouse.titleDoubleClickAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mouse: {
+                ...this.controller.settings.mouse,
+                titleDoubleClickAction: value as MouseTitleDoubleClickAction,
+              },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Task title middle-click action')
+      .setDesc('Action when middle-clicking a task title on desktop.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('open-sub-agenda', 'Open as sub-agenda')
+          .addOption('open-edit', 'Open note for editing')
+          .addOption('done', 'Mark task done')
+          .addOption('none', 'None')
+          .setValue(this.controller.settings.mouse.middleClickAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mouse: {
+                ...this.controller.settings.mouse,
+                middleClickAction: value as MouseMiddleClickAction,
+              },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Time badge click action')
+      .setDesc('Action when clicking a task time range in Agenda.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('set-stone-time', 'Set / reschedule Stone time')
+          .addOption('toggle-stone', 'Toggle Stone at current position')
+          .addOption('none', 'None')
+          .setValue(this.controller.settings.mouse.timeClickAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mouse: {
+                ...this.controller.settings.mouse,
+                timeClickAction: value as MouseTimeClickAction,
+              },
+            });
+          }),
+      );
+
+    const mobileHeading = containerEl.ownerDocument.createElement('h3');
+    mobileHeading.textContent = 'Mobile Gestures';
+    containerEl.appendChild(mobileHeading);
+
+    new Setting(containerEl)
       .setName('Triage swipe threshold (px)')
       .setDesc('Horizontal pointer/touch drag distance required to commit a Left/Right triage swipe.')
       .addText((text) =>
         text
           .setPlaceholder(String(DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx))
-          .setValue(String(this.controller.settings.swipeThresholdPx))
+          .setValue(String(this.controller.settings.mobile.swipeThresholdPx))
           .onChange(async (value) => {
             if (value.trim().length === 0) {
               return;
             }
             const parsed = Number(value);
             if (Number.isFinite(parsed)) {
-              await this.controller.updateSettings({ swipeThresholdPx: parsed });
+              await this.controller.updateSettings({
+                mobile: { ...this.controller.settings.mobile, swipeThresholdPx: parsed },
+              });
             }
           }),
+      );
+
+    new Setting(containerEl)
+      .setName('Swipe right action')
+      .setDesc('Action triggered when swiping a Triage card to the right.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('now', 'Send to Now (Agenda)')
+          .addOption('later', 'Defer to Later')
+          .addOption('done', 'Mark done')
+          .addOption('none', 'Disabled')
+          .setValue(this.controller.settings.mobile.swipeRightAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mobile: {
+                ...this.controller.settings.mobile,
+                swipeRightAction: value as MobileSwipeAction,
+              },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Swipe left action')
+      .setDesc('Action triggered when swiping a Triage card to the left.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('later', 'Defer to Later')
+          .addOption('now', 'Send to Now (Agenda)')
+          .addOption('done', 'Mark done')
+          .addOption('none', 'Disabled')
+          .setValue(this.controller.settings.mobile.swipeLeftAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mobile: {
+                ...this.controller.settings.mobile,
+                swipeLeftAction: value as MobileSwipeAction,
+              },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Touch edge guard (px)')
+      .setDesc('Horizontal screen-edge deadzone so Obsidian Mobile sidebar swipes stay unobstructed.')
+      .addText((text) =>
+        text
+          .setPlaceholder(String(DEFAULT_OBSIDIAN_SETTINGS.mobile.touchEdgeGuardPx))
+          .setValue(String(this.controller.settings.mobile.touchEdgeGuardPx))
+          .onChange(async (value) => {
+            const parsed = Number(value);
+            if (Number.isFinite(parsed)) {
+              await this.controller.updateSettings({
+                mobile: { ...this.controller.settings.mobile, touchEdgeGuardPx: parsed },
+              });
+            }
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Two-tap title open on mobile')
+      .setDesc('First tap selects a task card and reveals actions; second tap runs the tap action.')
+      .addToggle?.((toggle) =>
+        toggle
+          .setValue(this.controller.settings.mobile.twoTapTitleOpen)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mobile: { ...this.controller.settings.mobile, twoTapTitleOpen: value },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Mobile task title tap action')
+      .setDesc('Action when tapping a selected task title on touch devices.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('open-edit', 'Open note for editing')
+          .addOption('open-sub-agenda', 'Open as sub-agenda')
+          .setValue(this.controller.settings.mobile.tapTitleAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mobile: {
+                ...this.controller.settings.mobile,
+                tapTitleAction: value as MobileTapTitleAction,
+              },
+            });
+          }),
+      );
+
+    const keysHeading = containerEl.ownerDocument.createElement('h3');
+    keysHeading.textContent = 'Keyboard Shortcuts (Desktop)';
+    containerEl.appendChild(keysHeading);
+
+    const editableShortcuts: Array<[ControlActionId, string]> = [
+      ['task.openEdit', 'Open task for editing'],
+      ['task.openSubAgenda', 'Open task as sub-agenda'],
+      ['subAgenda.back', 'Return from sub-agenda'],
+      ['task.done', 'Mark task done'],
+      ['task.toggleStone', 'Toggle Stone at current position'],
+      ['task.setStoneTime', 'Set / reschedule Stone time'],
+      ['task.quickAdd', 'Quick-add task'],
+      ['agenda.export', 'Export Agenda to Markdown'],
+      ['triage.now', 'Triage → Now'],
+      ['triage.later', 'Triage → Later'],
+    ];
+
+    for (const [actionId, label] of editableShortcuts) {
+      new Setting(containerEl)
+        .setName(label)
+        .setDesc(`Comma-separated keys (default: ${formatKeybindingList(DEFAULT_KEYBINDINGS[actionId])}).`)
+        .addText((text) =>
+          text
+            .setPlaceholder(formatKeybindingList(DEFAULT_KEYBINDINGS[actionId]))
+            .setValue(formatKeybindingList(this.controller.settings.keybindings[actionId]))
+            .onChange(async (value) => {
+              const parsed = parseKeybindingListInput(value);
+              if (parsed.length > 0) {
+                await this.controller.updateSettings({
+                  keybindings: {
+                    ...this.controller.settings.keybindings,
+                    [actionId]: parsed,
+                  },
+                });
+              }
+            }),
+        );
+    }
+
+    new Setting(containerEl)
+      .setName('Reset keyboard shortcuts')
+      .setDesc('Restore all keyboard shortcuts to their default bindings.')
+      .addButton?.((btn) =>
+        btn.setButtonText('Reset defaults').onClick(async () => {
+          await this.controller.updateSettings({ keybindings: { ...DEFAULT_KEYBINDINGS } });
+          this.display();
+        }),
       );
   }
 }

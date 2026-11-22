@@ -2,11 +2,13 @@ import { spawnSync } from 'node:child_process';
 import { watch, type FSWatcher } from 'node:fs';
 import readline from 'node:readline';
 import { FsTaskRepository, PersistentEngine } from '../adapters/index.js';
+import type { CoreSettings } from '../core/index.js';
 import { TuiController, type KeyEvent } from './controller.js';
 import { renderTui } from './render.js';
 
 export interface RunTuiOptions {
   workspaceDir: string;
+  settings?: Partial<CoreSettings>;
   stdin?: NodeJS.ReadStream;
   stdout?: NodeJS.WriteStream;
   tickMs?: number;
@@ -28,7 +30,7 @@ function formatSynchronizedFrame(frame: string): string {
 export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   const stdin = options.stdin ?? process.stdin;
   const stdout = options.stdout ?? process.stdout;
-  const tickMs = options.tickMs ?? 5_000;
+  const tickMs = options.tickMs ?? options.settings?.tickIntervalMs ?? 5_000;
 
   if (!stdin.isTTY || !stdout.isTTY) {
     throw new Error(
@@ -80,6 +82,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   };
 
   const controller = new TuiController(engine, options.workspaceDir, () => new Date(), {
+    settings: options.settings,
     onOpenTaskFile: openInExternalEditor,
   });
 

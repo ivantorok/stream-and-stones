@@ -4,6 +4,7 @@ import {
   canReorderSubAgendaLiquidTask,
   clampCursor,
   cycleWorkflowPhase,
+  DEFAULT_CORE_SETTINGS,
   deleteAtCursor,
   deleteToLineEnd,
   deleteToLineStart,
@@ -15,12 +16,18 @@ import {
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
   insertAtCursor,
+  matchesControlAction,
   moveCursorWordLeft,
   moveCursorWordRight,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
+  sanitizeCoreSettings,
   t,
+  type ControlActionId,
+  type CoreSettings,
   type EngineState,
+  type KeybindingMap,
+  type NormalizedKeyInput,
   type TaskSlot,
   type TextCursorState,
   type TimelineSlot,
@@ -44,9 +51,61 @@ export interface KeyEvent {
 }
 
 export interface TuiControllerOptions {
+  readonly settings?: Partial<CoreSettings>;
   readonly onOpenTaskFile?: (filePath: string) => void | Promise<void>;
   readonly onReadMarkdownFile?: (filePath: string) => Promise<{ resolvedPath: string; content: string }>;
   readonly onWriteMarkdownFile?: (filePath: string, content: string) => Promise<string>;
+}
+
+const TUI_NAMED_KEY_MAP: Readonly<Record<string, string>> = {
+  return: 'Enter',
+  enter: 'Enter',
+  escape: 'Escape',
+  tab: 'Tab',
+  space: 'Space',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  up: 'ArrowUp',
+  down: 'ArrowDown',
+  left: 'ArrowLeft',
+  right: 'ArrowRight',
+  pageup: 'PageUp',
+  pagedown: 'PageDown',
+  home: 'Home',
+  end: 'End',
+};
+
+export function normalizeTuiKeyEvent(key: KeyEvent): NormalizedKeyInput {
+  if (key.sequence === '\x1b[Z') {
+    return { key: 'Tab', shift: true };
+  }
+  const named = key.name ? TUI_NAMED_KEY_MAP[key.name.toLowerCase()] : undefined;
+  if (named) {
+    return {
+      key: named,
+      ctrl: Boolean(key.ctrl),
+      alt: Boolean(key.meta),
+      meta: false,
+      shift: Boolean(key.shift),
+    };
+  }
+  if (key.ctrl || key.meta) {
+    return {
+      key: key.name ?? key.sequence ?? '',
+      ctrl: Boolean(key.ctrl),
+      alt: Boolean(key.meta),
+      meta: false,
+      shift: Boolean(key.shift),
+    };
+  }
+  const seq = key.sequence ?? key.name ?? '';
+  return {
+    key: seq === ' ' ? 'Space' : seq,
+    ctrl: false,
+    alt: false,
+    meta: false,
+    shift: Boolean(key.shift),
+  };
 }
 
 const HALF_PAGE_STEP = 10;
@@ -153,6 +212,8 @@ function applyTextEditKey(
 
 export class TuiController {
   public readonly ui: TuiUiState;
+  public readonly settings: CoreSettings;
+  private readonly keybindings: KeybindingMap;
   private readonly nowFn: () => Date;
   private readonly onOpenTaskFile?: (filePath: string) => void | Promise<void>;
   private readonly onReadMarkdownFile?: (
@@ -173,10 +234,19 @@ export class TuiController {
     options: TuiControllerOptions = {},
   ) {
     this.ui = createInitialUiState(workspaceDir);
+    this.settings = sanitizeCoreSettings(options.settings, {
+      ...DEFAULT_CORE_SETTINGS,
+      homeFolder: workspaceDir,
+    });
+    this.keybindings = this.settings.keybindings;
     this.nowFn = nowFn;
     this.onOpenTaskFile = options.onOpenTaskFile;
     this.onReadMarkdownFile = options.onReadMarkdownFile;
     this.onWriteMarkdownFile = options.onWriteMarkdownFile;
+  }
+
+  private matchesAction(key: KeyEvent, action: ControlActionId): boolean {
+    return matchesControlAction(normalizeTuiKeyEvent(key), this.keybindings, action);
   }
 
   getNow(): Date {
@@ -303,7 +373,9 @@ export class TuiController {
   }
 
   private openExportAgendaPrompt(): void {
-    const defaultName = `agenda-${formatLocalIsoDate(this.getNow())}.md`;
+    const filename = `agenda-${formatLocalIsoDate(this.getNow())}.md`;
+    const folder = this.settings.exportFolder.trim();
+    const defaultName = folder.length > 0 ? join(folder, filename) : filename;
     this.ui.inputMode = {
       kind: 'export-agenda',
       buffer: defaultName,
@@ -494,11 +566,11 @@ export class TuiController {
     }
 
     // Global Tab / Shift+Tab phase cycle (works everywhere, including while typing in Brain Dump)
-    if (isShiftTab(key)) {
+    if (this.matchesAction(key, 'phase.prev') || isShiftTab(key)) {
       await this.cyclePhase(-1);
       return 'continue';
     }
-    if (key.name === 'tab' && !key.ctrl && !key.meta) {
+    if (this.matchesAction(key, 'phase.next')) {
       await this.cyclePhase(1);
       return 'continue';
     }
@@ -578,14 +650,20 @@ export class TuiController {
   private async handleDumpNormalKey(key: KeyEvent): Promise<'continue' | 'quit'> {
     const seq = key.sequence ?? '';
 
-    if (seq === 'q') {
+    if (this.matchesAction(key, 'app.quit')) {
       return this.requestQuit();
     }
-    if (seq === '?') {
+    if (this.matchesAction(key, 'overlay.help')) {
       this.ui.showHelp = true;
       return 'continue';
     }
-    if (seq === '1' || seq === 'i' || seq === 'a' || key.name === 'return' || key.name === 'enter') {
+    if (
+      this.matchesAction(key, 'phase.dump') ||
+      seq === 'i' ||
+      seq === 'a' ||
+      key.name === 'return' ||
+      key.name === 'enter'
+    ) {
       this.ui.dumpEditing = true;
       this.setStatus('Insert mode — write a thought and press Enter.');
       return 'continue';
@@ -602,11 +680,11 @@ export class TuiController {
       this.setStatus('Insert mode — write a thought and press Enter.');
       return 'continue';
     }
-    if (seq === '2') {
+    if (this.matchesAction(key, 'phase.triage')) {
       await this.switchToPhase('triage');
       return 'continue';
     }
-    if (seq === '3') {
+    if (this.matchesAction(key, 'phase.agenda')) {
       await this.switchToPhase('agenda');
       return 'continue';
     }
@@ -620,20 +698,20 @@ export class TuiController {
       );
       return 'continue';
     }
-    if (seq === 'L') {
+    if (this.matchesAction(key, 'drawer.later')) {
       this.ui.showLater = true;
       this.setStatus('Opened Later list.');
       return 'continue';
     }
-    if (seq === 'u' && !key.ctrl) {
+    if (this.matchesAction(key, 'history.undo')) {
       await this.performUndo();
       return 'continue';
     }
-    if (key.ctrl && key.name === 'r') {
+    if (this.matchesAction(key, 'history.redo')) {
       await this.performRedo();
       return 'continue';
     }
-    if (seq === 'R') {
+    if (this.matchesAction(key, 'workspace.reload')) {
       await this.reloadWorkspace();
       return 'continue';
     }
@@ -820,50 +898,48 @@ export class TuiController {
   }
 
   private async handleTriageKey(key: KeyEvent): Promise<'continue' | 'quit'> {
-    const seq = key.sequence ?? '';
-
-    if (seq === 'q') {
+    if (this.matchesAction(key, 'app.quit')) {
       return this.requestQuit();
     }
-    if (seq === '?') {
+    if (this.matchesAction(key, 'overlay.help')) {
       this.ui.showHelp = true;
       return 'continue';
     }
-    if (seq === '1') {
+    if (this.matchesAction(key, 'phase.dump')) {
       await this.switchToPhase('dump');
       return 'continue';
     }
-    if (seq === '3') {
+    if (this.matchesAction(key, 'phase.agenda')) {
       await this.switchToPhase('agenda');
       return 'continue';
     }
-    if (seq === 'L') {
+    if (this.matchesAction(key, 'drawer.later')) {
       this.ui.showLater = true;
       this.setStatus('Opened Later list.');
       return 'continue';
     }
-    if (seq === 'i') {
+    if (this.matchesAction(key, 'task.inspect')) {
       this.ui.showInspector = !this.ui.showInspector;
       this.setStatus(this.ui.showInspector ? 'Opened task inspector.' : 'Closed task inspector.');
       return 'continue';
     }
-    if (seq === 'a') {
+    if (this.matchesAction(key, 'task.quickAdd')) {
       this.openAppendPrompt();
       return 'continue';
     }
-    if (seq === 'f') {
+    if (this.matchesAction(key, 'agenda.loadFile')) {
       this.openLoadFilePrompt('agenda');
       return 'continue';
     }
-    if (seq === 'F') {
+    if (this.matchesAction(key, 'triage.loadFile')) {
       this.openLoadFilePrompt('triage');
       return 'continue';
     }
-    if (seq === 'E') {
+    if (this.matchesAction(key, 'agenda.export')) {
       this.openExportAgendaPrompt();
       return 'continue';
     }
-    if (seq === 'r') {
+    if (this.matchesAction(key, 'task.rename')) {
       const topId = this.engine.state.triageQueue[0];
       const topTask = topId ? this.engine.state.tasks[topId] : undefined;
       if (topTask) {
@@ -876,37 +952,40 @@ export class TuiController {
       }
       return 'continue';
     }
-    if (seq === 'o') {
-      const topId = this.engine.state.triageQueue[0];
-      if (topId) {
-        await this.openTaskInEditor(topId);
-      }
-      return 'continue';
-    }
-    if (seq === 'O' || seq === '>') {
+    if (this.matchesAction(key, 'task.openSubAgenda')) {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         await this.openTaskAsSubAgenda(topId);
       }
       return 'continue';
     }
-    if ((key.name === 'return' || key.name === 'enter') && this.engine.state.triageQueue.length === 0) {
+    if (
+      (key.name === 'return' || key.name === 'enter') &&
+      this.engine.state.triageQueue.length === 0
+    ) {
       await this.switchToPhase('agenda');
       return 'continue';
     }
-    if (seq === 'R') {
+    if (this.matchesAction(key, 'task.openEdit') && key.name !== 'return' && key.name !== 'enter') {
+      const topId = this.engine.state.triageQueue[0];
+      if (topId) {
+        await this.openTaskInEditor(topId);
+      }
+      return 'continue';
+    }
+    if (this.matchesAction(key, 'workspace.reload')) {
       await this.reloadWorkspace();
       return 'continue';
     }
-    if (seq === 'u' && !key.ctrl) {
+    if (this.matchesAction(key, 'history.undo')) {
       await this.performUndo();
       return 'continue';
     }
-    if (key.ctrl && key.name === 'r') {
+    if (this.matchesAction(key, 'history.redo')) {
       await this.performRedo();
       return 'continue';
     }
-    if (seq === 'A') {
+    if (this.matchesAction(key, 'triage.acceptAll')) {
       const count = this.engine.state.triageQueue.length;
       if (count > 0) {
         await this.engine.acceptAllTriage();
@@ -916,7 +995,7 @@ export class TuiController {
       }
       return 'continue';
     }
-    if (seq === 'l' || key.name === 'right') {
+    if (this.matchesAction(key, 'triage.now')) {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         const title = this.engine.state.tasks[topId]?.title ?? topId;
@@ -925,7 +1004,7 @@ export class TuiController {
       }
       return 'continue';
     }
-    if (seq === 'h' || key.name === 'left') {
+    if (this.matchesAction(key, 'triage.later')) {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         const title = this.engine.state.tasks[topId]?.title ?? topId;
@@ -934,21 +1013,21 @@ export class TuiController {
       }
       return 'continue';
     }
-    if (seq === '+' || seq === '=' || seq === ']') {
+    if (this.matchesAction(key, 'task.durationUp')) {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         await this.stepTaskDurationWithStatus(topId, 'up');
       }
       return 'continue';
     }
-    if (seq === '-' || seq === '[') {
+    if (this.matchesAction(key, 'task.durationDown')) {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         await this.stepTaskDurationWithStatus(topId, 'down');
       }
       return 'continue';
     }
-    if (seq === 'x' || seq === ' ') {
+    if (this.matchesAction(key, 'task.done')) {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         const title = this.engine.state.tasks[topId]?.title ?? topId;
@@ -957,7 +1036,7 @@ export class TuiController {
       }
       return 'continue';
     }
-    if (seq === 's') {
+    if (this.matchesAction(key, 'task.toggleStone')) {
       const topId = this.engine.state.triageQueue[0];
       const topTask = topId ? this.engine.state.tasks[topId] : undefined;
       if (topTask?.anchored) {
@@ -973,62 +1052,60 @@ export class TuiController {
   }
 
   private async handleGlobalOrLaterKey(key: KeyEvent): Promise<'continue' | 'quit'> {
-    const seq = key.sequence ?? '';
-
-    if (seq === 'q') {
+    if (this.matchesAction(key, 'app.quit')) {
       return this.requestQuit();
     }
-    if (seq === '?') {
+    if (this.matchesAction(key, 'overlay.help')) {
       this.ui.showHelp = true;
       return 'continue';
     }
-    if (seq === '1') {
+    if (this.matchesAction(key, 'phase.dump')) {
       await this.switchToPhase('dump');
       return 'continue';
     }
-    if (seq === '2') {
+    if (this.matchesAction(key, 'phase.triage')) {
       await this.switchToPhase('triage');
       return 'continue';
     }
-    if (seq === '3') {
+    if (this.matchesAction(key, 'phase.agenda')) {
       await this.switchToPhase('agenda');
       return 'continue';
     }
-    if (seq === 'u' && !key.ctrl) {
+    if (this.matchesAction(key, 'history.undo')) {
       await this.performUndo();
       return 'continue';
     }
-    if (key.ctrl && key.name === 'r') {
+    if (this.matchesAction(key, 'history.redo')) {
       await this.performRedo();
       return 'continue';
     }
-    if (seq === 'a') {
+    if (this.matchesAction(key, 'task.quickAdd')) {
       this.openAppendPrompt();
       return 'continue';
     }
-    if (seq === 'f') {
+    if (this.matchesAction(key, 'agenda.loadFile')) {
       this.openLoadFilePrompt('agenda');
       return 'continue';
     }
-    if (seq === 'F') {
+    if (this.matchesAction(key, 'triage.loadFile')) {
       this.openLoadFilePrompt('triage');
       return 'continue';
     }
-    if (seq === 'E') {
+    if (this.matchesAction(key, 'agenda.export')) {
       this.openExportAgendaPrompt();
       return 'continue';
     }
-    if (seq === 'R') {
+    if (this.matchesAction(key, 'workspace.reload')) {
       await this.reloadWorkspace();
       return 'continue';
     }
-    if (seq === 'L') {
+    if (this.matchesAction(key, 'drawer.later')) {
       this.ui.showLater = false;
       this.ui.searchQuery = '';
       this.setStatus('Closed Later list.');
       return 'continue';
     }
-    if (seq === 'i') {
+    if (this.matchesAction(key, 'task.inspect')) {
       this.ui.showInspector = !this.ui.showInspector;
       this.setStatus(this.ui.showInspector ? 'Opened task inspector.' : 'Closed task inspector.');
       return 'continue';
@@ -1038,20 +1115,18 @@ export class TuiController {
   }
 
   private async handleAgendaKey(key: KeyEvent): Promise<'continue' | 'quit'> {
-    const seq = key.sequence ?? '';
-
-    if (seq === 'q') {
+    if (this.matchesAction(key, 'app.quit')) {
       return this.requestQuit();
     }
-    if (seq === '?') {
+    if (this.matchesAction(key, 'overlay.help')) {
       this.ui.showHelp = true;
       return 'continue';
     }
-    if (seq === '1') {
+    if (this.matchesAction(key, 'phase.dump')) {
       await this.switchToPhase('dump');
       return 'continue';
     }
-    if (seq === '2') {
+    if (this.matchesAction(key, 'phase.triage')) {
       await this.switchToPhase('triage');
       return 'continue';
     }
@@ -1065,57 +1140,57 @@ export class TuiController {
         return 'continue';
       }
     }
-    if ((seq === '<' || key.name === 'backspace') && this.ui.subAgendaStack.length > 0) {
+    if (this.matchesAction(key, 'subAgenda.back') && this.ui.subAgendaStack.length > 0) {
       this.closeSubAgenda();
       return 'continue';
     }
-    if (seq === 'u' && !key.ctrl) {
+    if (this.matchesAction(key, 'history.undo')) {
       await this.performUndo();
       return 'continue';
     }
-    if (key.ctrl && key.name === 'r') {
+    if (this.matchesAction(key, 'history.redo')) {
       await this.performRedo();
       return 'continue';
     }
-    if (seq === 'a') {
+    if (this.matchesAction(key, 'task.quickAdd')) {
       this.openAppendPrompt();
       return 'continue';
     }
-    if (seq === 'f') {
+    if (this.matchesAction(key, 'agenda.loadFile')) {
       this.openLoadFilePrompt('agenda');
       return 'continue';
     }
-    if (seq === 'F') {
+    if (this.matchesAction(key, 'triage.loadFile')) {
       this.openLoadFilePrompt('triage');
       return 'continue';
     }
-    if (seq === 'E') {
+    if (this.matchesAction(key, 'agenda.export')) {
       this.openExportAgendaPrompt();
       return 'continue';
     }
-    if (seq === '/') {
+    if (this.matchesAction(key, 'view.search')) {
       this.ui.inputMode = { kind: 'search', buffer: '', cursor: 0 };
       return 'continue';
     }
-    if (seq === 'n' && this.ui.searchQuery.length > 0) {
+    if (this.matchesAction(key, 'view.searchNext') && this.ui.searchQuery.length > 0) {
       this.jumpToSearchMatch(1, false);
       return 'continue';
     }
-    if (seq === 'N' && this.ui.searchQuery.length > 0) {
+    if (this.matchesAction(key, 'view.searchPrev') && this.ui.searchQuery.length > 0) {
       this.jumpToSearchMatch(-1, false);
       return 'continue';
     }
-    if (seq === 'R') {
+    if (this.matchesAction(key, 'workspace.reload')) {
       await this.reloadWorkspace();
       return 'continue';
     }
-    if (seq === 'L') {
+    if (this.matchesAction(key, 'drawer.later')) {
       this.ui.showLater = true;
       this.ui.searchQuery = '';
       this.setStatus('Opened Later list.');
       return 'continue';
     }
-    if (seq === 'i') {
+    if (this.matchesAction(key, 'task.inspect')) {
       this.ui.showInspector = !this.ui.showInspector;
       this.setStatus(this.ui.showInspector ? 'Opened task inspector.' : 'Closed task inspector.');
       return 'continue';
@@ -1124,35 +1199,35 @@ export class TuiController {
     const slots = this.getTimeline();
     const selected = slots[this.ui.selectedIndex];
 
-    if (seq === 'j' || (key.name === 'down' && !key.shift)) {
+    if (this.matchesAction(key, 'nav.down')) {
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.min(slots.length - 1, this.ui.selectedIndex + 1);
       }
       return 'continue';
     }
-    if (seq === 'k' || (key.name === 'up' && !key.shift)) {
+    if (this.matchesAction(key, 'nav.up')) {
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.max(0, this.ui.selectedIndex - 1);
       }
       return 'continue';
     }
-    if ((key.ctrl && key.name === 'd') || key.name === 'pagedown') {
+    if (this.matchesAction(key, 'nav.halfPageDown')) {
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.min(slots.length - 1, this.ui.selectedIndex + HALF_PAGE_STEP);
       }
       return 'continue';
     }
-    if ((key.ctrl && key.name === 'u') || key.name === 'pageup') {
+    if (this.matchesAction(key, 'nav.halfPageUp')) {
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.max(0, this.ui.selectedIndex - HALF_PAGE_STEP);
       }
       return 'continue';
     }
-    if (seq === 'g' || key.name === 'home') {
+    if (this.matchesAction(key, 'nav.top')) {
       this.ui.selectedIndex = 0;
       return 'continue';
     }
-    if (seq === 'G' || key.name === 'end') {
+    if (this.matchesAction(key, 'nav.bottom')) {
       this.ui.selectedIndex = Math.max(0, slots.length - 1);
       return 'continue';
     }
@@ -1163,24 +1238,20 @@ export class TuiController {
 
     // Ghost slot actions
     if (selected.kind === 'ghost') {
-      if (seq === 'm' || key.name === 'return' || key.name === 'enter') {
+      if (this.matchesAction(key, 'ghost.materialize')) {
         this.ui.inputMode = { kind: 'materialize', ghost: selected, buffer: '', cursor: 0 };
       } else if (
-        seq === 'J' ||
-        seq === 'K' ||
-        (key.shift && (key.name === 'down' || key.name === 'up')) ||
-        seq === '+' ||
-        seq === '=' ||
-        seq === ']' ||
-        seq === '-' ||
-        seq === '[' ||
-        seq === 's' ||
-        seq === 'S' ||
-        seq === 'x' ||
-        seq === ' ' ||
-        (seq === 'd' && !key.ctrl) ||
-        seq === 'r' ||
-        seq === 'o'
+        this.matchesAction(key, 'task.reorderDown') ||
+        this.matchesAction(key, 'task.reorderUp') ||
+        this.matchesAction(key, 'task.durationUp') ||
+        this.matchesAction(key, 'task.durationDown') ||
+        this.matchesAction(key, 'task.toggleStone') ||
+        this.matchesAction(key, 'task.setStoneTime') ||
+        this.matchesAction(key, 'task.done') ||
+        this.matchesAction(key, 'task.defer') ||
+        this.matchesAction(key, 'task.rename') ||
+        this.matchesAction(key, 'task.openEdit') ||
+        this.matchesAction(key, 'task.openSubAgenda')
       ) {
         this.setStatus('Ghost slot is ephemeral — press m or Enter to materialize it.');
       }
@@ -1203,32 +1274,31 @@ export class TuiController {
     key: KeyEvent,
     selected: TaskSlot,
   ): Promise<'continue' | 'quit'> {
-    const seq = key.sequence ?? '';
     const task = selected.task;
 
-    if (seq === '+' || seq === '=' || seq === ']') {
+    if (this.matchesAction(key, 'task.durationUp')) {
       await this.stepTaskDurationWithStatus(task.id, 'up', true);
       return 'continue';
     }
 
-    if (seq === '-' || seq === '[') {
+    if (this.matchesAction(key, 'task.durationDown')) {
       await this.stepTaskDurationWithStatus(task.id, 'down', true);
       return 'continue';
     }
 
-    if (seq === 'x' || seq === ' ') {
+    if (this.matchesAction(key, 'task.done')) {
       await this.engine.setStatus(task.id, 'done');
       this.setStatus(`Marked "${task.title}" done.`);
       return 'continue';
     }
 
-    if (seq === 'd' && !key.ctrl) {
+    if (this.matchesAction(key, 'task.defer')) {
       await this.engine.deferNowToLater(task.id);
       this.setStatus(`Deferred "${task.title}" to Later.`);
       return 'continue';
     }
 
-    if (seq === 'S') {
+    if (this.matchesAction(key, 'task.setStoneTime')) {
       const initial = formatHHMM(selected.start);
       this.ui.inputMode = {
         kind: 'anchor',
@@ -1241,7 +1311,7 @@ export class TuiController {
       return 'continue';
     }
 
-    if (seq === 's') {
+    if (this.matchesAction(key, 'task.toggleStone')) {
       const subParentId = this.getActiveSubAgendaParentId();
       if (task.anchored) {
         await this.engine.setAnchored(task.id, false);
@@ -1261,7 +1331,7 @@ export class TuiController {
       return 'continue';
     }
 
-    if (seq === 'r') {
+    if (this.matchesAction(key, 'task.rename')) {
       this.ui.inputMode = {
         kind: 'rename',
         taskId: task.id,
@@ -1271,26 +1341,25 @@ export class TuiController {
       return 'continue';
     }
 
-    if (seq === 'O' || seq === '>') {
+    if (this.matchesAction(key, 'task.openSubAgenda')) {
       await this.openTaskAsSubAgenda(task.id);
       return 'continue';
     }
 
-    if (seq === 'o' || key.name === 'return' || key.name === 'enter') {
+    if (this.matchesAction(key, 'task.openEdit')) {
       await this.openTaskInEditor(task.id);
       return 'continue';
     }
 
     if (
-      seq === 'J' ||
-      seq === 'K' ||
-      (key.shift && (key.name === 'down' || key.name === 'up'))
+      this.matchesAction(key, 'task.reorderDown') ||
+      this.matchesAction(key, 'task.reorderUp')
     ) {
       if (task.anchored) {
         this.setStatus('Stones are ordered chronologically by due time (press S to reschedule or s to unanchor).');
         return 'continue';
       }
-      const delta: 1 | -1 = seq === 'J' || key.name === 'down' ? 1 : -1;
+      const delta: 1 | -1 = this.matchesAction(key, 'task.reorderDown') ? 1 : -1;
       await this.reorderLiquidRelative(task.id, delta);
       return 'continue';
     }
@@ -1358,7 +1427,6 @@ export class TuiController {
   }
 
   private async handleLaterDrawerKey(key: KeyEvent): Promise<'continue' | 'quit'> {
-    const seq = key.sequence ?? '';
     const laterIds = getActiveLaterTaskIds(this.engine.state);
     clampUiSelection(this.ui, this.engine.state, this.getTimeline());
 
@@ -1373,34 +1441,34 @@ export class TuiController {
       return 'continue';
     }
 
-    if (seq === '/') {
+    if (this.matchesAction(key, 'view.search')) {
       this.ui.inputMode = { kind: 'search', buffer: '', cursor: 0 };
       return 'continue';
     }
-    if (seq === 'n' && this.ui.searchQuery.length > 0) {
+    if (this.matchesAction(key, 'view.searchNext') && this.ui.searchQuery.length > 0) {
       this.jumpToSearchMatch(1, false);
       return 'continue';
     }
-    if (seq === 'N' && this.ui.searchQuery.length > 0) {
+    if (this.matchesAction(key, 'view.searchPrev') && this.ui.searchQuery.length > 0) {
       this.jumpToSearchMatch(-1, false);
       return 'continue';
     }
 
-    if (seq === 'j' || key.name === 'down') {
+    if (this.matchesAction(key, 'nav.down')) {
       if (laterIds.length > 0) {
         this.ui.laterSelectedIndex = Math.min(laterIds.length - 1, this.ui.laterSelectedIndex + 1);
       }
       return 'continue';
     }
 
-    if (seq === 'k' || key.name === 'up') {
+    if (this.matchesAction(key, 'nav.up')) {
       if (laterIds.length > 0) {
         this.ui.laterSelectedIndex = Math.max(0, this.ui.laterSelectedIndex - 1);
       }
       return 'continue';
     }
 
-    if ((key.ctrl && key.name === 'd') || key.name === 'pagedown') {
+    if (this.matchesAction(key, 'nav.halfPageDown')) {
       if (laterIds.length > 0) {
         this.ui.laterSelectedIndex = Math.min(
           laterIds.length - 1,
@@ -1410,19 +1478,19 @@ export class TuiController {
       return 'continue';
     }
 
-    if ((key.ctrl && key.name === 'u') || key.name === 'pageup') {
+    if (this.matchesAction(key, 'nav.halfPageUp')) {
       if (laterIds.length > 0) {
         this.ui.laterSelectedIndex = Math.max(0, this.ui.laterSelectedIndex - HALF_PAGE_STEP);
       }
       return 'continue';
     }
 
-    if (seq === 'g' || key.name === 'home') {
+    if (this.matchesAction(key, 'nav.top')) {
       this.ui.laterSelectedIndex = 0;
       return 'continue';
     }
 
-    if (seq === 'G' || key.name === 'end') {
+    if (this.matchesAction(key, 'nav.bottom')) {
       this.ui.laterSelectedIndex = Math.max(0, laterIds.length - 1);
       return 'continue';
     }
@@ -1432,31 +1500,31 @@ export class TuiController {
       return 'continue';
     }
 
-    if (seq === 'l' || key.name === 'right' || key.name === 'return' || key.name === 'enter') {
+    if (this.matchesAction(key, 'task.promote')) {
       const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
       await this.engine.promoteLaterToNow(selectedId);
       this.setStatus(`Promoted "${title}" to Now.`);
       return 'continue';
     }
 
-    if (seq === 'x' || seq === ' ') {
+    if (this.matchesAction(key, 'task.done')) {
       const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
       await this.engine.setStatus(selectedId, 'done');
       this.setStatus(`Marked "${title}" done.`);
       return 'continue';
     }
 
-    if (seq === '+' || seq === '=' || seq === ']') {
+    if (this.matchesAction(key, 'task.durationUp')) {
       await this.stepTaskDurationWithStatus(selectedId, 'up');
       return 'continue';
     }
 
-    if (seq === '-' || seq === '[') {
+    if (this.matchesAction(key, 'task.durationDown')) {
       await this.stepTaskDurationWithStatus(selectedId, 'down');
       return 'continue';
     }
 
-    if (seq === 's') {
+    if (this.matchesAction(key, 'task.toggleStone')) {
       const task = this.engine.state.tasks[selectedId];
       if (task?.anchored) {
         await this.engine.setAnchored(selectedId, false);
@@ -1467,12 +1535,12 @@ export class TuiController {
       return 'continue';
     }
 
-    if (seq === 'S') {
+    if (this.matchesAction(key, 'task.setStoneTime')) {
       this.setStatus('Promote to Now (l) to schedule as a Stone on the timeline.');
       return 'continue';
     }
 
-    if (seq === 'r') {
+    if (this.matchesAction(key, 'task.rename')) {
       const title = this.engine.state.tasks[selectedId]?.title ?? '';
       this.ui.inputMode = {
         kind: 'rename',
@@ -1483,13 +1551,13 @@ export class TuiController {
       return 'continue';
     }
 
-    if (seq === 'o') {
-      await this.openTaskInEditor(selectedId);
+    if (this.matchesAction(key, 'task.openSubAgenda')) {
+      await this.openTaskAsSubAgenda(selectedId);
       return 'continue';
     }
 
-    if (seq === 'O' || seq === '>') {
-      await this.openTaskAsSubAgenda(selectedId);
+    if (this.matchesAction(key, 'task.openEdit')) {
+      await this.openTaskInEditor(selectedId);
       return 'continue';
     }
 

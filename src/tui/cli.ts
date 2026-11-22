@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 import { resolve } from 'node:path';
 import { FsTaskRepository, PersistentEngine } from '../adapters/index.js';
-import { formatTimeline } from '../core/index.js';
+import { DEFAULT_CORE_SETTINGS, formatTimeline } from '../core/index.js';
 import { runTuiApp } from './app.js';
+import {
+  getDefaultUserSettingsPath,
+  loadTuiSettings,
+  saveTuiSettings,
+} from './settings.js';
 import { floorToMinute } from './time.js';
 
 function printHelp(): void {
@@ -20,6 +25,9 @@ function printHelp(): void {
       '  --input <file.md>       Load single-layer wikilinks from a .md file into Agenda or Triage',
       '  --phase <triage|agenda> Target phase for --input (defaults to agenda)',
       '  --export-agenda <file>  Export the current Agenda timeline to a standalone .md file and exit',
+      '  --config <file.json>    Load custom TUI settings (shortcuts, folders, tick interval)',
+      '  --init-settings [file]  Write a default JSON settings template and exit',
+      '  --show-settings         Print resolved TUI settings as JSON and exit',
       '  -h, --help              Show this help message',
       '',
       'Environment:',
@@ -37,6 +45,9 @@ async function main(): Promise<void> {
   let inputFile: string | undefined;
   let inputPhase: 'triage' | 'agenda' = 'agenda';
   let exportAgendaPath: string | undefined;
+  let configPath: string | undefined;
+  let initSettingsTarget: string | null = null;
+  let showSettings = false;
   let dirArg: string | undefined;
 
   const knownFlags = new Set([
@@ -48,6 +59,9 @@ async function main(): Promise<void> {
     '--input',
     '--phase',
     '--export-agenda',
+    '--config',
+    '--init-settings',
+    '--show-settings',
   ]);
 
   for (let i = 0; i < args.length; i++) {
@@ -108,6 +122,31 @@ async function main(): Promise<void> {
       i++;
       continue;
     }
+    if (arg === '--config') {
+      const value = args[i + 1];
+      if (value === undefined || value.trim().length === 0 || knownFlags.has(value)) {
+        process.stderr.write('Option --config requires a JSON settings file path.\n');
+        process.exitCode = 1;
+        return;
+      }
+      configPath = value;
+      i++;
+      continue;
+    }
+    if (arg === '--init-settings') {
+      const next = args[i + 1];
+      if (next !== undefined && !next.startsWith('-') && !knownFlags.has(next)) {
+        initSettingsTarget = next;
+        i++;
+      } else {
+        initSettingsTarget = getDefaultUserSettingsPath();
+      }
+      continue;
+    }
+    if (arg === '--show-settings') {
+      showSettings = true;
+      continue;
+    }
     if (arg.startsWith('-')) {
       process.stderr.write(`Unknown option: ${arg}\n`);
       process.exitCode = 1;
@@ -116,7 +155,29 @@ async function main(): Promise<void> {
     dirArg = arg;
   }
 
-  const workspaceDir = resolve(dirArg ?? process.env.STREAM_AND_STONES_DIR ?? './tasks');
+  if (initSettingsTarget !== null) {
+    const written = await saveTuiSettings(initSettingsTarget, DEFAULT_CORE_SETTINGS, {
+      includeAllKeybindings: true,
+    });
+    process.stdout.write(`Wrote default settings → ${written}\n`);
+    return;
+  }
+
+  const loadedConfig = await loadTuiSettings({
+    configPath,
+    workspaceDir: dirArg ?? process.env.STREAM_AND_STONES_DIR,
+  });
+  const settings = loadedConfig.settings;
+  const workspaceDir = resolve(
+    dirArg ?? process.env.STREAM_AND_STONES_DIR ?? settings.homeFolder ?? './tasks',
+  );
+
+  if (showSettings) {
+    process.stdout.write(
+      JSON.stringify({ sourcePath: loadedConfig.sourcePath, workspaceDir, settings }, null, 2) + '\n',
+    );
+    return;
+  }
 
   if (addThought !== undefined) {
     const repo = new FsTaskRepository(workspaceDir);
@@ -175,7 +236,7 @@ async function main(): Promise<void> {
     await engine.loadFromLinkFile(content, inputPhase);
   }
 
-  await runTuiApp({ workspaceDir });
+  await runTuiApp({ workspaceDir, settings });
 }
 
 main().catch((err) => {

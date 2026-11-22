@@ -1,5 +1,6 @@
 import {
   formatLocalIsoDate,
+  mergeKeybindings,
   t,
   type SingleLayerLinkResult,
   type TaskNode,
@@ -15,7 +16,7 @@ import {
   type ObsidianPluginSettings,
   type ObsidianVault,
 } from './types.js';
-import { ObsidianVaultRepository } from './vault-repository.js';
+import { joinVaultPath, ObsidianVaultRepository } from './vault-repository.js';
 import { VaultSyncController } from './vault-sync.js';
 import { ObsidianViewModel } from './view-model.js';
 
@@ -181,7 +182,32 @@ export class StreamAndStonesPluginController {
 
   async updateSettings(patch: Partial<ObsidianPluginSettings>): Promise<ObsidianPluginSettings> {
     const prev = this._settings;
-    const next = sanitizeObsidianSettings({ ...prev, ...patch });
+    const mergedMobile = {
+      ...prev.mobile,
+      ...(patch.mobile ?? {}),
+      ...(patch.swipeThresholdPx !== undefined &&
+      (patch.mobile?.swipeThresholdPx === undefined ||
+        patch.mobile.swipeThresholdPx === prev.mobile.swipeThresholdPx)
+        ? { swipeThresholdPx: patch.swipeThresholdPx }
+        : {}),
+    };
+    const mergedMouse = {
+      ...prev.mouse,
+      ...(patch.mouse ?? {}),
+    };
+    const mergedKeybindings =
+      patch.keybindings !== undefined
+        ? mergeKeybindings({ ...prev.keybindings, ...patch.keybindings })
+        : prev.keybindings;
+
+    const next = sanitizeObsidianSettings({
+      ...prev,
+      ...patch,
+      keybindings: mergedKeybindings,
+      mouse: mergedMouse,
+      mobile: mergedMobile,
+      swipeThresholdPx: mergedMobile.swipeThresholdPx,
+    });
     this._settings = next;
     await this.options.saveSettings(next);
 
@@ -191,10 +217,13 @@ export class StreamAndStonesPluginController {
     if (next.tickIntervalMs !== prev.tickIntervalMs) {
       this.restartTickTimer();
     }
-    if (next.swipeThresholdPx !== prev.swipeThresholdPx) {
-      for (const view of this.mountedViews) {
-        view.updateOptions({ swipeThresholdPx: next.swipeThresholdPx });
-      }
+    for (const view of this.mountedViews) {
+      view.updateOptions({
+        swipeThresholdPx: next.swipeThresholdPx,
+        keybindings: next.keybindings,
+        mouse: next.mouse,
+        mobile: next.mobile,
+      });
     }
 
     return this._settings;
@@ -203,6 +232,9 @@ export class StreamAndStonesPluginController {
   mountView(container: DomElement, doc: DomDocument): StreamAndStonesViewRenderer {
     const renderer = new StreamAndStonesViewRenderer(container, doc, this.viewModel, {
       swipeThresholdPx: this._settings.swipeThresholdPx,
+      keybindings: this._settings.keybindings,
+      mouse: this._settings.mouse,
+      mobile: this._settings.mobile,
       onOpenTask: (taskId) => this.openTask(taskId),
       onExportAgenda: () => this.exportAgendaToFile(),
     });
@@ -247,7 +279,12 @@ export class StreamAndStonesPluginController {
     title?: string,
   ): Promise<{ readonly path: string; readonly count: number }> {
     const now = this.viewModel.getNow();
-    const targetPath = vaultPath?.trim() || `agenda-${formatLocalIsoDate(now)}.md`;
+    const defaultFilename = `agenda-${formatLocalIsoDate(now)}.md`;
+    const defaultPath =
+      this._settings.exportFolder.length > 0
+        ? joinVaultPath(this._settings.exportFolder, defaultFilename)
+        : defaultFilename;
+    const targetPath = vaultPath?.trim() || defaultPath;
     const snapshot = this.viewModel.getSnapshot();
     const count = snapshot.timeline.filter((s) => s.kind === 'task').length;
     const markdown = this.viewModel.exportAgendaMarkdown(title);

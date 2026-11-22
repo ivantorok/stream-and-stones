@@ -5,6 +5,9 @@ import {
   deleteWordBeforeCursor,
   type EngineState,
   type GhostSlot,
+  type KeybindingMap,
+  type MobileGestureSettings,
+  type MouseControlSettings,
   type QuickAddPlacement,
   type TaskNode,
   type WorkflowPhase,
@@ -111,6 +114,9 @@ export interface RendererHost {
   readonly viewModel: ObsidianViewModel;
   readonly disposed: boolean;
   readonly swipeThresholdPx: number;
+  readonly keybindings: KeybindingMap;
+  readonly mouse: MouseControlSettings;
+  readonly mobile: MobileGestureSettings;
   readonly onOpenTask?: (taskId: string) => void | Promise<void>;
   readonly onExportAgenda?: () => void | Promise<unknown>;
   readonly dom: RendererDomRefs;

@@ -266,13 +266,25 @@ export function renderTaskCard(
   timeBtn.addEventListener('click', (ev: DomEvent) => {
     ev.preventDefault();
     ev.stopPropagation();
-    if (!host.disposed) {
-      const timeline = host.viewModel.getSnapshot().timeline;
-      const freshIdx = timeline.findIndex((s) => s.kind === 'task' && s.task.id === slot.task.id);
-      const freshSlot = freshIdx !== -1 ? timeline[freshIdx] : undefined;
-      host.selectedIndex = freshIdx !== -1 ? freshIdx : index;
-      host.openAnchorEditor(freshSlot?.kind === 'task' ? freshSlot : slot);
+    if (host.disposed || host.mouse.timeClickAction === 'none') {
+      return;
     }
+    const timeline = host.viewModel.getSnapshot().timeline;
+    const freshIdx = timeline.findIndex((s) => s.kind === 'task' && s.task.id === slot.task.id);
+    const freshSlot = freshIdx !== -1 ? timeline[freshIdx] : undefined;
+    host.selectedIndex = freshIdx !== -1 ? freshIdx : index;
+    if (host.mouse.timeClickAction === 'toggle-stone') {
+      host.clearInlineEditors();
+      host.selectedSlotKey = `task:${slot.task.id}`;
+      host.pendingFocusTarget = 'root';
+      if (slot.anchored) {
+        host.runAsync(() => host.viewModel.unanchorStone(slot.task.id));
+      } else {
+        host.runAsync(() => host.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
+      }
+      return;
+    }
+    host.openAnchorEditor(freshSlot?.kind === 'task' ? freshSlot : slot);
   });
   main.appendChild(timeBtn);
 
@@ -297,8 +309,54 @@ export function renderTaskCard(
       ev.stopPropagation();
       const wasSelected = !host.laterDrawerOpen && host.selectedIndex === index;
       host.selectSlotAt(index, host.viewModel.getSnapshot());
-      if (host.onOpenTask && (!isCoarseTouchDevice() || wasSelected)) {
+      if (isCoarseTouchDevice()) {
+        if (host.mobile.twoTapTitleOpen && !wasSelected) {
+          return;
+        }
+        if (host.mobile.tapTitleAction === 'open-sub-agenda') {
+          host.openSubAgenda(slot.task.id);
+        } else if (host.onOpenTask) {
+          host.runAsync(async () => host.onOpenTask!(slot.task.id));
+        }
+        return;
+      }
+      if (host.mouse.titleClickAction === 'open-sub-agenda') {
+        host.openSubAgenda(slot.task.id);
+      } else if (host.mouse.titleClickAction === 'open-edit' && host.onOpenTask) {
         host.runAsync(async () => host.onOpenTask!(slot.task.id));
+      }
+    });
+    titleBtn.addEventListener('dblclick', (ev: DomEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (host.disposed) {
+        return;
+      }
+      const action = host.mouse.titleDoubleClickAction;
+      if (action === 'open-sub-agenda') {
+        host.openSubAgenda(slot.task.id);
+      } else if (action === 'open-edit' && host.onOpenTask) {
+        host.runAsync(async () => host.onOpenTask!(slot.task.id));
+      } else if (action === 'rename') {
+        host.openRenameEditor(slot);
+      }
+    });
+    titleBtn.addEventListener('auxclick', (ev: { button?: number } & DomEvent) => {
+      if (ev.button !== 1 || host.disposed) {
+        return;
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      const action = host.mouse.middleClickAction;
+      if (action === 'open-sub-agenda') {
+        host.openSubAgenda(slot.task.id);
+      } else if (action === 'open-edit' && host.onOpenTask) {
+        host.runAsync(async () => host.onOpenTask!(slot.task.id));
+      } else if (action === 'done') {
+        host.clearInlineEditors();
+        host.selectedSlotKey = null;
+        host.pendingFocusTarget = 'root';
+        host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, 'done'));
       }
     });
     main.appendChild(titleBtn);
