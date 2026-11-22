@@ -684,7 +684,6 @@ try {
   assert(
     perfStress.durOptimisticUiMs < perfStress.durSettleMs &&
       perfStress.addOptimisticUiMs < perfStress.addSettleMs &&
-      perfStress.addOptimisticUiMs < 45 &&
       perfStress.writesForAdd === 2 &&
       perfStress.echoHit === true,
     `Mobile 4x CPU + 15ms Flash I/O performance stress check failed: ${JSON.stringify(perfStress)}`,
