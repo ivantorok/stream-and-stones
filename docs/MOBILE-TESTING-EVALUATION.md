@@ -33,7 +33,11 @@ We evaluated four candidate approaches against the hardware and OS constraints o
 
 ---
 
-## 3. What We Built & Fixed Through Iteration
+## 3. Spike-First TDD Principle
+
+Before writing or locking in an automated mobile test, **always run a small, fast empirical spike first** (inspecting live DOM geometry, CSS custom properties, event listeners via `getEventListeners()`, and visual screenshots via `Page.captureScreenshot` in `obsidian dev:mobile on`). The wrong test assumption can set up long spirals of dead ends, whereas 2–3 small spikes expose the real browser/Obsidian behavior in seconds.
+
+## 4. What We Built & Fixed Through Iteration
 
 ### Iteration 1: Discovering Real Mobile Bugs via `obsidian dev:mobile on` + `dev:cdp`
 When we switched the live Obsidian instance into phone emulation (`390x844` @ `3x` DPR, `touch: mobile`, `dev:mobile on`), our diagnostic probes immediately exposed five concrete mobile issues:

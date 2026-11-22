@@ -280,9 +280,48 @@ try {
     chrome360.headerHeight <= 48 && !chrome360.overlaps && chrome360.footerHitOk,
     `360x640 compact phone chrome layout failed: ${JSON.stringify(chrome360)}`,
   );
+
+  // Also verify Help overlay (?) at 360x800 @ 3x DPR (1080x2400 phone):
+  // dialog bottom and last shortcut line must sit completely above .mobile-navbar with 0 occlusion
+  await setPhoneViewport(360, 800, 3);
+  const help360x800 = evalObs(`
+    const helpBtn = document.querySelector('.sns-root [data-action="toggle-help"]');
+    helpBtn?.click();
+    const dialog = document.querySelector('.sns-root .sns-help-dialog');
+    const navbar = document.querySelector('.mobile-navbar');
+    if (!dialog || !navbar) throw new Error('Missing help dialog or mobile navbar');
+    const rows = [...dialog.querySelectorAll('.sns-help-row')];
+    const lastRow = rows[rows.length - 1];
+    const dRect = dialog.getBoundingClientRect();
+    const nRect = navbar.getBoundingClientRect();
+    const lRect = lastRow.getBoundingClientRect();
+    const hitEl = document.elementFromPoint(lRect.left + lRect.width / 2, lRect.top + lRect.height / 2);
+    const lastLineHitOk = Boolean(lastRow && hitEl && (lastRow === hitEl || lastRow.contains(hitEl)));
+    const metrics = {
+      dialogBottom: Math.round(dRect.bottom),
+      navbarTop: Math.round(nRect.top),
+      lastRowBottom: Math.round(lRect.bottom),
+      scrollHeight: dialog.scrollHeight,
+      clientHeight: dialog.clientHeight,
+      fitsWithoutScroll: dialog.scrollHeight <= dialog.clientHeight,
+      dialogAboveNavbar: dRect.bottom <= nRect.top - 4,
+      lastLineAboveNavbar: lRect.bottom <= nRect.top - 4,
+      lastLineHitOk,
+    };
+    helpBtn?.click();
+    return JSON.stringify(metrics);
+  `);
+  assert(
+    help360x800.fitsWithoutScroll &&
+      help360x800.dialogAboveNavbar &&
+      help360x800.lastLineAboveNavbar &&
+      help360x800.lastLineHitOk,
+    `360x800 (1080x2400 @ 3x) Help overlay last-line visibility check failed: ${JSON.stringify(help360x800)}`,
+  );
+
   pass(
-    '3. Single-row header & zero .mobile-navbar occlusion (390x844 & 360x640)',
-    `390px: header=${chrome390.headerHeight}px, footerBottom=${chrome390.footerBottom}px <= navbarTop=${chrome390.navbarTop}px | 360px: header=${chrome360.headerHeight}px, footerBottom=${chrome360.footerBottom}px <= navbarTop=${chrome360.navbarTop}px`,
+    '3. Single-row header, Help dialog last-line clearance & zero .mobile-navbar occlusion (390x844, 360x800 & 360x640)',
+    `390px: header=${chrome390.headerHeight}px | 360x800 Help: dialogBottom=${help360x800.dialogBottom}px <= navbarTop=${help360x800.navbarTop}px (fitsWithoutScroll=${help360x800.fitsWithoutScroll})`,
   );
 
   // 4. Virtual Keyboard (IME) viewport compression (390x440) during Phase 1 Brain Dump

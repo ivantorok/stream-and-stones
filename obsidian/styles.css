@@ -1099,25 +1099,35 @@ body.is-phone .sns-root {
 body.is-phone:not(.is-hidden-nav) .sns-root {
   padding-bottom: calc(
     10px +
-    var(--navbar-height, 52px) +
     max(
-      0px,
-      var(--navbar-bottom-offset, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))) -
-        var(--keyboard-height, 0px)
+      var(--view-bottom-spacing, 0px),
+      var(--navbar-height, 52px) +
+        max(
+          12px,
+          var(--navbar-bottom-offset, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))) -
+            var(--keyboard-height, 0px)
+        )
     )
   );
 }
 
 body.is-phone:not(.is-hidden-nav) .sns-help-backdrop {
-  padding-bottom: calc(
-    16px +
-    var(--navbar-height, 52px) +
-    max(
-      0px,
-      var(--navbar-bottom-offset, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))) -
-        var(--keyboard-height, 0px)
+  padding:
+    6px
+    calc(12px + env(safe-area-inset-right, 0px))
+    calc(
+      18px +
+      max(
+        var(--view-bottom-spacing, 0px),
+        var(--navbar-height, 52px) +
+          max(
+            12px,
+            var(--navbar-bottom-offset, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))) -
+              var(--keyboard-height, 0px)
+          )
+      )
     )
-  );
+    calc(12px + env(safe-area-inset-left, 0px));
 }
 
 /* Narrow sidebar / mobile container adaptation */
@@ -1205,6 +1215,43 @@ body.is-phone:not(.is-hidden-nav) .sns-help-backdrop {
 
   .sns-root input.sns-dump-input {
     font-size: 1.12em;
+  }
+
+  .sns-help-backdrop {
+    padding: 6px 10px 12px;
+  }
+
+  .sns-help-dialog {
+    padding: 8px 12px 10px;
+    gap: 6px;
+  }
+
+  .sns-help-grid {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .sns-help-group {
+    gap: 2px;
+  }
+
+  .sns-help-row {
+    font-size: 0.74em;
+    line-height: 1.2;
+    gap: 6px;
+  }
+
+  .sns-help-row .sns-kbd {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 0 4px;
+    font-size: 0.72em;
+  }
+
+  .sns-help-desc {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 

@@ -693,6 +693,7 @@ export function renderFooter(host: RendererHost, snapshot: ObsidianViewSnapshot)
 export function renderHelpOverlay(host: RendererHost): DomElement {
   const backdrop = host.el('div', 'sns-help-backdrop', undefined, {
     'data-role': 'help-overlay',
+    'data-ignore-swipe': 'true',
   });
   backdrop.addEventListener('click', () => {
     if (!host.disposed) {
@@ -700,7 +701,10 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
     }
   });
 
-  const dialog = host.el('div', 'sns-help-dialog', undefined, { 'data-role': 'help-dialog' });
+  const dialog = host.el('div', 'sns-help-dialog', undefined, {
+    'data-role': 'help-dialog',
+    'data-ignore-swipe': 'true',
+  });
   host.dom.helpDialogEl = dialog;
   dialog.addEventListener('click', (ev: DomEvent) => {
     ev.stopPropagation();

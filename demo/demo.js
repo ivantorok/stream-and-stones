@@ -6119,14 +6119,18 @@
   }
   function renderHelpOverlay(host) {
     const backdrop = host.el("div", "sns-help-backdrop", void 0, {
-      "data-role": "help-overlay"
+      "data-role": "help-overlay",
+      "data-ignore-swipe": "true"
     });
     backdrop.addEventListener("click", () => {
       if (!host.disposed) {
         host.toggleHelpOverlay(host.viewModel.getSnapshot());
       }
     });
-    const dialog = host.el("div", "sns-help-dialog", void 0, { "data-role": "help-dialog" });
+    const dialog = host.el("div", "sns-help-dialog", void 0, {
+      "data-role": "help-dialog",
+      "data-ignore-swipe": "true"
+    });
     host.dom.helpDialogEl = dialog;
     dialog.addEventListener("click", (ev) => {
       ev.stopPropagation();
