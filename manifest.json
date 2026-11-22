@@ -1,7 +1,7 @@
 {
   "id": "stream-and-stones",
   "name": "Stream & Stones",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "minAppVersion": "1.5.0",
   "description": "Deterministic 3-phase task flow (Brain Dump, Touch/Swipe Triage, and Stream & Stones Agenda) over flat Markdown files.",
   "author": "Stream & Stones Contributors",
