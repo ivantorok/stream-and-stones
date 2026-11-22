@@ -85,16 +85,20 @@ function parseWorkspaceMeta(raw: string): WorkspaceMeta | null {
  * - Tracks self-initiated writes so external vault watchers avoid redundant reload loops.
  */
 const READ_CONCURRENCY = 16;
+const SELF_DELETE_ECHO_WINDOW_MS = 2_000;
 
 interface ParsedFileCacheEntry {
   readonly raw: string;
   readonly task: TaskNode;
+  readonly mtime?: number;
+  readonly size?: number;
 }
 
 export class ObsidianVaultRepository implements TaskRepository {
   public readonly tasksFolder: string;
   private readonly idToPath = new Map<string, string>();
   private readonly activeWrites = new Set<string>();
+  private readonly recentSelfDeletes = new Map<string, number>();
   private readonly parsedCache = new Map<string, ParsedFileCacheEntry>();
 
   constructor(
@@ -130,6 +134,21 @@ export class ObsidianVaultRepository implements TaskRepository {
 
   isSelfWrite(path: string): boolean {
     return this.activeWrites.has(path.replace(/^\/+/, ''));
+  }
+
+  /**
+   * Returns true (and consumes the marker) if `path` was deleted by this repository
+   * moments ago, allowing VaultSyncController to ignore delayed self-delete echoes
+   * without missing genuine external deletions.
+   */
+  consumeRecentSelfDelete(path: string, nowMs: number = Date.now()): boolean {
+    const clean = path.replace(/^\/+/, '');
+    const deletedAt = this.recentSelfDeletes.get(clean);
+    if (deletedAt === undefined) {
+      return false;
+    }
+    this.recentSelfDeletes.delete(clean);
+    return nowMs - deletedAt <= SELF_DELETE_ECHO_WINDOW_MS;
   }
 
   /**
@@ -212,13 +231,36 @@ export class ObsidianVaultRepository implements TaskRepository {
       const batchResults = await Promise.all(
         batch.map(async (file): Promise<{ task?: TaskNode; warning?: string; path: string }> => {
           try {
-            const content = await this.readFileFast(file);
             const cached = this.parsedCache.get(file.path);
+            if (
+              cached &&
+              file.stat &&
+              cached.mtime !== undefined &&
+              cached.size !== undefined &&
+              cached.mtime === file.stat.mtime &&
+              cached.size === file.stat.size
+            ) {
+              return { task: cached.task, path: file.path };
+            }
+            const content = await this.readFileFast(file);
             if (cached && cached.raw === content) {
+              if (file.stat && (cached.mtime !== file.stat.mtime || cached.size !== file.stat.size)) {
+                this.parsedCache.set(file.path, {
+                  raw: content,
+                  task: cached.task,
+                  mtime: file.stat.mtime,
+                  size: file.stat.size,
+                });
+              }
               return { task: cached.task, path: file.path };
             }
             const task = parseTaskMarkdown(content);
-            this.parsedCache.set(file.path, { raw: content, task });
+            this.parsedCache.set(file.path, {
+              raw: content,
+              task,
+              mtime: file.stat?.mtime,
+              size: file.stat?.size,
+            });
             return { task, path: file.path };
           } catch (err) {
             this.parsedCache.delete(file.path);
@@ -250,6 +292,7 @@ export class ObsidianVaultRepository implements TaskRepository {
     await this.ensureFolderExists();
     const targetPath = this.getTaskPath(task.id);
     this.idToPath.set(task.id, targetPath);
+    this.recentSelfDeletes.delete(targetPath.replace(/^\/+/, ''));
     const markdown = serializeTaskMarkdown(task);
 
     await this.withSelfWriteGuard(targetPath, async () => {
@@ -260,17 +303,26 @@ export class ObsidianVaultRepository implements TaskRepository {
         await this.vault.create(targetPath, markdown);
       }
     });
-    this.parsedCache.set(targetPath, { raw: markdown, task });
+    const saved = this.vault.getAbstractFileByPath(targetPath);
+    const stat = isTFile(saved) ? saved.stat : undefined;
+    this.parsedCache.set(targetPath, {
+      raw: markdown,
+      task,
+      mtime: stat?.mtime,
+      size: stat?.size,
+    });
   }
 
   async deleteTask(taskId: string): Promise<void> {
     const targetPath = this.getTaskPath(taskId);
+    const cleanPath = targetPath.replace(/^\/+/, '');
     this.idToPath.delete(taskId);
     this.parsedCache.delete(targetPath);
     const existing = this.vault.getAbstractFileByPath(targetPath);
     if (!existing) {
       return;
     }
+    this.recentSelfDeletes.set(cleanPath, Date.now());
     await this.withSelfWriteGuard(targetPath, async () => {
       await this.vault.delete(existing);
     });

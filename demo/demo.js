@@ -842,15 +842,18 @@
   }
   function rebaseSnapshotAgainstExternal(snapshot, prev, incoming) {
     const tasks = { ...snapshot.tasks };
-    const externallyAddedIds = [];
+    const externallyActivatedIds = [];
     for (const [id, incTask] of Object.entries(incoming.tasks)) {
       const prevTask = prev.tasks[id];
       if (!prevTask) {
-        externallyAddedIds.push(id);
+        externallyActivatedIds.push(id);
         if (!(id in tasks)) {
           tasks[id] = cloneTaskNode(incTask);
         }
       } else if (!areTasksEqual(prevTask, incTask)) {
+        if (prevTask.status !== "todo" && incTask.status === "todo") {
+          externallyActivatedIds.push(id);
+        }
         const snapTask = tasks[id];
         if (snapTask) {
           tasks[id] = mergeExternalTaskChange(snapTask, prevTask, incTask);
@@ -873,7 +876,7 @@
     const nowOrder = snapshot.nowOrder.filter(keepActive);
     const laterOrder = snapshot.laterOrder.filter(keepActive);
     const presentInAnyBucket = /* @__PURE__ */ new Set([...triageQueue, ...nowOrder, ...laterOrder]);
-    for (const id of externallyAddedIds) {
+    for (const id of externallyActivatedIds) {
       const task = tasks[id];
       if (!task || task.status !== "todo" || presentInAnyBucket.has(id)) {
         continue;
@@ -1365,6 +1368,7 @@
       if (title.length === 0) {
         throw new Error("Cannot materialize a Ghost slot with an empty title.");
       }
+      const duration = Math.max(1, Math.round(ghost.durationMinutes));
       const id = this.idGenerator(title, timestamp);
       const body = `# ${title}
 `;
@@ -1373,7 +1377,7 @@
         title,
         status: "todo",
         anchored: false,
-        duration: ghost.durationMinutes,
+        duration,
         links: extractWikilinks(body),
         body
       };
@@ -1590,14 +1594,16 @@
     return diffModifiedTasks(a, b).length === 0 && diffRemovedTaskIds(a, b).length === 0;
   }
   var PersistentEngine = class _PersistentEngine {
-    constructor(machine, repository, machineOptions = {}) {
+    constructor(machine, repository, machineOptions = {}, hasPersistedMeta = false) {
       this.repository = repository;
       this._machine = machine;
       this.machineOptions = machineOptions;
+      this.hasPersistedMeta = hasPersistedMeta;
     }
     repository;
     writeQueue = Promise.resolve();
     mutationGeneration = 0;
+    hasPersistedMeta;
     _machine;
     machineOptions;
     get machine() {
@@ -1609,7 +1615,7 @@
         repository.loadWorkspaceMeta()
       ]);
       const machine = CoreStateMachine.fromStorage(tasks, meta, options);
-      const engine = new _PersistentEngine(machine, repository, options);
+      const engine = new _PersistentEngine(machine, repository, options, meta !== null);
       return { engine, warnings };
     }
     /**
@@ -1629,6 +1635,7 @@
         if (this.mutationGeneration !== gen) {
           continue;
         }
+        this.hasPersistedMeta = meta !== null;
         const reconciled = reconcileEngineState(tasks, meta);
         const changed = !areEngineStatesEqual(prevState, reconciled);
         if (changed) {
@@ -1655,7 +1662,8 @@
       }
       const modified = diffModifiedTasks(prev, next);
       const removedIds = diffRemovedTaskIds(prev, next);
-      const meta = this.machine.getWorkspaceMeta();
+      const metaChanged = !this.hasPersistedMeta || prev.phase !== next.phase || !areStringArraysEqual2(prev.triageQueue, next.triageQueue) || !areStringArraysEqual2(prev.nowOrder, next.nowOrder) || !areStringArraysEqual2(prev.laterOrder, next.laterOrder);
+      const meta = metaChanged ? this.machine.getWorkspaceMeta() : null;
       const task = async () => {
         for (const node of modified) {
           await this.repository.saveTask(node);
@@ -1665,7 +1673,10 @@
             await this.repository.deleteTask(removedId);
           }
         }
-        await this.repository.saveWorkspaceMeta(meta);
+        if (meta !== null) {
+          await this.repository.saveWorkspaceMeta(meta);
+          this.hasPersistedMeta = true;
+        }
       };
       const nextQueued = this.writeQueue.then(task, task);
       this.writeQueue = nextQueued.catch(() => {
@@ -1804,6 +1815,7 @@
     }
   }
   var READ_CONCURRENCY = 16;
+  var SELF_DELETE_ECHO_WINDOW_MS = 2e3;
   var ObsidianVaultRepository = class {
     constructor(vault, tasksFolder) {
       this.vault = vault;
@@ -1813,6 +1825,7 @@
     tasksFolder;
     idToPath = /* @__PURE__ */ new Map();
     activeWrites = /* @__PURE__ */ new Set();
+    recentSelfDeletes = /* @__PURE__ */ new Map();
     parsedCache = /* @__PURE__ */ new Map();
     readFileFast(file) {
       return this.vault.cachedRead ? this.vault.cachedRead(file) : this.vault.read(file);
@@ -1836,6 +1849,20 @@
     }
     isSelfWrite(path) {
       return this.activeWrites.has(path.replace(/^\/+/, ""));
+    }
+    /**
+     * Returns true (and consumes the marker) if `path` was deleted by this repository
+     * moments ago, allowing VaultSyncController to ignore delayed self-delete echoes
+     * without missing genuine external deletions.
+     */
+    consumeRecentSelfDelete(path, nowMs = Date.now()) {
+      const clean = path.replace(/^\/+/, "");
+      const deletedAt = this.recentSelfDeletes.get(clean);
+      if (deletedAt === void 0) {
+        return false;
+      }
+      this.recentSelfDeletes.delete(clean);
+      return nowMs - deletedAt <= SELF_DELETE_ECHO_WINDOW_MS;
     }
     /**
      * Returns true iff every given vault path is currently cached in `parsedCache` AND
@@ -1908,13 +1935,29 @@
         const batchResults = await Promise.all(
           batch.map(async (file) => {
             try {
-              const content = await this.readFileFast(file);
               const cached = this.parsedCache.get(file.path);
+              if (cached && file.stat && cached.mtime !== void 0 && cached.size !== void 0 && cached.mtime === file.stat.mtime && cached.size === file.stat.size) {
+                return { task: cached.task, path: file.path };
+              }
+              const content = await this.readFileFast(file);
               if (cached && cached.raw === content) {
+                if (file.stat && (cached.mtime !== file.stat.mtime || cached.size !== file.stat.size)) {
+                  this.parsedCache.set(file.path, {
+                    raw: content,
+                    task: cached.task,
+                    mtime: file.stat.mtime,
+                    size: file.stat.size
+                  });
+                }
                 return { task: cached.task, path: file.path };
               }
               const task = parseTaskMarkdown(content);
-              this.parsedCache.set(file.path, { raw: content, task });
+              this.parsedCache.set(file.path, {
+                raw: content,
+                task,
+                mtime: file.stat?.mtime,
+                size: file.stat?.size
+              });
               return { task, path: file.path };
             } catch (err) {
               this.parsedCache.delete(file.path);
@@ -1942,6 +1985,7 @@
       await this.ensureFolderExists();
       const targetPath = this.getTaskPath(task.id);
       this.idToPath.set(task.id, targetPath);
+      this.recentSelfDeletes.delete(targetPath.replace(/^\/+/, ""));
       const markdown = serializeTaskMarkdown(task);
       await this.withSelfWriteGuard(targetPath, async () => {
         const existing = this.vault.getAbstractFileByPath(targetPath);
@@ -1951,16 +1995,25 @@
           await this.vault.create(targetPath, markdown);
         }
       });
-      this.parsedCache.set(targetPath, { raw: markdown, task });
+      const saved = this.vault.getAbstractFileByPath(targetPath);
+      const stat = isTFile(saved) ? saved.stat : void 0;
+      this.parsedCache.set(targetPath, {
+        raw: markdown,
+        task,
+        mtime: stat?.mtime,
+        size: stat?.size
+      });
     }
     async deleteTask(taskId) {
       const targetPath = this.getTaskPath(taskId);
+      const cleanPath = targetPath.replace(/^\/+/, "");
       this.idToPath.delete(taskId);
       this.parsedCache.delete(targetPath);
       const existing = this.vault.getAbstractFileByPath(targetPath);
       if (!existing) {
         return;
       }
+      this.recentSelfDeletes.set(cleanPath, Date.now());
       await this.withSelfWriteGuard(targetPath, async () => {
         await this.vault.delete(existing);
       });
@@ -2206,10 +2259,17 @@
       this.emit();
     }
     async stepDuration(taskId, direction) {
+      const prevDuration = this.engine.state.tasks[taskId]?.duration;
       await this.engine.stepTaskDuration(taskId, direction);
       const updated = this.engine.state.tasks[taskId];
       if (updated) {
-        this.setStatus(`Duration of "${updated.title}" \u2192 ${updated.duration}m.`);
+        if (prevDuration !== void 0 && updated.duration === prevDuration) {
+          this.setStatus(
+            direction === "up" ? `Already at maximum duration (${updated.duration}m).` : `Already at minimum duration (${updated.duration}m).`
+          );
+        } else {
+          this.setStatus(`Duration of "${updated.title}" \u2192 ${updated.duration}m.`);
+        }
       }
       this.emit();
     }
@@ -2366,6 +2426,9 @@
           return;
         }
         if (!this.repository.isManagedMarkdownPath(file.path)) {
+          return;
+        }
+        if (this.repository.consumeRecentSelfDelete(file.path)) {
           return;
         }
         this.requiresFullReload = true;
@@ -2962,15 +3025,19 @@
     }
     if (key === "+" || key === "=" || key === "]") {
       ev.preventDefault();
-      host.selectedSlotKey = `task:${task.id}`;
-      host.pendingFocusTarget = "root";
+      if (stepDurationUp(task.duration) !== task.duration) {
+        host.selectedSlotKey = `task:${task.id}`;
+        host.pendingFocusTarget = "root";
+      }
       host.runAsync(() => host.viewModel.stepDuration(task.id, "up"));
       return;
     }
     if (key === "-" || key === "[") {
       ev.preventDefault();
-      host.selectedSlotKey = `task:${task.id}`;
-      host.pendingFocusTarget = "root";
+      if (stepDurationDown(task.duration) !== task.duration) {
+        host.selectedSlotKey = `task:${task.id}`;
+        host.pendingFocusTarget = "root";
+      }
       host.runAsync(() => host.viewModel.stepDuration(task.id, "down"));
       return;
     }
@@ -3363,6 +3430,13 @@
       host.anchorDraft = input.value ?? "";
     });
     input.addEventListener("keydown", (ev) => {
+      const altPhase = getAltPhaseShortcut(ev);
+      if (altPhase) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.switchToPhase(altPhase);
+        return;
+      }
       if (ev.key === "Enter") {
         ev.preventDefault();
         ev.stopPropagation();
@@ -3417,6 +3491,13 @@
       host.renameDraft = input.value ?? "";
     });
     input.addEventListener("keydown", (ev) => {
+      const altPhase = getAltPhaseShortcut(ev);
+      if (altPhase) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.switchToPhase(altPhase);
+        return;
+      }
       if (ev.key === "Enter") {
         ev.preventDefault();
         ev.stopPropagation();
@@ -3505,6 +3586,13 @@
         host.ghostDraft = input.value ?? "";
       });
       input.addEventListener("keydown", (ev) => {
+        const altPhase = getAltPhaseShortcut(ev);
+        if (altPhase) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          host.switchToPhase(altPhase);
+          return;
+        }
         if (ev.key === "Enter") {
           ev.preventDefault();
           ev.stopPropagation();
@@ -3731,6 +3819,13 @@
       host.appendDraft = input.value ?? "";
     });
     input.addEventListener("keydown", (ev) => {
+      const altPhase = getAltPhaseShortcut(ev);
+      if (altPhase) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.switchToPhase(altPhase);
+        return;
+      }
       if (ev.key === "Enter") {
         ev.preventDefault();
         ev.stopPropagation();
@@ -3784,6 +3879,13 @@
       host.searchDraft = input.value ?? "";
     });
     input.addEventListener("keydown", (ev) => {
+      const altPhase = getAltPhaseShortcut(ev);
+      if (altPhase) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.switchToPhase(altPhase);
+        return;
+      }
       if (ev.key === "Enter") {
         ev.preventDefault();
         ev.stopPropagation();
@@ -5022,6 +5124,28 @@
         if (this.dom.clockEl && this.dom.clockEl.textContent !== snapshot.nowFormatted) {
           this.dom.clockEl.textContent = snapshot.nowFormatted;
         }
+        if (this.materializingGhostKey) {
+          const liveGhostIdx = snapshot.timeline.findIndex(
+            (slot) => slot.kind === "ghost" && ghostKey(slot.ghost) === this.materializingGhostKey
+          );
+          if (liveGhostIdx !== -1) {
+            const liveGhost = snapshot.timeline[liveGhostIdx];
+            if (liveGhost.kind === "ghost") {
+              this.dom.activeInlineInputEl.placeholder = `Fill ${liveGhost.durationMinutes}m gap\u2026`;
+              const renderedIdx = this.dom.renderedSlotKeys.indexOf(`ghost:${this.materializingGhostKey}`);
+              if (renderedIdx !== -1) {
+                const timeEl = this.dom.slotTimeEls[renderedIdx];
+                if (timeEl) {
+                  timeEl.textContent = `${liveGhost.startFormatted} \u2013 ${liveGhost.endFormatted}`;
+                }
+                const durEl = this.dom.slotDurationEls[renderedIdx];
+                if (durEl) {
+                  durEl.textContent = `${liveGhost.durationMinutes}m`;
+                }
+              }
+            }
+          }
+        }
         updateFooterStatusInPlace(this.host, snapshot);
         this.deferredSnapshot = snapshot;
         return;
@@ -5145,7 +5269,7 @@
       this.pendingFocusTarget = null;
       let resolvedFocusKey = null;
       if (target !== null) {
-        resolvedFocusKey = target;
+        resolvedFocusKey = target === "root" && snapshot.phase === "dump" && !this.dumpNormalMode && !this.helpOpen && !this.laterDrawerOpen && !this.hasOpenInlineEditor() && focusTargets.has("dump") ? "dump" : target;
       } else if (hadFocusInside) {
         if (preservedFocusKey && focusTargets.has(preservedFocusKey)) {
           resolvedFocusKey = preservedFocusKey;

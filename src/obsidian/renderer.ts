@@ -691,6 +691,28 @@ export class StreamAndStonesViewRenderer {
       if (this.dom.clockEl && this.dom.clockEl.textContent !== snapshot.nowFormatted) {
         this.dom.clockEl.textContent = snapshot.nowFormatted;
       }
+      if (this.materializingGhostKey) {
+        const liveGhostIdx = snapshot.timeline.findIndex(
+          (slot) => slot.kind === 'ghost' && ghostKey(slot.ghost) === this.materializingGhostKey,
+        );
+        if (liveGhostIdx !== -1) {
+          const liveGhost = snapshot.timeline[liveGhostIdx]!;
+          if (liveGhost.kind === 'ghost') {
+            this.dom.activeInlineInputEl.placeholder = `Fill ${liveGhost.durationMinutes}m gap…`;
+            const renderedIdx = this.dom.renderedSlotKeys.indexOf(`ghost:${this.materializingGhostKey}`);
+            if (renderedIdx !== -1) {
+              const timeEl = this.dom.slotTimeEls[renderedIdx];
+              if (timeEl) {
+                timeEl.textContent = `${liveGhost.startFormatted} – ${liveGhost.endFormatted}`;
+              }
+              const durEl = this.dom.slotDurationEls[renderedIdx];
+              if (durEl) {
+                durEl.textContent = `${liveGhost.durationMinutes}m`;
+              }
+            }
+          }
+        }
+      }
       updateFooterStatusInPlace(this.host, snapshot);
       this.deferredSnapshot = snapshot;
       return;
@@ -868,7 +890,16 @@ export class StreamAndStonesViewRenderer {
 
     let resolvedFocusKey: string | null = null;
     if (target !== null) {
-      resolvedFocusKey = target;
+      resolvedFocusKey =
+        target === 'root' &&
+        snapshot.phase === 'dump' &&
+        !this.dumpNormalMode &&
+        !this.helpOpen &&
+        !this.laterDrawerOpen &&
+        !this.hasOpenInlineEditor() &&
+        focusTargets.has('dump')
+          ? 'dump'
+          : target;
     } else if (hadFocusInside) {
       if (preservedFocusKey && focusTargets.has(preservedFocusKey)) {
         resolvedFocusKey = preservedFocusKey;

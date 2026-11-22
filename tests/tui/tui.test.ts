@@ -910,6 +910,21 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { sequence: 'm' });
     await typeText(controller, 'Quick Ping');
     currentTime = at(17, 25);
+
+    // Live materialize prompt label dynamically reflects the shrunk 5m gap BEFORE pressing Enter!
+    const livePromptFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(livePromptFrame).toContain('Fill 5m gap:');
+
     await press(controller, { name: 'return' });
 
     // Materialized task must use live 5m gap (not stale 7m) so it fills the gap without jumping the Stone!
@@ -920,6 +935,20 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     if (materialized?.kind === 'task') {
       expect(materialized.durationMinutes).toBe(5);
     }
+
+    // Shift+Up / Shift+Down reorders liquid tasks (parity with Obsidian Desktop) and reports boundary status
+    await press(controller, { name: 'up', shift: true }); // moves Quick Ping above keep mid
+    expect(engine.state.nowOrder[0]).toBe(materialized?.kind === 'task' ? materialized.task.id : '');
+    await press(controller, { name: 'up', shift: true }); // boundary at top
+    expect(controller.ui.statusMessage).toBe('Already at top of liquid stream.');
+    await press(controller, { name: 'down', shift: true }); // moves Quick Ping back below keep mid
+    expect(engine.state.nowOrder[1]).toBe(materialized?.kind === 'task' ? materialized.task.id : '');
+
+    // Alt+Backspace via \x1b\x08 also deletes previous word cleanly
+    await press(controller, { sequence: 'r' });
+    await press(controller, { sequence: '\x1b\x08' });
+    expect(controller.ui.inputMode.kind === 'rename' ? controller.ui.inputMode.buffer : '').toBe('Quick');
+    await press(controller, { name: 'escape' });
 
     // Stepping down to minimum (1m) and pressing '-' again reports truthful bound message
     for (let i = 0; i < 4; i++) {

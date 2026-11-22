@@ -3,6 +3,7 @@ import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import {
   clearElement,
+  getAltPhaseShortcut,
   handleInlineInputEditShortcuts,
   isCoarseTouchDevice,
   type RendererHost,
@@ -214,6 +215,13 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     host.appendDraft = input.value ?? '';
   });
   input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+    const altPhase = getAltPhaseShortcut(ev);
+    if (altPhase) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.switchToPhase(altPhase);
+      return;
+    }
     if (ev.key === 'Enter') {
       ev.preventDefault();
       ev.stopPropagation();
@@ -274,6 +282,13 @@ export function renderSearchBar(host: RendererHost): { bar: DomElement; input: D
     host.searchDraft = input.value ?? '';
   });
   input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+    const altPhase = getAltPhaseShortcut(ev);
+    if (altPhase) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.switchToPhase(altPhase);
+      return;
+    }
     if (ev.key === 'Enter') {
       ev.preventDefault();
       ev.stopPropagation();

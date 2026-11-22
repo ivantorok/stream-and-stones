@@ -7,6 +7,7 @@ declare module 'obsidian' {
   export class TFile extends TAbstractFile {
     extension: string;
     basename: string;
+    stat?: { readonly mtime: number; readonly size: number };
   }
 
   export interface EventRef {

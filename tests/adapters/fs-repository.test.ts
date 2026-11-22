@@ -298,4 +298,34 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     expect(engine.state.tasks[created.id]?.title).toBe('Concurrent Local Thought');
     expect(engine.state.triageQueue).toContain(created.id);
   });
+
+  it('skips redundant workspace metadata writes on task-only edits (duration, rename, anchor)', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    let metaWrites = 0;
+    const origSaveMeta = repo.saveWorkspaceMeta.bind(repo);
+    repo.saveWorkspaceMeta = async (meta) => {
+      metaWrites++;
+      return origSaveMeta(meta);
+    };
+
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => '2026-11-22-0510-meta-task',
+    });
+
+    const task = await engine.captureThought('Meta Test', at(17, 23));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    const writesAfterSetup = metaWrites;
+    expect(writesAfterSetup).toBeGreaterThan(0);
+
+    // Task-only edits do not change phase or ordering buckets -> 0 extra metadata writes
+    await engine.stepTaskDuration(task.id, 'up');
+    await engine.updateTaskTitle(task.id, 'Meta Test Renamed');
+    await engine.setAnchored(task.id, true, '2026-11-19T18:00:00');
+    expect(metaWrites).toBe(writesAfterSetup);
+
+    // Deferring changes nowOrder & laterOrder -> writes metadata once
+    await engine.deferNowToLater(task.id);
+    expect(metaWrites).toBe(writesAfterSetup + 1);
+  });
 });

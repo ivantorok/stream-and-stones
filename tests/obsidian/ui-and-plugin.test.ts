@@ -1761,14 +1761,19 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       container.queryAll((el) => el.getAttribute('data-task-id') === taskThreeId && el.classList.contains('sns-slot-card')),
     ).toHaveLength(1);
 
-    // 4. Materializing a Ghost after the clock ticks while typing uses the live remaining gap (5m, not stale 7m)
+    // 4. Materializing a Ghost after the clock ticks while typing updates the live placeholder in-place
+    //    (without losing focus!) and uses the live remaining gap (5m, not stale 7m)
     const ghostCard = container.queryOne((el) => el.getAttribute('data-slot-kind') === 'ghost');
     ghostCard.dispatch('click');
     const ghostInput = container.byRole('ghost-input');
+    expect(ghostInput.placeholder).toBe('Fill 7m gap…');
     ghostInput.value = 'Live Gap Fill';
     ghostInput.dispatch('input');
     currentTime = at(17, 25); // 7m gap shrinks to 5m while typing
     controller.viewModel.tick();
+    expect(container.byRole('ghost-input')).toBe(ghostInput);
+    expect(doc.activeElement).toBe(ghostInput);
+    expect(ghostInput.placeholder).toBe('Fill 5m gap…');
     ghostInput.dispatch('keydown', { key: 'Enter' });
     await flushMicrotasks();
 
@@ -1781,6 +1786,40 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     if (filledSlot?.kind === 'task') {
       expect(filledSlot.rollupDurationMinutes).toBe(5);
     }
+
+    // 4b. Stepping duration down to 1m and pressing '-' again reports truthful bound status IN-PLACE (zero DOM rebuild!)
+    for (let i = 0; i < 2; i++) {
+      container.dispatch('keydown', { key: '-', target: container });
+      await flushMicrotasks();
+    }
+    expect(controller.engine.state.tasks[filledSlot!.kind === 'task' ? filledSlot!.task.id : '']?.duration).toBe(1);
+    const agendaRootBeforeMinBound = container.children[0];
+    container.dispatch('keydown', { key: '-', target: container });
+    await flushMicrotasks();
+    expect(container.children[0]).toBe(agendaRootBeforeMinBound);
+    expect(container.byRole('status').textContent).toBe('Already at minimum duration (1m).');
+
+    // 4c. Alt+1 jumps directly to Brain Dump even from inside an open inline Quick-Add input,
+    //     and Undoing a phase switch back to Brain Dump focuses dump-input (not root)!
+    container.dispatch('keydown', { key: 'a', target: container });
+    const inlineAppend = container.byRole('append-input');
+    inlineAppend.dispatch('keydown', { key: '1', code: 'Digit1', altKey: true });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('dump');
+    expect(doc.activeElement).toBe(container.byRole('dump-input'));
+
+    // Switch Dump -> Agenda, then press 'u' (Undo) to return to Dump -> dump-input MUST be focused!
+    container.byRole('dump-input').dispatch('keydown', { key: '3', code: 'Digit3', altKey: true });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+    container.dispatch('keydown', { key: 'u', target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('dump');
+    expect(doc.activeElement).toBe(container.byRole('dump-input'));
+
+    // Switch back to Agenda to verify deferred Stone badge in Later drawer
+    container.byRole('dump-input').dispatch('keydown', { key: '3', code: 'Digit3', altKey: true });
+    await flushMicrotasks();
 
     // 5. Deferred Stone renders the '◆' Stone badge inside Later drawer
     await controller.viewModel.deferToLater(stoneId);

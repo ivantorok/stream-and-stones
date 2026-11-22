@@ -570,7 +570,11 @@ function formatBoundedInputPrompt(
   return visibleLength(composed) <= cols ? composed : truncate(stripAnsi(composed), cols);
 }
 
-function renderPrompt(ui: TuiUiState, cols: number): string | null {
+function renderPrompt(
+  ui: TuiUiState,
+  slots: readonly TimelineSlot[],
+  cols: number,
+): string | null {
   const mode = ui.inputMode;
   if (mode.kind === 'none') {
     return null;
@@ -601,8 +605,16 @@ function renderPrompt(ui: TuiUiState, cols: number): string | null {
     );
   }
   if (mode.kind === 'materialize') {
+    const liveGhost = slots.find(
+      (slot) =>
+        slot.kind === 'ghost' &&
+        slot.beforeStoneTaskId === mode.ghost.beforeStoneTaskId &&
+        slot.beforeLiquidTaskId === mode.ghost.beforeLiquidTaskId,
+    );
+    const liveDuration =
+      liveGhost?.kind === 'ghost' ? liveGhost.durationMinutes : mode.ghost.durationMinutes;
     return formatBoundedInputPrompt(
-      `${ANSI.yellow}Fill ${mode.ghost.durationMinutes}m gap:${ANSI.reset} `,
+      `${ANSI.yellow}Fill ${liveDuration}m gap:${ANSI.reset} `,
       mode.buffer,
       mode.cursor,
       '(Enter: create · Esc: cancel)',
@@ -636,7 +648,7 @@ function renderFooter(
 ): string[] {
   const lines: string[] = [horizontalRule(cols)];
 
-  const prompt = renderPrompt(ui, cols);
+  const prompt = renderPrompt(ui, slots, cols);
   if (prompt) {
     lines.push(prompt);
   } else if (ui.statusMessage) {

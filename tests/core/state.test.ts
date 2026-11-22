@@ -472,4 +472,51 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     machine.setAnchored(a.id, true, '2026-11-19T18:00:00');
     expect(machine.undoDepth).toBe(depthAfterAnchor);
   });
+
+  it('preserves externally reopened done->todo tasks in active buckets across Undo and clamps 0m Ghost materialization', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: () => `reopen-${++seq}`,
+    });
+
+    const a = machine.captureThought('Alpha', at(17, 23));
+    const b = machine.captureThought('Beta', at(17, 23));
+    machine.finishDump();
+    machine.acceptAllTriage();
+    machine.setStatus(b.id, 'done');
+    machine.stepTaskDuration(a.id, 'up'); // 30 -> 45
+
+    // External sync reopens Beta (done -> todo) into triageQueue
+    const reopenedBeta = { ...machine.state.tasks[b.id]!, status: 'todo' as const };
+    machine.syncExternalState({
+      phase: 'agenda',
+      tasks: {
+        [a.id]: machine.state.tasks[a.id]!,
+        [b.id]: reopenedBeta,
+      },
+      triageQueue: [b.id],
+      nowOrder: [a.id],
+      laterOrder: [],
+    });
+
+    // Undo Alpha's duration step -> Beta must remain active in triageQueue (never orphaned!)
+    machine.undo();
+    expect(machine.state.tasks[a.id]?.duration).toBe(30);
+    expect(machine.state.tasks[b.id]?.status).toBe('todo');
+    expect(machine.state.triageQueue).toContain(b.id);
+
+    // Degenerate 0m Ghost slot clamps duration to at least 1m on materialization
+    const clamped = machine.materializeGhost(
+      {
+        kind: 'ghost',
+        start: at(17, 53),
+        end: at(17, 53),
+        durationMinutes: 0,
+        beforeStoneTaskId: a.id,
+      },
+      'Quick micro-task',
+      at(17, 53),
+    );
+    expect(clamped.duration).toBe(1);
+  });
 });

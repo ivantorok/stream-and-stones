@@ -53,6 +53,7 @@ function areEngineStatesEqual(a: EngineState, b: EngineState): boolean {
 export class PersistentEngine {
   private writeQueue: Promise<void> = Promise.resolve();
   private mutationGeneration = 0;
+  private hasPersistedMeta: boolean;
   private _machine: CoreStateMachine;
   private readonly machineOptions: Omit<CoreStateMachineOptions, 'initialState'>;
 
@@ -60,9 +61,11 @@ export class PersistentEngine {
     machine: CoreStateMachine,
     public readonly repository: TaskRepository,
     machineOptions: Omit<CoreStateMachineOptions, 'initialState'> = {},
+    hasPersistedMeta = false,
   ) {
     this._machine = machine;
     this.machineOptions = machineOptions;
+    this.hasPersistedMeta = hasPersistedMeta;
   }
 
   get machine(): CoreStateMachine {
@@ -78,7 +81,7 @@ export class PersistentEngine {
       repository.loadWorkspaceMeta(),
     ]);
     const machine = CoreStateMachine.fromStorage(tasks, meta, options);
-    const engine = new PersistentEngine(machine, repository, options);
+    const engine = new PersistentEngine(machine, repository, options, meta !== null);
     return { engine, warnings };
   }
 
@@ -101,6 +104,7 @@ export class PersistentEngine {
       if (this.mutationGeneration !== gen) {
         continue;
       }
+      this.hasPersistedMeta = meta !== null;
       const reconciled = reconcileEngineState(tasks, meta);
       const changed = !areEngineStatesEqual(prevState, reconciled);
       if (changed) {
@@ -133,7 +137,13 @@ export class PersistentEngine {
 
     const modified = diffModifiedTasks(prev, next);
     const removedIds = diffRemovedTaskIds(prev, next);
-    const meta = this.machine.getWorkspaceMeta();
+    const metaChanged =
+      !this.hasPersistedMeta ||
+      prev.phase !== next.phase ||
+      !areStringArraysEqual(prev.triageQueue, next.triageQueue) ||
+      !areStringArraysEqual(prev.nowOrder, next.nowOrder) ||
+      !areStringArraysEqual(prev.laterOrder, next.laterOrder);
+    const meta = metaChanged ? this.machine.getWorkspaceMeta() : null;
 
     const task = async (): Promise<void> => {
       for (const node of modified) {
@@ -144,7 +154,10 @@ export class PersistentEngine {
           await this.repository.deleteTask(removedId);
         }
       }
-      await this.repository.saveWorkspaceMeta(meta);
+      if (meta !== null) {
+        await this.repository.saveWorkspaceMeta(meta);
+        this.hasPersistedMeta = true;
+      }
     };
 
     const nextQueued = this.writeQueue.then(task, task);

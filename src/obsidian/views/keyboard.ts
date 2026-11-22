@@ -1,4 +1,8 @@
-import { canReorderLiquidTask } from '../../core/index.js';
+import {
+  canReorderLiquidTask,
+  stepDurationDown,
+  stepDurationUp,
+} from '../../core/index.js';
 import type { DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import {
@@ -481,16 +485,20 @@ function handleAgendaKeyDown(
 
   if (key === '+' || key === '=' || key === ']') {
     ev.preventDefault();
-    host.selectedSlotKey = `task:${task.id}`;
-    host.pendingFocusTarget = 'root';
+    if (stepDurationUp(task.duration) !== task.duration) {
+      host.selectedSlotKey = `task:${task.id}`;
+      host.pendingFocusTarget = 'root';
+    }
     host.runAsync(() => host.viewModel.stepDuration(task.id, 'up'));
     return;
   }
 
   if (key === '-' || key === '[') {
     ev.preventDefault();
-    host.selectedSlotKey = `task:${task.id}`;
-    host.pendingFocusTarget = 'root';
+    if (stepDurationDown(task.duration) !== task.duration) {
+      host.selectedSlotKey = `task:${task.id}`;
+      host.pendingFocusTarget = 'root';
+    }
     host.runAsync(() => host.viewModel.stepDuration(task.id, 'down'));
     return;
   }

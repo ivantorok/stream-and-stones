@@ -352,10 +352,19 @@ export class ObsidianViewModel {
   }
 
   async stepDuration(taskId: string, direction: 'up' | 'down'): Promise<void> {
+    const prevDuration = this.engine.state.tasks[taskId]?.duration;
     await this.engine.stepTaskDuration(taskId, direction);
     const updated = this.engine.state.tasks[taskId];
     if (updated) {
-      this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+      if (prevDuration !== undefined && updated.duration === prevDuration) {
+        this.setStatus(
+          direction === 'up'
+            ? `Already at maximum duration (${updated.duration}m).`
+            : `Already at minimum duration (${updated.duration}m).`,
+        );
+      } else {
+        this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+      }
     }
     this.emit();
   }

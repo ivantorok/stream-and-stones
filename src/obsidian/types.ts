@@ -138,9 +138,15 @@ export interface ObsidianTAbstractFile {
   readonly name: string;
 }
 
+export interface ObsidianFileStat {
+  readonly mtime: number;
+  readonly size: number;
+}
+
 export interface ObsidianTFile extends ObsidianTAbstractFile {
   readonly extension: string;
   readonly basename: string;
+  readonly stat?: ObsidianFileStat;
 }
 
 export interface ObsidianEventRef {

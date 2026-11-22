@@ -293,8 +293,10 @@ describe('ObsidianViewModel & VaultSyncController — 3-phase flow, swipe triage
     try {
       const vault = new MockObsidianVault();
       const repo = new ObsidianVaultRepository(vault, 'Tasks');
+      let syncSeq = 0;
       const { engine } = await PersistentEngine.open(repo, {
-        idGenerator: () => '2026-11-19-1723-sync-parent',
+        idGenerator: () =>
+          syncSeq++ === 0 ? '2026-11-19-1723-sync-parent' : `2026-11-19-1723-sync-item-${syncSeq}`,
       });
       const vm = new ObsidianViewModel(engine, { nowFn: () => at(17, 23) });
       const reloadSpy = vi.spyOn(vm, 'reloadFromVault');
@@ -374,10 +376,90 @@ describe('ObsidianViewModel & VaultSyncController — 3-phase flow, swipe triage
       await vi.advanceTimersByTimeAsync(100);
       expect(reloadSpy).not.toHaveBeenCalled();
 
+      // Delayed self-delete echo (e.g. Obsidian firing delete after Undo's deleteTask resolves)
+      // must NOT trigger a redundant full-vault reload, while genuine external deletions DO reload!
+      const tempTask = await vm.appendThought('Ephemeral Task', { target: 'now-after' });
+      const tempPath = `Tasks/${tempTask!.id}.md`;
+      await vm.undo();
+      reloadSpy.mockClear();
+      // Simulate delayed delete event firing after deleteTask() already completed
+      for (const listener of (vault as unknown as { listeners: Array<{ name: string; callback: (f: ObsidianTAbstractFile) => void }> }).listeners) {
+        if (listener.name === 'delete') {
+          listener.callback({ path: tempPath, name: `${tempTask!.id}.md` });
+        }
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      // Genuine external deletion of child note MUST still trigger a reload
+      const childFile = vault.getAbstractFileByPath('Tasks/2026-11-19-1725-sub1-child.md');
+      expect(childFile).toBeTruthy();
+      await vault.delete(childFile!);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
       sync.dispose();
       expect(vault.activeListenerCount).toBe(0);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('skips cachedRead for unchanged files on reload when TFile.stat (mtime + size) matches', async () => {
+    const vault = new MockObsidianVault();
+    const stats = new Map<string, { mtime: number; size: number }>();
+    let clock = 1_000;
+
+    const origCreate = vault.create.bind(vault);
+    const origModify = vault.modify.bind(vault);
+    vault.create = async (path, data) => {
+      stats.set(path, { mtime: ++clock, size: data.length });
+      const f = await origCreate(path, data);
+      return { ...f, stat: stats.get(path) };
+    };
+    vault.modify = async (file, data) => {
+      stats.set(file.path, { mtime: ++clock, size: data.length });
+      await origModify(file, data);
+    };
+    const origGetMd = vault.getMarkdownFiles.bind(vault);
+    vault.getMarkdownFiles = () =>
+      origGetMd().map((f) => ({ ...f, stat: stats.get(f.path) }));
+    const origGetAbstract = vault.getAbstractFileByPath.bind(vault);
+    vault.getAbstractFileByPath = (p) => {
+      const f = origGetAbstract(p);
+      return f && 'extension' in f ? { ...f, stat: stats.get(f.path) } : f;
+    };
+
+    const readPaths: string[] = [];
+    vault.cachedRead = async (file) => {
+      readPaths.push(file.path);
+      return vault.read(file);
+    };
+
+    let seq = 0;
+    const repo = new ObsidianVaultRepository(vault, 'Tasks');
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-st0${++seq}-item`,
+    });
+
+    const t1 = await engine.captureThought('One', at(17, 23));
+    await engine.captureThought('Two', at(17, 23));
+    await engine.captureThought('Three', at(17, 23));
+
+    // Reload with unchanged mtime+size -> 0 cachedRead calls across all 3 files!
+    readPaths.length = 0;
+    await engine.reload();
+    expect(readPaths).toEqual([]);
+
+    // Externally edit only One -> ONLY One is read on reload!
+    const t1Path = `Tasks/${t1.id}.md`;
+    const t1File = vault.getAbstractFileByPath(t1Path) as ObsidianTFile;
+    const updatedMd = vault.files.get(t1Path)!.replace('duration: 30', 'duration: 45');
+    await vault.modify(t1File, updatedMd);
+
+    readPaths.length = 0;
+    await engine.reload();
+    expect(readPaths).toEqual([t1Path]);
+    expect(engine.state.tasks[t1.id]?.duration).toBe(45);
   });
 });

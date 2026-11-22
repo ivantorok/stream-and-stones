@@ -191,15 +191,18 @@ function rebaseSnapshotAgainstExternal(
 ): EngineState {
   const tasks: Record<string, TaskNode> = { ...snapshot.tasks };
 
-  const externallyAddedIds: string[] = [];
+  const externallyActivatedIds: string[] = [];
   for (const [id, incTask] of Object.entries(incoming.tasks)) {
     const prevTask = prev.tasks[id];
     if (!prevTask) {
-      externallyAddedIds.push(id);
+      externallyActivatedIds.push(id);
       if (!(id in tasks)) {
         tasks[id] = cloneTaskNode(incTask);
       }
     } else if (!areTasksEqual(prevTask, incTask)) {
+      if (prevTask.status !== 'todo' && incTask.status === 'todo') {
+        externallyActivatedIds.push(id);
+      }
       const snapTask = tasks[id];
       if (snapTask) {
         tasks[id] = mergeExternalTaskChange(snapTask, prevTask, incTask);
@@ -226,7 +229,7 @@ function rebaseSnapshotAgainstExternal(
   const laterOrder = snapshot.laterOrder.filter(keepActive);
 
   const presentInAnyBucket = new Set<string>([...triageQueue, ...nowOrder, ...laterOrder]);
-  for (const id of externallyAddedIds) {
+  for (const id of externallyActivatedIds) {
     const task = tasks[id];
     if (!task || task.status !== 'todo' || presentInAnyBucket.has(id)) {
       continue;
@@ -809,6 +812,7 @@ export class CoreStateMachine {
       throw new Error('Cannot materialize a Ghost slot with an empty title.');
     }
 
+    const duration = Math.max(1, Math.round(ghost.durationMinutes));
     const id = this.idGenerator(title, timestamp);
     const body = `# ${title}\n`;
     const task: TaskNode = {
@@ -816,7 +820,7 @@ export class CoreStateMachine {
       title,
       status: 'todo',
       anchored: false,
-      duration: ghost.durationMinutes,
+      duration,
       links: extractWikilinks(body),
       body,
     };

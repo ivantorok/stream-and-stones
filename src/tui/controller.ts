@@ -122,7 +122,8 @@ function applyTextEditKey(
   if (
     (key.ctrl && key.name === 'w') ||
     ((key.meta || key.ctrl) && key.name === 'backspace') ||
-    key.sequence === '\x1b\x7f'
+    key.sequence === '\x1b\x7f' ||
+    key.sequence === '\x1b\x08'
   ) {
     return deleteWordBeforeCursor(text, pos);
   }
@@ -799,13 +800,13 @@ export class TuiController {
     const slots = this.getTimeline();
     const selected = slots[this.ui.selectedIndex];
 
-    if (seq === 'j' || key.name === 'down') {
+    if (seq === 'j' || (key.name === 'down' && !key.shift)) {
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.min(slots.length - 1, this.ui.selectedIndex + 1);
       }
       return 'continue';
     }
-    if (seq === 'k' || key.name === 'up') {
+    if (seq === 'k' || (key.name === 'up' && !key.shift)) {
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.max(0, this.ui.selectedIndex - 1);
       }
@@ -908,7 +909,9 @@ export class TuiController {
       } else {
         await this.engine.anchorAtCurrentPosition(task.id, this.getNow());
         this.followTaskInTimeline(task.id);
-        this.setStatus(`Anchored "${task.title}" as Stone at ${formatHHMM(selected.start)}.`);
+        const persistedDue = this.engine.state.tasks[task.id]?.due;
+        const hhmm = persistedDue ? persistedDue.slice(11, 16) : formatHHMM(selected.start);
+        this.setStatus(`Anchored "${task.title}" as Stone at ${hhmm}.`);
       }
       return 'continue';
     }
@@ -928,12 +931,17 @@ export class TuiController {
       return 'continue';
     }
 
-    if (seq === 'J' || seq === 'K') {
+    if (
+      seq === 'J' ||
+      seq === 'K' ||
+      (key.shift && (key.name === 'down' || key.name === 'up'))
+    ) {
       if (task.anchored) {
         this.setStatus('Stones are ordered chronologically by due time (press S to reschedule or s to unanchor).');
         return 'continue';
       }
-      await this.reorderLiquidRelative(task.id, seq === 'J' ? 1 : -1);
+      const delta: 1 | -1 = seq === 'J' || key.name === 'down' ? 1 : -1;
+      await this.reorderLiquidRelative(task.id, delta);
       return 'continue';
     }
 
@@ -955,6 +963,9 @@ export class TuiController {
     const state: EngineState = this.engine.state;
     const targetNowIndex = getLiquidReorderTargetIndex(state, taskId, delta);
     if (targetNowIndex === null) {
+      this.setStatus(
+        delta < 0 ? 'Already at top of liquid stream.' : 'Already at bottom of liquid stream.',
+      );
       return;
     }
 

@@ -52,6 +52,9 @@ export class VaultSyncController {
       if (!this.repository.isManagedMarkdownPath(file.path)) {
         return;
       }
+      if (this.repository.consumeRecentSelfDelete(file.path)) {
+        return;
+      }
       this.requiresFullReload = true;
       this.scheduleReload();
     };

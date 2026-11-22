@@ -9,6 +9,7 @@ import type {
   ObsidianViewSnapshot,
 } from '../view-model.js';
 import {
+  getAltPhaseShortcut,
   ghostKey,
   handleInlineInputEditShortcuts,
   isCoarseTouchDevice,
@@ -417,6 +418,13 @@ export function renderInlineAnchorForm(
     host.anchorDraft = input.value ?? '';
   });
   input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+    const altPhase = getAltPhaseShortcut(ev);
+    if (altPhase) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.switchToPhase(altPhase);
+      return;
+    }
     if (ev.key === 'Enter') {
       ev.preventDefault();
       ev.stopPropagation();
@@ -480,6 +488,13 @@ export function renderInlineRenameForm(
     host.renameDraft = input.value ?? '';
   });
   input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+    const altPhase = getAltPhaseShortcut(ev);
+    if (altPhase) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.switchToPhase(altPhase);
+      return;
+    }
     if (ev.key === 'Enter') {
       ev.preventDefault();
       ev.stopPropagation();
@@ -589,6 +604,13 @@ export function renderGhostCard(
       host.ghostDraft = input.value ?? '';
     });
     input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+      const altPhase = getAltPhaseShortcut(ev);
+      if (altPhase) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.switchToPhase(altPhase);
+        return;
+      }
       if (ev.key === 'Enter') {
         ev.preventDefault();
         ev.stopPropagation();

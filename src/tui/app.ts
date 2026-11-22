@@ -167,9 +167,11 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
           if (closed) {
             return;
           }
-          lastSelfActionAt = Date.now();
+          const prevState = engine.state;
           const action = await controller.handleKey(event);
-          lastSelfActionAt = Date.now();
+          if (engine.state !== prevState) {
+            lastSelfActionAt = Date.now();
+          }
           if (action === 'quit') {
             cleanup();
           } else {
@@ -238,6 +240,9 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
               // Silent background sync guard
             });
         }, 150);
+      });
+      watcher.on('error', () => {
+        // Ignore transient watcher errors (e.g. replaced folder); manual R reload still works.
       });
     } catch {
       // fs.watch may be unavailable on some virtual filesystems; manual R reload still works.
