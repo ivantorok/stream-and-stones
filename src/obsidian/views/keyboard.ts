@@ -1,0 +1,477 @@
+import { canReorderLiquidTask } from '../../core/index.js';
+import type { DomKeyboardEvent } from '../types.js';
+import type { ObsidianViewSnapshot } from '../view-model.js';
+import {
+  getAltPhaseShortcut,
+  isEditableTarget,
+  type RendererHost,
+} from './dom-utils.js';
+
+export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent): void {
+  if (host.disposed) {
+    return;
+  }
+
+  // Do not hijack typing inside inputs/textareas; inline handlers manage Enter/Escape/Tab/Ctrl+u.
+  if (isEditableTarget(ev.target)) {
+    return;
+  }
+
+  const key = ev.key;
+  const mod = Boolean(ev.ctrlKey || ev.metaKey);
+  const snapshot = host.viewModel.getSnapshot();
+
+  // Help overlay captures Escape / ?
+  if (host.helpOpen) {
+    if (key === 'Escape' || key === '?') {
+      ev.preventDefault();
+      host.helpOpen = false;
+      host.pendingFocusTarget = 'root';
+      host.renderSnapshot(snapshot);
+    }
+    return;
+  }
+
+  // Mod+Z / Ctrl+R Undo & Redo
+  if (mod && key.toLowerCase() === 'z') {
+    ev.preventDefault();
+    const canRun = ev.shiftKey ? snapshot.canRedo : snapshot.canUndo;
+    if (canRun) {
+      host.pendingFocusTarget =
+        snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+      host.runAsync(() => (ev.shiftKey ? host.viewModel.redo() : host.viewModel.undo()));
+    }
+    return;
+  }
+  if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === 'r') {
+    ev.preventDefault();
+    if (snapshot.canRedo) {
+      host.pendingFocusTarget =
+        snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+      host.runAsync(() => host.viewModel.redo());
+    }
+    return;
+  }
+
+  // Global Alt+1/2/3 direct phase jump
+  const altPhase = getAltPhaseShortcut(ev);
+  if (altPhase && !host.helpOpen) {
+    ev.preventDefault();
+    host.switchToPhase(altPhase);
+    return;
+  }
+
+  // Ignore other Alt/Ctrl/Meta combos so Obsidian global hotkeys (Cmd+P, Cmd+O, etc.) work untouched!
+  if (mod || ev.altKey) {
+    return;
+  }
+
+  // Global Tab / Shift+Tab phase cycle (Dump ↔ Triage ↔ Agenda)
+  if (key === 'Tab' && !host.hasOpenInlineEditor()) {
+    ev.preventDefault();
+    host.cyclePhase(snapshot.phase, ev.shiftKey ? -1 : 1);
+    return;
+  }
+
+  // Toggle shortcuts overlay
+  if (key === '?') {
+    ev.preventDefault();
+    host.helpOpen = true;
+    host.pendingFocusTarget = 'root';
+    host.renderSnapshot(snapshot);
+    return;
+  }
+
+  // Global phase switching (1 / 2 / 3)
+  if (key === '1') {
+    ev.preventDefault();
+    if (snapshot.phase === 'dump' && !host.laterDrawerOpen && host.dumpNormalMode) {
+      host.setDumpNormalMode(false, snapshot);
+      host.dom.dumpInputEl?.focus?.();
+      return;
+    }
+    host.switchToPhase('dump');
+    return;
+  }
+  if (key === '2') {
+    ev.preventDefault();
+    host.switchToPhase('triage');
+    return;
+  }
+  if (key === '3') {
+    ev.preventDefault();
+    host.switchToPhase('agenda');
+    return;
+  }
+
+  // Global Undo / Sync / Later / Quick Append
+  if (key === 'u') {
+    ev.preventDefault();
+    if (snapshot.canUndo) {
+      host.pendingFocusTarget =
+        snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+      host.runAsync(() => host.viewModel.undo());
+    }
+    return;
+  }
+  if (key === 'R') {
+    ev.preventDefault();
+    host.pendingFocusTarget =
+      snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+    host.runAsync(() => host.viewModel.reloadFromVault());
+    return;
+  }
+  if (key === 'L') {
+    ev.preventDefault();
+    host.laterDrawerOpen = !host.laterDrawerOpen;
+    host.pendingFocusTarget = 'root';
+    host.renderSnapshot(snapshot);
+    return;
+  }
+
+  // Later drawer keyboard navigation takes priority when open
+  if (host.laterDrawerOpen) {
+    if (key === 'a') {
+      ev.preventDefault();
+      host.openAppendEditor(snapshot);
+      return;
+    }
+    handleLaterKeyDown(host, ev, snapshot);
+    return;
+  }
+
+  if (key === 'a' && snapshot.phase !== 'dump') {
+    ev.preventDefault();
+    host.openAppendEditor(snapshot);
+    return;
+  }
+
+  if (snapshot.phase === 'dump') {
+    if (key === 'Escape') {
+      ev.preventDefault();
+      host.dumpNormalMode = false;
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.finishDump());
+    } else if (key === 'i' || key === 'a' || key === 'Enter') {
+      ev.preventDefault();
+      host.setDumpNormalMode(false, snapshot);
+      if (host.dom.dumpInputEl && host.dom.dumpInputEl.isConnected !== false) {
+        host.dom.dumpInputEl.focus?.();
+      } else {
+        host.pendingFocusTarget = 'dump';
+        host.renderSnapshot(snapshot);
+      }
+    }
+    return;
+  }
+
+  if (snapshot.phase === 'triage') {
+    handleTriageKeyDown(host, ev, snapshot);
+    return;
+  }
+
+  handleAgendaKeyDown(host, ev, snapshot);
+}
+
+function handleLaterKeyDown(
+  host: RendererHost,
+  ev: DomKeyboardEvent,
+  snapshot: ObsidianViewSnapshot,
+): void {
+  const key = ev.key;
+  const tasks = snapshot.laterTasks;
+
+  if (key === 'Escape') {
+    ev.preventDefault();
+    if (host.searchQuery.length > 0) {
+      host.searchQuery = '';
+      host.pendingFocusTarget = 'root';
+      host.renderSnapshot(snapshot);
+      return;
+    }
+    host.laterDrawerOpen = false;
+    host.pendingFocusTarget = 'root';
+    host.renderSnapshot(snapshot);
+    return;
+  }
+
+  if (key === '/') {
+    ev.preventDefault();
+    host.openSearchEditor();
+    return;
+  }
+
+  if (key === 'n' && host.searchQuery.length > 0) {
+    ev.preventDefault();
+    host.jumpToSearchMatch(snapshot, 1, false);
+    return;
+  }
+
+  if (key === 'N' && host.searchQuery.length > 0) {
+    ev.preventDefault();
+    host.jumpToSearchMatch(snapshot, -1, false);
+    return;
+  }
+
+  if (key === 'j' || key === 'ArrowDown') {
+    ev.preventDefault();
+    host.selectLaterAt(host.laterSelectedIndex + 1, snapshot);
+    return;
+  }
+
+  if (key === 'k' || key === 'ArrowUp') {
+    ev.preventDefault();
+    host.selectLaterAt(host.laterSelectedIndex - 1, snapshot);
+    return;
+  }
+
+  if (key === 'g') {
+    ev.preventDefault();
+    host.selectLaterAt(0, snapshot);
+    return;
+  }
+
+  if (key === 'G') {
+    ev.preventDefault();
+    host.selectLaterAt(tasks.length - 1, snapshot);
+    return;
+  }
+
+  const selected = tasks[host.laterSelectedIndex];
+  if (!selected) {
+    return;
+  }
+
+  if (key === 'l' || key === 'Enter') {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.promoteToNow(selected.id));
+    return;
+  }
+
+  if (key === 'x' || key === ' ') {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.setTaskStatus(selected.id, 'done'));
+    return;
+  }
+
+  if (key === 'r') {
+    ev.preventDefault();
+    host.openRenameEditorForTask(selected, false);
+    return;
+  }
+
+  if (key === 'o' && host.onOpenTask) {
+    ev.preventDefault();
+    host.runAsync(async () => host.onOpenTask!(selected.id));
+  }
+}
+
+function handleTriageKeyDown(
+  host: RendererHost,
+  ev: DomKeyboardEvent,
+  snapshot: ObsidianViewSnapshot,
+): void {
+  const key = ev.key;
+
+  if (key === 'l' || key === 'ArrowRight') {
+    ev.preventDefault();
+    if (snapshot.triageCard) {
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.triageDecision('now'));
+    }
+    return;
+  }
+
+  if (key === 'h' || key === 'ArrowLeft') {
+    ev.preventDefault();
+    if (snapshot.triageCard) {
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.triageDecision('later'));
+    }
+    return;
+  }
+
+  if (key === 'A') {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.acceptAllTriage());
+    return;
+  }
+
+  if (key === 'r' && snapshot.triageCard) {
+    ev.preventDefault();
+    host.openRenameEditorForTask(snapshot.triageCard, false);
+    return;
+  }
+
+  if (key === 'o' && snapshot.triageCard && host.onOpenTask) {
+    ev.preventDefault();
+    host.runAsync(async () => host.onOpenTask!(snapshot.triageCard!.id));
+    return;
+  }
+
+  if (key === 'Enter' && !snapshot.triageCard) {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.setPhase('agenda'));
+  }
+}
+
+function handleAgendaKeyDown(
+  host: RendererHost,
+  ev: DomKeyboardEvent,
+  snapshot: ObsidianViewSnapshot,
+): void {
+  const key = ev.key;
+  const timeline = snapshot.timeline;
+
+  if (key === 'Escape' && host.searchQuery.length > 0) {
+    ev.preventDefault();
+    host.searchQuery = '';
+    host.pendingFocusTarget = 'root';
+    host.renderSnapshot(snapshot);
+    return;
+  }
+
+  if (key === '/') {
+    ev.preventDefault();
+    host.openSearchEditor();
+    return;
+  }
+
+  if (key === 'n' && host.searchQuery.length > 0) {
+    ev.preventDefault();
+    host.jumpToSearchMatch(snapshot, 1, false);
+    return;
+  }
+
+  if (key === 'N' && host.searchQuery.length > 0) {
+    ev.preventDefault();
+    host.jumpToSearchMatch(snapshot, -1, false);
+    return;
+  }
+
+  if (key === 'j' || (key === 'ArrowDown' && !ev.shiftKey)) {
+    ev.preventDefault();
+    host.selectSlotAt(host.selectedIndex + 1, snapshot);
+    return;
+  }
+
+  if (key === 'k' || (key === 'ArrowUp' && !ev.shiftKey)) {
+    ev.preventDefault();
+    host.selectSlotAt(host.selectedIndex - 1, snapshot);
+    return;
+  }
+
+  if (key === 'g') {
+    ev.preventDefault();
+    host.selectSlotAt(0, snapshot);
+    return;
+  }
+
+  if (key === 'G') {
+    ev.preventDefault();
+    host.selectSlotAt(timeline.length - 1, snapshot);
+    return;
+  }
+
+  const selected = timeline[host.selectedIndex];
+  if (!selected) {
+    return;
+  }
+
+  if (selected.kind === 'ghost') {
+    if (key === 'm' || key === 'Enter') {
+      ev.preventDefault();
+      host.openGhostEditor(selected);
+    }
+    return;
+  }
+
+  const task = selected.task;
+
+  if (key === 'J' || (key === 'ArrowDown' && ev.shiftKey)) {
+    ev.preventDefault();
+    if (!selected.anchored && canReorderLiquidTask(host.viewModel.engine.state, task.id, 1)) {
+      host.selectedSlotKey = `task:${task.id}`;
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.reorderLiquid(task.id, 1));
+    }
+    return;
+  }
+
+  if (key === 'K' || (key === 'ArrowUp' && ev.shiftKey)) {
+    ev.preventDefault();
+    if (!selected.anchored && canReorderLiquidTask(host.viewModel.engine.state, task.id, -1)) {
+      host.selectedSlotKey = `task:${task.id}`;
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.reorderLiquid(task.id, -1));
+    }
+    return;
+  }
+
+  if (key === '+' || key === '=' || key === ']') {
+    ev.preventDefault();
+    host.selectedSlotKey = `task:${task.id}`;
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.stepDuration(task.id, 'up'));
+    return;
+  }
+
+  if (key === '-' || key === '[') {
+    ev.preventDefault();
+    host.selectedSlotKey = `task:${task.id}`;
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.stepDuration(task.id, 'down'));
+    return;
+  }
+
+  if (key === 'S') {
+    ev.preventDefault();
+    host.openAnchorEditor(selected);
+    return;
+  }
+
+  if (key === 's') {
+    ev.preventDefault();
+    host.selectedSlotKey = `task:${task.id}`;
+    host.pendingFocusTarget = 'root';
+    if (selected.anchored) {
+      host.runAsync(() => host.viewModel.unanchorStone(task.id));
+    } else {
+      host.runAsync(() => host.viewModel.anchorStoneAtCurrentPosition(task.id));
+    }
+    return;
+  }
+
+  if (key === 'r') {
+    ev.preventDefault();
+    host.openRenameEditor(selected);
+    return;
+  }
+
+  if (key === 'x' || key === ' ') {
+    ev.preventDefault();
+    host.selectedSlotKey = null;
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.setTaskStatus(task.id, 'done'));
+    return;
+  }
+
+  if (key === 'd') {
+    ev.preventDefault();
+    host.selectedSlotKey = null;
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.deferToLater(task.id));
+    return;
+  }
+
+  if (key === 'o' || key === 'Enter') {
+    if (host.onOpenTask) {
+      ev.preventDefault();
+      host.runAsync(async () => host.onOpenTask!(task.id));
+    }
+  }
+}

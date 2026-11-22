@@ -1,6 +1,8 @@
 import {
   floorToMinute,
   formatHHMM,
+  formatQuickAddStatus,
+  getLiquidReorderTargetIndex,
   getReachableTodoDescendants,
   parseDueInput,
   toTaskMap,
@@ -287,15 +289,7 @@ export class ObsidianViewModel {
       return null;
     }
     const task = await this.engine.insertThought(trimmed, placement, this.nowFn());
-    if (placement.target === 'now-after') {
-      this.setStatus(`Added "${task.title}" to Agenda.`);
-    } else if (placement.target === 'later-after') {
-      this.setStatus(`Added "${task.title}" to Later.`);
-    } else if (placement.target === 'triage-next') {
-      this.setStatus(`Added "${task.title}" next in Triage.`);
-    } else {
-      this.setStatus(`Appended "${task.title}" to Triage.`);
-    }
+    this.setStatus(formatQuickAddStatus(task.title, placement));
     this.emit();
     return task;
   }
@@ -303,26 +297,12 @@ export class ObsidianViewModel {
   async reorderLiquid(taskId: string, delta: -1 | 1): Promise<void> {
     const state = this.engine.state;
     const target = state.tasks[taskId];
-    if (!target || target.anchored || target.status !== 'todo') {
+    const targetNowIndex = getLiquidReorderTargetIndex(state, taskId, delta);
+    if (!target || targetNowIndex === null) {
       return;
     }
 
-    const liquidIndices: number[] = [];
-    for (let i = 0; i < state.nowOrder.length; i++) {
-      const id = state.nowOrder[i]!;
-      const task = state.tasks[id];
-      if (task && task.status === 'todo' && !task.anchored) {
-        liquidIndices.push(i);
-      }
-    }
-
-    const pos = liquidIndices.findIndex((idx) => state.nowOrder[idx] === taskId);
-    const nextPos = pos + delta;
-    if (pos === -1 || nextPos < 0 || nextPos >= liquidIndices.length) {
-      return;
-    }
-
-    await this.engine.reorderNow(taskId, liquidIndices[nextPos]!);
+    await this.engine.reorderNow(taskId, targetNowIndex);
     this.setStatus(`Moved "${target.title}" ${delta > 0 ? 'down' : 'up'}.`);
     this.emit();
   }

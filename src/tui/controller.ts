@@ -1,10 +1,17 @@
 import { join } from 'node:path';
-import type {
-  EngineState,
-  QuickAddPlacement,
-  TaskSlot,
-  TimelineSlot,
-  WorkflowPhase,
+import {
+  cycleWorkflowPhase,
+  deleteLastWord,
+  findLaterSearchMatches,
+  findTimelineSearchMatches,
+  formatQuickAddStatus,
+  getLiquidReorderTargetIndex,
+  resolveContextualQuickAdd,
+  resolveNextSearchMatchIndex,
+  type EngineState,
+  type TaskSlot,
+  type TimelineSlot,
+  type WorkflowPhase,
 } from '../core/index.js';
 import type { PersistentEngine } from '../adapters/index.js';
 import {
@@ -41,12 +48,6 @@ function isPrintableChar(key: KeyEvent): boolean {
   const code = seq.charCodeAt(0);
   return code >= 0x20 && code !== 0x7f;
 }
-
-function deleteLastWord(text: string): string {
-  return text.replace(/\s*\S+\s*$/, '');
-}
-
-const PHASE_ORDER: readonly WorkflowPhase[] = ['dump', 'triage', 'agenda'];
 
 function getAltPhaseShortcut(key: KeyEvent): WorkflowPhase | null {
   if (key.ctrl) {
@@ -120,55 +121,22 @@ export class TuiController {
   }
 
   private findSearchMatches(query: string): number[] {
-    const needle = query.trim().toLowerCase();
-    if (needle.length === 0) {
-      return [];
-    }
-    const matches: number[] = [];
     if (this.ui.showLater) {
-      const laterIds = getActiveLaterTaskIds(this.engine.state);
-      for (let i = 0; i < laterIds.length; i++) {
-        const task = this.engine.state.tasks[laterIds[i]!];
-        if (task && task.title.toLowerCase().includes(needle)) {
-          matches.push(i);
-        }
-      }
-      return matches;
+      const laterTasks = getActiveLaterTaskIds(this.engine.state)
+        .map((id) => this.engine.state.tasks[id])
+        .filter((t): t is NonNullable<typeof t> => t !== undefined);
+      return findLaterSearchMatches(laterTasks, query);
     }
-    const slots = this.getTimeline();
-    for (let i = 0; i < slots.length; i++) {
-      const slot = slots[i]!;
-      if (slot.kind === 'task' && slot.task.title.toLowerCase().includes(needle)) {
-        matches.push(i);
-      } else if (slot.kind === 'ghost' && 'ghost gap'.includes(needle)) {
-        matches.push(i);
-      }
-    }
-    return matches;
+    return findTimelineSearchMatches(this.getTimeline(), query);
   }
 
   private jumpToSearchMatch(direction: 1 | -1, includeCurrent = false): void {
     const matches = this.findSearchMatches(this.ui.searchQuery);
-    if (matches.length === 0) {
+    const current = this.ui.showLater ? this.ui.laterSelectedIndex : this.ui.selectedIndex;
+    const target = resolveNextSearchMatchIndex(matches, current, direction, includeCurrent);
+    if (target === null) {
       this.setStatus(`No match for "/${this.ui.searchQuery}".`, 'error');
       return;
-    }
-
-    const current = this.ui.showLater ? this.ui.laterSelectedIndex : this.ui.selectedIndex;
-    let target: number;
-
-    if (direction === 1) {
-      const next = matches.find((idx) => (includeCurrent ? idx >= current : idx > current));
-      target = next ?? matches[0]!;
-    } else {
-      let prev: number | undefined;
-      for (let i = matches.length - 1; i >= 0; i--) {
-        if (includeCurrent ? matches[i]! <= current : matches[i]! < current) {
-          prev = matches[i]!;
-          break;
-        }
-      }
-      target = prev ?? matches[matches.length - 1]!;
     }
 
     if (this.ui.showLater) {
@@ -186,49 +154,22 @@ export class TuiController {
   }
 
   private openAppendPrompt(): void {
-    if (this.ui.showLater) {
-      const laterIds = getActiveLaterTaskIds(this.engine.state);
-      const selectedLaterId = laterIds[this.ui.laterSelectedIndex] ?? null;
-      this.ui.inputMode = {
-        kind: 'append',
-        buffer: '',
-        placement: { target: 'later-after', afterTaskId: selectedLaterId },
-        promptLabel: selectedLaterId ? 'Add below (Later)' : 'Add to Later',
-      };
-      return;
-    }
-
-    if (this.engine.state.phase === 'triage') {
-      this.ui.inputMode = {
-        kind: 'append',
-        buffer: '',
-        placement: { target: 'triage-next' },
-        promptLabel: 'Add next (Triage)',
-      };
-      return;
-    }
-
-    const slots = this.getTimeline();
-    const selected = slots[this.ui.selectedIndex];
-    let placement: QuickAddPlacement;
-    if (selected?.kind === 'task' && !selected.anchored) {
-      placement = { target: 'now-after', afterTaskId: selected.task.id };
-    } else if (selected) {
-      const nextLiquid = slots
-        .slice(this.ui.selectedIndex + 1)
-        .find((s): s is TaskSlot => s.kind === 'task' && !s.anchored);
-      placement = nextLiquid
-        ? { target: 'now-after', beforeTaskId: nextLiquid.task.id }
-        : { target: 'now-after' };
-    } else {
-      placement = { target: 'now-after' };
-    }
+    const laterIds = this.ui.showLater ? getActiveLaterTaskIds(this.engine.state) : [];
+    const selectedLaterTaskId = laterIds[this.ui.laterSelectedIndex] ?? null;
+    const timeline = this.ui.showLater || this.engine.state.phase === 'triage' ? [] : this.getTimeline();
+    const resolved = resolveContextualQuickAdd({
+      phase: this.engine.state.phase,
+      laterOpen: this.ui.showLater,
+      selectedLaterTaskId,
+      timeline,
+      selectedIndex: this.ui.selectedIndex,
+    });
 
     this.ui.inputMode = {
       kind: 'append',
       buffer: '',
-      placement,
-      promptLabel: selected ? 'Add below cursor' : 'Add to Agenda',
+      placement: resolved.placement,
+      promptLabel: resolved.promptLabel,
     };
   }
 
@@ -244,10 +185,7 @@ export class TuiController {
   }
 
   private async cyclePhase(direction: 1 | -1): Promise<void> {
-    const current = this.engine.state.phase;
-    const idx = PHASE_ORDER.indexOf(current);
-    const next = PHASE_ORDER[(idx + direction + PHASE_ORDER.length) % PHASE_ORDER.length]!;
-    await this.switchToPhase(next);
+    await this.switchToPhase(cycleWorkflowPhase(this.engine.state.phase, direction));
   }
 
   async handleKey(key: KeyEvent): Promise<'continue' | 'quit'> {
@@ -487,17 +425,14 @@ export class TuiController {
             if (insertedIdx !== -1) {
               this.ui.selectedIndex = insertedIdx;
             }
-            this.setStatus(`Added "${task.title}" to Agenda.`);
           } else if (mode.placement.target === 'later-after') {
             const laterIds = getActiveLaterTaskIds(this.engine.state);
             const insertedIdx = laterIds.indexOf(task.id);
             if (insertedIdx !== -1) {
               this.ui.laterSelectedIndex = insertedIdx;
             }
-            this.setStatus(`Added "${task.title}" to Later.`);
-          } else {
-            this.setStatus(`Added "${task.title}" next in Triage.`);
           }
+          this.setStatus(formatQuickAddStatus(task.title, mode.placement));
         } else if (mode.kind === 'materialize') {
           if (value.length === 0) {
             this.setStatus('Empty title ignored.');
@@ -884,28 +819,11 @@ export class TuiController {
 
   private async reorderLiquidRelative(taskId: string, delta: -1 | 1): Promise<void> {
     const state: EngineState = this.engine.state;
-    const liquidOrderIndices: number[] = [];
-    for (let i = 0; i < state.nowOrder.length; i++) {
-      const id = state.nowOrder[i]!;
-      const t = state.tasks[id];
-      if (t && t.status === 'todo' && !t.anchored) {
-        liquidOrderIndices.push(i);
-      }
-    }
-
-    const currentPosInLiquids = liquidOrderIndices.findIndex(
-      (idx) => state.nowOrder[idx] === taskId,
-    );
-    if (currentPosInLiquids === -1) {
+    const targetNowIndex = getLiquidReorderTargetIndex(state, taskId, delta);
+    if (targetNowIndex === null) {
       return;
     }
 
-    const targetPosInLiquids = currentPosInLiquids + delta;
-    if (targetPosInLiquids < 0 || targetPosInLiquids >= liquidOrderIndices.length) {
-      return;
-    }
-
-    const targetNowIndex = liquidOrderIndices[targetPosInLiquids]!;
     await this.engine.reorderNow(taskId, targetNowIndex);
 
     // Follow the moved task in the recomputed timeline

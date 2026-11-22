@@ -1,0 +1,631 @@
+import { deleteLastWord, type TaskNode } from '../../core/index.js';
+import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
+import type { ObsidianViewSnapshot } from '../view-model.js';
+import {
+  clearElement,
+  type RendererHost,
+  type ShortcutHint,
+} from './dom-utils.js';
+import { renderInlineRenameForm } from './phase-agenda.js';
+
+function renderPhaseTab(
+  host: RendererHost,
+  shortcut: string,
+  label: string,
+  active: boolean,
+  action: string,
+  onClick: () => void,
+  count?: number,
+): { button: DomElement; countEl: DomElement | null } {
+  const btn = host.el('button', `sns-tab${active ? ' is-active' : ''}`, undefined, {
+    'data-action': action,
+  });
+  btn.type = 'button';
+  btn.title = `${label} (${shortcut})`;
+  btn.appendChild(host.el('span', 'sns-tab-key', shortcut));
+  btn.appendChild(host.el('span', 'sns-tab-label', label));
+  let countEl: DomElement | null = null;
+  if (count !== undefined) {
+    countEl = host.el('span', 'sns-tab-count', String(count));
+    btn.appendChild(countEl);
+  }
+  btn.addEventListener('click', (ev: DomEvent) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!host.disposed) {
+      onClick();
+    }
+  });
+  return { button: btn, countEl };
+}
+
+export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot): DomElement {
+  const header = host.el('header', 'sns-header');
+
+  const tabs = host.el('nav', 'sns-tabs', undefined, { 'aria-label': 'Workflow phases' });
+  tabs.appendChild(
+    renderPhaseTab(host, '1', 'Dump', snapshot.phase === 'dump', 'phase-dump', () => {
+      host.switchToPhase('dump');
+    }).button,
+  );
+  const triageTab = renderPhaseTab(
+    host,
+    '2',
+    'Triage',
+    snapshot.phase === 'triage',
+    'phase-triage',
+    () => {
+      host.switchToPhase('triage');
+    },
+    snapshot.triageCount > 0 ? snapshot.triageCount : undefined,
+  );
+  host.dom.triageTabEl = triageTab.button;
+  host.dom.triageCountBadgeEl = triageTab.countEl;
+  tabs.appendChild(triageTab.button);
+  tabs.appendChild(
+    renderPhaseTab(host, '3', 'Agenda', snapshot.phase === 'agenda', 'phase-agenda', () => {
+      host.switchToPhase('agenda');
+    }).button,
+  );
+  header.appendChild(tabs);
+
+  const toolbar = host.el('div', 'sns-toolbar');
+
+  const laterBtn = host.button(
+    snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : 'Later',
+    `sns-ghost-btn${host.laterDrawerOpen ? ' is-active' : ''}`,
+    'toggle-later',
+    () => {
+      host.laterDrawerOpen = !host.laterDrawerOpen;
+      host.pendingFocusTarget = 'root';
+      host.renderSnapshot(host.viewModel.getSnapshot());
+    },
+    { title: 'Toggle Later drawer (L)' },
+  );
+  host.dom.laterToggleBtnEl = laterBtn;
+  toolbar.appendChild(laterBtn);
+
+  const undoBtn = host.button(
+    '↶',
+    'sns-ghost-icon',
+    'undo',
+    () => {
+      if (!host.viewModel.getSnapshot().canUndo) {
+        return;
+      }
+      host.pendingFocusTarget =
+        host.dom.lastRenderedPhase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+      host.runAsync(() => host.viewModel.undo());
+    },
+    { disabled: !snapshot.canUndo, title: 'Undo (u)' },
+  );
+  host.dom.undoBtnEl = undoBtn;
+  toolbar.appendChild(undoBtn);
+
+  const redoBtn = host.button(
+    '↷',
+    `sns-ghost-icon${snapshot.canRedo ? '' : ' sns-is-hidden'}`,
+    'redo',
+    () => {
+      if (!host.viewModel.getSnapshot().canRedo) {
+        return;
+      }
+      host.pendingFocusTarget =
+        host.dom.lastRenderedPhase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+      host.runAsync(() => host.viewModel.redo());
+    },
+    { disabled: !snapshot.canRedo, title: 'Redo (Ctrl+r)' },
+  );
+  host.dom.redoBtnEl = redoBtn;
+  toolbar.appendChild(redoBtn);
+
+  toolbar.appendChild(
+    host.button(
+      '↻',
+      'sns-ghost-icon',
+      'reload',
+      () => {
+        host.pendingFocusTarget =
+          host.dom.lastRenderedPhase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+        host.runAsync(() => host.viewModel.reloadFromVault());
+      },
+      { title: 'Sync from Vault (R)' },
+    ),
+  );
+
+  toolbar.appendChild(
+    host.button(
+      '?',
+      `sns-ghost-icon${host.helpOpen ? ' is-active' : ''}`,
+      'toggle-help',
+      () => {
+        host.helpOpen = !host.helpOpen;
+        host.pendingFocusTarget = 'root';
+        host.renderSnapshot(host.viewModel.getSnapshot());
+      },
+      { title: 'Keyboard shortcuts (?)' },
+    ),
+  );
+
+  const clockEl = host.el('span', 'sns-clock', snapshot.nowFormatted, { 'data-role': 'clock' });
+  host.dom.clockEl = clockEl;
+  toolbar.appendChild(clockEl);
+
+  header.appendChild(toolbar);
+  return header;
+}
+
+export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; input: DomElement } {
+  const bar = host.el('div', 'sns-quick-append', undefined, { 'data-role': 'append-bar' });
+  bar.appendChild(host.el('span', 'sns-prompt-glyph', '+'));
+
+  const input = host.el('input', 'sns-inline-input sns-append-input', undefined, {
+    'data-role': 'append-input',
+    'data-focus-key': 'append',
+  });
+  input.type = 'text';
+  input.placeholder = host.appendPlaceholder;
+  input.value = host.appendDraft;
+
+  const commit = (): void => {
+    const value = input.value ?? '';
+    const placement = host.appendPlacement;
+    host.appendDraft = '';
+    input.value = '';
+    if (value.trim().length === 0) {
+      host.appendOpen = false;
+      host.pendingFocusTarget = 'root';
+      host.renderSnapshot(host.viewModel.getSnapshot());
+      return;
+    }
+    host.appendOpen = false;
+    host.pendingFocusTarget = 'root';
+    host.runAsync(async () => {
+      const created = await host.viewModel.appendThought(value, placement);
+      if (!created || host.disposed) {
+        return;
+      }
+      const fresh = host.viewModel.getSnapshot();
+      if (placement.target === 'now-after') {
+        const insertedIdx = fresh.timeline.findIndex(
+          (slot) => slot.kind === 'task' && slot.task.id === created.id,
+        );
+        if (insertedIdx !== -1) {
+          host.selectSlotAt(insertedIdx, fresh);
+        }
+      } else if (placement.target === 'later-after') {
+        const insertedIdx = fresh.laterTasks.findIndex((t) => t.id === created.id);
+        if (insertedIdx !== -1) {
+          host.selectLaterAt(insertedIdx, fresh);
+        }
+      }
+    });
+  };
+
+  const cancel = (): void => {
+    host.appendOpen = false;
+    host.appendDraft = '';
+    host.pendingFocusTarget = 'root';
+    host.renderSnapshot(host.viewModel.getSnapshot());
+  };
+
+  input.addEventListener('input', () => {
+    host.appendDraft = input.value ?? '';
+  });
+  input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      commit();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancel();
+    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.appendDraft = '';
+      input.value = '';
+    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.appendDraft = deleteLastWord(input.value ?? '');
+      input.value = host.appendDraft;
+    }
+  });
+
+  bar.appendChild(input);
+  bar.appendChild(
+    host.button('Add', 'sns-btn-primary sns-btn-compact', 'triage-append', commit),
+  );
+  bar.appendChild(host.button('×', 'sns-ghost-icon', 'append-cancel', cancel));
+
+  return { bar, input };
+}
+
+export function renderSearchBar(host: RendererHost): { bar: DomElement; input: DomElement } {
+  const bar = host.el('div', 'sns-search-bar', undefined, { 'data-role': 'search-bar' });
+  bar.appendChild(host.el('span', 'sns-prompt-glyph', '/'));
+
+  const input = host.el('input', 'sns-inline-input sns-append-input', undefined, {
+    'data-role': 'search-input',
+    'data-focus-key': 'search',
+  });
+  input.type = 'text';
+  input.placeholder = 'Jump to task…';
+  input.value = host.searchDraft;
+
+  const commit = (): void => {
+    const value = (input.value ?? '').trim();
+    host.searchOpen = false;
+    host.searchDraft = '';
+    host.searchQuery = value;
+    host.pendingFocusTarget = 'root';
+    const fresh = host.viewModel.getSnapshot();
+    host.renderSnapshot(fresh);
+    if (value.length > 0) {
+      host.jumpToSearchMatch(fresh, 1, true);
+    }
+  };
+
+  const cancel = (): void => {
+    host.searchOpen = false;
+    host.searchDraft = '';
+    host.pendingFocusTarget = 'root';
+    host.renderSnapshot(host.viewModel.getSnapshot());
+  };
+
+  input.addEventListener('input', () => {
+    host.searchDraft = input.value ?? '';
+  });
+  input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      commit();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancel();
+    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.searchDraft = '';
+      input.value = '';
+    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.searchDraft = deleteLastWord(input.value ?? '');
+      input.value = host.searchDraft;
+    }
+  });
+
+  bar.appendChild(input);
+  bar.appendChild(host.button('Jump', 'sns-btn-primary sns-btn-compact', 'search-confirm', commit));
+  bar.appendChild(host.button('×', 'sns-ghost-icon', 'search-cancel', cancel));
+
+  return { bar, input };
+}
+
+export function renderLaterDrawer(
+  host: RendererHost,
+  laterTasks: readonly TaskNode[],
+  focusTargets: Map<string, DomElement>,
+): DomElement {
+  const drawer = host.el('section', 'sns-later-drawer', undefined, {
+    'data-role': 'later-drawer',
+  });
+
+  const head = host.el('div', 'sns-later-header');
+  head.appendChild(host.el('span', 'sns-section-label', `Later · ${laterTasks.length}`));
+  head.appendChild(
+    host.button(
+      '×',
+      'sns-ghost-icon',
+      'close-later',
+      () => {
+        host.laterDrawerOpen = false;
+        host.pendingFocusTarget = 'root';
+        host.renderSnapshot(host.viewModel.getSnapshot());
+      },
+      { title: 'Close Later (L / Esc)' },
+    ),
+  );
+  drawer.appendChild(head);
+
+  if (laterTasks.length === 0) {
+    drawer.appendChild(host.el('div', 'sns-empty', 'Nothing deferred.'));
+    return drawer;
+  }
+
+  const list = host.el('div', 'sns-later-list');
+  const needle = host.searchQuery.toLowerCase();
+  for (let i = 0; i < laterTasks.length; i++) {
+    const task = laterTasks[i]!;
+    const isSelected = i === host.laterSelectedIndex;
+    const isRenaming = host.renamingTaskId === task.id;
+    const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);
+    const rowClass = [
+      'sns-later-item',
+      isSelected ? 'is-selected' : '',
+      isRenaming ? 'is-editing' : '',
+      isMatch ? 'is-search-match' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const row = host.el('div', rowClass, undefined, {
+      'data-task-id': task.id,
+      'data-selected': String(isSelected),
+    });
+    host.dom.laterItemEls.push(row);
+
+    row.addEventListener('click', () => {
+      if (!host.disposed && !isRenaming && host.laterSelectedIndex !== i) {
+        host.selectLaterAt(i, host.viewModel.getSnapshot());
+      }
+    });
+
+    if (isRenaming) {
+      const { form, input } = renderInlineRenameForm(host, task);
+      host.dom.activeInlineInputEl = input;
+      focusTargets.set('rename', input);
+      row.appendChild(form);
+    } else {
+      const titleBtn = host.el('button', 'sns-slot-title', task.title, {
+        'data-action': 'open-task',
+        'data-task-id': task.id,
+      });
+      titleBtn.type = 'button';
+      titleBtn.addEventListener('click', (ev: DomEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.laterSelectedIndex = i;
+        if (host.onOpenTask) {
+          host.runAsync(async () => host.onOpenTask!(task.id));
+        }
+      });
+      row.appendChild(titleBtn);
+    }
+    row.appendChild(host.el('span', 'sns-slot-duration', `${task.duration}m`));
+
+    const actions = host.el('div', 'sns-later-actions');
+    actions.appendChild(
+      host.button(
+        '→ Now',
+        'sns-ghost-btn',
+        'promote',
+        () => {
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.promoteToNow(task.id));
+        },
+        { title: 'Promote to Now (l / Enter)', extraAttrs: { 'data-task-id': task.id } },
+      ),
+    );
+    actions.appendChild(
+      host.button(
+        '✓',
+        'sns-icon-btn',
+        'done',
+        () => {
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.setTaskStatus(task.id, 'done'));
+        },
+        { title: 'Done (x)', extraAttrs: { 'data-task-id': task.id } },
+      ),
+    );
+    row.appendChild(actions);
+    list.appendChild(row);
+  }
+
+  drawer.appendChild(list);
+  return drawer;
+}
+
+export function getContextualHints(
+  host: RendererHost,
+  snapshot: ObsidianViewSnapshot,
+): readonly ShortcutHint[] {
+  if (host.laterDrawerOpen) {
+    return [
+      { key: 'j/k', label: 'nav' },
+      { key: 'l', label: 'now' },
+      { key: 'r', label: 'rename' },
+      { key: 'x', label: 'done' },
+      { key: 'Esc', label: 'close' },
+    ];
+  }
+  if (snapshot.phase === 'dump') {
+    if (host.dumpNormalMode) {
+      return [
+        { key: 'i', label: 'type' },
+        { key: '2', label: 'triage' },
+        { key: '3', label: 'agenda' },
+        { key: 'Tab', label: 'next' },
+        { key: '?', label: 'keys' },
+      ];
+    }
+    return [
+      { key: 'Enter', label: 'capture' },
+      { key: 'Esc', label: 'normal (2/3)' },
+      { key: 'Tab', label: 'phase' },
+      { key: 'Alt+1-3', label: 'jump' },
+    ];
+  }
+  if (snapshot.phase === 'triage') {
+    return [
+      { key: 'h', label: 'later' },
+      { key: 'l', label: 'now' },
+      { key: 'A', label: 'all' },
+      { key: 'r', label: 'rename' },
+      { key: 'a', label: 'add' },
+      { key: 'u', label: 'undo' },
+    ];
+  }
+  const selected = snapshot.timeline[host.selectedIndex];
+  if (host.searchQuery) {
+    return [
+      { key: 'n/N', label: 'match' },
+      { key: 'Esc', label: 'clear' },
+      { key: 'Enter', label: 'open' },
+    ];
+  }
+  if (selected?.kind === 'ghost') {
+    return [
+      { key: 'Enter', label: 'fill gap' },
+      { key: 'j/k', label: 'nav' },
+      { key: '/', label: 'find' },
+      { key: '?', label: 'keys' },
+    ];
+  }
+  if (selected?.kind === 'task' && selected.anchored) {
+    return [
+      { key: 'j/k', label: 'nav' },
+      { key: '+/-', label: 'dur' },
+      { key: 'S', label: 'time' },
+      { key: 's', label: 'liquid' },
+      { key: 'x', label: 'done' },
+      { key: '?', label: 'keys' },
+    ];
+  }
+  return [
+    { key: 'j/k', label: 'nav' },
+    { key: 'J/K', label: 'move' },
+    { key: 'a', label: 'add' },
+    { key: '+/-', label: 'dur' },
+    { key: 's', label: 'stone' },
+    { key: 'x', label: 'done' },
+    { key: '?', label: 'keys' },
+  ];
+}
+
+export function refreshKeyhintsInPlace(
+  host: RendererHost,
+  snapshot: ObsidianViewSnapshot,
+): void {
+  if (!host.dom.keyhintsEl) {
+    return;
+  }
+  clearElement(host.dom.keyhintsEl);
+  for (const item of getContextualHints(host, snapshot)) {
+    const pair = host.el('span', 'sns-keyhint');
+    pair.appendChild(host.el('kbd', 'sns-kbd', item.key));
+    pair.appendChild(host.el('span', undefined, item.label));
+    host.dom.keyhintsEl.appendChild(pair);
+  }
+}
+
+export function renderFooter(host: RendererHost, snapshot: ObsidianViewSnapshot): DomElement {
+  const footer = host.el('footer', 'sns-footer');
+
+  const statusWrap = host.el('div', 'sns-footer-status');
+  host.dom.footerStatusEl = statusWrap;
+  if (snapshot.statusMessage) {
+    const toneClass = snapshot.statusTone === 'error' ? 'is-error' : 'is-info';
+    statusWrap.appendChild(
+      host.el('span', `sns-status ${toneClass}`, snapshot.statusMessage, {
+        'data-role': 'status',
+      }),
+    );
+  }
+  footer.appendChild(statusWrap);
+
+  const hints = host.el('div', 'sns-keyhints', undefined, { 'data-role': 'keyhints' });
+  host.dom.keyhintsEl = hints;
+  refreshKeyhintsInPlace(host, snapshot);
+  footer.appendChild(hints);
+
+  return footer;
+}
+
+export function renderHelpOverlay(host: RendererHost): DomElement {
+  const backdrop = host.el('div', 'sns-help-backdrop', undefined, {
+    'data-role': 'help-overlay',
+  });
+  backdrop.addEventListener('click', () => {
+    if (!host.disposed) {
+      host.helpOpen = false;
+      host.pendingFocusTarget = 'root';
+      host.renderSnapshot(host.viewModel.getSnapshot());
+    }
+  });
+
+  const dialog = host.el('div', 'sns-help-dialog');
+  dialog.addEventListener('click', (ev: DomEvent) => {
+    ev.stopPropagation();
+  });
+
+  const head = host.el('div', 'sns-help-header');
+  head.appendChild(host.el('span', 'sns-help-title', 'Keyboard shortcuts'));
+  head.appendChild(
+    host.button(
+      '×',
+      'sns-ghost-icon',
+      'close-help',
+      () => {
+        host.helpOpen = false;
+        host.pendingFocusTarget = 'root';
+        host.renderSnapshot(host.viewModel.getSnapshot());
+      },
+      { title: 'Close (Esc / ?)' },
+    ),
+  );
+  dialog.appendChild(head);
+
+  const groups: Array<{ title: string; rows: Array<[string, string]> }> = [
+    {
+      title: 'Global',
+      rows: [
+        ['1 / 2 / 3', 'Switch Dump / Triage / Agenda'],
+        ['Alt+1/2/3', 'Jump directly (even while typing)'],
+        ['Tab / S-Tab', 'Cycle phase forward / backward'],
+        ['a', 'Quick-add here (below cursor / next in Triage)'],
+        ['L', 'Toggle Later drawer'],
+        ['u / ^r', 'Undo / Redo'],
+        ['R', 'Sync from Vault'],
+        ['?', 'Toggle this guide'],
+      ],
+    },
+    {
+      title: 'Brain Dump & Triage',
+      rows: [
+        ['Enter', 'Capture thought (type "done" to finish)'],
+        ['Esc', 'Exit input → Normal mode (then 2/3, i to type)'],
+        ['Esc Esc', 'Finish Dump → Triage / Agenda'],
+        ['h / ←', 'Triage → Later'],
+        ['l / →', 'Triage → Now'],
+        ['A / r / o', 'Accept all / Rename / Open note'],
+      ],
+    },
+    {
+      title: 'Agenda',
+      rows: [
+        ['j / k / g / G', 'Move selection'],
+        ['/  n / N', 'Find task / Next & prev'],
+        ['J / K', 'Reorder liquid task'],
+        ['+ / -', 'Step duration'],
+        ['s / S', 'Toggle Stone at position / Set time'],
+        ['r', 'Rename task'],
+        ['x / Space', 'Mark done'],
+        ['d', 'Defer to Later'],
+        ['Enter / o', 'Open note / Materialize ghost'],
+      ],
+    },
+  ];
+
+  const grid = host.el('div', 'sns-help-grid');
+  for (const group of groups) {
+    const col = host.el('div', 'sns-help-group');
+    col.appendChild(host.el('div', 'sns-section-label', group.title));
+    for (const [k, desc] of group.rows) {
+      const row = host.el('div', 'sns-help-row');
+      row.appendChild(host.el('kbd', 'sns-kbd', k));
+      row.appendChild(host.el('span', 'sns-help-desc', desc));
+      col.appendChild(row);
+    }
+    grid.appendChild(col);
+  }
+
+  dialog.appendChild(grid);
+  backdrop.appendChild(dialog);
+  return backdrop;
+}

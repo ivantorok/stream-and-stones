@@ -1,0 +1,599 @@
+import {
+  deleteLastWord,
+  formatDurationBadge,
+  type TaskNode,
+} from '../../core/index.js';
+import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
+import type {
+  ObsidianGhostSlotView,
+  ObsidianTaskSlotView,
+  ObsidianViewSnapshot,
+} from '../view-model.js';
+import {
+  ghostKey,
+  slotKey,
+  type RendererDomRefs,
+  type RendererHost,
+} from './dom-utils.js';
+
+export function updateAgendaClockInPlace(
+  dom: RendererDomRefs,
+  snapshot: ObsidianViewSnapshot,
+): boolean {
+  if (
+    dom.slotCardEls.length === 0 ||
+    dom.slotCardEls.length !== snapshot.timeline.length ||
+    dom.slotTimeEls.length !== snapshot.timeline.length ||
+    dom.renderedSlotKeys.length !== snapshot.timeline.length ||
+    dom.renderedSlotDurations.length !== snapshot.timeline.length
+  ) {
+    return false;
+  }
+
+  for (let i = 0; i < snapshot.timeline.length; i++) {
+    const slot = snapshot.timeline[i]!;
+    if (slotKey(slot) !== dom.renderedSlotKeys[i]) {
+      return false;
+    }
+    const duration = slot.kind === 'ghost' ? slot.durationMinutes : slot.rollupDurationMinutes;
+    if (duration !== dom.renderedSlotDurations[i]) {
+      return false;
+    }
+  }
+
+  if (dom.clockEl) {
+    dom.clockEl.textContent = snapshot.nowFormatted;
+  }
+  for (let i = 0; i < snapshot.timeline.length; i++) {
+    const slot = snapshot.timeline[i]!;
+    dom.slotTimeEls[i]!.textContent = `${slot.startFormatted} – ${slot.endFormatted}`;
+  }
+  return true;
+}
+
+export function renderAgendaPhase(
+  host: RendererHost,
+  snapshot: ObsidianViewSnapshot,
+  focusTargets: Map<string, DomElement>,
+): DomElement {
+  const section = host.el('div', 'sns-agenda-section', undefined, { 'data-role': 'agenda-view' });
+
+  if (snapshot.timeline.length === 0) {
+    const emptyWrap = host.el('div', 'sns-empty-state');
+    emptyWrap.appendChild(host.el('div', 'sns-empty', 'Stream is clear.'));
+    emptyWrap.appendChild(
+      host.button(
+        'Capture a thought',
+        'sns-ghost-btn is-accent',
+        'phase-dump',
+        () => {
+          host.pendingFocusTarget = 'dump';
+          host.runAsync(() => host.viewModel.setPhase('dump'));
+        },
+        { title: 'Switch to Brain Dump (1)' },
+      ),
+    );
+    section.appendChild(emptyWrap);
+    return section;
+  }
+
+  const list = host.el('div', 'sns-timeline-list', undefined, { 'data-role': 'timeline-list' });
+  const liquidIds = snapshot.timeline
+    .filter((s): s is ObsidianTaskSlotView => s.kind === 'task' && !s.anchored)
+    .map((s) => s.task.id);
+
+  for (let i = 0; i < snapshot.timeline.length; i++) {
+    const slot = snapshot.timeline[i]!;
+    const isSelected = !host.laterDrawerOpen && i === host.selectedIndex;
+    let cardEl: DomElement;
+    if (slot.kind === 'ghost') {
+      cardEl = renderGhostCard(host, slot, i, isSelected, focusTargets);
+    } else {
+      const liquidPos = liquidIds.indexOf(slot.task.id);
+      cardEl = renderTaskCard(
+        host,
+        slot,
+        i,
+        isSelected,
+        {
+          canMoveUp: liquidPos > 0,
+          canMoveDown: liquidPos !== -1 && liquidPos < liquidIds.length - 1,
+        },
+        focusTargets,
+      );
+    }
+    host.dom.slotCardEls.push(cardEl);
+    host.dom.renderedSlotKeys.push(slotKey(slot));
+    host.dom.renderedSlotDurations.push(
+      slot.kind === 'ghost' ? slot.durationMinutes : slot.rollupDurationMinutes,
+    );
+    list.appendChild(cardEl);
+  }
+
+  section.appendChild(list);
+  return section;
+}
+
+export function renderTaskCard(
+  host: RendererHost,
+  slot: ObsidianTaskSlotView,
+  index: number,
+  isSelected: boolean,
+  reorder: { canMoveUp: boolean; canMoveDown: boolean },
+  focusTargets: Map<string, DomElement>,
+): DomElement {
+  const isEditing =
+    host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id;
+  const isSearchMatch =
+    host.searchQuery.length > 0 &&
+    slot.task.title.toLowerCase().includes(host.searchQuery.toLowerCase());
+  const classes = [
+    'sns-slot-card',
+    slot.anchored ? 'is-stone' : 'is-liquid',
+    isSelected ? 'is-selected' : '',
+    isEditing ? 'is-editing' : '',
+    isSearchMatch ? 'is-search-match' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const card = host.el('div', classes, undefined, {
+    'data-slot-kind': 'task',
+    'data-task-id': slot.task.id,
+    'data-anchored': String(slot.anchored),
+    'data-selected': String(isSelected),
+  });
+
+  card.addEventListener('click', () => {
+    if (!host.disposed && !isEditing && host.selectedIndex !== index) {
+      host.selectSlotAt(index, host.viewModel.getSnapshot());
+    }
+  });
+
+  const main = host.el('div', 'sns-slot-main');
+  const timeBtn = host.el(
+    'button',
+    'sns-slot-time',
+    `${slot.startFormatted} – ${slot.endFormatted}`,
+    {
+      'data-role': 'slot-time',
+      'data-action': 'reschedule-anchor',
+      'data-task-id': slot.task.id,
+    },
+  );
+  host.dom.slotTimeEls.push(timeBtn);
+  timeBtn.type = 'button';
+  timeBtn.title = 'Set / reschedule Stone time (S)';
+  timeBtn.addEventListener('click', (ev: DomEvent) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!host.disposed) {
+      host.selectedIndex = index;
+      const freshSlot = host.viewModel.getSnapshot().timeline[index];
+      host.openAnchorEditor(freshSlot?.kind === 'task' ? freshSlot : slot);
+    }
+  });
+  main.appendChild(timeBtn);
+
+  if (slot.anchored) {
+    main.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: 'Anchored Stone (Kő)' }));
+  }
+
+  if (host.renamingTaskId === slot.task.id) {
+    const { form, input } = renderInlineRenameForm(host, slot.task);
+    host.dom.activeInlineInputEl = input;
+    focusTargets.set('rename', input);
+    main.appendChild(form);
+  } else {
+    const titleBtn = host.el('button', 'sns-slot-title', slot.task.title, {
+      'data-action': 'open-task',
+      'data-task-id': slot.task.id,
+    });
+    titleBtn.type = 'button';
+    titleBtn.title = `Open ${slot.task.id}.md (Enter / o)`;
+    titleBtn.addEventListener('click', (ev: DomEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.selectedIndex = index;
+      host.selectedSlotKey = `task:${slot.task.id}`;
+      if (host.onOpenTask) {
+        host.runAsync(async () => host.onOpenTask!(slot.task.id));
+      }
+    });
+    main.appendChild(titleBtn);
+  }
+
+  main.appendChild(
+    host.el(
+      'span',
+      'sns-slot-duration',
+      formatDurationBadge(
+        slot.ownDurationMinutes,
+        slot.rollupDurationMinutes,
+        slot.linkedTodoCount,
+      ),
+      { 'data-role': 'slot-duration' },
+    ),
+  );
+  card.appendChild(main);
+
+  const actions = host.el('div', 'sns-slot-actions');
+
+  if (host.anchoringTaskId === slot.task.id) {
+    const { form, input } = renderInlineAnchorForm(host, slot.task);
+    host.dom.activeInlineInputEl = input;
+    focusTargets.set('anchor', input);
+    actions.appendChild(form);
+  } else {
+    actions.appendChild(
+      host.button(
+        '✓',
+        'sns-icon-btn',
+        'done',
+        () => {
+          host.selectedSlotKey = null;
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, 'done'));
+        },
+        { title: 'Done (x)', extraAttrs: { 'data-task-id': slot.task.id } },
+      ),
+    );
+
+    if (!slot.anchored) {
+      actions.appendChild(
+        host.button(
+          '↑',
+          'sns-icon-btn',
+          'move-up',
+          () => {
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = 'root';
+            host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, -1));
+          },
+          {
+            disabled: !reorder.canMoveUp,
+            title: 'Move up (K)',
+            extraAttrs: { 'data-task-id': slot.task.id },
+          },
+        ),
+      );
+      actions.appendChild(
+        host.button(
+          '↓',
+          'sns-icon-btn',
+          'move-down',
+          () => {
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = 'root';
+            host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, 1));
+          },
+          {
+            disabled: !reorder.canMoveDown,
+            title: 'Move down (J)',
+            extraAttrs: { 'data-task-id': slot.task.id },
+          },
+        ),
+      );
+    }
+
+    actions.appendChild(
+      host.button(
+        '−',
+        'sns-icon-btn',
+        'dur-down',
+        () => {
+          host.selectedSlotKey = `task:${slot.task.id}`;
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'down'));
+        },
+        { title: 'Shorter (-)', extraAttrs: { 'data-task-id': slot.task.id } },
+      ),
+    );
+    actions.appendChild(
+      host.button(
+        '+',
+        'sns-icon-btn',
+        'dur-up',
+        () => {
+          host.selectedSlotKey = `task:${slot.task.id}`;
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'up'));
+        },
+        { title: 'Longer (+)', extraAttrs: { 'data-task-id': slot.task.id } },
+      ),
+    );
+    actions.appendChild(
+      host.button(
+        slot.anchored ? '◇' : '◆',
+        'sns-icon-btn',
+        'toggle-anchor',
+        () => {
+          host.selectedSlotKey = `task:${slot.task.id}`;
+          host.pendingFocusTarget = 'root';
+          if (slot.anchored) {
+            host.runAsync(() => host.viewModel.unanchorStone(slot.task.id));
+          } else {
+            host.runAsync(() => host.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
+          }
+        },
+        {
+          title: slot.anchored
+            ? 'Unanchor back to Liquid (s)'
+            : 'Anchor as Stone at current position (s)',
+          extraAttrs: { 'data-task-id': slot.task.id },
+        },
+      ),
+    );
+    actions.appendChild(
+      host.button(
+        '✎',
+        'sns-icon-btn',
+        'start-rename',
+        () => host.openRenameEditor(slot),
+        { title: 'Rename (r)', extraAttrs: { 'data-task-id': slot.task.id } },
+      ),
+    );
+    actions.appendChild(
+      host.button(
+        '→',
+        'sns-icon-btn',
+        'defer',
+        () => {
+          host.selectedSlotKey = null;
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
+        },
+        { title: 'Defer to Later (d)', extraAttrs: { 'data-task-id': slot.task.id } },
+      ),
+    );
+  }
+
+  card.appendChild(actions);
+  return card;
+}
+
+export function renderInlineAnchorForm(
+  host: RendererHost,
+  task: TaskNode,
+): { form: DomElement; input: DomElement } {
+  const form = host.el('div', 'sns-inline-form', undefined, {
+    'data-role': 'anchor-form',
+    'data-task-id': task.id,
+  });
+  const input = host.el('input', 'sns-inline-input sns-time-input', undefined, {
+    'data-role': 'anchor-input',
+    'data-task-id': task.id,
+    'data-focus-key': 'anchor',
+  });
+  input.type = 'text';
+  input.placeholder = 'HH:MM';
+  input.value = host.anchorDraft;
+
+  const commit = (): void => {
+    const value = input.value ?? '';
+    const refDate = host.anchoringReferenceDate ?? undefined;
+    host.anchoringTaskId = null;
+    host.anchorDraft = '';
+    host.anchoringReferenceDate = null;
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.anchorStone(task.id, value, refDate));
+  };
+
+  const cancel = (): void => {
+    host.anchoringTaskId = null;
+    host.anchorDraft = '';
+    host.anchoringReferenceDate = null;
+    host.pendingFocusTarget = 'root';
+    host.renderSnapshot(host.viewModel.getSnapshot());
+  };
+
+  input.addEventListener('input', () => {
+    host.anchorDraft = input.value ?? '';
+  });
+  input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      commit();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancel();
+    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.anchorDraft = '';
+      input.value = '';
+    }
+  });
+
+  form.appendChild(input);
+  form.appendChild(
+    host.button('Set', 'sns-btn-primary sns-btn-compact', 'anchor-confirm', commit),
+  );
+  form.appendChild(host.button('×', 'sns-ghost-icon', 'anchor-cancel', cancel));
+
+  return { form, input };
+}
+
+export function renderInlineRenameForm(
+  host: RendererHost,
+  task: TaskNode,
+): { form: DomElement; input: DomElement } {
+  const form = host.el('div', 'sns-inline-form', undefined, {
+    'data-role': 'rename-form',
+    'data-task-id': task.id,
+  });
+  const input = host.el('input', 'sns-inline-input', undefined, {
+    'data-role': 'rename-input',
+    'data-task-id': task.id,
+    'data-focus-key': 'rename',
+  });
+  input.type = 'text';
+  input.value = host.renameDraft;
+
+  const commit = (): void => {
+    const value = input.value ?? '';
+    host.renamingTaskId = null;
+    host.renameDraft = '';
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.renameTask(task.id, value));
+  };
+
+  const cancel = (): void => {
+    host.renamingTaskId = null;
+    host.renameDraft = '';
+    host.pendingFocusTarget = 'root';
+    host.renderSnapshot(host.viewModel.getSnapshot());
+  };
+
+  input.addEventListener('input', () => {
+    host.renameDraft = input.value ?? '';
+  });
+  input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      commit();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancel();
+    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.renameDraft = '';
+      input.value = '';
+    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.renameDraft = deleteLastWord(input.value ?? '');
+      input.value = host.renameDraft;
+    }
+  });
+
+  form.appendChild(input);
+  form.appendChild(
+    host.button('Save', 'sns-btn-primary sns-btn-compact', 'rename-confirm', commit),
+  );
+  form.appendChild(host.button('×', 'sns-ghost-icon', 'rename-cancel', cancel));
+
+  return { form, input };
+}
+
+export function renderGhostCard(
+  host: RendererHost,
+  slot: ObsidianGhostSlotView,
+  index: number,
+  isSelected: boolean,
+  focusTargets: Map<string, DomElement>,
+): DomElement {
+  const key = ghostKey(slot.ghost);
+  const isMaterializing = host.materializingGhostKey === key;
+
+  const classes = [
+    'sns-slot-card',
+    'is-ghost',
+    isSelected ? 'is-selected' : '',
+    isMaterializing ? 'is-editing' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const card = host.el('div', classes, undefined, {
+    'data-slot-kind': 'ghost',
+    'data-ghost-key': key,
+    'data-selected': String(isSelected),
+  });
+
+  const main = host.el('div', 'sns-slot-main');
+  const ghostTimeEl = host.el('span', 'sns-slot-time', `${slot.startFormatted} – ${slot.endFormatted}`, {
+    'data-role': 'slot-time',
+  });
+  host.dom.slotTimeEls.push(ghostTimeEl);
+  main.appendChild(ghostTimeEl);
+
+  if (isMaterializing) {
+    const form = host.el('div', 'sns-inline-form', undefined, { 'data-role': 'ghost-form' });
+    const input = host.el('input', 'sns-inline-input', undefined, {
+      'data-role': 'ghost-input',
+      'data-ghost-key': key,
+      'data-focus-key': 'ghost',
+    });
+    input.type = 'text';
+    input.placeholder = `Fill ${slot.durationMinutes}m gap…`;
+    input.value = host.ghostDraft;
+
+    const commit = (): void => {
+      const title = (input.value ?? '').trim();
+      if (title.length === 0) {
+        return;
+      }
+      host.materializingGhostKey = null;
+      host.ghostDraft = '';
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.materializeGhost(slot.ghost, title));
+    };
+
+    const cancel = (): void => {
+      host.materializingGhostKey = null;
+      host.ghostDraft = '';
+      host.pendingFocusTarget = 'root';
+      host.renderSnapshot(host.viewModel.getSnapshot());
+    };
+
+    input.addEventListener('input', () => {
+      host.ghostDraft = input.value ?? '';
+    });
+    input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        commit();
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancel();
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.ghostDraft = '';
+        input.value = '';
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.ghostDraft = deleteLastWord(input.value ?? '');
+        input.value = host.ghostDraft;
+      }
+    });
+
+    form.appendChild(input);
+    form.appendChild(
+      host.button('Fill', 'sns-btn-primary sns-btn-compact', 'ghost-confirm', commit),
+    );
+    form.appendChild(host.button('×', 'sns-ghost-icon', 'ghost-cancel', cancel));
+    main.appendChild(form);
+
+    host.dom.activeInlineInputEl = input;
+    focusTargets.set('ghost', input);
+  } else {
+    main.appendChild(host.el('span', 'sns-ghost-label', `${slot.durationMinutes}m gap`));
+    card.addEventListener('click', () => {
+      if (host.disposed) {
+        return;
+      }
+      host.selectedIndex = index;
+      const freshSlot = host.viewModel.getSnapshot().timeline[index];
+      host.openGhostEditor(freshSlot?.kind === 'ghost' ? freshSlot : slot);
+    });
+  }
+
+  main.appendChild(
+    host.el('span', 'sns-slot-duration', `${slot.durationMinutes}m`, {
+      'data-role': 'slot-duration',
+    }),
+  );
+
+  card.appendChild(main);
+  return card;
+}

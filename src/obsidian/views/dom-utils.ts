@@ -1,0 +1,275 @@
+import type {
+  EngineState,
+  GhostSlot,
+  QuickAddPlacement,
+  TaskNode,
+  WorkflowPhase,
+} from '../../core/index.js';
+import type {
+  DomDocument,
+  DomElement,
+  DomEvent,
+  DomKeyboardEvent,
+} from '../types.js';
+import type {
+  ObsidianGhostSlotView,
+  ObsidianTaskSlotView,
+  ObsidianTimelineSlotView,
+  ObsidianViewModel,
+  ObsidianViewSnapshot,
+} from '../view-model.js';
+
+export type PendingFocusTarget =
+  | 'root'
+  | 'dump'
+  | 'append'
+  | 'anchor'
+  | 'rename'
+  | 'ghost'
+  | 'search'
+  | null;
+
+export interface ShortcutHint {
+  readonly key: string;
+  readonly label: string;
+}
+
+export interface RendererDomRefs {
+  rootEl: DomElement | null;
+  clockEl: DomElement | null;
+  dumpPromptEl: DomElement | null;
+  dumpInputEl: DomElement | null;
+  dumpCountEl: DomElement | null;
+  footerStatusEl: DomElement | null;
+  triageTabEl: DomElement | null;
+  triageCountBadgeEl: DomElement | null;
+  laterToggleBtnEl: DomElement | null;
+  undoBtnEl: DomElement | null;
+  redoBtnEl: DomElement | null;
+  activeInlineInputEl: DomElement | null;
+  slotCardEls: DomElement[];
+  slotTimeEls: DomElement[];
+  renderedSlotKeys: string[];
+  renderedSlotDurations: number[];
+  laterItemEls: DomElement[];
+  keyhintsEl: DomElement | null;
+  lastRenderedPhase: WorkflowPhase | null;
+  lastRenderedState: EngineState | null;
+  lastRenderedLaterOpen: boolean;
+  lastRenderedHelpOpen: boolean;
+}
+
+export function createEmptyDomRefs(): RendererDomRefs {
+  return {
+    rootEl: null,
+    clockEl: null,
+    dumpPromptEl: null,
+    dumpInputEl: null,
+    dumpCountEl: null,
+    footerStatusEl: null,
+    triageTabEl: null,
+    triageCountBadgeEl: null,
+    laterToggleBtnEl: null,
+    undoBtnEl: null,
+    redoBtnEl: null,
+    activeInlineInputEl: null,
+    slotCardEls: [],
+    slotTimeEls: [],
+    renderedSlotKeys: [],
+    renderedSlotDurations: [],
+    laterItemEls: [],
+    keyhintsEl: null,
+    lastRenderedPhase: null,
+    lastRenderedState: null,
+    lastRenderedLaterOpen: false,
+    lastRenderedHelpOpen: false,
+  };
+}
+
+export interface RendererHost {
+  readonly doc: DomDocument;
+  readonly viewModel: ObsidianViewModel;
+  readonly disposed: boolean;
+  readonly swipeThresholdPx: number;
+  readonly onOpenTask?: (taskId: string) => void | Promise<void>;
+  readonly dom: RendererDomRefs;
+
+  selectedIndex: number;
+  selectedSlotKey: string | null;
+  laterDrawerOpen: boolean;
+  laterSelectedIndex: number;
+  helpOpen: boolean;
+  appendOpen: boolean;
+  searchOpen: boolean;
+  dumpDraft: string;
+  dumpNormalMode: boolean;
+  appendDraft: string;
+  appendPlacement: QuickAddPlacement;
+  appendPlaceholder: string;
+  searchDraft: string;
+  searchQuery: string;
+  anchoringTaskId: string | null;
+  anchorDraft: string;
+  anchoringReferenceDate: Date | null;
+  renamingTaskId: string | null;
+  renameDraft: string;
+  materializingGhostKey: string | null;
+  ghostDraft: string;
+  pendingFocusTarget: PendingFocusTarget;
+  isDraggingCard: boolean;
+  swipeRafId: number | null;
+  deferredSnapshot: ObsidianViewSnapshot | null;
+
+  el(
+    tag: string,
+    className?: string,
+    text?: string,
+    attrs?: Record<string, string>,
+  ): DomElement;
+  button(
+    label: string,
+    className: string,
+    action: string,
+    onClick: () => void,
+    options?: { disabled?: boolean; title?: string; extraAttrs?: Record<string, string> },
+  ): DomElement;
+  renderKeyedAction(
+    shortcut: string,
+    label: string,
+    className: string,
+    action: string,
+    onClick: () => void,
+  ): DomElement;
+  runAsync(operation: () => Promise<unknown>): void;
+  renderSnapshot(snapshot: ObsidianViewSnapshot): void;
+  switchToPhase(phase: WorkflowPhase): void;
+  cyclePhase(currentPhase: WorkflowPhase, direction: 1 | -1): void;
+  setDumpNormalMode(normal: boolean, snapshot: ObsidianViewSnapshot): void;
+  selectSlotAt(index: number, snapshot: ObsidianViewSnapshot): void;
+  selectLaterAt(index: number, snapshot: ObsidianViewSnapshot): void;
+  jumpToSearchMatch(
+    snapshot: ObsidianViewSnapshot,
+    direction: 1 | -1,
+    includeCurrent?: boolean,
+  ): void;
+  openAnchorEditor(slot: ObsidianTaskSlotView): void;
+  openRenameEditor(slot: ObsidianTaskSlotView): void;
+  openRenameEditorForTask(task: TaskNode, selectAgendaSlot?: boolean): void;
+  openGhostEditor(slot: ObsidianGhostSlotView): void;
+  openSearchEditor(): void;
+  openAppendEditor(snapshot?: ObsidianViewSnapshot): void;
+  hasOpenInlineEditor(): boolean;
+}
+
+export function clearElement(el: DomElement): void {
+  while (el.firstChild) {
+    el.removeChild(el.firstChild);
+  }
+}
+
+export function ghostKey(ghost: GhostSlot): string {
+  return `${ghost.beforeStoneTaskId}:${ghost.beforeLiquidTaskId ?? ''}`;
+}
+
+export function slotKey(slot: ObsidianTimelineSlotView): string {
+  return slot.kind === 'task' ? `task:${slot.task.id}` : `ghost:${ghostKey(slot.ghost)}`;
+}
+
+export function isEditableTarget(target: DomElement | null | undefined): boolean {
+  if (!target) {
+    return false;
+  }
+  const tag = target.tagName.toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+export function getAltPhaseShortcut(ev: DomKeyboardEvent): WorkflowPhase | null {
+  if (!ev.altKey || ev.ctrlKey || ev.metaKey) {
+    return null;
+  }
+  if (ev.key === '1' || ev.code === 'Digit1') {
+    return 'dump';
+  }
+  if (ev.key === '2' || ev.code === 'Digit2') {
+    return 'triage';
+  }
+  if (ev.key === '3' || ev.code === 'Digit3') {
+    return 'agenda';
+  }
+  return null;
+}
+
+export function createDomElement(
+  doc: DomDocument,
+  tag: string,
+  className?: string,
+  text?: string,
+  attrs?: Record<string, string>,
+): DomElement {
+  const node = doc.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  if (text !== undefined) {
+    node.textContent = text;
+  }
+  if (attrs) {
+    for (const [key, value] of Object.entries(attrs)) {
+      node.setAttribute(key, value);
+    }
+  }
+  return node;
+}
+
+export function createDomButton(
+  doc: DomDocument,
+  isDisposed: () => boolean,
+  label: string,
+  className: string,
+  action: string,
+  onClick: () => void,
+  options: { disabled?: boolean; title?: string; extraAttrs?: Record<string, string> } = {},
+): DomElement {
+  const btn = createDomElement(doc, 'button', className, label, {
+    'data-action': action,
+    ...options.extraAttrs,
+  });
+  btn.type = 'button';
+  if (options.disabled) {
+    btn.disabled = true;
+  }
+  if (options.title) {
+    btn.title = options.title;
+  }
+  btn.addEventListener('click', (ev: DomEvent) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!btn.disabled && !isDisposed()) {
+      onClick();
+    }
+  });
+  return btn;
+}
+
+export function createDomKeyedAction(
+  doc: DomDocument,
+  isDisposed: () => boolean,
+  shortcut: string,
+  label: string,
+  className: string,
+  action: string,
+  onClick: () => void,
+): DomElement {
+  const btn = createDomElement(doc, 'button', className, undefined, { 'data-action': action });
+  btn.type = 'button';
+  btn.appendChild(createDomElement(doc, 'kbd', 'sns-kbd', shortcut));
+  btn.appendChild(createDomElement(doc, 'span', undefined, label));
+  btn.addEventListener('click', (ev: DomEvent) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!isDisposed()) {
+      onClick();
+    }
+  });
+  return btn;
+}

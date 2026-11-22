@@ -1,0 +1,218 @@
+import type { TaskNode } from '../../core/index.js';
+import type { DomElement, DomPointerEvent } from '../types.js';
+import type { ObsidianViewSnapshot } from '../view-model.js';
+import type { RendererHost } from './dom-utils.js';
+import { renderInlineRenameForm } from './phase-agenda.js';
+
+/**
+ * Outer horizontal screen-edge deadzone (px) for touch pointers so Obsidian Mobile's
+ * left/right sidebar drawer edge-swipe gestures are never hijacked by Triage card drags.
+ */
+export const TOUCH_EDGE_GUARD_PX = 24;
+
+function isTouchEdgeGesture(ev: DomPointerEvent): boolean {
+  if (ev.pointerType !== 'touch') {
+    return false;
+  }
+  if (ev.clientX <= TOUCH_EDGE_GUARD_PX) {
+    return true;
+  }
+  const viewportWidth =
+    typeof globalThis.innerWidth === 'number' && globalThis.innerWidth > 0
+      ? globalThis.innerWidth
+      : null;
+  if (viewportWidth !== null && ev.clientX >= viewportWidth - TOUCH_EDGE_GUARD_PX) {
+    return true;
+  }
+  return false;
+}
+
+export function renderTriagePhase(
+  host: RendererHost,
+  snapshot: ObsidianViewSnapshot,
+  focusTargets: Map<string, DomElement>,
+): DomElement {
+  const section = host.el('div', 'sns-triage-section', undefined, { 'data-role': 'triage-view' });
+
+  if (!snapshot.triageCard) {
+    const emptyWrap = host.el('div', 'sns-empty-state');
+    emptyWrap.appendChild(host.el('div', 'sns-empty', 'Queue clear.'));
+    emptyWrap.appendChild(
+      host.button(
+        'Open Agenda →',
+        'sns-ghost-btn is-accent',
+        'phase-agenda',
+        () => {
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.setPhase('agenda'));
+        },
+        { title: 'Switch to Agenda (3 / Enter)' },
+      ),
+    );
+    section.appendChild(emptyWrap);
+    return section;
+  }
+
+  section.appendChild(
+    renderSwipeCard(host, snapshot.triageCard, snapshot.triageCount, focusTargets),
+  );
+
+  const controls = host.el('div', 'sns-triage-actions');
+  controls.appendChild(
+    host.renderKeyedAction('h', '← Later', 'sns-ghost-btn sns-btn-later', 'triage-later', () => {
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.triageDecision('later'));
+    }),
+  );
+  controls.appendChild(
+    host.renderKeyedAction('A', 'Accept all', 'sns-ghost-btn', 'triage-accept-all', () => {
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.acceptAllTriage());
+    }),
+  );
+  controls.appendChild(
+    host.renderKeyedAction('l', 'Now →', 'sns-ghost-btn sns-btn-now', 'triage-now', () => {
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.triageDecision('now'));
+    }),
+  );
+  section.appendChild(controls);
+
+  if (snapshot.triageUpcoming.length > 0) {
+    const upNext = host.el('div', 'sns-triage-upcoming');
+    const list = host.el('ul', 'sns-quiet-list');
+    for (const task of snapshot.triageUpcoming.slice(0, 4)) {
+      list.appendChild(host.el('li', 'sns-quiet-item', task.title));
+    }
+    upNext.appendChild(list);
+    section.appendChild(upNext);
+  }
+
+  return section;
+}
+
+export function renderSwipeCard(
+  host: RendererHost,
+  task: TaskNode,
+  remainingCount: number,
+  focusTargets: Map<string, DomElement>,
+): DomElement {
+  const isRenaming = host.renamingTaskId === task.id;
+  const card = host.el('div', `sns-triage-card${isRenaming ? ' is-editing' : ''}`, undefined, {
+    'data-role': 'triage-card',
+    'data-task-id': task.id,
+  });
+
+  card.appendChild(
+    host.el('div', 'sns-triage-meta', `1 / ${remainingCount}  ·  ${task.duration}m`),
+  );
+
+  if (isRenaming) {
+    const { form, input } = renderInlineRenameForm(host, task);
+    host.dom.activeInlineInputEl = input;
+    focusTargets.set('rename', input);
+    card.appendChild(form);
+    return card;
+  }
+
+  card.appendChild(
+    host.el('div', 'sns-triage-title', task.title, { 'data-role': 'triage-title' }),
+  );
+
+  let activePointerId: number | null = null;
+  let startX = 0;
+  let pendingDeltaX = 0;
+  let swipeZone: -1 | 0 | 1 = 0;
+
+  const applyDragFrame = (deltaX: number): void => {
+    const rotation = Math.max(-10, Math.min(10, deltaX / 20));
+    card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
+    const nextZone: -1 | 0 | 1 =
+      deltaX >= host.swipeThresholdPx ? 1 : deltaX <= -host.swipeThresholdPx ? -1 : 0;
+    if (nextZone !== swipeZone) {
+      swipeZone = nextZone;
+      card.classList.toggle('swipe-now', nextZone === 1);
+      card.classList.toggle('swipe-later', nextZone === -1);
+    }
+  };
+
+  const cancelSwipeRaf = (): void => {
+    if (host.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(host.swipeRafId);
+      host.swipeRafId = null;
+    }
+  };
+
+  const resetVisual = (): void => {
+    cancelSwipeRaf();
+    card.style.transform = '';
+    swipeZone = 0;
+    card.classList.remove('swipe-now', 'swipe-later', 'is-dragging');
+  };
+
+  card.addEventListener('pointerdown', (ev: DomPointerEvent) => {
+    if (ev.button !== undefined && ev.button !== 0) {
+      return;
+    }
+    if (isTouchEdgeGesture(ev)) {
+      return;
+    }
+    activePointerId = ev.pointerId;
+    startX = ev.clientX;
+    pendingDeltaX = 0;
+    swipeZone = 0;
+    host.isDraggingCard = true;
+    card.classList.add('is-dragging');
+    card.setPointerCapture?.(ev.pointerId);
+  });
+
+  card.addEventListener('pointermove', (ev: DomPointerEvent) => {
+    if (activePointerId === null || ev.pointerId !== activePointerId) {
+      return;
+    }
+    pendingDeltaX = ev.clientX - startX;
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      if (host.swipeRafId === null) {
+        host.swipeRafId = globalThis.requestAnimationFrame(() => {
+          host.swipeRafId = null;
+          if (!host.disposed && activePointerId !== null) {
+            applyDragFrame(pendingDeltaX);
+          }
+        });
+      }
+    } else {
+      applyDragFrame(pendingDeltaX);
+    }
+  });
+
+  const finishDrag = (ev: DomPointerEvent, cancelled: boolean): void => {
+    if (activePointerId === null || ev.pointerId !== activePointerId) {
+      return;
+    }
+    const deltaX = cancelled ? 0 : ev.clientX - startX;
+    const pointerId = activePointerId;
+    activePointerId = null;
+    host.isDraggingCard = false;
+    card.releasePointerCapture?.(pointerId);
+    resetVisual();
+
+    const pending = host.deferredSnapshot;
+    host.deferredSnapshot = null;
+
+    const committed = !cancelled && Math.abs(deltaX) >= host.swipeThresholdPx;
+    if (!cancelled && deltaX !== 0) {
+      if (committed) {
+        host.pendingFocusTarget = 'root';
+      }
+      host.runAsync(() => host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx));
+    }
+    if (!committed && pending) {
+      host.renderSnapshot(pending);
+    }
+  };
+
+  card.addEventListener('pointerup', (ev: DomPointerEvent) => finishDrag(ev, false));
+  card.addEventListener('pointercancel', (ev: DomPointerEvent) => finishDrag(ev, true));
+
+  return card;
+}

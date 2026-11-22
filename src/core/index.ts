@@ -59,3 +59,22 @@ export {
   formatLocalIsoDateTime,
   parseDueInput,
 } from './time.js';
+
+export {
+  canReorderLiquidTask,
+  cycleWorkflowPhase,
+  deleteLastWord,
+  findLaterSearchMatches,
+  findTimelineSearchMatches,
+  formatDurationBadge,
+  formatQuickAddStatus,
+  getLiquidReorderTargetIndex,
+  PHASE_ORDER,
+  resolveContextualQuickAdd,
+  resolveNextSearchMatchIndex,
+  type QuickAddContextInput,
+  type QuickAddContextSlot,
+  type QuickAddResolution,
+  type SearchableTask,
+  type SearchableTimelineSlot,
+} from './interactions.js';
