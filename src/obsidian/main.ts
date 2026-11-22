@@ -180,6 +180,24 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName('Default task duration (minutes)')
+      .setDesc('Initial duration assigned to newly created tasks and subtasks (1–1440 min).')
+      .addText((text) =>
+        text
+          .setPlaceholder(String(DEFAULT_OBSIDIAN_SETTINGS.defaultDurationMinutes))
+          .setValue(String(this.controller.settings.defaultDurationMinutes))
+          .onChange(async (value) => {
+            if (value.trim().length === 0) {
+              return;
+            }
+            const parsed = Number(value);
+            if (Number.isFinite(parsed)) {
+              await this.controller.updateSettings({ defaultDurationMinutes: parsed });
+            }
+          }),
+      );
+
+    new Setting(containerEl)
       .setName('Language & timezone (prepared)')
       .setDesc(
         `Currently English (${this.controller.settings.locale}) and local system timezone (${this.controller.settings.timeZone}). Settings schema is prepared for future locales and timezones.`,
@@ -263,6 +281,19 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
                 ...this.controller.settings.mouse,
                 timeClickAction: value as MouseTimeClickAction,
               },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Show hover action buttons on desktop')
+      .setDesc('Reveal inline action buttons when hovering Agenda rows (disable for pure keyboard minimalism).')
+      .addToggle?.((toggle) =>
+        toggle
+          .setValue(this.controller.settings.mouse.enableHoverActions)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mouse: { ...this.controller.settings.mouse, enableHoverActions: value },
             });
           }),
       );

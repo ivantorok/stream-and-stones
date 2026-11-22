@@ -614,6 +614,10 @@ export class ObsidianViewModel {
   }
 
   async deferToLater(taskId: string): Promise<void> {
+    if (!this.engine.state.nowOrder.includes(taskId)) {
+      this.setTransientStatus('Subtask is not in root Now agenda (< to return).');
+      return;
+    }
     const title = this.engine.state.tasks[taskId]?.title ?? taskId;
     await this.engine.deferNowToLater(taskId);
     this.setStatus(`Deferred "${title}" to Later.`);

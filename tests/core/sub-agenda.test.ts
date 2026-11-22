@@ -99,6 +99,18 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
       'Publish Post',
     ]);
 
+    // Pressing 'd' on a subtask not in root nowOrder does not crash — shows helpful guidance
+    await controller.handleKey({ sequence: 'd' });
+    expect(controller.ui.statusMessage).toContain('Subtask is not in root Now agenda');
+
+    // Exporting from a sub-agenda proposes a distinct slugged filename (never overwriting root agenda-YYYY-MM-DD.md)
+    await controller.handleKey({ sequence: 'E' });
+    expect(controller.ui.inputMode.kind).toBe('export-agenda');
+    if (controller.ui.inputMode.kind === 'export-agenda') {
+      expect(controller.ui.inputMode.buffer).toBe('agenda-launch-v2-2026-11-22.md');
+    }
+    await controller.handleKey({ name: 'escape' });
+
     // Drill one level deeper into Record Video ('g' -> index 0, 'O' -> open sub-agenda)
     await controller.handleKey({ sequence: 'g' });
     await controller.handleKey({ sequence: 'O' });
@@ -169,11 +181,19 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
       expect(controller.engine.state.tasks[parent.id]?.links).toContain(filled.id);
     }
 
-    // Export sub-agenda to standalone Markdown
+    // Deferring a subtask not in root nowOrder shows transient status instead of throwing
+    await vm.deferToLater(prep.id);
+    expect(vm.getSnapshot().statusMessage).toContain('Subtask is not in root Now agenda');
+
+    // Export sub-agenda to standalone Markdown (in-memory & file with distinct slugged default filename)
     const subExport = vm.exportAgendaMarkdown();
     expect(subExport).toContain('# Quarterly Review');
     expect(subExport).toContain(`[[${prep.id}|Gather Metrics]]`);
     expect(subExport).toContain('[[check-slides|Check Slides]]');
+
+    const exportedFile = await controller.exportAgendaToFile();
+    expect(exportedFile.path).toBe('StreamAndStones/agenda-quarterly-review-2026-11-22.md');
+    expect(vault.getAbstractFileByPath(exportedFile.path)).not.toBeNull();
 
     // Jump back to root Agenda
     vm.jumpToSubAgendaDepth(0);

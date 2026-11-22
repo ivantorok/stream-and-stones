@@ -1,7 +1,9 @@
 import {
   calculateRollupSummary,
+  DEFAULT_KEYBINDINGS,
   formatDurationBadge,
   toTaskMap,
+  type ControlActionId,
   type TaskNode,
 } from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
@@ -412,8 +414,53 @@ export function renderLaterDrawer(
         ev.stopPropagation();
         const wasSelected = host.laterSelectedIndex === i;
         host.selectLaterAt(i, host.viewModel.getSnapshot());
-        if (host.onOpenTask && (!isCoarseTouchDevice() || wasSelected)) {
+        if (isCoarseTouchDevice()) {
+          if (host.mobile.twoTapTitleOpen && !wasSelected) {
+            return;
+          }
+          if (host.mobile.tapTitleAction === 'open-sub-agenda') {
+            host.openSubAgenda(task.id);
+          } else if (host.onOpenTask) {
+            host.runAsync(async () => host.onOpenTask!(task.id));
+          }
+          return;
+        }
+        if (host.mouse.titleClickAction === 'open-sub-agenda') {
+          host.openSubAgenda(task.id);
+        } else if (host.mouse.titleClickAction === 'open-edit' && host.onOpenTask) {
           host.runAsync(async () => host.onOpenTask!(task.id));
+        }
+      });
+      titleBtn.addEventListener('dblclick', (ev: DomEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (host.disposed) {
+          return;
+        }
+        const action = host.mouse.titleDoubleClickAction;
+        if (action === 'open-sub-agenda') {
+          host.openSubAgenda(task.id);
+        } else if (action === 'open-edit' && host.onOpenTask) {
+          host.runAsync(async () => host.onOpenTask!(task.id));
+        } else if (action === 'rename') {
+          host.openRenameEditorForTask(task, false);
+        }
+      });
+      titleBtn.addEventListener('auxclick', (ev: { button?: number } & DomEvent) => {
+        if (ev.button !== 1 || host.disposed) {
+          return;
+        }
+        ev.preventDefault();
+        ev.stopPropagation();
+        const action = host.mouse.middleClickAction;
+        if (action === 'open-sub-agenda') {
+          host.openSubAgenda(task.id);
+        } else if (action === 'open-edit' && host.onOpenTask) {
+          host.runAsync(async () => host.onOpenTask!(task.id));
+        } else if (action === 'done') {
+          host.clearInlineEditors();
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.setTaskStatus(task.id, 'done'));
         }
       });
       row.appendChild(titleBtn);
@@ -528,24 +575,43 @@ export function getContextualHints(
     ];
   }
   if (selected?.kind === 'task' && selected.anchored) {
-    return [
-      { key: 'j/k', label: 'nav' },
-      { key: '+/-', label: 'dur' },
-      { key: 'S', label: 'time' },
-      { key: 's', label: 'liquid' },
-      { key: 'x', label: 'done' },
-      { key: '?', label: 'keys' },
-    ];
+    return snapshot.activeSubAgendaParentId
+      ? [
+          { key: 'j/k', label: 'nav' },
+          { key: '+/-', label: 'dur' },
+          { key: 'S', label: 'time' },
+          { key: '<', label: 'back' },
+          { key: 'x', label: 'done' },
+          { key: '?', label: 'keys' },
+        ]
+      : [
+          { key: 'j/k', label: 'nav' },
+          { key: '+/-', label: 'dur' },
+          { key: 'S', label: 'time' },
+          { key: 's', label: 'liquid' },
+          { key: 'x', label: 'done' },
+          { key: '?', label: 'keys' },
+        ];
   }
-  return [
-    { key: 'j/k', label: 'nav' },
-    { key: 'J/K', label: 'move' },
-    { key: 'a', label: 'add' },
-    { key: '+/-', label: 'dur' },
-    { key: 's', label: 'stone' },
-    { key: 'x', label: 'done' },
-    { key: '?', label: 'keys' },
-  ];
+  return snapshot.activeSubAgendaParentId
+    ? [
+        { key: 'j/k', label: 'nav' },
+        { key: 'J/K', label: 'move' },
+        { key: 'a', label: 'sub' },
+        { key: '>', label: 'open sub' },
+        { key: '<', label: 'back' },
+        { key: 'x', label: 'done' },
+        { key: '?', label: 'keys' },
+      ]
+    : [
+        { key: 'j/k', label: 'nav' },
+        { key: 'J/K', label: 'move' },
+        { key: 'a', label: 'add' },
+        { key: '+/-', label: 'dur' },
+        { key: 's', label: 'stone' },
+        { key: 'x', label: 'done' },
+        { key: '?', label: 'keys' },
+      ];
 }
 
 export function refreshKeyhintsInPlace(
@@ -645,18 +711,34 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
   );
   dialog.appendChild(head);
 
+  const fmtKey = (spec: string): string =>
+    spec
+      .replace(/^Ctrl\+/i, '^')
+      .replace(/^Shift\+Tab$/i, 'S-Tab')
+      .replace(/ArrowRight/g, '→')
+      .replace(/ArrowLeft/g, '←')
+      .replace(/ArrowUp/g, '↑')
+      .replace(/ArrowDown/g, '↓')
+      .replace(/Backspace/g, 'BS');
+
+  const k = (action: ControlActionId, maxSpecs = 1): string =>
+    (host.keybindings[action] ?? DEFAULT_KEYBINDINGS[action])
+      .slice(0, maxSpecs)
+      .map(fmtKey)
+      .join(' / ');
+
   const groups: Array<{ title: string; rows: Array<[string, string]> }> = [
     {
       title: 'Global',
       rows: [
-        ['1 / 2 / 3', 'Switch Dump / Triage / Agenda'],
+        [`${k('phase.dump')} / ${k('phase.triage')} / ${k('phase.agenda')}`, 'Switch Dump / Triage / Agenda'],
         ['Alt+1/2/3', 'Jump directly (even while typing)'],
-        ['Tab / S-Tab', 'Cycle phase forward / backward'],
-        ['a', 'Quick-add here (below cursor / next in Triage)'],
-        ['L', 'Toggle Later drawer'],
-        ['u / ^r', 'Undo / Redo'],
-        ['R', 'Sync from Vault'],
-        ['?', 'Toggle this guide'],
+        [`${k('phase.next')} / ${k('phase.prev')}`, 'Cycle phase forward / backward'],
+        [k('task.quickAdd'), 'Quick-add here (below cursor / next in Triage)'],
+        [k('drawer.later'), 'Toggle Later drawer'],
+        [`${k('history.undo')} / ${k('history.redo')}`, 'Undo / Redo'],
+        [k('workspace.reload'), 'Sync from Vault'],
+        [k('overlay.help'), 'Toggle this guide'],
       ],
     },
     {
@@ -665,26 +747,29 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         ['Enter', 'Capture thought (type "done" to finish)'],
         ['Esc', 'Exit input → Normal mode (then 2/3, i to type)'],
         ['Esc Esc', 'Finish Dump → Triage / Agenda'],
-        ['h / ←', 'Triage → Later'],
-        ['l / →', 'Triage → Now'],
-        ['+ / - / x', 'Step duration / Mark done'],
-        ['A / r / o', 'Accept all / Rename / Open note'],
+        [k('triage.later', 2), 'Triage → Later'],
+        [k('triage.now', 2), 'Triage → Now'],
+        [`${k('task.durationUp')} / ${k('task.durationDown')} / ${k('task.done')}`, 'Step duration / Mark done'],
+        [`${k('triage.acceptAll')} / ${k('task.rename')} / ${k('task.openEdit')}`, 'Accept all / Rename / Open note'],
       ],
     },
     {
       title: 'Agenda',
       rows: [
-        ['j/k  g/G ^d/^u', 'Move selection'],
-        ['/  n / N', 'Find task / Next & prev'],
-        ['J / K', 'Reorder liquid task'],
-        ['+ / -', 'Step duration'],
-        ['s / S', 'Toggle Stone at position / Set time'],
-        ['r', 'Rename task'],
-        ['x / Space', 'Mark done'],
-        ['d', 'Defer to Later'],
-        ['Enter / o', 'Open note / Materialize ghost'],
-        ['O / >  < / BS', 'Open task as sub-agenda / Back'],
-        ['E', 'Export Agenda to standalone .md'],
+        [
+          `${k('nav.down')}/${k('nav.up')}  ${k('nav.top')}/${k('nav.bottom')} ${k('nav.halfPageDown')}/${k('nav.halfPageUp')}`,
+          'Move selection',
+        ],
+        [`${k('view.search')}  ${k('view.searchNext')} / ${k('view.searchPrev')}`, 'Find task / Next & prev'],
+        [`${k('task.reorderDown')} / ${k('task.reorderUp')}`, 'Reorder liquid task'],
+        [`${k('task.durationUp')} / ${k('task.durationDown')}`, 'Step duration'],
+        [`${k('task.toggleStone')} / ${k('task.setStoneTime')}`, 'Toggle Stone at position / Set time'],
+        [k('task.rename'), 'Rename task'],
+        [k('task.done', 2), 'Mark done'],
+        [k('task.defer'), 'Defer to Later'],
+        [k('task.openEdit', 2), 'Open note / Materialize ghost'],
+        [`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`, 'Open task as sub-agenda / Back'],
+        [k('agenda.export'), 'Export Agenda to standalone .md'],
       ],
     },
   ];

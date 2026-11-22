@@ -7,9 +7,27 @@ import {
   formatLocalIsoDateTime,
   type TimeFormatOptions,
 } from './time.js';
-import type { TaskNode, TimelineSlot } from './types.js';
+import { sanitizeSlug, type TaskNode, type TimelineSlot } from './types.js';
 
 export const AGENDA_EXPORT_FRONTMATTER_TYPE = 'stream-and-stones-agenda';
+
+/**
+ * Builds a default standalone Agenda export filename.
+ * Root Agenda uses `agenda-YYYY-MM-DD.md`; sub-agendas include a sanitized title slug
+ * so exporting a sub-agenda does not overwrite the root daily agenda export.
+ */
+export function buildAgendaExportFilename(
+  date: Date,
+  subAgendaTitle?: string | null,
+  timeOptions?: TimeFormatOptions,
+): string {
+  const isoDate = formatLocalIsoDate(date, timeOptions);
+  const trimmed = subAgendaTitle?.trim() ?? '';
+  if (trimmed.length > 0) {
+    return `agenda-${sanitizeSlug(trimmed)}-${isoDate}.md`;
+  }
+  return `agenda-${isoDate}.md`;
+}
 
 export interface ParsedLinkFile {
   readonly title: string | null;

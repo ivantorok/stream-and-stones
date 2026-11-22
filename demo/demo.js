@@ -1332,12 +1332,19 @@
       laterOrder: []
     };
   }
+  function clampDefaultDuration(minutes) {
+    if (minutes === void 0 || !Number.isFinite(minutes)) {
+      return DEFAULT_DURATION_MINUTES;
+    }
+    return Math.max(1, Math.min(1440, Math.round(minutes)));
+  }
   var CoreStateMachine = class _CoreStateMachine {
     current;
     undoStack = [];
     redoStack = [];
     idGenerator;
     maxHistorySize;
+    _defaultDurationMinutes;
     constructor(options = {}) {
       this.current = options.initialState ? cloneStateDeep(options.initialState) : createEmptyState();
       this.idGenerator = options.idGenerator ?? ((title, timestamp) => generateTaskId(title, timestamp));
@@ -1345,6 +1352,13 @@
         0,
         Math.floor(options.maxHistorySize ?? DEFAULT_MAX_HISTORY_SIZE)
       );
+      this._defaultDurationMinutes = clampDefaultDuration(options.defaultDurationMinutes);
+    }
+    get defaultDurationMinutes() {
+      return this._defaultDurationMinutes;
+    }
+    setDefaultDurationMinutes(minutes) {
+      this._defaultDurationMinutes = clampDefaultDuration(minutes);
     }
     static fromStorage(tasks, meta, options = {}) {
       return new _CoreStateMachine({
@@ -1456,7 +1470,7 @@
         title,
         status: "todo",
         anchored: false,
-        duration: DEFAULT_DURATION_MINUTES,
+        duration: this._defaultDurationMinutes,
         links: extractWikilinks(body),
         body
       };
@@ -1506,7 +1520,7 @@
         title,
         status: "todo",
         anchored: false,
-        duration: DEFAULT_DURATION_MINUTES,
+        duration: this._defaultDurationMinutes,
         links: extractWikilinks(body),
         body
       };
@@ -1942,7 +1956,7 @@
       const id = this.allocateUniqueId(title, timestamp);
       const body = `# ${title}
 `;
-      const duration = options.duration !== void 0 && Number.isFinite(options.duration) && options.duration >= 1 ? Math.round(options.duration) : DEFAULT_DURATION_MINUTES;
+      const duration = options.duration !== void 0 && Number.isFinite(options.duration) && options.duration >= 1 ? Math.round(options.duration) : this._defaultDurationMinutes;
       const child = {
         id,
         title,
@@ -2639,6 +2653,12 @@
     }
     get state() {
       return this.machine.state;
+    }
+    get defaultDurationMinutes() {
+      return this.machine.defaultDurationMinutes;
+    }
+    setDefaultDurationMinutes(minutes) {
+      this.machine.setDefaultDurationMinutes(minutes);
     }
     get canUndo() {
       return this.machine.canUndo;
@@ -3594,6 +3614,10 @@
       this.emit();
     }
     async deferToLater(taskId) {
+      if (!this.engine.state.nowOrder.includes(taskId)) {
+        this.setTransientStatus("Subtask is not in root Now agenda (< to return).");
+        return;
+      }
       const title = this.engine.state.tasks[taskId]?.title ?? taskId;
       await this.engine.deferNowToLater(taskId);
       this.setStatus(`Deferred "${title}" to Later.`);
@@ -3998,26 +4022,26 @@
     const snapshot = host.viewModel.getSnapshot();
     if (host.helpOpen) {
       const dialog = host.dom.helpDialogEl;
-      if (key === "Escape" || key === "?" || !mod && !ev.altKey && key === "q") {
+      if (!mod && !ev.altKey && (key === "Escape" || key === "q") || matchesDomAction(host, ev, "overlay.help")) {
         ev.preventDefault();
         host.toggleHelpOverlay(snapshot);
       } else if (dialog && typeof dialog.scrollTop === "number") {
-        if (key === "j" || key === "ArrowDown") {
+        if (matchesDomAction(host, ev, "nav.down")) {
           ev.preventDefault();
           dialog.scrollTop += 48;
-        } else if (key === "k" || key === "ArrowUp") {
+        } else if (matchesDomAction(host, ev, "nav.up")) {
           ev.preventDefault();
           dialog.scrollTop = Math.max(0, dialog.scrollTop - 48);
-        } else if (key === "PageDown" || ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "d") {
+        } else if (matchesDomAction(host, ev, "nav.halfPageDown")) {
           ev.preventDefault();
           dialog.scrollTop += 180;
-        } else if (key === "PageUp" || ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "u") {
+        } else if (matchesDomAction(host, ev, "nav.halfPageUp")) {
           ev.preventDefault();
           dialog.scrollTop = Math.max(0, dialog.scrollTop - 180);
-        } else if (key === "g" || key === "Home") {
+        } else if (matchesDomAction(host, ev, "nav.top")) {
           ev.preventDefault();
           dialog.scrollTop = 0;
-        } else if (key === "G" || key === "End") {
+        } else if (matchesDomAction(host, ev, "nav.bottom")) {
           ev.preventDefault();
           dialog.scrollTop = dialog.scrollHeight ?? 1e4;
         }
@@ -4143,9 +4167,6 @@
         host.openAppendEditor(snapshot);
         return;
       }
-      if (mod || ev.altKey) {
-        return;
-      }
       handleLaterKeyDown(host, ev, snapshot);
       return;
     }
@@ -4154,11 +4175,11 @@
       host.openAppendEditor(snapshot);
       return;
     }
-    if (mod || ev.altKey) {
-      return;
-    }
     if (snapshot.phase === "dump") {
-      if (key === "Escape") {
+      if (mod || ev.altKey) {
+        return;
+      }
+      if (key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         ev.preventDefault();
         host.dumpNormalMode = false;
         host.pendingFocusTarget = "root";
@@ -4191,7 +4212,7 @@
   function handleLaterKeyDown(host, ev, snapshot) {
     const key = ev.key;
     const tasks = snapshot.laterTasks;
-    if (key === "Escape") {
+    if (key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       ev.preventDefault();
       if (host.searchQuery.length > 0) {
         host.searchQuery = "";
@@ -4360,7 +4381,7 @@
       host.openSubAgenda(snapshot.triageCard.id);
       return;
     }
-    if (key === "Enter" && !snapshot.triageCard) {
+    if (key === "Enter" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !snapshot.triageCard) {
       ev.preventDefault();
       host.switchToPhase("agenda");
       return;
@@ -4373,7 +4394,7 @@
   function handleAgendaKeyDown(host, ev, snapshot) {
     const key = ev.key;
     const timeline = snapshot.timeline;
-    if (key === "Escape") {
+    if (key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       if (host.searchQuery.length > 0) {
         ev.preventDefault();
         host.searchQuery = "";
@@ -4516,8 +4537,10 @@
     }
     if (matchesDomAction(host, ev, "task.defer")) {
       ev.preventDefault();
-      host.selectedSlotKey = null;
-      host.pendingFocusTarget = "root";
+      if (host.viewModel.engine.state.nowOrder.includes(task.id)) {
+        host.selectedSlotKey = null;
+        host.pendingFocusTarget = "root";
+      }
       host.runAsync(() => host.viewModel.deferToLater(task.id));
       return;
     }
@@ -4984,20 +5007,22 @@
           { title: "Rename (r)", extraAttrs: { "data-task-id": slot.task.id } }
         )
       );
-      actions.appendChild(
-        host.button(
-          "\u2192",
-          "sns-icon-btn",
-          "defer",
-          () => {
-            host.clearInlineEditors();
-            host.selectedSlotKey = null;
-            host.pendingFocusTarget = "root";
-            host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
-          },
-          { title: "Defer to Later (d)", extraAttrs: { "data-task-id": slot.task.id } }
-        )
-      );
+      if (host.viewModel.engine.state.nowOrder.includes(slot.task.id)) {
+        actions.appendChild(
+          host.button(
+            "\u2192",
+            "sns-icon-btn",
+            "defer",
+            () => {
+              host.clearInlineEditors();
+              host.selectedSlotKey = null;
+              host.pendingFocusTarget = "root";
+              host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
+            },
+            { title: "Defer to Later (d)", extraAttrs: { "data-task-id": slot.task.id } }
+          )
+        );
+      }
     }
     card.appendChild(actions);
     return card;
@@ -5579,8 +5604,53 @@
           ev.stopPropagation();
           const wasSelected = host.laterSelectedIndex === i;
           host.selectLaterAt(i, host.viewModel.getSnapshot());
-          if (host.onOpenTask && (!isCoarseTouchDevice() || wasSelected)) {
+          if (isCoarseTouchDevice()) {
+            if (host.mobile.twoTapTitleOpen && !wasSelected) {
+              return;
+            }
+            if (host.mobile.tapTitleAction === "open-sub-agenda") {
+              host.openSubAgenda(task.id);
+            } else if (host.onOpenTask) {
+              host.runAsync(async () => host.onOpenTask(task.id));
+            }
+            return;
+          }
+          if (host.mouse.titleClickAction === "open-sub-agenda") {
+            host.openSubAgenda(task.id);
+          } else if (host.mouse.titleClickAction === "open-edit" && host.onOpenTask) {
             host.runAsync(async () => host.onOpenTask(task.id));
+          }
+        });
+        titleBtn.addEventListener("dblclick", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (host.disposed) {
+            return;
+          }
+          const action = host.mouse.titleDoubleClickAction;
+          if (action === "open-sub-agenda") {
+            host.openSubAgenda(task.id);
+          } else if (action === "open-edit" && host.onOpenTask) {
+            host.runAsync(async () => host.onOpenTask(task.id));
+          } else if (action === "rename") {
+            host.openRenameEditorForTask(task, false);
+          }
+        });
+        titleBtn.addEventListener("auxclick", (ev) => {
+          if (ev.button !== 1 || host.disposed) {
+            return;
+          }
+          ev.preventDefault();
+          ev.stopPropagation();
+          const action = host.mouse.middleClickAction;
+          if (action === "open-sub-agenda") {
+            host.openSubAgenda(task.id);
+          } else if (action === "open-edit" && host.onOpenTask) {
+            host.runAsync(async () => host.onOpenTask(task.id));
+          } else if (action === "done") {
+            host.clearInlineEditors();
+            host.pendingFocusTarget = "root";
+            host.runAsync(() => host.viewModel.setTaskStatus(task.id, "done"));
           }
         });
         row.appendChild(titleBtn);
@@ -5689,7 +5759,14 @@
       ];
     }
     if (selected?.kind === "task" && selected.anchored) {
-      return [
+      return snapshot.activeSubAgendaParentId ? [
+        { key: "j/k", label: "nav" },
+        { key: "+/-", label: "dur" },
+        { key: "S", label: "time" },
+        { key: "<", label: "back" },
+        { key: "x", label: "done" },
+        { key: "?", label: "keys" }
+      ] : [
         { key: "j/k", label: "nav" },
         { key: "+/-", label: "dur" },
         { key: "S", label: "time" },
@@ -5698,7 +5775,15 @@
         { key: "?", label: "keys" }
       ];
     }
-    return [
+    return snapshot.activeSubAgendaParentId ? [
+      { key: "j/k", label: "nav" },
+      { key: "J/K", label: "move" },
+      { key: "a", label: "sub" },
+      { key: ">", label: "open sub" },
+      { key: "<", label: "back" },
+      { key: "x", label: "done" },
+      { key: "?", label: "keys" }
+    ] : [
       { key: "j/k", label: "nav" },
       { key: "J/K", label: "move" },
       { key: "a", label: "add" },
@@ -5787,18 +5872,20 @@
       )
     );
     dialog.appendChild(head);
+    const fmtKey = (spec) => spec.replace(/^Ctrl\+/i, "^").replace(/^Shift\+Tab$/i, "S-Tab").replace(/ArrowRight/g, "\u2192").replace(/ArrowLeft/g, "\u2190").replace(/ArrowUp/g, "\u2191").replace(/ArrowDown/g, "\u2193").replace(/Backspace/g, "BS");
+    const k = (action, maxSpecs = 1) => (host.keybindings[action] ?? DEFAULT_KEYBINDINGS[action]).slice(0, maxSpecs).map(fmtKey).join(" / ");
     const groups = [
       {
         title: "Global",
         rows: [
-          ["1 / 2 / 3", "Switch Dump / Triage / Agenda"],
+          [`${k("phase.dump")} / ${k("phase.triage")} / ${k("phase.agenda")}`, "Switch Dump / Triage / Agenda"],
           ["Alt+1/2/3", "Jump directly (even while typing)"],
-          ["Tab / S-Tab", "Cycle phase forward / backward"],
-          ["a", "Quick-add here (below cursor / next in Triage)"],
-          ["L", "Toggle Later drawer"],
-          ["u / ^r", "Undo / Redo"],
-          ["R", "Sync from Vault"],
-          ["?", "Toggle this guide"]
+          [`${k("phase.next")} / ${k("phase.prev")}`, "Cycle phase forward / backward"],
+          [k("task.quickAdd"), "Quick-add here (below cursor / next in Triage)"],
+          [k("drawer.later"), "Toggle Later drawer"],
+          [`${k("history.undo")} / ${k("history.redo")}`, "Undo / Redo"],
+          [k("workspace.reload"), "Sync from Vault"],
+          [k("overlay.help"), "Toggle this guide"]
         ]
       },
       {
@@ -5807,26 +5894,29 @@
           ["Enter", 'Capture thought (type "done" to finish)'],
           ["Esc", "Exit input \u2192 Normal mode (then 2/3, i to type)"],
           ["Esc Esc", "Finish Dump \u2192 Triage / Agenda"],
-          ["h / \u2190", "Triage \u2192 Later"],
-          ["l / \u2192", "Triage \u2192 Now"],
-          ["+ / - / x", "Step duration / Mark done"],
-          ["A / r / o", "Accept all / Rename / Open note"]
+          [k("triage.later", 2), "Triage \u2192 Later"],
+          [k("triage.now", 2), "Triage \u2192 Now"],
+          [`${k("task.durationUp")} / ${k("task.durationDown")} / ${k("task.done")}`, "Step duration / Mark done"],
+          [`${k("triage.acceptAll")} / ${k("task.rename")} / ${k("task.openEdit")}`, "Accept all / Rename / Open note"]
         ]
       },
       {
         title: "Agenda",
         rows: [
-          ["j/k  g/G ^d/^u", "Move selection"],
-          ["/  n / N", "Find task / Next & prev"],
-          ["J / K", "Reorder liquid task"],
-          ["+ / -", "Step duration"],
-          ["s / S", "Toggle Stone at position / Set time"],
-          ["r", "Rename task"],
-          ["x / Space", "Mark done"],
-          ["d", "Defer to Later"],
-          ["Enter / o", "Open note / Materialize ghost"],
-          ["O / >  < / BS", "Open task as sub-agenda / Back"],
-          ["E", "Export Agenda to standalone .md"]
+          [
+            `${k("nav.down")}/${k("nav.up")}  ${k("nav.top")}/${k("nav.bottom")} ${k("nav.halfPageDown")}/${k("nav.halfPageUp")}`,
+            "Move selection"
+          ],
+          [`${k("view.search")}  ${k("view.searchNext")} / ${k("view.searchPrev")}`, "Find task / Next & prev"],
+          [`${k("task.reorderDown")} / ${k("task.reorderUp")}`, "Reorder liquid task"],
+          [`${k("task.durationUp")} / ${k("task.durationDown")}`, "Step duration"],
+          [`${k("task.toggleStone")} / ${k("task.setStoneTime")}`, "Toggle Stone at position / Set time"],
+          [k("task.rename"), "Rename task"],
+          [k("task.done", 2), "Mark done"],
+          [k("task.defer"), "Defer to Later"],
+          [k("task.openEdit", 2), "Open note / Materialize ghost"],
+          [`${k("task.openSubAgenda", 2)}  ${k("subAgenda.back", 2)}`, "Open task as sub-agenda / Back"],
+          [k("agenda.export"), "Export Agenda to standalone .md"]
         ]
       }
     ];
@@ -5834,9 +5924,9 @@
     for (const group of groups) {
       const col = host.el("div", "sns-help-group");
       col.appendChild(host.el("div", "sns-section-label", group.title));
-      for (const [k, desc] of group.rows) {
+      for (const [k2, desc] of group.rows) {
         const row = host.el("div", "sns-help-row");
-        row.appendChild(host.el("kbd", "sns-kbd", k));
+        row.appendChild(host.el("kbd", "sns-kbd", k2));
         row.appendChild(host.el("span", "sns-help-desc", desc));
         col.appendChild(row);
       }
@@ -6103,16 +6193,17 @@
     let startY = 0;
     let dragLock = "pending";
     let pendingDeltaX = 0;
-    let swipeZone = 0;
+    let swipeZone = "none";
     let swipeSubmitted = false;
     const applyDragFrame = (deltaX) => {
       const rotation = Math.max(-10, Math.min(10, deltaX / 20));
       card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
-      const nextZone = deltaX >= host.swipeThresholdPx ? 1 : deltaX <= -host.swipeThresholdPx ? -1 : 0;
+      const nextZone = deltaX >= host.swipeThresholdPx ? host.mobile.swipeRightAction : deltaX <= -host.swipeThresholdPx ? host.mobile.swipeLeftAction : "none";
       if (nextZone !== swipeZone) {
         swipeZone = nextZone;
-        card.classList.toggle("swipe-now", nextZone === 1);
-        card.classList.toggle("swipe-later", nextZone === -1);
+        card.classList.toggle("swipe-now", nextZone === "now");
+        card.classList.toggle("swipe-later", nextZone === "later");
+        card.classList.toggle("swipe-done", nextZone === "done");
       }
     };
     const cancelSwipeRaf = () => {
@@ -6124,8 +6215,8 @@
     const resetVisual = () => {
       cancelSwipeRaf();
       card.style.transform = "";
-      swipeZone = 0;
-      card.classList.remove("swipe-now", "swipe-later", "is-dragging");
+      swipeZone = "none";
+      card.classList.remove("swipe-now", "swipe-later", "swipe-done", "is-dragging");
     };
     card.addEventListener("pointerdown", (ev) => {
       if (swipeSubmitted || activePointerId !== null) {
@@ -6142,7 +6233,7 @@
       startY = typeof ev.clientY === "number" ? ev.clientY : 0;
       dragLock = "pending";
       pendingDeltaX = 0;
-      swipeZone = 0;
+      swipeZone = "none";
     });
     card.addEventListener("pointermove", (ev) => {
       if (activePointerId === null || ev.pointerId !== activePointerId) {
@@ -6538,6 +6629,14 @@
       }
       if ("onExportAgenda" in options) {
         this.onExportAgenda = options.onExportAgenda;
+      }
+      if (!this.disposed && this.dom.rootEl) {
+        this.dom.rootEl.classList.toggle("sns-no-hover-actions", !this.mouse.enableHoverActions);
+        const snapshot = this.viewModel.getSnapshot();
+        refreshKeyhintsInPlace(this.host, snapshot);
+        if (this.helpOpen) {
+          this.render(snapshot);
+        }
       }
     }
     resetDomRefs() {
@@ -6968,7 +7067,8 @@
       this.deferredSnapshot = null;
       const focusTargets = /* @__PURE__ */ new Map();
       clearElement(this.container);
-      const root = this.host.el("div", "sns-root", void 0, {
+      const rootClass = this.mouse.enableHoverActions ? "sns-root" : "sns-root sns-no-hover-actions";
+      const root = this.host.el("div", rootClass, void 0, {
         "data-phase": snapshot.phase,
         tabindex: "-1"
       });

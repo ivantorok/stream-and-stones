@@ -387,6 +387,14 @@ export class StreamAndStonesViewRenderer {
     if ('onExportAgenda' in options) {
       this.onExportAgenda = options.onExportAgenda;
     }
+    if (!this.disposed && this.dom.rootEl) {
+      this.dom.rootEl.classList.toggle('sns-no-hover-actions', !this.mouse.enableHoverActions);
+      const snapshot = this.viewModel.getSnapshot();
+      refreshKeyhintsInPlace(this.host, snapshot);
+      if (this.helpOpen) {
+        this.render(snapshot);
+      }
+    }
   }
 
   private resetDomRefs(): void {
@@ -953,7 +961,10 @@ export class StreamAndStonesViewRenderer {
     const focusTargets = new Map<string, DomElement>();
 
     clearElement(this.container);
-    const root = this.host.el('div', 'sns-root', undefined, {
+    const rootClass = this.mouse.enableHoverActions
+      ? 'sns-root'
+      : 'sns-root sns-no-hover-actions';
+    const root = this.host.el('div', rootClass, undefined, {
       'data-phase': snapshot.phase,
       tabindex: '-1',
     });

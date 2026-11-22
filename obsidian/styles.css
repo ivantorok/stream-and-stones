@@ -474,6 +474,10 @@
   border-color: var(--color-purple);
 }
 
+.sns-triage-card.swipe-done {
+  border-color: var(--color-blue, var(--interactive-accent));
+}
+
 .sns-triage-meta {
   font-family: var(--font-monospace);
   font-variant-numeric: tabular-nums;
@@ -704,6 +708,15 @@
 .sns-slot-card:focus-within .sns-slot-duration,
 .sns-slot-card.is-editing .sns-slot-duration {
   opacity: 0;
+}
+
+.sns-root.sns-no-hover-actions .sns-slot-card:hover:not(.is-editing) .sns-slot-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sns-root.sns-no-hover-actions .sns-slot-card:hover:not(.is-editing) .sns-slot-duration {
+  opacity: 1;
 }
 
 .sns-slot-card.is-editing .sns-slot-actions {

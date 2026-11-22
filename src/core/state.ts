@@ -64,6 +64,8 @@ export interface CoreStateMachineOptions {
   idGenerator?: (title: string, timestamp: Date) => string;
   /** Maximum number of Undo snapshots retained in memory (defaults to 100). */
   maxHistorySize?: number;
+  /** Default duration (minutes, 1..1440) for newly created tasks (defaults to 30). */
+  defaultDurationMinutes?: number;
 }
 
 interface MutableEngineState {
@@ -381,6 +383,13 @@ export function createEmptyState(): EngineState {
   };
 }
 
+function clampDefaultDuration(minutes: number | undefined): number {
+  if (minutes === undefined || !Number.isFinite(minutes)) {
+    return DEFAULT_DURATION_MINUTES;
+  }
+  return Math.max(1, Math.min(1_440, Math.round(minutes)));
+}
+
 /**
  * Pure in-memory state machine for the 3-phase Checkpoint v1 workflow:
  * Phase 1 (Brain Dump) -> Phase 2 (Triage: Now / Later / Accept All / Append) -> Phase 3 (Agenda).
@@ -392,6 +401,7 @@ export class CoreStateMachine {
   private redoStack: EngineState[] = [];
   private readonly idGenerator: (title: string, timestamp: Date) => string;
   private readonly maxHistorySize: number;
+  private _defaultDurationMinutes: number;
 
   constructor(options: CoreStateMachineOptions = {}) {
     this.current = options.initialState ? cloneStateDeep(options.initialState) : createEmptyState();
@@ -401,6 +411,15 @@ export class CoreStateMachine {
       0,
       Math.floor(options.maxHistorySize ?? DEFAULT_MAX_HISTORY_SIZE),
     );
+    this._defaultDurationMinutes = clampDefaultDuration(options.defaultDurationMinutes);
+  }
+
+  get defaultDurationMinutes(): number {
+    return this._defaultDurationMinutes;
+  }
+
+  setDefaultDurationMinutes(minutes: number): void {
+    this._defaultDurationMinutes = clampDefaultDuration(minutes);
   }
 
   static fromStorage(
@@ -539,7 +558,7 @@ export class CoreStateMachine {
       title,
       status: 'todo',
       anchored: false,
-      duration: DEFAULT_DURATION_MINUTES,
+      duration: this._defaultDurationMinutes,
       links: extractWikilinks(body),
       body,
     };
@@ -597,7 +616,7 @@ export class CoreStateMachine {
       title,
       status: 'todo',
       anchored: false,
-      duration: DEFAULT_DURATION_MINUTES,
+      duration: this._defaultDurationMinutes,
       links: extractWikilinks(body),
       body,
     };
@@ -1116,7 +1135,7 @@ export class CoreStateMachine {
     const duration =
       options.duration !== undefined && Number.isFinite(options.duration) && options.duration >= 1
         ? Math.round(options.duration)
-        : DEFAULT_DURATION_MINUTES;
+        : this._defaultDurationMinutes;
     const child: TaskNode = {
       id,
       title,

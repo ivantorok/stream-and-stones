@@ -163,14 +163,19 @@ async function main(): Promise<void> {
     return;
   }
 
+  const envDir = process.env.STREAM_AND_STONES_DIR?.trim();
   const loadedConfig = await loadTuiSettings({
     configPath,
-    workspaceDir: dirArg ?? process.env.STREAM_AND_STONES_DIR,
+    workspaceDir: dirArg ?? (envDir && envDir.length > 0 ? envDir : undefined),
   });
   const settings = loadedConfig.settings;
+  const configuredHome = settings.homeFolder.trim();
   const workspaceDir = resolve(
-    dirArg ?? process.env.STREAM_AND_STONES_DIR ?? settings.homeFolder ?? './tasks',
+    dirArg ??
+      (envDir && envDir.length > 0 ? envDir : undefined) ??
+      (configuredHome.length > 0 ? configuredHome : './tasks'),
   );
+  const engineOptions = { defaultDurationMinutes: settings.defaultDurationMinutes };
 
   if (showSettings) {
     process.stdout.write(
@@ -181,7 +186,7 @@ async function main(): Promise<void> {
 
   if (addThought !== undefined) {
     const repo = new FsTaskRepository(workspaceDir);
-    const { engine } = await PersistentEngine.open(repo);
+    const { engine } = await PersistentEngine.open(repo, engineOptions);
     const task = await engine.captureThought(addThought, new Date());
     if (jsonOutput) {
       process.stdout.write(JSON.stringify(task, null, 2) + '\n');
@@ -193,7 +198,7 @@ async function main(): Promise<void> {
 
   if (exportAgendaPath !== undefined) {
     const repo = new FsTaskRepository(workspaceDir);
-    const { engine, warnings } = await PersistentEngine.open(repo);
+    const { engine, warnings } = await PersistentEngine.open(repo, engineOptions);
     for (const warning of warnings) {
       process.stderr.write(`[warn] ${warning}\n`);
     }
@@ -210,7 +215,7 @@ async function main(): Promise<void> {
 
   if (dumpTimeline) {
     const repo = new FsTaskRepository(workspaceDir);
-    const { engine, warnings } = await PersistentEngine.open(repo);
+    const { engine, warnings } = await PersistentEngine.open(repo, engineOptions);
     for (const warning of warnings) {
       process.stderr.write(`[warn] ${warning}\n`);
     }
@@ -231,7 +236,7 @@ async function main(): Promise<void> {
 
   if (inputFile !== undefined) {
     const repo = new FsTaskRepository(workspaceDir);
-    const { engine } = await PersistentEngine.open(repo);
+    const { engine } = await PersistentEngine.open(repo, engineOptions);
     const { content } = await repo.readMarkdownFile(inputFile);
     await engine.loadFromLinkFile(content, inputPhase);
   }

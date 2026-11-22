@@ -28,6 +28,7 @@ export {
 
 export {
   AGENDA_EXPORT_FRONTMATTER_TYPE,
+  buildAgendaExportFilename,
   exportAgendaMarkdown,
   extractLinksFromMarkdown,
   extractSingleLayerLinkedTaskIds,

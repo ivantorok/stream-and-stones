@@ -1,9 +1,12 @@
 import {
   calculateRollupSummary,
+  DEFAULT_KEYBINDINGS,
   formatDurationBadge,
   sliceVisibleInputWindow,
   toTaskMap,
+  type ControlActionId,
   type EngineState,
+  type KeybindingMap,
   type TaskNode,
   type TimelineSlot,
 } from '../core/index.js';
@@ -576,7 +579,34 @@ function padVisibleRight(text: string, width: number): string {
   return `${text}${' '.repeat(width - len)}`;
 }
 
-function renderHelpOverlay(cols: number, bodyBudget: number, ui: TuiUiState): string[] {
+function formatKeySpecCompact(spec: string): string {
+  return spec
+    .replace(/^Ctrl\+/i, '^')
+    .replace(/^Shift\+Tab$/i, 'S-Tab')
+    .replace(/ArrowRight/g, '→')
+    .replace(/ArrowLeft/g, '←')
+    .replace(/ArrowUp/g, '↑')
+    .replace(/ArrowDown/g, '↓')
+    .replace(/Backspace/g, 'BS');
+}
+
+function fmtActionKeys(
+  keybindings: KeybindingMap,
+  action: ControlActionId,
+  maxSpecs = 2,
+): string {
+  const specs = keybindings[action] ?? DEFAULT_KEYBINDINGS[action];
+  return specs.slice(0, maxSpecs).map(formatKeySpecCompact).join('/');
+}
+
+function renderHelpOverlay(
+  cols: number,
+  bodyBudget: number,
+  ui: TuiUiState,
+  keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
+): string[] {
+  const k = (action: ControlActionId, maxSpecs = 1): string =>
+    fmtActionKeys(keybindings, action, maxSpecs);
   let allLines: string[];
 
   if (cols >= 76 && bodyBudget < 28) {
@@ -585,36 +615,36 @@ function renderHelpOverlay(cols: number, bodyBudget: number, ui: TuiUiState): st
 
     const leftRows = [
       `${ANSI.bold}Global${ANSI.reset}`,
-      '1/2/3       Switch phase',
+      `${k('phase.dump')}/${k('phase.triage')}/${k('phase.agenda')}       Switch phase`,
       'Alt+1-3     Jump (even typing)',
-      'Tab / S-Tab Cycle phase',
-      'L / R       Later / Reload disk',
-      'u / ^r      Undo / Redo',
-      '? / q / ^c  Help / Quit / Exit',
+      `${k('phase.next')} / ${k('phase.prev')} Cycle phase`,
+      `${k('drawer.later')} / ${k('workspace.reload')}       Later / Reload disk`,
+      `${k('history.undo')} / ${k('history.redo')}      Undo / Redo`,
+      `${k('overlay.help')} / ${k('app.quit')} / ^c  Help / Quit / Exit`,
       '',
       `${ANSI.bold}Brain Dump & Triage${ANSI.reset}`,
       'Enter       Capture ("done": end)',
       'Esc / ^d    Normal / Finish dump',
-      'h/←   l/→   Later / Now',
-      '+/-/x       Duration / Mark done',
-      'A/a/r/o     All/Add/Rename/Edit',
+      `${k('triage.later', 2)}   ${k('triage.now', 2)}   Later / Now`,
+      `${k('task.durationUp')}/${k('task.durationDown')}/${k('task.done')}       Duration / Mark done`,
+      `${k('triage.acceptAll')}/${k('task.quickAdd')}/${k('task.rename')}/${k('task.openEdit')}     All/Add/Rename/Edit`,
     ];
 
     const rightRows = [
       `${ANSI.bold}Agenda & Later${ANSI.reset}`,
-      'j/k  g/G    Move / Ends',
-      '^d / ^u     Half-page scroll',
-      'a           Quick-add below',
-      '/   n / N   Find / Next & prev',
-      'J / K       Reorder liquid task',
-      '+ / -       Step duration',
-      's / S       Toggle Stone / Time',
-      'r / i / o   Rename/Inspect/Edit',
-      'O / >  <    Sub-agenda / Back',
-      'm / Enter   Fill Ghost / Open',
-      'x / Space   Mark done',
-      'd / l       Defer / Promote',
-      'E / f / F   Export / Load file',
+      `${k('nav.down')}/${k('nav.up')}  ${k('nav.top')}/${k('nav.bottom')}    Move / Ends`,
+      `${k('nav.halfPageDown')} / ${k('nav.halfPageUp')}     Half-page scroll`,
+      `${k('task.quickAdd')}           Quick-add below`,
+      `${k('view.search')}   ${k('view.searchNext')} / ${k('view.searchPrev')}   Find / Next & prev`,
+      `${k('task.reorderDown')} / ${k('task.reorderUp')}       Reorder liquid task`,
+      `${k('task.durationUp')} / ${k('task.durationDown')}       Step duration`,
+      `${k('task.toggleStone')} / ${k('task.setStoneTime')}       Toggle Stone / Time`,
+      `${k('task.rename')} / ${k('task.inspect')} / ${k('task.openEdit')}   Rename/Inspect/Edit`,
+      `${k('task.openSubAgenda', 2)}  ${k('subAgenda.back')}    Sub-agenda / Back`,
+      `${k('ghost.materialize', 2)}   Fill Ghost / Open`,
+      `${k('task.done', 2)}   Mark done`,
+      `${k('task.defer')} / ${k('task.promote')}       Defer / Promote`,
+      `${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}   Export / Load file`,
     ];
 
     const rowCount = Math.max(leftRows.length, rightRows.length);
@@ -630,46 +660,47 @@ function renderHelpOverlay(cols: number, bodyBudget: number, ui: TuiUiState): st
       lines.push(`${leftCol} ${ANSI.gray}│${ANSI.reset} ${rightCol}`);
     }
     lines.push('');
-    lines.push(`${ANSI.gray}${truncate('Press Esc, ?, or q to close help.', cols)}${ANSI.reset}`);
+    lines.push(`${ANSI.gray}${truncate(`Press Esc, ${k('overlay.help')}, or ${k('app.quit')} to close help.`, cols)}${ANSI.reset}`);
     allLines = lines;
   } else {
+    const padKey = (label: string): string => `  ${label.padEnd(15)}`;
     allLines = [
       `${ANSI.bold}${ANSI.cyan}Stream & Stones — Vim Keybindings${ANSI.reset}`,
       '',
       `${ANSI.bold}Global:${ANSI.reset}`,
-      '  1 / 2 / 3      Switch phase (Dump / Triage / Agenda)',
-      '  Alt+1/2/3      Jump to phase directly (even while typing in Dump)',
-      '  Tab / S-Tab    Cycle phase forward / backward from anywhere',
-      '  L              Toggle Later drawer',
-      '  u / Ctrl+r     Undo / Redo (synced to Markdown files)',
-      '  R              Reload Markdown tasks from disk',
-      '  ? / q / ^c     Toggle help / Quit (confirm) / Immediate quit',
+      `${padKey(`${k('phase.dump')} / ${k('phase.triage')} / ${k('phase.agenda')}`)}Switch phase (Dump / Triage / Agenda)`,
+      `${padKey('Alt+1/2/3')}Jump to phase directly (even while typing in Dump)`,
+      `${padKey(`${k('phase.next')} / ${k('phase.prev')}`)}Cycle phase forward / backward from anywhere`,
+      `${padKey(k('drawer.later'))}Toggle Later drawer`,
+      `${padKey(`${k('history.undo')} / ${k('history.redo')}`)}Undo / Redo (synced to Markdown files)`,
+      `${padKey(k('workspace.reload'))}Reload Markdown tasks from disk`,
+      `${padKey(`${k('overlay.help')} / ${k('app.quit')} / ^c`)}Toggle help / Quit (confirm) / Immediate quit`,
       '',
       `${ANSI.bold}Phase 1 — Brain Dump:${ANSI.reset}`,
-      '  Enter          Capture thought immediately to a flat .md file',
-      '  Esc            Exit typing → Normal mode (then 2/3/L/q/?, i to type)',
-      '  Ctrl+w / ^u    Delete last word / Clear line',
-      '  "done"/Esc Esc Finish Brain Dump → Triage / Agenda (or ^d)',
+      `${padKey('Enter')}Capture thought immediately to a flat .md file`,
+      `${padKey('Esc')}Exit typing → Normal mode (then 2/3/L/q/?, i to type)`,
+      `${padKey('Ctrl+w / ^u')}Delete last word / Clear line`,
+      `${padKey('"done"/Esc Esc')}Finish Brain Dump → Triage / Agenda (or ^d)`,
       '',
       `${ANSI.bold}Phase 2 — Triage:${ANSI.reset}`,
-      '  l / →  h / ←   Swipe Right → Now  /  Swipe Left → Later',
-      '  + / -  x       Step duration / Mark done',
-      '  A / a / r / o  Accept All / Add next / Rename / Open in $EDITOR',
+      `${padKey(`${k('triage.now', 2)}  ${k('triage.later', 2)}`)}Swipe Right → Now  /  Swipe Left → Later`,
+      `${padKey(`${k('task.durationUp')} / ${k('task.durationDown')}  ${k('task.done')}`)}Step duration / Mark done`,
+      `${padKey(`${k('triage.acceptAll')} / ${k('task.quickAdd')} / ${k('task.rename')} / ${k('task.openEdit')}`)}Accept All / Add next / Rename / Open in $EDITOR`,
       '',
       `${ANSI.bold}Phase 3 — Agenda & Later:${ANSI.reset}`,
-      '  j/k  g/G ^d/^u Move selection (line / ends / half-page)',
-      '  a              Quick-add directly below cursor (or in Later)',
-      '  /  n / N       Search tasks / Next & previous match',
-      '  J / K          Reorder selected liquid task down / up',
-      '  + / - (] / [)  Step duration up / down (Checkpoint v1 UX scale)',
-      '  s / S          Toggle Stone at current position / Set Stone time',
-      '  r / i / o      Rename / Task inspector / Open .md in $EDITOR',
-      '  O / >  < / BS  Open task as sub-agenda / Return to parent agenda',
-      '  m / Enter      Materialize Ghost (or open/inspect task)',
-      '  x / Space / d  Mark done / Defer to Later (l: promote in Later)',
-      '  E / f / F      Export Agenda (.md) / Load file → Agenda or Triage',
+      `${padKey(`${k('nav.down')}/${k('nav.up')} ${k('nav.top')}/${k('nav.bottom')} ${k('nav.halfPageDown')}/${k('nav.halfPageUp')}`)}Move selection (line / ends / half-page)`,
+      `${padKey(k('task.quickAdd'))}Quick-add directly below cursor (or in Later)`,
+      `${padKey(`${k('view.search')}  ${k('view.searchNext')} / ${k('view.searchPrev')}`)}Search tasks / Next & previous match`,
+      `${padKey(`${k('task.reorderDown')} / ${k('task.reorderUp')}`)}Reorder selected liquid task down / up`,
+      `${padKey(`${k('task.durationUp')} / ${k('task.durationDown')}`)}Step duration up / down (Checkpoint v1 UX scale)`,
+      `${padKey(`${k('task.toggleStone')} / ${k('task.setStoneTime')}`)}Toggle Stone at current position / Set Stone time`,
+      `${padKey(`${k('task.rename')} / ${k('task.inspect')} / ${k('task.openEdit')}`)}Rename / Task inspector / Open .md in $EDITOR`,
+      `${padKey(`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`)}Open task as sub-agenda / Return to parent agenda`,
+      `${padKey(k('ghost.materialize', 2))}Materialize Ghost (or open/inspect task)`,
+      `${padKey(`${k('task.done', 2)} / ${k('task.defer')}`)}Mark done / Defer to Later (${k('task.promote')}: promote in Later)`,
+      `${padKey(`${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}`)}Export Agenda (.md) / Load file → Agenda or Triage`,
       '',
-      `${ANSI.gray}Press Esc, ?, or q to close help.${ANSI.reset}`,
+      `${ANSI.gray}Press Esc, ${k('overlay.help')}, or ${k('app.quit')} to close help.${ANSI.reset}`,
     ].map((line) => (visibleLength(line) <= cols ? line : truncate(stripAnsi(line), cols)));
   }
 
@@ -870,6 +901,7 @@ export function renderTui(
   canUndo: boolean,
   canRedo: boolean,
   viewport: Viewport = { cols: 100, rows: 30 },
+  keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
 ): string {
   clampUiSelection(ui, state, slots);
   const cols = Math.max(40, viewport.cols);
@@ -880,7 +912,7 @@ export function renderTui(
 
   let body: string[];
   if (ui.showHelp) {
-    body = renderHelpOverlay(cols, bodyBudget, ui);
+    body = renderHelpOverlay(cols, bodyBudget, ui, keybindings);
   } else if (ui.showLater) {
     body = renderLaterDrawer(state, ui, cols, bodyBudget);
   } else if (state.phase === 'dump') {

@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import {
   backspaceAtCursor,
+  buildAgendaExportFilename,
   canReorderSubAgendaLiquidTask,
   clampCursor,
   cycleWorkflowPhase,
@@ -12,7 +13,6 @@ import {
   deleteWordBeforeCursor,
   findLaterSearchMatches,
   findTimelineSearchMatches,
-  formatLocalIsoDate,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
   insertAtCursor,
@@ -138,10 +138,6 @@ function getAltPhaseShortcut(key: KeyEvent): WorkflowPhase | null {
     return 'agenda';
   }
   return null;
-}
-
-function isShiftTab(key: KeyEvent): boolean {
-  return (key.name === 'tab' && Boolean(key.shift)) || key.sequence === '\x1b[Z';
 }
 
 function applyTextEditKey(
@@ -373,7 +369,9 @@ export class TuiController {
   }
 
   private openExportAgendaPrompt(): void {
-    const filename = `agenda-${formatLocalIsoDate(this.getNow())}.md`;
+    const subParentId = this.getActiveSubAgendaParentId();
+    const subTitle = subParentId ? this.engine.state.tasks[subParentId]?.title : null;
+    const filename = buildAgendaExportFilename(this.getNow(), subTitle);
     const folder = this.settings.exportFolder.trim();
     const defaultName = folder.length > 0 ? join(folder, filename) : filename;
     this.ui.inputMode = {
@@ -531,23 +529,26 @@ export class TuiController {
       return 'quit';
     }
 
-    // Help overlay closes on Escape, ?, or q and supports j/k scrolling on short/narrow panes
+    // Help overlay closes on Escape, overlay.help, or app.quit and supports configured nav scrolling
     if (this.ui.showHelp) {
-      const seq = key.sequence ?? '';
-      if (key.name === 'escape' || seq === '?' || seq === 'q') {
+      if (
+        key.name === 'escape' ||
+        this.matchesAction(key, 'overlay.help') ||
+        this.matchesAction(key, 'app.quit')
+      ) {
         this.ui.showHelp = false;
         this.ui.helpScrollOffset = 0;
-      } else if (seq === 'j' || key.name === 'down') {
+      } else if (this.matchesAction(key, 'nav.down')) {
         this.ui.helpScrollOffset++;
-      } else if (seq === 'k' || key.name === 'up') {
+      } else if (this.matchesAction(key, 'nav.up')) {
         this.ui.helpScrollOffset = Math.max(0, this.ui.helpScrollOffset - 1);
-      } else if ((key.ctrl && key.name === 'd') || key.name === 'pagedown') {
+      } else if (this.matchesAction(key, 'nav.halfPageDown')) {
         this.ui.helpScrollOffset += HALF_PAGE_STEP;
-      } else if ((key.ctrl && key.name === 'u') || key.name === 'pageup') {
+      } else if (this.matchesAction(key, 'nav.halfPageUp')) {
         this.ui.helpScrollOffset = Math.max(0, this.ui.helpScrollOffset - HALF_PAGE_STEP);
-      } else if (seq === 'g' || key.name === 'home') {
+      } else if (this.matchesAction(key, 'nav.top')) {
         this.ui.helpScrollOffset = 0;
-      } else if (seq === 'G' || key.name === 'end') {
+      } else if (this.matchesAction(key, 'nav.bottom')) {
         this.ui.helpScrollOffset = 1_000;
       }
       return 'continue';
@@ -565,17 +566,21 @@ export class TuiController {
       return 'continue';
     }
 
-    // Global Tab / Shift+Tab phase cycle (works everywhere, including while typing in Brain Dump)
-    if (this.matchesAction(key, 'phase.prev') || isShiftTab(key)) {
-      await this.cyclePhase(-1);
-      return 'continue';
-    }
-    if (this.matchesAction(key, 'phase.next')) {
-      await this.cyclePhase(1);
-      return 'continue';
+    const phase = this.engine.state.phase;
+    const isTypingInDump = phase === 'dump' && !this.ui.showLater && this.ui.dumpEditing;
+
+    // Global Tab / Shift+Tab phase cycle (works while typing in Brain Dump unless rebound to a printable char)
+    if (!isTypingInDump || !isPrintableChar(key)) {
+      if (this.matchesAction(key, 'phase.prev')) {
+        await this.cyclePhase(-1);
+        return 'continue';
+      }
+      if (this.matchesAction(key, 'phase.next')) {
+        await this.cyclePhase(1);
+        return 'continue';
+      }
     }
 
-    const phase = this.engine.state.phase;
     if (phase === 'dump') {
       if (this.ui.showLater) {
         return this.handleGlobalOrLaterKey(key);
@@ -713,6 +718,18 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'workspace.reload')) {
       await this.reloadWorkspace();
+      return 'continue';
+    }
+    if (this.matchesAction(key, 'agenda.loadFile')) {
+      this.openLoadFilePrompt('agenda');
+      return 'continue';
+    }
+    if (this.matchesAction(key, 'triage.loadFile')) {
+      this.openLoadFilePrompt('triage');
+      return 'continue';
+    }
+    if (this.matchesAction(key, 'agenda.export')) {
+      this.openExportAgendaPrompt();
       return 'continue';
     }
 
@@ -1293,6 +1310,10 @@ export class TuiController {
     }
 
     if (this.matchesAction(key, 'task.defer')) {
+      if (!this.engine.state.nowOrder.includes(task.id)) {
+        this.setStatus('Subtask is not in root Now agenda (< to return).');
+        return 'continue';
+      }
       await this.engine.deferNowToLater(task.id);
       this.setStatus(`Deferred "${task.title}" to Later.`);
       return 'continue';

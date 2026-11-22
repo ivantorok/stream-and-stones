@@ -49,35 +49,32 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
   const mod = Boolean(ev.ctrlKey || ev.metaKey);
   const snapshot = host.viewModel.getSnapshot();
 
-  // Help overlay captures Escape / ? / q to close and j/k/arrows/PageUp/Down/g/G to scroll
+  // Help overlay captures Escape / overlay.help / q to close and nav bindings to scroll
   if (host.helpOpen) {
     const dialog = host.dom.helpDialogEl;
-    if (key === 'Escape' || key === '?' || (!mod && !ev.altKey && key === 'q')) {
+    if (
+      (!mod && !ev.altKey && (key === 'Escape' || key === 'q')) ||
+      matchesDomAction(host, ev, 'overlay.help')
+    ) {
       ev.preventDefault();
       host.toggleHelpOverlay(snapshot);
     } else if (dialog && typeof dialog.scrollTop === 'number') {
-      if (key === 'j' || key === 'ArrowDown') {
+      if (matchesDomAction(host, ev, 'nav.down')) {
         ev.preventDefault();
         dialog.scrollTop += 48;
-      } else if (key === 'k' || key === 'ArrowUp') {
+      } else if (matchesDomAction(host, ev, 'nav.up')) {
         ev.preventDefault();
         dialog.scrollTop = Math.max(0, dialog.scrollTop - 48);
-      } else if (
-        key === 'PageDown' ||
-        (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === 'd')
-      ) {
+      } else if (matchesDomAction(host, ev, 'nav.halfPageDown')) {
         ev.preventDefault();
         dialog.scrollTop += 180;
-      } else if (
-        key === 'PageUp' ||
-        (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === 'u')
-      ) {
+      } else if (matchesDomAction(host, ev, 'nav.halfPageUp')) {
         ev.preventDefault();
         dialog.scrollTop = Math.max(0, dialog.scrollTop - 180);
-      } else if (key === 'g' || key === 'Home') {
+      } else if (matchesDomAction(host, ev, 'nav.top')) {
         ev.preventDefault();
         dialog.scrollTop = 0;
-      } else if (key === 'G' || key === 'End') {
+      } else if (matchesDomAction(host, ev, 'nav.bottom')) {
         ev.preventDefault();
         dialog.scrollTop = dialog.scrollHeight ?? 10_000;
       }
@@ -237,9 +234,6 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
       host.openAppendEditor(snapshot);
       return;
     }
-    if (mod || ev.altKey) {
-      return;
-    }
     handleLaterKeyDown(host, ev, snapshot);
     return;
   }
@@ -250,12 +244,11 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
-  if (mod || ev.altKey) {
-    return;
-  }
-
   if (snapshot.phase === 'dump') {
-    if (key === 'Escape') {
+    if (mod || ev.altKey) {
+      return;
+    }
+    if (key === 'Escape' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       ev.preventDefault();
       host.dumpNormalMode = false;
       host.pendingFocusTarget = 'root';
@@ -297,7 +290,7 @@ function handleLaterKeyDown(
   const key = ev.key;
   const tasks = snapshot.laterTasks;
 
-  if (key === 'Escape') {
+  if (key === 'Escape' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
     ev.preventDefault();
     if (host.searchQuery.length > 0) {
       host.searchQuery = '';
@@ -497,7 +490,7 @@ function handleTriageKeyDown(
     return;
   }
 
-  if (key === 'Enter' && !snapshot.triageCard) {
+  if (key === 'Enter' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !snapshot.triageCard) {
     ev.preventDefault();
     host.switchToPhase('agenda');
     return;
@@ -522,7 +515,7 @@ function handleAgendaKeyDown(
   const key = ev.key;
   const timeline = snapshot.timeline;
 
-  if (key === 'Escape') {
+  if (key === 'Escape' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
     if (host.searchQuery.length > 0) {
       ev.preventDefault();
       host.searchQuery = '';
@@ -701,8 +694,10 @@ function handleAgendaKeyDown(
 
   if (matchesDomAction(host, ev, 'task.defer')) {
     ev.preventDefault();
-    host.selectedSlotKey = null;
-    host.pendingFocusTarget = 'root';
+    if (host.viewModel.engine.state.nowOrder.includes(task.id)) {
+      host.selectedSlotKey = null;
+      host.pendingFocusTarget = 'root';
+    }
     host.runAsync(() => host.viewModel.deferToLater(task.id));
     return;
   }

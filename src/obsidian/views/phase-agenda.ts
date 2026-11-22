@@ -517,20 +517,22 @@ export function renderTaskCard(
         { title: 'Rename (r)', extraAttrs: { 'data-task-id': slot.task.id } },
       ),
     );
-    actions.appendChild(
-      host.button(
-        '→',
-        'sns-icon-btn',
-        'defer',
-        () => {
-          host.clearInlineEditors();
-          host.selectedSlotKey = null;
-          host.pendingFocusTarget = 'root';
-          host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
-        },
-        { title: 'Defer to Later (d)', extraAttrs: { 'data-task-id': slot.task.id } },
-      ),
-    );
+    if (host.viewModel.engine.state.nowOrder.includes(slot.task.id)) {
+      actions.appendChild(
+        host.button(
+          '→',
+          'sns-icon-btn',
+          'defer',
+          () => {
+            host.clearInlineEditors();
+            host.selectedSlotKey = null;
+            host.pendingFocusTarget = 'root';
+            host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
+          },
+          { title: 'Defer to Later (d)', extraAttrs: { 'data-task-id': slot.task.id } },
+        ),
+      );
+    }
   }
 
   card.appendChild(actions);

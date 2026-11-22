@@ -1,5 +1,5 @@
 import {
-  formatLocalIsoDate,
+  buildAgendaExportFilename,
   mergeKeybindings,
   t,
   type SingleLayerLinkResult,
@@ -128,6 +128,7 @@ export class StreamAndStonesPluginController {
     const repo = new ObsidianVaultRepository(this.options.vault, this._settings.tasksFolder);
     const { engine, warnings } = await PersistentEngine.open(repo, {
       idGenerator: this.options.idGenerator,
+      defaultDurationMinutes: this._settings.defaultDurationMinutes,
     });
     if (this.unloaded) {
       return;
@@ -213,6 +214,8 @@ export class StreamAndStonesPluginController {
 
     if (next.tasksFolder !== prev.tasksFolder) {
       await this.initializeWorkspace();
+    } else if (next.defaultDurationMinutes !== prev.defaultDurationMinutes) {
+      this._engine?.setDefaultDurationMinutes(next.defaultDurationMinutes);
     }
     if (next.tickIntervalMs !== prev.tickIntervalMs) {
       this.restartTickTimer();
@@ -279,13 +282,17 @@ export class StreamAndStonesPluginController {
     title?: string,
   ): Promise<{ readonly path: string; readonly count: number }> {
     const now = this.viewModel.getNow();
-    const defaultFilename = `agenda-${formatLocalIsoDate(now)}.md`;
+    const snapshot = this.viewModel.getSnapshot();
+    const subTitle =
+      snapshot.subAgendaTrail.length > 0
+        ? snapshot.subAgendaTrail[snapshot.subAgendaTrail.length - 1]!.title
+        : null;
+    const defaultFilename = buildAgendaExportFilename(now, subTitle);
     const defaultPath =
       this._settings.exportFolder.length > 0
         ? joinVaultPath(this._settings.exportFolder, defaultFilename)
         : defaultFilename;
     const targetPath = vaultPath?.trim() || defaultPath;
-    const snapshot = this.viewModel.getSnapshot();
     const count = snapshot.timeline.filter((s) => s.kind === 'task').length;
     const markdown = this.viewModel.exportAgendaMarkdown(title);
     const writtenPath = await this.repository.writeMarkdownFile(targetPath, markdown);

@@ -39,7 +39,9 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   }
 
   const repository = new FsTaskRepository(options.workspaceDir);
-  const { engine, warnings } = await PersistentEngine.open(repository);
+  const { engine, warnings } = await PersistentEngine.open(repository, {
+    defaultDurationMinutes: options.settings?.defaultDurationMinutes,
+  });
 
   let closed = false;
   let lastFrame = '';
@@ -109,6 +111,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       engine.canUndo,
       engine.canRedo,
       { cols, rows },
+      controller.settings.keybindings,
     );
     lastDrawnMinuteMs = minuteMs;
     lastDrawnState = state;

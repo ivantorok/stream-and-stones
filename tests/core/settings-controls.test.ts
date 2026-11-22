@@ -19,8 +19,18 @@ import {
   DEFAULT_OBSIDIAN_SETTINGS,
   sanitizeObsidianSettings,
   StreamAndStonesPluginController,
+  type DomClassList,
+  type DomDocument,
+  type DomElement,
+  type DomStyle,
 } from '../../src/obsidian/index.js';
-import { loadTuiSettings, saveTuiSettings, TuiController } from '../../src/tui/index.js';
+import {
+  loadTuiSettings,
+  renderTui,
+  saveTuiSettings,
+  stripAnsi,
+  TuiController,
+} from '../../src/tui/index.js';
 
 function at(hour: number, minute: number): Date {
   return new Date(2026, 10, 22, hour, minute, 0, 0);
@@ -200,6 +210,295 @@ describe('Custom UI/UX control & workspace settings (Core, TUI, Obsidian Desktop
     expect(vault.getAbstractFileByPath(exported.path)).not.toBeNull();
     expect(t1.id).toBe('daily-plan');
 
+    controller.unload();
+  });
+
+  it('wires defaultDurationMinutes end-to-end across Core, PersistentEngine, TUI, and Obsidian live updates', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-default-dur-'));
+    tempDirs.push(dir);
+
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      defaultDurationMinutes: 15,
+    });
+
+    const t1 = await engine.captureThought('Short Sprint', at(17, 23));
+    expect(t1.duration).toBe(15);
+
+    const sub = await engine.addSubtaskToParent(t1.id, 'Quick Subtask', {}, at(17, 23));
+    expect(sub.duration).toBe(15);
+
+    engine.setDefaultDurationMinutes(45);
+    const t2 = await engine.insertThought('Deep Block', { target: 'triage-end' }, at(17, 23));
+    expect(t2.duration).toBe(45);
+
+    // Obsidian plugin controller passes defaultDurationMinutes on load & updates live
+    const vault = new BrowserMemoryVault();
+    let persisted = { ...DEFAULT_OBSIDIAN_SETTINGS, defaultDurationMinutes: 20 };
+    const pluginCtrl = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => persisted,
+      saveSettings: async (next) => {
+        persisted = next;
+      },
+      nowFn: () => at(17, 23),
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+    await pluginCtrl.load();
+    const obsTask1 = (await pluginCtrl.quickCapture('First Obs Task')) as TaskNode;
+    expect(obsTask1.duration).toBe(20);
+
+    await pluginCtrl.updateSettings({ defaultDurationMinutes: 50 });
+    const obsTask2 = (await pluginCtrl.quickCapture('Second Obs Task')) as TaskNode;
+    expect(obsTask2.duration).toBe(50);
+    pluginCtrl.unload();
+  });
+
+  it('enforces TUI custom keybinding isolation in Brain Dump Insert mode, Dump Normal export/load, and Help rendering', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-tui-keys-'));
+    tempDirs.push(dir);
+
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    const customSettings = sanitizeCoreSettings({
+      homeFolder: dir,
+      keybindings: {
+        'phase.next': [']'],
+        'phase.prev': ['['],
+        'overlay.help': ['H'],
+        'task.done': ['c'],
+      },
+    });
+
+    const controller = new TuiController(engine, dir, () => at(17, 23), {
+      settings: customSettings,
+    });
+
+    // While typing in Brain Dump Insert mode, printable custom 'phase.next' (']') must type literally, NOT switch phase!
+    await controller.handleKey({ sequence: ']' });
+    expect(engine.state.phase).toBe('dump');
+    expect(controller.ui.dumpBuffer).toBe(']');
+
+    // Rebound phase.prev away from Shift+Tab means Shift+Tab no longer switches phase
+    await controller.handleKey({ name: 'tab', shift: true, sequence: '\x1b[Z' });
+    expect(engine.state.phase).toBe('dump');
+
+    // Escape → Normal mode: ']' switches to Triage, '[' switches back to Dump
+    await controller.handleKey({ name: 'escape' });
+    await controller.handleKey({ sequence: ']' });
+    expect(engine.state.phase).toBe('triage');
+    await controller.handleKey({ sequence: '[' });
+    expect(engine.state.phase).toBe('dump');
+
+    // Dump Normal mode supports E (export) and custom Help toggle ('H') + renders custom keybindings in Help
+    await controller.handleKey({ name: 'escape' });
+    await controller.handleKey({ sequence: 'E' });
+    expect(controller.ui.inputMode.kind).toBe('export-agenda');
+    await controller.handleKey({ name: 'escape' });
+
+    await controller.handleKey({ sequence: 'H' });
+    expect(controller.ui.showHelp).toBe(true);
+    const helpScreen = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        at(17, 23),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 45 },
+        controller.settings.keybindings,
+      ),
+    );
+    expect(helpScreen).toContain('] / [');
+    expect(helpScreen).toContain('H / q / ^c');
+
+    // Custom help key closes help overlay too
+    await controller.handleKey({ sequence: 'H' });
+    expect(controller.ui.showHelp).toBe(false);
+  });
+
+  it('supports custom modifier keybindings, enableHoverActions, Later mouse controls, and custom mobile swipe highlights in Obsidian renderer', async () => {
+    class MiniEl implements DomElement {
+      public readonly tagName: string;
+      public textContent: string | null = '';
+      public value?: string;
+      public placeholder?: string;
+      public type?: string;
+      public disabled?: boolean;
+      public tabIndex?: number;
+      public title = '';
+      public readonly children: MiniEl[] = [];
+      public readonly attrs = new Map<string, string>();
+      public readonly listeners = new Map<string, Array<(ev: any) => void>>();
+      public readonly style: DomStyle = { transform: '', opacity: '' };
+      private readonly classes = new Set<string>();
+      public readonly classList: DomClassList = {
+        add: (...t) => t.forEach((x) => x.trim() && this.classes.add(x.trim())),
+        remove: (...t) => t.forEach((x) => this.classes.delete(x)),
+        toggle: (x, f) => {
+          const next = f === undefined ? !this.classes.has(x) : f;
+          if (next) this.classes.add(x);
+          else this.classes.delete(x);
+          return next;
+        },
+        contains: (x) => this.classes.has(x),
+      };
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      get className() {
+        return Array.from(this.classes).join(' ');
+      }
+      set className(v: string) {
+        this.classes.clear();
+        v.split(/\s+/).forEach((x) => x && this.classes.add(x));
+      }
+      get firstChild() {
+        return this.children[0] ?? null;
+      }
+      appendChild<T extends DomElement>(node: T): T {
+        this.children.push(node as unknown as MiniEl);
+        return node;
+      }
+      removeChild<T extends DomElement>(child: T): T {
+        const idx = this.children.indexOf(child as unknown as MiniEl);
+        if (idx !== -1) this.children.splice(idx, 1);
+        return child;
+      }
+      setAttribute(name: string, value: string) {
+        this.attrs.set(name, value);
+      }
+      getAttribute(name: string) {
+        return this.attrs.get(name) ?? null;
+      }
+      addEventListener(type: string, fn: (ev: any) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      }
+      emit(type: string, ev: any) {
+        for (const fn of [...(this.listeners.get(type) ?? [])]) fn(ev);
+      }
+      find(pred: (el: MiniEl) => boolean): MiniEl | null {
+        if (pred(this)) return this;
+        for (const c of this.children) {
+          const hit = c.find(pred);
+          if (hit) return hit;
+        }
+        return null;
+      }
+    }
+
+    const doc: DomDocument = { createElement: (tag) => new MiniEl(tag) };
+    const container = new MiniEl('div');
+    const vault = new BrowserMemoryVault();
+    let persisted = {
+      ...DEFAULT_OBSIDIAN_SETTINGS,
+      mouse: {
+        ...DEFAULT_OBSIDIAN_SETTINGS.mouse,
+        enableHoverActions: false,
+        titleClickAction: 'open-sub-agenda' as const,
+      },
+      mobile: {
+        ...DEFAULT_OBSIDIAN_SETTINGS.mobile,
+        swipeRightAction: 'done' as const,
+        swipeLeftAction: 'none' as const,
+      },
+      keybindings: mergeKeybindings({ 'task.openSubAgenda': ['Ctrl+k'] }),
+    };
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => persisted,
+      saveSettings: async (next) => {
+        persisted = next;
+      },
+      nowFn: () => at(17, 23),
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    await controller.load();
+    const t1 = (await controller.quickCapture('Alpha Project')) as TaskNode;
+    const t2 = (await controller.quickCapture('Deferred Project')) as TaskNode;
+    await controller.viewModel.finishDump();
+    const renderer = controller.mountView(container, doc);
+
+    // 1. enableHoverActions=false applies .sns-no-hover-actions, and live toggle removes it
+    const rootEl = container.find((e) => e.classList.contains('sns-root'))!;
+    expect(rootEl.classList.contains('sns-no-hover-actions')).toBe(true);
+    await controller.updateSettings({
+      mouse: { ...controller.settings.mouse, enableHoverActions: true },
+    });
+    expect(rootEl.classList.contains('sns-no-hover-actions')).toBe(false);
+
+    // 2. Mobile Triage swipe drag uses configured action classes (swipe-done for right, none for left)
+    const triageCard = container.find((e) => e.getAttribute('data-role') === 'triage-card')!;
+    const noopEv = { preventDefault() {}, stopPropagation() {} };
+    triageCard.emit('pointerdown', { ...noopEv, pointerId: 1, clientX: 200, clientY: 100, button: 0 });
+    triageCard.emit('pointermove', { ...noopEv, pointerId: 1, clientX: 300, clientY: 100 });
+    expect(triageCard.classList.contains('swipe-done')).toBe(true);
+    expect(triageCard.classList.contains('swipe-now')).toBe(false);
+    triageCard.emit('pointermove', { ...noopEv, pointerId: 1, clientX: 80, clientY: 100 });
+    expect(triageCard.classList.contains('swipe-later')).toBe(false);
+    expect(triageCard.classList.contains('swipe-done')).toBe(false);
+    triageCard.emit('pointercancel', { ...noopEv, pointerId: 1, clientX: 80, clientY: 100 });
+
+    // Move t1 -> Now, t2 -> Later
+    await controller.viewModel.triageDecision('now');
+    await controller.viewModel.triageDecision('later');
+
+    // 3. Custom Ctrl+k shortcut triggers task.openSubAgenda in Agenda while unbound Ctrl+p is ignored!
+    let prevented = false;
+    container.emit('keydown', {
+      key: 'p',
+      ctrlKey: true,
+      preventDefault() {
+        prevented = true;
+      },
+      stopPropagation() {},
+    });
+    expect(prevented).toBe(false);
+
+    prevented = false;
+    container.emit('keydown', {
+      key: 'k',
+      ctrlKey: true,
+      preventDefault() {
+        prevented = true;
+      },
+      stopPropagation() {},
+    });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(prevented).toBe(true);
+    expect(controller.viewModel.getSnapshot().activeSubAgendaParentId).toBe(t1.id);
+    controller.viewModel.closeSubAgenda();
+
+    // 4. Later drawer title click honors mouse.titleClickAction='open-sub-agenda'
+    container.emit('keydown', {
+      key: 'L',
+      shiftKey: true,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    const laterTitleBtn = container.find(
+      (e) => e.getAttribute('data-action') === 'open-task' && e.getAttribute('data-task-id') === t2.id,
+    )!;
+    laterTitleBtn.emit('click', { ...noopEv });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(controller.viewModel.getSnapshot().activeSubAgendaParentId).toBe(t2.id);
+
+    controller.unmountView(renderer);
     controller.unload();
   });
 });

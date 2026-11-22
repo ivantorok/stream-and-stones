@@ -144,18 +144,23 @@ export function renderSwipeCard(
   let startY = 0;
   let dragLock: 'pending' | 'horizontal' | 'vertical' = 'pending';
   let pendingDeltaX = 0;
-  let swipeZone: -1 | 0 | 1 = 0;
+  let swipeZone: 'none' | 'now' | 'later' | 'done' = 'none';
   let swipeSubmitted = false;
 
   const applyDragFrame = (deltaX: number): void => {
     const rotation = Math.max(-10, Math.min(10, deltaX / 20));
     card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
-    const nextZone: -1 | 0 | 1 =
-      deltaX >= host.swipeThresholdPx ? 1 : deltaX <= -host.swipeThresholdPx ? -1 : 0;
+    const nextZone: 'none' | 'now' | 'later' | 'done' =
+      deltaX >= host.swipeThresholdPx
+        ? host.mobile.swipeRightAction
+        : deltaX <= -host.swipeThresholdPx
+          ? host.mobile.swipeLeftAction
+          : 'none';
     if (nextZone !== swipeZone) {
       swipeZone = nextZone;
-      card.classList.toggle('swipe-now', nextZone === 1);
-      card.classList.toggle('swipe-later', nextZone === -1);
+      card.classList.toggle('swipe-now', nextZone === 'now');
+      card.classList.toggle('swipe-later', nextZone === 'later');
+      card.classList.toggle('swipe-done', nextZone === 'done');
     }
   };
 
@@ -169,8 +174,8 @@ export function renderSwipeCard(
   const resetVisual = (): void => {
     cancelSwipeRaf();
     card.style.transform = '';
-    swipeZone = 0;
-    card.classList.remove('swipe-now', 'swipe-later', 'is-dragging');
+    swipeZone = 'none';
+    card.classList.remove('swipe-now', 'swipe-later', 'swipe-done', 'is-dragging');
   };
 
   card.addEventListener('pointerdown', (ev: DomPointerEvent) => {
@@ -188,7 +193,7 @@ export function renderSwipeCard(
     startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
     dragLock = 'pending';
     pendingDeltaX = 0;
-    swipeZone = 0;
+    swipeZone = 'none';
   });
 
   card.addEventListener('pointermove', (ev: DomPointerEvent) => {

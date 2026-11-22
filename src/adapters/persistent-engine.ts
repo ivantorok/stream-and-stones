@@ -121,6 +121,14 @@ export class PersistentEngine {
     return this.machine.state;
   }
 
+  get defaultDurationMinutes(): number {
+    return this.machine.defaultDurationMinutes;
+  }
+
+  setDefaultDurationMinutes(minutes: number): void {
+    this.machine.setDefaultDurationMinutes(minutes);
+  }
+
   get canUndo(): boolean {
     return this.machine.canUndo;
   }
