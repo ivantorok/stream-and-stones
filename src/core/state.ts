@@ -393,6 +393,18 @@ export class CoreStateMachine {
     return this.current;
   }
 
+  private allocateUniqueId(title: string, timestamp: Date): string {
+    const base = this.idGenerator(title, timestamp);
+    if (!(base in this.current.tasks)) {
+      return base;
+    }
+    let suffix = 2;
+    while (`${base}-${suffix}` in this.current.tasks) {
+      suffix++;
+    }
+    return `${base}-${suffix}`;
+  }
+
   /**
    * Phase 1 (Brain Dump): 1 line = 1 thought. Immediately creates a TaskNode and enqueues it for Triage.
    */
@@ -402,7 +414,7 @@ export class CoreStateMachine {
       throw new Error('Cannot capture an empty thought.');
     }
 
-    const id = this.idGenerator(title, timestamp);
+    const id = this.allocateUniqueId(title, timestamp);
     const body = `# ${title}\n`;
     const task: TaskNode = {
       id,
@@ -460,7 +472,7 @@ export class CoreStateMachine {
       throw new Error('Cannot capture an empty thought.');
     }
 
-    const id = this.idGenerator(title, timestamp);
+    const id = this.allocateUniqueId(title, timestamp);
     const body = `# ${title}\n`;
     const task: TaskNode = {
       id,
@@ -813,7 +825,7 @@ export class CoreStateMachine {
     }
 
     const duration = Math.max(1, Math.round(ghost.durationMinutes));
-    const id = this.idGenerator(title, timestamp);
+    const id = this.allocateUniqueId(title, timestamp);
     const body = `# ${title}\n`;
     const task: TaskNode = {
       id,

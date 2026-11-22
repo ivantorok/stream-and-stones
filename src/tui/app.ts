@@ -43,6 +43,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   let lastFrame = '';
   let lastDrawnMinuteMs: number | null = null;
   let lastDrawnState: typeof engine.state | null = null;
+  let lastWarnings: readonly string[] = warnings;
   let lastSelfActionAt = 0;
   let watcher: FSWatcher | null = null;
   let watchDebounce: ReturnType<typeof setTimeout> | null = null;
@@ -226,15 +227,21 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
                 return;
               }
               const { warnings: reloadWarnings, changed } = await engine.reload();
-              if (reloadWarnings.length > 0) {
+              const warningsChanged =
+                reloadWarnings.length !== lastWarnings.length ||
+                reloadWarnings.some((w, idx) => w !== lastWarnings[idx]);
+              lastWarnings = reloadWarnings;
+              if (warningsChanged && reloadWarnings.length > 0) {
                 controller.ui.statusMessage = `Synced from disk (${reloadWarnings.length} skipped file(s)).`;
                 controller.ui.statusTone = 'error';
-              } else if (changed && controller.ui.statusTone === 'error') {
+              } else if ((changed || warningsChanged) && reloadWarnings.length === 0 && controller.ui.statusTone === 'error') {
                 controller.ui.statusMessage = null;
                 controller.ui.statusTone = 'info';
               }
-              controller.getTimeline();
-              draw();
+              if (changed || warningsChanged) {
+                controller.getTimeline();
+                draw();
+              }
             })
             .catch(() => {
               // Silent background sync guard

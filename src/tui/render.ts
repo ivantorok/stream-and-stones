@@ -1,4 +1,6 @@
 import {
+  calculateRollupDuration,
+  formatDurationBadge,
   getReachableTodoDescendants,
   sliceVisibleInputWindow,
   toTaskMap,
@@ -206,7 +208,15 @@ function renderTriagePhase(state: EngineState, cols: number): string[] {
   const cardWidth = Math.min(Math.max(36, cols - 8), 72);
   const border = '─'.repeat(cardWidth - 2);
 
-  lines.push(`${ANSI.gray}1 / ${queue.length}  ·  ${task?.duration ?? 30}m${ANSI.reset}`);
+  let durLabel = `${task?.duration ?? 30}m`;
+  if (task && task.links.length > 0) {
+    const taskMap = toTaskMap(Object.values(state.tasks));
+    const rollup = calculateRollupDuration(task.id, taskMap);
+    const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
+    durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+  }
+  const stoneLabel = task?.anchored ? '  ·  [KŐ]' : '';
+  lines.push(`${ANSI.gray}${truncate(`1 / ${queue.length}  ·  ${durLabel}${stoneLabel}`, cols)}${ANSI.reset}`);
   lines.push(`┌${border}┐`);
   lines.push(`│ ${ANSI.bold}${truncate(task?.title ?? topId, cardWidth - 4).padEnd(cardWidth - 4)}${ANSI.reset} │`);
   lines.push(`└${border}┘`);
@@ -454,7 +464,9 @@ function padVisibleRight(text: string, width: number): string {
   return `${text}${' '.repeat(width - len)}`;
 }
 
-function renderHelpOverlay(cols: number, bodyBudget: number): string[] {
+function renderHelpOverlay(cols: number, bodyBudget: number, ui: TuiUiState): string[] {
+  let allLines: string[];
+
   if (cols >= 76 && bodyBudget < 28) {
     const leftWidth = Math.floor((cols - 3) / 2);
     const rightWidth = cols - leftWidth - 3;
@@ -506,45 +518,64 @@ function renderHelpOverlay(cols: number, bodyBudget: number): string[] {
     }
     lines.push('');
     lines.push(`${ANSI.gray}${truncate('Press Esc, ?, or q to close help.', cols)}${ANSI.reset}`);
-    return lines;
+    allLines = lines;
+  } else {
+    allLines = [
+      `${ANSI.bold}${ANSI.cyan}Stream & Stones — Vim Keybindings${ANSI.reset}`,
+      '',
+      `${ANSI.bold}Global:${ANSI.reset}`,
+      '  1 / 2 / 3      Switch phase (Dump / Triage / Agenda)',
+      '  Alt+1/2/3      Jump to phase directly (even while typing in Dump)',
+      '  Tab / S-Tab    Cycle phase forward / backward from anywhere',
+      '  L              Toggle Later drawer',
+      '  u / Ctrl+r     Undo / Redo (synced to Markdown files)',
+      '  R              Reload Markdown tasks from disk',
+      '  ? / q / ^c     Toggle help / Quit (confirm) / Immediate quit',
+      '',
+      `${ANSI.bold}Phase 1 — Brain Dump:${ANSI.reset}`,
+      '  Enter          Capture thought immediately to a flat .md file',
+      '  Esc            Exit typing → Normal mode (then 2/3/L/q/?, i to type)',
+      '  Ctrl+w / ^u    Delete last word / Clear line',
+      '  "done"/Esc Esc Finish Brain Dump → Triage / Agenda (or ^d)',
+      '',
+      `${ANSI.bold}Phase 2 — Triage:${ANSI.reset}`,
+      '  l / →  h / ←   Swipe Right → Now  /  Swipe Left → Later',
+      '  + / -  x       Step duration / Mark done',
+      '  A / a / r / o  Accept All / Add next / Rename / Open in $EDITOR',
+      '',
+      `${ANSI.bold}Phase 3 — Agenda ("Patak és Kövek") & Later:${ANSI.reset}`,
+      '  j/k  g/G ^d/^u Move selection (line / ends / half-page)',
+      '  a              Quick-add directly below cursor (or in Later)',
+      '  /  n / N       Search tasks / Next & previous match',
+      '  J / K          Reorder selected liquid task down / up',
+      '  + / - (] / [)  Step duration up / down (Checkpoint v1 UX scale)',
+      '  s / S          Toggle Stone at current position / Set Stone time',
+      '  r / i / o      Rename / Task inspector / Open .md in $EDITOR',
+      '  m / Enter      Materialize Ghost (or open/inspect task)',
+      '  x / Space / d  Mark done / Defer to Later (l: promote in Later)',
+      '',
+      `${ANSI.gray}Press Esc, ?, or q to close help.${ANSI.reset}`,
+    ].map((line) => (visibleLength(line) <= cols ? line : truncate(stripAnsi(line), cols)));
   }
 
-  return [
-    `${ANSI.bold}${ANSI.cyan}Stream & Stones — Vim Keybindings${ANSI.reset}`,
-    '',
-    `${ANSI.bold}Global:${ANSI.reset}`,
-    '  1 / 2 / 3      Switch phase (Dump / Triage / Agenda)',
-    '  Alt+1/2/3      Jump to phase directly (even while typing in Dump)',
-    '  Tab / S-Tab    Cycle phase forward / backward from anywhere',
-    '  L              Toggle Later drawer',
-    '  u / Ctrl+r     Undo / Redo (synced to Markdown files)',
-    '  R              Reload Markdown tasks from disk',
-    '  ? / q / ^c     Toggle help / Quit (confirm) / Immediate quit',
-    '',
-    `${ANSI.bold}Phase 1 — Brain Dump:${ANSI.reset}`,
-    '  Enter          Capture thought immediately to a flat .md file',
-    '  Esc            Exit typing → Normal mode (then 2/3/L/q/?, i to type)',
-    '  Ctrl+w / ^u    Delete last word / Clear line',
-    '  "done"/Esc Esc Finish Brain Dump → Triage / Agenda (or ^d)',
-    '',
-    `${ANSI.bold}Phase 2 — Triage:${ANSI.reset}`,
-    '  l / →  h / ←   Swipe Right → Now  /  Swipe Left → Later',
-    '  + / -  x       Step duration / Mark done',
-    '  A / a / r / o  Accept All / Add next / Rename / Open in $EDITOR',
-    '',
-    `${ANSI.bold}Phase 3 — Agenda ("Patak és Kövek") & Later:${ANSI.reset}`,
-    '  j/k  g/G ^d/^u Move selection (line / ends / half-page)',
-    '  a              Quick-add directly below cursor (or in Later)',
-    '  /  n / N       Search tasks / Next & previous match',
-    '  J / K          Reorder selected liquid task down / up',
-    '  + / - (] / [)  Step duration up / down (Checkpoint v1 UX scale)',
-    '  s / S          Toggle Stone at current position / Set Stone time',
-    '  r / i / o      Rename / Task inspector / Open .md in $EDITOR',
-    '  m / Enter      Materialize Ghost (or open/inspect task)',
-    '  x / Space / d  Mark done / Defer to Later (l: promote in Later)',
-    '',
-    `${ANSI.gray}Press Esc, ?, or q to close help.${ANSI.reset}`,
-  ].map((line) => (visibleLength(line) <= cols ? line : truncate(stripAnsi(line), cols)));
+  if (allLines.length <= bodyBudget) {
+    ui.helpScrollOffset = 0;
+    return allLines;
+  }
+
+  // Scrollable viewport when Help exceeds terminal height (e.g. narrow or split panes)
+  const footerLine = `${ANSI.gray}${truncate('j/k: scroll · Esc/?/q: close help', cols)}${ANSI.reset}`;
+  const contentBudget = Math.max(1, bodyBudget - 1);
+  const maxOffset = Math.max(0, allLines.length - contentBudget);
+  ui.helpScrollOffset = Math.max(0, Math.min(ui.helpScrollOffset, maxOffset));
+
+  const start = ui.helpScrollOffset;
+  const visible = allLines.slice(start, start + contentBudget);
+  const moreAbove = start > 0;
+  const moreBelow = start + contentBudget < allLines.length;
+  const scrollHint = moreAbove && moreBelow ? '▲▼ ' : moreBelow ? '▼ ' : moreAbove ? '▲ ' : '';
+  const scrollFooter = `${ANSI.gray}${truncate(`${scrollHint}j/k: scroll · Esc/?/q: close help`, cols)}${ANSI.reset}`;
+  return [...visible, scrollHint ? scrollFooter : footerLine];
 }
 
 function formatBoundedInputPrompt(
@@ -709,7 +740,7 @@ export function renderTui(
 
   let body: string[];
   if (ui.showHelp) {
-    body = renderHelpOverlay(cols, bodyBudget);
+    body = renderHelpOverlay(cols, bodyBudget, ui);
   } else if (ui.showLater) {
     body = renderLaterDrawer(state, ui, cols, bodyBudget);
   } else if (state.phase === 'dump') {

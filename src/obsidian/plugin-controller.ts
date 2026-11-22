@@ -83,8 +83,14 @@ export class StreamAndStonesPluginController {
     this.unloaded = false;
     this.layoutReady = !this.options.onLayoutReady;
     const rawSettings = await this.options.loadSettings();
+    if (this.unloaded) {
+      return;
+    }
     this._settings = sanitizeObsidianSettings(rawSettings);
     await this.initializeWorkspace();
+    if (this.unloaded) {
+      return;
+    }
     this.restartTickTimer();
 
     if (this.options.onLayoutReady) {
@@ -149,7 +155,7 @@ export class StreamAndStonesPluginController {
       return;
     }
     this.tickTimer = setInterval(() => {
-      if (!this.unloaded && this._viewModel) {
+      if (!this.unloaded && this._viewModel && this.mountedViews.size > 0) {
         if (this.options.isVisible && !this.options.isVisible()) {
           return;
         }

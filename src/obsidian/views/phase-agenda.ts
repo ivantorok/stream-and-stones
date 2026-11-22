@@ -1,5 +1,7 @@
 import {
   formatDurationBadge,
+  stepDurationDown,
+  stepDurationUp,
   type TaskNode,
 } from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
@@ -22,6 +24,12 @@ export function updateAgendaClockInPlace(
   dom: RendererDomRefs,
   snapshot: ObsidianViewSnapshot,
 ): boolean {
+  if (dom.slotCardEls.length === 0 && snapshot.timeline.length === 0) {
+    if (dom.clockEl && dom.clockEl.textContent !== snapshot.nowFormatted) {
+      dom.clockEl.textContent = snapshot.nowFormatted;
+    }
+    return true;
+  }
   if (
     dom.slotCardEls.length === 0 ||
     dom.slotCardEls.length !== snapshot.timeline.length ||
@@ -305,9 +313,12 @@ export function renderTaskCard(
         'sns-icon-btn',
         'dur-down',
         () => {
+          const hadEditor = host.hasOpenInlineEditor();
           host.clearInlineEditors();
-          host.selectedSlotKey = `task:${slot.task.id}`;
-          host.pendingFocusTarget = 'root';
+          if (hadEditor || stepDurationDown(slot.task.duration) !== slot.task.duration) {
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = 'root';
+          }
           host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'down'));
         },
         { title: 'Shorter (-)', extraAttrs: { 'data-task-id': slot.task.id } },
@@ -319,9 +330,12 @@ export function renderTaskCard(
         'sns-icon-btn',
         'dur-up',
         () => {
+          const hadEditor = host.hasOpenInlineEditor();
           host.clearInlineEditors();
-          host.selectedSlotKey = `task:${slot.task.id}`;
-          host.pendingFocusTarget = 'root';
+          if (hadEditor || stepDurationUp(slot.task.duration) !== slot.task.duration) {
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = 'root';
+          }
           host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'up'));
         },
         { title: 'Longer (+)', extraAttrs: { 'data-task-id': slot.task.id } },

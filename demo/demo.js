@@ -480,10 +480,16 @@
     return { fields, extraLines };
   }
   function parseBoolean(value, field) {
+    if (Array.isArray(value) && value.length === 0) {
+      return false;
+    }
     if (typeof value !== "string") {
       throw new Error(`Frontmatter field "${field}" must be a boolean.`);
     }
     const unquoted = unquoteYamlString(value);
+    if (unquoted === "" || unquoted === "null" || unquoted === "~") {
+      return false;
+    }
     if (unquoted === "true") {
       return true;
     }
@@ -504,7 +510,7 @@
   }
   function parseTaskMarkdown(markdown) {
     const cleanMarkdown = markdown.charCodeAt(0) === 65279 ? markdown.slice(1) : markdown;
-    const match = cleanMarkdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
+    const match = cleanMarkdown.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
     if (!match) {
       throw new Error('Markdown content is missing valid YAML frontmatter delimited by "---".');
     }
@@ -537,11 +543,13 @@
     let duration = DEFAULT_DURATION_MINUTES;
     if (typeof fields.duration === "string" && fields.duration.length > 0) {
       const rawDuration = unquoteYamlString(fields.duration);
-      const parsedDuration = Number(rawDuration);
-      if (rawDuration.length === 0 || !Number.isFinite(parsedDuration) || parsedDuration < 0) {
-        throw new Error(`Frontmatter field "duration" must be a non-negative number, got "${fields.duration}".`);
+      if (rawDuration.length > 0 && rawDuration !== "null" && rawDuration !== "~") {
+        const parsedDuration = Number(rawDuration);
+        if (!Number.isFinite(parsedDuration) || parsedDuration < 0) {
+          throw new Error(`Frontmatter field "duration" must be a non-negative number, got "${fields.duration}".`);
+        }
+        duration = parsedDuration;
       }
-      duration = parsedDuration;
     }
     const bodyLinks = extractWikilinks(body);
     const frontmatterLinks = Array.isArray(fields.links) ? deduplicate(fields.links) : [];
@@ -1004,6 +1012,17 @@
       this.current = next;
       return this.current;
     }
+    allocateUniqueId(title, timestamp) {
+      const base = this.idGenerator(title, timestamp);
+      if (!(base in this.current.tasks)) {
+        return base;
+      }
+      let suffix = 2;
+      while (`${base}-${suffix}` in this.current.tasks) {
+        suffix++;
+      }
+      return `${base}-${suffix}`;
+    }
     /**
      * Phase 1 (Brain Dump): 1 line = 1 thought. Immediately creates a TaskNode and enqueues it for Triage.
      */
@@ -1012,7 +1031,7 @@
       if (title.length === 0) {
         throw new Error("Cannot capture an empty thought.");
       }
-      const id = this.idGenerator(title, timestamp);
+      const id = this.allocateUniqueId(title, timestamp);
       const body = `# ${title}
 `;
       const task = {
@@ -1062,7 +1081,7 @@
       if (title.length === 0) {
         throw new Error("Cannot capture an empty thought.");
       }
-      const id = this.idGenerator(title, timestamp);
+      const id = this.allocateUniqueId(title, timestamp);
       const body = `# ${title}
 `;
       const task = {
@@ -1369,7 +1388,7 @@
         throw new Error("Cannot materialize a Ghost slot with an empty title.");
       }
       const duration = Math.max(1, Math.round(ghost.durationMinutes));
-      const id = this.idGenerator(title, timestamp);
+      const id = this.allocateUniqueId(title, timestamp);
       const body = `# ${title}
 `;
       const task = {
@@ -1882,6 +1901,9 @@
         if (!isTFile(abstractFile)) {
           return false;
         }
+        if (abstractFile.stat && cached.mtime !== void 0 && cached.size !== void 0 && abstractFile.stat.mtime === cached.mtime && abstractFile.stat.size === cached.size) {
+          continue;
+        }
         try {
           const content = await this.readFileFast(abstractFile);
           if (content !== cached.raw) {
@@ -2065,6 +2087,7 @@
     statusTone = "info";
     lastEmittedMinuteMs = null;
     lastEmittedState = null;
+    cachedDerived = null;
     cachedSnapshot = null;
     subscribe(listener) {
       this.listeners.add(listener);
@@ -2088,6 +2111,17 @@
       this.statusMessage = message;
       this.statusTone = tone;
     }
+    /**
+     * Surfaces a lightweight UI feedback message (e.g. search match count or ephemeral Ghost hint)
+     * without mutating engine state or rebuilding the timeline.
+     */
+    setTransientStatus(message, tone = "info") {
+      if (this.statusMessage === message && this.statusTone === tone) {
+        return;
+      }
+      this.setStatus(message, tone);
+      this.emit();
+    }
     getNow() {
       return floorToMinute(this.nowFn());
     }
@@ -2101,60 +2135,75 @@
       if (cached !== null && cached.state === state && cached.minuteMs === minuteMs && cached.canUndo === canUndo && cached.canRedo === canRedo && cached.warnings === this.warnings && cached.statusMessage === this.statusMessage && cached.statusTone === this.statusTone) {
         return cached.snapshot;
       }
-      const rawSlots = this.engine.getTimeline(now);
-      const needsLinkLookup = rawSlots.some((slot) => slot.kind === "task" && slot.task.links.length > 0);
-      const taskMap = needsLinkLookup ? toTaskMap(Object.values(state.tasks)) : null;
-      const timeline = rawSlots.map((slot) => {
-        if (slot.kind === "ghost") {
+      let derived = this.cachedDerived;
+      if (derived === null || derived.state !== state || derived.minuteMs !== minuteMs) {
+        const rawSlots = this.engine.getTimeline(now);
+        const needsLinkLookup = rawSlots.some((slot) => slot.kind === "task" && slot.task.links.length > 0);
+        const taskMap = needsLinkLookup ? toTaskMap(Object.values(state.tasks)) : null;
+        const timeline = rawSlots.map((slot) => {
+          if (slot.kind === "ghost") {
+            return {
+              kind: "ghost",
+              ghost: slot,
+              start: slot.start,
+              end: slot.end,
+              startFormatted: formatHHMM(slot.start),
+              endFormatted: formatHHMM(slot.end),
+              durationMinutes: slot.durationMinutes
+            };
+          }
+          const linkedTodoCount = taskMap !== null && slot.task.links.length > 0 ? getReachableTodoDescendants(slot.task.id, taskMap).length : 0;
           return {
-            kind: "ghost",
-            ghost: slot,
+            kind: "task",
+            task: slot.task,
             start: slot.start,
             end: slot.end,
             startFormatted: formatHHMM(slot.start),
             endFormatted: formatHHMM(slot.end),
-            durationMinutes: slot.durationMinutes
+            ownDurationMinutes: slot.task.duration,
+            rollupDurationMinutes: slot.durationMinutes,
+            linkedTodoCount,
+            anchored: slot.anchored
           };
+        });
+        const topTriageId = state.triageQueue[0];
+        const triageCard = topTriageId ? state.tasks[topTriageId] ?? null : null;
+        const triageUpcoming = [];
+        for (const id of state.triageQueue.slice(1, 6)) {
+          const task = state.tasks[id];
+          if (task) {
+            triageUpcoming.push(task);
+          }
         }
-        const linkedTodoCount = taskMap !== null && slot.task.links.length > 0 ? getReachableTodoDescendants(slot.task.id, taskMap).length : 0;
-        return {
-          kind: "task",
-          task: slot.task,
-          start: slot.start,
-          end: slot.end,
-          startFormatted: formatHHMM(slot.start),
-          endFormatted: formatHHMM(slot.end),
-          ownDurationMinutes: slot.task.duration,
-          rollupDurationMinutes: slot.durationMinutes,
-          linkedTodoCount,
-          anchored: slot.anchored
+        const laterTasks = [];
+        for (const id of state.laterOrder) {
+          const task = state.tasks[id];
+          if (task && task.status === "todo") {
+            laterTasks.push(task);
+          }
+        }
+        derived = {
+          state,
+          minuteMs,
+          now,
+          nowFormatted: formatHHMM(now),
+          triageCard,
+          triageCount: state.triageQueue.length,
+          triageUpcoming,
+          timeline,
+          laterTasks
         };
-      });
-      const topTriageId = state.triageQueue[0];
-      const triageCard = topTriageId ? state.tasks[topTriageId] ?? null : null;
-      const triageUpcoming = [];
-      for (const id of state.triageQueue.slice(1, 6)) {
-        const task = state.tasks[id];
-        if (task) {
-          triageUpcoming.push(task);
-        }
-      }
-      const laterTasks = [];
-      for (const id of state.laterOrder) {
-        const task = state.tasks[id];
-        if (task && task.status === "todo") {
-          laterTasks.push(task);
-        }
+        this.cachedDerived = derived;
       }
       const snapshot = {
         phase: state.phase,
-        now,
-        nowFormatted: formatHHMM(now),
-        triageCard,
-        triageCount: state.triageQueue.length,
-        triageUpcoming,
-        timeline,
-        laterTasks,
+        now: derived.now,
+        nowFormatted: derived.nowFormatted,
+        triageCard: derived.triageCard,
+        triageCount: derived.triageCount,
+        triageUpcoming: derived.triageUpcoming,
+        timeline: derived.timeline,
+        laterTasks: derived.laterTasks,
         canUndo,
         canRedo,
         warnings: this.warnings,
@@ -2250,8 +2299,20 @@
     async reorderLiquid(taskId, delta) {
       const state = this.engine.state;
       const target = state.tasks[taskId];
+      if (!target) {
+        return;
+      }
+      if (target.anchored) {
+        this.setTransientStatus(
+          "Stones are ordered chronologically by due time (press S to reschedule or s to unanchor)."
+        );
+        return;
+      }
       const targetNowIndex = getLiquidReorderTargetIndex(state, taskId, delta);
-      if (!target || targetNowIndex === null) {
+      if (targetNowIndex === null) {
+        this.setTransientStatus(
+          delta < 0 ? "Already at top of liquid stream." : "Already at bottom of liquid stream."
+        );
         return;
       }
       await this.engine.reorderNow(taskId, targetNowIndex);
@@ -2359,6 +2420,7 @@
     }
     async undo() {
       if (!this.engine.canUndo) {
+        this.setTransientStatus("Nothing to undo.");
         return;
       }
       await this.engine.undo();
@@ -2367,6 +2429,7 @@
     }
     async redo() {
       if (!this.engine.canRedo) {
+        this.setTransientStatus("Nothing to redo.");
         return;
       }
       await this.engine.redo();
@@ -2405,6 +2468,8 @@
     debounceMs;
     pendingPaths = /* @__PURE__ */ new Set();
     requiresFullReload = false;
+    isReloading = false;
+    rerunRequested = false;
     timer = null;
     disposed = false;
     start() {
@@ -2461,23 +2526,42 @@
         if (this.disposed) {
           return;
         }
-        const dirtyPaths = Array.from(this.pendingPaths);
-        const forceFull = this.requiresFullReload;
-        this.pendingPaths.clear();
-        this.requiresFullReload = false;
-        void (async () => {
+        if (this.isReloading) {
+          this.rerunRequested = true;
+          return;
+        }
+        void this.drainReloadQueue();
+      }, this.debounceMs);
+    }
+    async drainReloadQueue() {
+      if (this.isReloading || this.disposed) {
+        return;
+      }
+      this.isReloading = true;
+      try {
+        do {
+          this.rerunRequested = false;
+          const dirtyPaths = Array.from(this.pendingPaths);
+          const forceFull = this.requiresFullReload;
+          this.pendingPaths.clear();
+          this.requiresFullReload = false;
+          if (!forceFull && dirtyPaths.length === 0) {
+            break;
+          }
           if (!forceFull && dirtyPaths.length > 0) {
             const unchanged = await this.repository.hasUnchangedCachedFiles(dirtyPaths);
             if (unchanged || this.disposed) {
-              return;
+              continue;
             }
           }
           if (!this.disposed) {
             await this.viewModel.reloadFromVault({ silentIfUnchanged: true });
           }
-        })().catch(() => {
-        });
-      }, this.debounceMs);
+        } while (!this.disposed && (this.rerunRequested || this.requiresFullReload || this.pendingPaths.size > 0));
+      } catch {
+      } finally {
+        this.isReloading = false;
+      }
     }
     dispose() {
       if (this.disposed) {
@@ -2486,6 +2570,7 @@
       this.disposed = true;
       this.pendingPaths.clear();
       this.requiresFullReload = false;
+      this.rerunRequested = false;
       if (this.timer !== null) {
         clearTimeout(this.timer);
         this.timer = null;
@@ -2663,16 +2748,16 @@
       const canRun = ev.shiftKey ? snapshot.canRedo : snapshot.canUndo;
       if (canRun) {
         host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
-        host.runAsync(() => ev.shiftKey ? host.viewModel.redo() : host.viewModel.undo());
       }
+      host.runAsync(() => ev.shiftKey ? host.viewModel.redo() : host.viewModel.undo());
       return;
     }
     if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "r") {
       ev.preventDefault();
       if (snapshot.canRedo) {
         host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
-        host.runAsync(() => host.viewModel.redo());
       }
+      host.runAsync(() => host.viewModel.redo());
       return;
     }
     if (ev.ctrlKey && !ev.metaKey && !ev.altKey && (host.laterDrawerOpen || snapshot.phase === "agenda")) {
@@ -2731,8 +2816,8 @@
       ev.preventDefault();
       if (snapshot.canUndo) {
         host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
-        host.runAsync(() => host.viewModel.undo());
       }
+      host.runAsync(() => host.viewModel.undo());
       return;
     }
     if (key === "R") {
@@ -3001,6 +3086,11 @@
       if (key === "m" || key === "Enter") {
         ev.preventDefault();
         host.openGhostEditor(selected);
+      } else if (key === "J" || key === "K" || ev.shiftKey && (key === "ArrowDown" || key === "ArrowUp") || key === "+" || key === "=" || key === "]" || key === "-" || key === "[" || key === "s" || key === "S" || key === "x" || key === " " || key === "d" || key === "r" || key === "o") {
+        ev.preventDefault();
+        host.viewModel.setTransientStatus(
+          "Ghost slot is ephemeral \u2014 press m or Enter to materialize it."
+        );
       }
       return;
     }
@@ -3010,8 +3100,8 @@
       if (!selected.anchored && canReorderLiquidTask(host.viewModel.engine.state, task.id, 1)) {
         host.selectedSlotKey = `task:${task.id}`;
         host.pendingFocusTarget = "root";
-        host.runAsync(() => host.viewModel.reorderLiquid(task.id, 1));
       }
+      host.runAsync(() => host.viewModel.reorderLiquid(task.id, 1));
       return;
     }
     if (key === "K" || key === "ArrowUp" && ev.shiftKey) {
@@ -3019,8 +3109,8 @@
       if (!selected.anchored && canReorderLiquidTask(host.viewModel.engine.state, task.id, -1)) {
         host.selectedSlotKey = `task:${task.id}`;
         host.pendingFocusTarget = "root";
-        host.runAsync(() => host.viewModel.reorderLiquid(task.id, -1));
       }
+      host.runAsync(() => host.viewModel.reorderLiquid(task.id, -1));
       return;
     }
     if (key === "+" || key === "=" || key === "]") {
@@ -3086,6 +3176,12 @@
 
   // src/obsidian/views/phase-agenda.ts
   function updateAgendaClockInPlace(dom, snapshot) {
+    if (dom.slotCardEls.length === 0 && snapshot.timeline.length === 0) {
+      if (dom.clockEl && dom.clockEl.textContent !== snapshot.nowFormatted) {
+        dom.clockEl.textContent = snapshot.nowFormatted;
+      }
+      return true;
+    }
     if (dom.slotCardEls.length === 0 || dom.slotCardEls.length !== snapshot.timeline.length || dom.slotTimeEls.length !== snapshot.timeline.length || dom.slotDurationEls.length !== snapshot.timeline.length || dom.slotGhostLabelEls.length !== snapshot.timeline.length || dom.renderedSlotKeys.length !== snapshot.timeline.length || dom.renderedSlotDurations.length !== snapshot.timeline.length) {
       return false;
     }
@@ -3327,9 +3423,12 @@
           "sns-icon-btn",
           "dur-down",
           () => {
+            const hadEditor = host.hasOpenInlineEditor();
             host.clearInlineEditors();
-            host.selectedSlotKey = `task:${slot.task.id}`;
-            host.pendingFocusTarget = "root";
+            if (hadEditor || stepDurationDown(slot.task.duration) !== slot.task.duration) {
+              host.selectedSlotKey = `task:${slot.task.id}`;
+              host.pendingFocusTarget = "root";
+            }
             host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "down"));
           },
           { title: "Shorter (-)", extraAttrs: { "data-task-id": slot.task.id } }
@@ -3341,9 +3440,12 @@
           "sns-icon-btn",
           "dur-up",
           () => {
+            const hadEditor = host.hasOpenInlineEditor();
             host.clearInlineEditors();
-            host.selectedSlotKey = `task:${slot.task.id}`;
-            host.pendingFocusTarget = "root";
+            if (hadEditor || stepDurationUp(slot.task.duration) !== slot.task.duration) {
+              host.selectedSlotKey = `task:${slot.task.id}`;
+              host.pendingFocusTarget = "root";
+            }
             host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "up"));
           },
           { title: "Longer (+)", extraAttrs: { "data-task-id": slot.task.id } }
@@ -4445,8 +4547,16 @@
       "data-role": "triage-card",
       "data-task-id": task.id
     });
+    let durLabel = `${task.duration}m`;
+    if (task.links.length > 0) {
+      const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+      const rollup = calculateRollupDuration(task.id, taskMap);
+      const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
+      durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+    }
+    const stoneSuffix = task.anchored ? "  \xB7  \u25C6" : "";
     card.appendChild(
-      host.el("div", "sns-triage-meta", `1 / ${remainingCount}  \xB7  ${task.duration}m`)
+      host.el("div", "sns-triage-meta", `1 / ${remainingCount}  \xB7  ${durLabel}${stoneSuffix}`)
     );
     if (isRenaming) {
       const { form, input } = renderInlineRenameForm(host, task);
@@ -4996,6 +5106,12 @@
       const clamped = Math.max(0, Math.min(snapshot.timeline.length - 1, index));
       this.selectedIndex = clamped;
       this.selectedSlotKey = slotKey(snapshot.timeline[clamped]);
+      if (this.hasOpenInlineEditor()) {
+        this.clearInlineEditors();
+        this.pendingFocusTarget = "root";
+        this.render(snapshot);
+        return;
+      }
       if (!this.laterDrawerOpen && this.dom.slotCardEls.length === snapshot.timeline.length && this.dom.slotCardEls[clamped]) {
         const nextCard = this.dom.slotCardEls[clamped];
         if (prev === clamped && nextCard.getAttribute("data-selected") === "true") {
@@ -5022,6 +5138,12 @@
       const prev = this.laterSelectedIndex;
       const clamped = Math.max(0, Math.min(snapshot.laterTasks.length - 1, index));
       this.laterSelectedIndex = clamped;
+      if (this.hasOpenInlineEditor()) {
+        this.clearInlineEditors();
+        this.pendingFocusTarget = "root";
+        this.render(snapshot);
+        return;
+      }
       if (this.dom.laterItemEls.length === snapshot.laterTasks.length && this.dom.laterItemEls[clamped]) {
         const nextRow = this.dom.laterItemEls[clamped];
         if (prev === clamped && nextRow.getAttribute("data-selected") === "true") {
@@ -5052,6 +5174,7 @@
       const current = this.laterDrawerOpen ? this.laterSelectedIndex : this.selectedIndex;
       const target = resolveNextSearchMatchIndex(matches, current, direction, includeCurrent);
       if (target === null) {
+        this.viewModel.setTransientStatus(`No match for "/${this.searchQuery}".`, "error");
         return;
       }
       if (this.laterDrawerOpen) {
@@ -5059,6 +5182,8 @@
       } else {
         this.selectSlotAt(target, snapshot);
       }
+      const pos = matches.indexOf(target) + 1;
+      this.viewModel.setTransientStatus(`/${this.searchQuery} (${pos}/${matches.length})`);
     }
     openAnchorEditor(slot) {
       this.clearInlineEditors();
@@ -5121,6 +5246,9 @@
       const engineState = this.viewModel.engine.state;
       const sameChrome = this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen && this.helpOpen === this.dom.lastRenderedHelpOpen;
       if (sameChrome && this.hasOpenInlineEditor() && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && this.pendingFocusTarget === null) {
+        if (snapshot.phase === "agenda") {
+          updateAgendaClockInPlace(this.dom, snapshot);
+        }
         if (this.dom.clockEl && this.dom.clockEl.textContent !== snapshot.nowFormatted) {
           this.dom.clockEl.textContent = snapshot.nowFormatted;
         }
@@ -5144,6 +5272,8 @@
                 }
               }
             }
+          } else {
+            this.dom.activeInlineInputEl.placeholder = "Gap closed \u2014 Enter to add task\u2026";
           }
         }
         updateFooterStatusInPlace(this.host, snapshot);

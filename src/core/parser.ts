@@ -242,10 +242,16 @@ function parseYamlBlock(yamlText: string): ParsedYamlBlock {
 }
 
 function parseBoolean(value: string | string[] | undefined, field: string): boolean {
+  if (Array.isArray(value) && value.length === 0) {
+    return false;
+  }
   if (typeof value !== 'string') {
     throw new Error(`Frontmatter field "${field}" must be a boolean.`);
   }
   const unquoted = unquoteYamlString(value);
+  if (unquoted === '' || unquoted === 'null' || unquoted === '~') {
+    return false;
+  }
   if (unquoted === 'true') {
     return true;
   }
@@ -271,7 +277,7 @@ function parseStatus(value: string | string[] | undefined): TaskStatus {
  */
 export function parseTaskMarkdown(markdown: string): TaskNode {
   const cleanMarkdown = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const match = cleanMarkdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
+  const match = cleanMarkdown.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
   if (!match) {
     throw new Error('Markdown content is missing valid YAML frontmatter delimited by "---".');
   }
@@ -310,11 +316,13 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
   let duration = DEFAULT_DURATION_MINUTES;
   if (typeof fields.duration === 'string' && fields.duration.length > 0) {
     const rawDuration = unquoteYamlString(fields.duration);
-    const parsedDuration = Number(rawDuration);
-    if (rawDuration.length === 0 || !Number.isFinite(parsedDuration) || parsedDuration < 0) {
-      throw new Error(`Frontmatter field "duration" must be a non-negative number, got "${fields.duration}".`);
+    if (rawDuration.length > 0 && rawDuration !== 'null' && rawDuration !== '~') {
+      const parsedDuration = Number(rawDuration);
+      if (!Number.isFinite(parsedDuration) || parsedDuration < 0) {
+        throw new Error(`Frontmatter field "duration" must be a non-negative number, got "${fields.duration}".`);
+      }
+      duration = parsedDuration;
     }
-    duration = parsedDuration;
   }
 
   const bodyLinks = extractWikilinks(body);

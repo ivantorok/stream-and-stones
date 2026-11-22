@@ -519,4 +519,35 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     );
     expect(clamped.duration).toBe(1);
   });
+
+  it('deduplicates colliding task IDs cleanly across capture, insert, and materializeGhost', () => {
+    const machine = new CoreStateMachine({
+      idGenerator: () => '2026-11-22-0600-same-id',
+    });
+
+    const first = machine.captureThought('First', at(17, 23));
+    const second = machine.captureThought('Second', at(17, 23));
+    const third = machine.insertThought('Third', { target: 'triage-next' }, at(17, 23));
+    expect([first.id, second.id, third.id]).toEqual([
+      '2026-11-22-0600-same-id',
+      '2026-11-22-0600-same-id-2',
+      '2026-11-22-0600-same-id-3',
+    ]);
+    expect(Object.keys(machine.state.tasks)).toHaveLength(3);
+    expect(machine.state.triageQueue).toEqual([first.id, third.id, second.id]);
+
+    const ghostTask = machine.materializeGhost(
+      {
+        kind: 'ghost',
+        start: at(17, 53),
+        end: at(18, 0),
+        durationMinutes: 7,
+        beforeStoneTaskId: first.id,
+      },
+      'Ghost Fill',
+      at(17, 53),
+    );
+    expect(ghostTask.id).toBe('2026-11-22-0600-same-id-4');
+    expect(Object.keys(machine.state.tasks)).toHaveLength(4);
+  });
 });

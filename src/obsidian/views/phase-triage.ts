@@ -1,4 +1,10 @@
-import type { TaskNode } from '../../core/index.js';
+import {
+  calculateRollupDuration,
+  formatDurationBadge,
+  getReachableTodoDescendants,
+  toTaskMap,
+  type TaskNode,
+} from '../../core/index.js';
 import type { DomElement, DomPointerEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import type { RendererHost } from './dom-utils.js';
@@ -111,8 +117,16 @@ export function renderSwipeCard(
     'data-task-id': task.id,
   });
 
+  let durLabel = `${task.duration}m`;
+  if (task.links.length > 0) {
+    const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+    const rollup = calculateRollupDuration(task.id, taskMap);
+    const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
+    durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+  }
+  const stoneSuffix = task.anchored ? '  ·  ◆' : '';
   card.appendChild(
-    host.el('div', 'sns-triage-meta', `1 / ${remainingCount}  ·  ${task.duration}m`),
+    host.el('div', 'sns-triage-meta', `1 / ${remainingCount}  ·  ${durLabel}${stoneSuffix}`),
   );
 
   if (isRenaming) {

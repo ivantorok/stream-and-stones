@@ -461,5 +461,75 @@ describe('ObsidianViewModel & VaultSyncController — 3-phase flow, swipe triage
     await engine.reload();
     expect(readPaths).toEqual([t1Path]);
     expect(engine.state.tasks[t1.id]?.duration).toBe(45);
+
+    // Delayed self-write echo check uses TFile.stat fast-path -> 0 cachedRead calls!
+    readPaths.length = 0;
+    expect(await repo.hasUnchangedCachedFiles([t1Path])).toBe(true);
+    expect(readPaths).toEqual([]);
+  });
+
+  it('serializes overlapping VaultSyncController reloads so sync bursts never run concurrently', async () => {
+    vi.useFakeTimers();
+    try {
+      const vault = new MockObsidianVault();
+      const repo = new ObsidianVaultRepository(vault, 'Tasks');
+      const { engine } = await PersistentEngine.open(repo, {
+        idGenerator: () => '2026-11-19-1723-ser1-item',
+      });
+      const vm = new ObsidianViewModel(engine, { nowFn: () => at(17, 23) });
+
+      let inFlight = 0;
+      let maxConcurrent = 0;
+      let releaseFirstReload: (() => void) | null = null;
+      const origReload = vm.reloadFromVault.bind(vm);
+      const reloadSpy = vi.spyOn(vm, 'reloadFromVault').mockImplementation(async (opts) => {
+        inFlight++;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        try {
+          const result = await origReload(opts);
+          if (reloadSpy.mock.calls.length === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirstReload = resolve;
+            });
+          }
+          return result;
+        } finally {
+          inFlight--;
+        }
+      });
+
+      const sync = new VaultSyncController(vault, repo, vm, { debounceMs: 50 });
+      sync.start();
+
+      // Trigger first external file -> starts reload #1 and holds it in flight
+      await vault.create(
+        'Tasks/2026-11-19-1724-ext1-first.md',
+        '---\nid: "2026-11-19-1724-ext1-first"\ntitle: "First"\nstatus: todo\nanchored: false\nduration: 15\nlinks: []\n---\n\n# First\n',
+      );
+      await vi.advanceTimersByTimeAsync(60);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      expect(inFlight).toBe(1);
+
+      // While reload #1 is still running, a second external file arrives and its debounce fires
+      await vault.create(
+        'Tasks/2026-11-19-1725-ext2-second.md',
+        '---\nid: "2026-11-19-1725-ext2-second"\ntitle: "Second"\nstatus: todo\nanchored: false\nduration: 20\nlinks: []\n---\n\n# Second\n',
+      );
+      await vi.advanceTimersByTimeAsync(60);
+      // Must NOT launch a concurrent reload #2 while #1 is in flight!
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      expect(maxConcurrent).toBe(1);
+
+      // Release reload #1 -> serialized queue automatically drains reload #2
+      releaseFirstReload!();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(reloadSpy).toHaveBeenCalledTimes(2);
+      expect(maxConcurrent).toBe(1);
+      expect(Object.keys(engine.state.tasks)).toHaveLength(2);
+
+      sync.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

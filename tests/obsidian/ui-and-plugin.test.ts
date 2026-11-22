@@ -1832,4 +1832,129 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     controller.unload();
   });
+
+  it('reuses derived timeline on status updates, ticks Agenda clock during inline edits, closes orphaned editors on card click, gives truthful bound/search/Ghost feedback, and skips idle ticks when unmounted', async () => {
+    vi.useFakeTimers();
+    try {
+      const vault = new InMemoryVault();
+      const doc = new FakeDocument();
+      const container = new FakeElement('div', doc);
+      container.isRootContainer = true;
+      let currentTime = at(17, 23);
+      let seq = 0;
+
+      const controller = new StreamAndStonesPluginController({
+        vault,
+        loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 1_000 }),
+        saveSettings: async () => {},
+        nowFn: () => currentTime,
+        idGenerator: () => `2026-11-19-1723-p34${String(++seq).padStart(2, '0')}-item`,
+      });
+
+      await controller.load();
+      // With 0 mounted views, background timer skips tick() completely
+      const tickSpy = vi.spyOn(controller.viewModel, 'tick');
+      currentTime = at(17, 24);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(tickSpy).not.toHaveBeenCalled();
+      vi.useRealTimers();
+
+      // Mount view -> reset clock and verify keyboard/render behaviors
+      currentTime = at(17, 23);
+      const mounted = controller.mountView(container, doc);
+
+      // Empty Undo/Redo stack reports truthful status in-place
+      container.byRole('dump-input').dispatch('keydown', { key: 'Escape' });
+      container.dispatch('keydown', { key: 'u', target: container });
+      await flushMicrotasks();
+      expect(container.byRole('status').textContent).toBe('Nothing to undo.');
+
+      // Seed Subtask + Parent referencing [[Subtask]] + Stone -> verify Triage rollup badge
+      const child = await controller.viewModel.submitDumpLine('Child Work');
+      await controller.viewModel.submitDumpLine(`Parent [[${child!.id}]]`);
+      await controller.viewModel.submitDumpLine('Fixed Standup');
+      await controller.viewModel.finishDump();
+      await controller.viewModel.triageDecision('now'); // Child Work -> Now; Parent is now top Triage card
+      expect(
+        container.queryOne((el) => el.classList.contains('sns-triage-meta')).textContent,
+      ).toContain('60m (30m + 1)');
+
+      await controller.viewModel.acceptAllTriage();
+      const standupId = '2026-11-19-1723-p3403-item';
+      await controller.viewModel.anchorStone(standupId, '18:00');
+      // Timeline at 17:23: Child Work (17:23-17:53), Ghost 7m (17:53-18:00), [KŐ] Fixed Standup (18:00-18:30), Parent (18:30-19:30)
+
+      // 1. O(1) derived timeline cache: status-only update reuses exact timeline array reference without calling getTimeline()
+      const timelineSpy = vi.spyOn(controller.engine, 'getTimeline');
+      const snapBefore = controller.viewModel.getSnapshot();
+      const rootBefore = container.children[0];
+      // Press 'K' at top liquid task -> truthful bound message IN-PLACE (zero DOM rebuild, zero getTimeline call!)
+      container.dispatch('keydown', { key: 'K', target: container });
+      await flushMicrotasks();
+      expect(timelineSpy).not.toHaveBeenCalled();
+      expect(controller.viewModel.getSnapshot().timeline).toBe(snapBefore.timeline);
+      expect(container.children[0]).toBe(rootBefore);
+      expect(container.byRole('status').textContent).toBe('Already at top of liquid stream.');
+
+      // 2. Ghost slot shortcut ('x') & Stone reorder ('J') report truthful messages in-place (zero DOM rebuild!)
+      container.dispatch('keydown', { key: 'j', target: container }); // Ghost slot
+      container.dispatch('keydown', { key: 'x', target: container });
+      expect(container.children[0]).toBe(rootBefore);
+      expect(container.byRole('status').textContent).toContain('Ghost slot is ephemeral');
+
+      container.dispatch('keydown', { key: 'j', target: container }); // Stone
+      container.dispatch('keydown', { key: 'J', target: container });
+      await flushMicrotasks();
+      expect(container.children[0]).toBe(rootBefore);
+      expect(container.byRole('status').textContent).toContain('Stones are ordered chronologically');
+
+      // 3. Search reports match counter and no-match error cleanly
+      container.dispatch('keydown', { key: '/', target: container });
+      const searchInput = container.byRole('search-input');
+      searchInput.value = 'nonexistent-xyz';
+      searchInput.dispatch('input');
+      searchInput.dispatch('keydown', { key: 'Enter' });
+      expect(container.byRole('status').textContent).toBe('No match for "/nonexistent-xyz".');
+      expect(container.byRole('status').classList.contains('is-error')).toBe(true);
+
+      container.dispatch('keydown', { key: '/', target: container });
+      const searchInput2 = container.byRole('search-input');
+      searchInput2.value = 'Parent';
+      searchInput2.dispatch('input');
+      searchInput2.dispatch('keydown', { key: 'Enter' });
+      expect(container.byRole('status').textContent).toBe('/Parent (1/1)');
+
+      // 4. Fast Path 0: while Quick-Add input is open in Agenda, minute tick updates ALL Agenda slot times in-place without losing focus!
+      container.dispatch('keydown', { key: 'a', target: container });
+      const appendInput = container.byRole('append-input');
+      expect(doc.activeElement).toBe(appendInput);
+      currentTime = at(17, 25);
+      controller.viewModel.tick();
+      expect(doc.activeElement).toBe(appendInput);
+      const firstCardTime = container.queryAll((el) => el.getAttribute('data-role') === 'slot-time')[0];
+      expect(firstCardTime?.textContent).toBe('17:25 – 17:55');
+
+      // 5. Clicking another Agenda card while Quick-Add is open closes the stale inline bar cleanly
+      const cards = container.queryAll((el) => el.classList.contains('sns-slot-card'));
+      cards[0]!.dispatch('click');
+      expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
+
+      // 6. Ghost vanishing while typing in Ghost Fill updates placeholder cleanly without tearing down typed draft
+      const ghostCard = container.queryOne((el) => el.getAttribute('data-slot-kind') === 'ghost');
+      ghostCard.dispatch('click');
+      const ghostInput = container.byRole('ghost-input');
+      ghostInput.value = 'Still typing';
+      ghostInput.dispatch('input');
+      currentTime = at(17, 30); // 30m Child reaches 18:00 -> Ghost gap shrinks to 0m and disappears!
+      controller.viewModel.tick();
+      expect(container.byRole('ghost-input')).toBe(ghostInput);
+      expect(ghostInput.value).toBe('Still typing');
+      expect(ghostInput.placeholder).toBe('Gap closed — Enter to add task…');
+
+      controller.unmountView(mounted);
+      controller.unload();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

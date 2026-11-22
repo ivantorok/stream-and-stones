@@ -740,6 +740,11 @@
     opacity: 1;
   }
 
+  .sns-later-item {
+    min-height: 44px;
+    box-sizing: border-box;
+  }
+
   .sns-later-actions button.sns-ghost-btn,
   .sns-later-actions button.sns-icon-btn,
   .sns-triage-actions button.sns-ghost-btn {
@@ -891,6 +896,9 @@
 
 .sns-help-dialog {
   width: min(100%, 560px);
+  max-height: 100%;
+  overflow-y: auto;
+  box-sizing: border-box;
   padding: 18px 20px;
   border-radius: 10px;
   border: 1px solid var(--background-modifier-border);

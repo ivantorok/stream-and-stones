@@ -233,6 +233,43 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     expect(parseTaskMarkdown(`\uFEFF${serializedControl}`)).toEqual(controlCharTask);
   });
 
+  it('tolerates trailing spaces on frontmatter delimiters and cleared Obsidian Properties (null/~/empty)', () => {
+    const md = [
+      '---   ',
+      'id: "2026-11-22-0600-obs1-cleared-props"',
+      'title: "Cleared Properties Task"',
+      'status: todo',
+      'anchored: null',
+      'due: ~',
+      'duration: null',
+      'links: []',
+      '---  ',
+      '',
+      '# Cleared Properties Task',
+      '',
+    ].join('\n');
+
+    const parsed = parseTaskMarkdown(md);
+    expect(parsed.anchored).toBe(false);
+    expect(parsed.due).toBeUndefined();
+    expect(parsed.duration).toBe(30);
+
+    const emptyScalars = md
+      .replace('anchored: null', 'anchored:')
+      .replace('duration: null', 'duration: ~');
+    const parsedEmpty = parseTaskMarkdown(emptyScalars);
+    expect(parsedEmpty.anchored).toBe(false);
+    expect(parsedEmpty.duration).toBe(30);
+
+    // Invalid non-null values are still strictly rejected
+    expect(() =>
+      parseTaskMarkdown(md.replace('duration: null', 'duration: -5')),
+    ).toThrow(/duration/i);
+    expect(() =>
+      parseTaskMarkdown(md.replace('anchored: null', 'anchored: maybe')),
+    ).toThrow(/anchored/i);
+  });
+
   it('follows the exact Checkpoint v1 UX duration stepping scale', () => {
     expect([...DURATION_STEPS_MINUTES]).toEqual([
       1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,

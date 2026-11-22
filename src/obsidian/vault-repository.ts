@@ -169,6 +169,15 @@ export class ObsidianVaultRepository implements TaskRepository {
       if (!isTFile(abstractFile)) {
         return false;
       }
+      if (
+        abstractFile.stat &&
+        cached.mtime !== undefined &&
+        cached.size !== undefined &&
+        abstractFile.stat.mtime === cached.mtime &&
+        abstractFile.stat.size === cached.size
+      ) {
+        continue;
+      }
       try {
         const content = await this.readFileFast(abstractFile);
         if (content !== cached.raw) {

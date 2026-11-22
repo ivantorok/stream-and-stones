@@ -49,7 +49,13 @@ async function main(): Promise<void> {
     }
     if (arg === '--add') {
       const value = args[i + 1];
-      if (!value || value.startsWith('-')) {
+      const isKnownFlag =
+        value === '-h' ||
+        value === '--help' ||
+        value === '--dump-timeline' ||
+        value === '--json' ||
+        value === '--add';
+      if (value === undefined || value.trim().length === 0 || isKnownFlag) {
         process.stderr.write('Option --add requires a thought title.\n');
         process.exitCode = 1;
         return;

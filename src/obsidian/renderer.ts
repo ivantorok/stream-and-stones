@@ -522,6 +522,13 @@ export class StreamAndStonesViewRenderer {
     this.selectedIndex = clamped;
     this.selectedSlotKey = slotKey(snapshot.timeline[clamped]!);
 
+    if (this.hasOpenInlineEditor()) {
+      this.clearInlineEditors();
+      this.pendingFocusTarget = 'root';
+      this.render(snapshot);
+      return;
+    }
+
     // Fast path: update selection classes & scroll into view without destroying DOM
     if (
       !this.laterDrawerOpen &&
@@ -555,6 +562,13 @@ export class StreamAndStonesViewRenderer {
     const prev = this.laterSelectedIndex;
     const clamped = Math.max(0, Math.min(snapshot.laterTasks.length - 1, index));
     this.laterSelectedIndex = clamped;
+
+    if (this.hasOpenInlineEditor()) {
+      this.clearInlineEditors();
+      this.pendingFocusTarget = 'root';
+      this.render(snapshot);
+      return;
+    }
 
     if (this.dom.laterItemEls.length === snapshot.laterTasks.length && this.dom.laterItemEls[clamped]) {
       const nextRow = this.dom.laterItemEls[clamped]!;
@@ -595,6 +609,7 @@ export class StreamAndStonesViewRenderer {
     const current = this.laterDrawerOpen ? this.laterSelectedIndex : this.selectedIndex;
     const target = resolveNextSearchMatchIndex(matches, current, direction, includeCurrent);
     if (target === null) {
+      this.viewModel.setTransientStatus(`No match for "/${this.searchQuery}".`, 'error');
       return;
     }
     if (this.laterDrawerOpen) {
@@ -602,6 +617,8 @@ export class StreamAndStonesViewRenderer {
     } else {
       this.selectSlotAt(target, snapshot);
     }
+    const pos = matches.indexOf(target) + 1;
+    this.viewModel.setTransientStatus(`/${this.searchQuery} (${pos}/${matches.length})`);
   }
 
   private openAnchorEditor(slot: ObsidianTaskSlotView): void {
@@ -688,6 +705,9 @@ export class StreamAndStonesViewRenderer {
       this.dom.activeInlineInputEl.isConnected !== false &&
       this.pendingFocusTarget === null
     ) {
+      if (snapshot.phase === 'agenda') {
+        updateAgendaClockInPlace(this.dom, snapshot);
+      }
       if (this.dom.clockEl && this.dom.clockEl.textContent !== snapshot.nowFormatted) {
         this.dom.clockEl.textContent = snapshot.nowFormatted;
       }
@@ -711,6 +731,8 @@ export class StreamAndStonesViewRenderer {
               }
             }
           }
+        } else {
+          this.dom.activeInlineInputEl.placeholder = 'Gap closed — Enter to add task…';
         }
       }
       updateFooterStatusInPlace(this.host, snapshot);

@@ -43,8 +43,8 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     if (canRun) {
       host.pendingFocusTarget =
         snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
-      host.runAsync(() => (ev.shiftKey ? host.viewModel.redo() : host.viewModel.undo()));
     }
+    host.runAsync(() => (ev.shiftKey ? host.viewModel.redo() : host.viewModel.undo()));
     return;
   }
   if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === 'r') {
@@ -52,8 +52,8 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     if (snapshot.canRedo) {
       host.pendingFocusTarget =
         snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
-      host.runAsync(() => host.viewModel.redo());
     }
+    host.runAsync(() => host.viewModel.redo());
     return;
   }
 
@@ -127,8 +127,8 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     if (snapshot.canUndo) {
       host.pendingFocusTarget =
         snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
-      host.runAsync(() => host.viewModel.undo());
     }
+    host.runAsync(() => host.viewModel.undo());
     return;
   }
   if (key === 'R') {
@@ -457,6 +457,27 @@ function handleAgendaKeyDown(
     if (key === 'm' || key === 'Enter') {
       ev.preventDefault();
       host.openGhostEditor(selected);
+    } else if (
+      key === 'J' ||
+      key === 'K' ||
+      (ev.shiftKey && (key === 'ArrowDown' || key === 'ArrowUp')) ||
+      key === '+' ||
+      key === '=' ||
+      key === ']' ||
+      key === '-' ||
+      key === '[' ||
+      key === 's' ||
+      key === 'S' ||
+      key === 'x' ||
+      key === ' ' ||
+      key === 'd' ||
+      key === 'r' ||
+      key === 'o'
+    ) {
+      ev.preventDefault();
+      host.viewModel.setTransientStatus(
+        'Ghost slot is ephemeral — press m or Enter to materialize it.',
+      );
     }
     return;
   }
@@ -468,8 +489,8 @@ function handleAgendaKeyDown(
     if (!selected.anchored && canReorderLiquidTask(host.viewModel.engine.state, task.id, 1)) {
       host.selectedSlotKey = `task:${task.id}`;
       host.pendingFocusTarget = 'root';
-      host.runAsync(() => host.viewModel.reorderLiquid(task.id, 1));
     }
+    host.runAsync(() => host.viewModel.reorderLiquid(task.id, 1));
     return;
   }
 
@@ -478,8 +499,8 @@ function handleAgendaKeyDown(
     if (!selected.anchored && canReorderLiquidTask(host.viewModel.engine.state, task.id, -1)) {
       host.selectedSlotKey = `task:${task.id}`;
       host.pendingFocusTarget = 'root';
-      host.runAsync(() => host.viewModel.reorderLiquid(task.id, -1));
     }
+    host.runAsync(() => host.viewModel.reorderLiquid(task.id, -1));
     return;
   }
 

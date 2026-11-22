@@ -17,6 +17,8 @@ export class VaultSyncController {
   private readonly debounceMs: number;
   private readonly pendingPaths = new Set<string>();
   private requiresFullReload = false;
+  private isReloading = false;
+  private rerunRequested = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
@@ -90,25 +92,45 @@ export class VaultSyncController {
       if (this.disposed) {
         return;
       }
-      const dirtyPaths = Array.from(this.pendingPaths);
-      const forceFull = this.requiresFullReload;
-      this.pendingPaths.clear();
-      this.requiresFullReload = false;
+      if (this.isReloading) {
+        this.rerunRequested = true;
+        return;
+      }
+      void this.drainReloadQueue();
+    }, this.debounceMs);
+  }
 
-      void (async () => {
+  private async drainReloadQueue(): Promise<void> {
+    if (this.isReloading || this.disposed) {
+      return;
+    }
+    this.isReloading = true;
+    try {
+      do {
+        this.rerunRequested = false;
+        const dirtyPaths = Array.from(this.pendingPaths);
+        const forceFull = this.requiresFullReload;
+        this.pendingPaths.clear();
+        this.requiresFullReload = false;
+
+        if (!forceFull && dirtyPaths.length === 0) {
+          break;
+        }
         if (!forceFull && dirtyPaths.length > 0) {
           const unchanged = await this.repository.hasUnchangedCachedFiles(dirtyPaths);
           if (unchanged || this.disposed) {
-            return;
+            continue;
           }
         }
         if (!this.disposed) {
           await this.viewModel.reloadFromVault({ silentIfUnchanged: true });
         }
-      })().catch(() => {
-        // Silent background sync guard
-      });
-    }, this.debounceMs);
+      } while (!this.disposed && (this.rerunRequested || this.requiresFullReload || this.pendingPaths.size > 0));
+    } catch {
+      // Silent background sync guard
+    } finally {
+      this.isReloading = false;
+    }
   }
 
   dispose(): void {
@@ -118,6 +140,7 @@ export class VaultSyncController {
     this.disposed = true;
     this.pendingPaths.clear();
     this.requiresFullReload = false;
+    this.rerunRequested = false;
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;

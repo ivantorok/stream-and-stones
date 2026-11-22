@@ -277,7 +277,11 @@ export class TuiController {
       this.setStatus('Nothing to undo.');
       return;
     }
+    const prevPhase = this.engine.state.phase;
     await this.engine.undo();
+    if (prevPhase !== 'dump' && this.engine.state.phase === 'dump') {
+      this.ui.dumpEditing = true;
+    }
     this.setStatus('Undid last action.');
   }
 
@@ -286,7 +290,11 @@ export class TuiController {
       this.setStatus('Nothing to redo.');
       return;
     }
+    const prevPhase = this.engine.state.phase;
     await this.engine.redo();
+    if (prevPhase !== 'dump' && this.engine.state.phase === 'dump') {
+      this.ui.dumpEditing = true;
+    }
     this.setStatus('Redid action.');
   }
 
@@ -310,10 +318,24 @@ export class TuiController {
       return 'quit';
     }
 
-    // Help overlay closes on Escape, ?, or q
+    // Help overlay closes on Escape, ?, or q and supports j/k scrolling on short/narrow panes
     if (this.ui.showHelp) {
-      if (key.name === 'escape' || key.sequence === '?' || key.sequence === 'q') {
+      const seq = key.sequence ?? '';
+      if (key.name === 'escape' || seq === '?' || seq === 'q') {
         this.ui.showHelp = false;
+        this.ui.helpScrollOffset = 0;
+      } else if (seq === 'j' || key.name === 'down') {
+        this.ui.helpScrollOffset++;
+      } else if (seq === 'k' || key.name === 'up') {
+        this.ui.helpScrollOffset = Math.max(0, this.ui.helpScrollOffset - 1);
+      } else if ((key.ctrl && key.name === 'd') || key.name === 'pagedown') {
+        this.ui.helpScrollOffset += HALF_PAGE_STEP;
+      } else if ((key.ctrl && key.name === 'u') || key.name === 'pageup') {
+        this.ui.helpScrollOffset = Math.max(0, this.ui.helpScrollOffset - HALF_PAGE_STEP);
+      } else if (seq === 'g' || key.name === 'home') {
+        this.ui.helpScrollOffset = 0;
+      } else if (seq === 'G' || key.name === 'end') {
+        this.ui.helpScrollOffset = 1_000;
       }
       return 'continue';
     }
@@ -479,6 +501,13 @@ export class TuiController {
         return 'quit';
       }
       this.setStatus('Quit cancelled.');
+      return 'continue';
+    }
+
+    const altPhase = getAltPhaseShortcut(key);
+    if (altPhase) {
+      this.ui.inputMode = { kind: 'none' };
+      await this.switchToPhase(altPhase);
       return 'continue';
     }
 
@@ -841,7 +870,23 @@ export class TuiController {
     if (selected.kind === 'ghost') {
       if (seq === 'm' || key.name === 'return' || key.name === 'enter') {
         this.ui.inputMode = { kind: 'materialize', ghost: selected, buffer: '', cursor: 0 };
-      } else if (seq === 'J' || seq === 'K' || seq === '+' || seq === '-' || seq === 's' || seq === 'x') {
+      } else if (
+        seq === 'J' ||
+        seq === 'K' ||
+        (key.shift && (key.name === 'down' || key.name === 'up')) ||
+        seq === '+' ||
+        seq === '=' ||
+        seq === ']' ||
+        seq === '-' ||
+        seq === '[' ||
+        seq === 's' ||
+        seq === 'S' ||
+        seq === 'x' ||
+        seq === ' ' ||
+        (seq === 'd' && !key.ctrl) ||
+        seq === 'r' ||
+        seq === 'o'
+      ) {
         this.setStatus('Ghost slot is ephemeral — press m or Enter to materialize it.');
       }
       return 'continue';

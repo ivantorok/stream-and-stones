@@ -956,4 +956,106 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     }
     expect(controller.ui.statusMessage).toBe('Already at minimum duration (1m).');
   });
+
+  it('supports Alt+1/2/3 from inline prompts, Undo-to-Dump Insert restore, scrollable narrow Help, Ghost hints, and Triage rollup badges', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-p33${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    // Create child subtask and parent referencing [[child]] in Brain Dump
+    await typeText(controller, 'Subtask');
+    await press(controller, { name: 'return' });
+    const childId = engine.state.triageQueue[0]!;
+    await typeText(controller, `Parent [[${childId}]]`);
+    await press(controller, { name: 'return' });
+
+    // Switch Dump -> Triage via Esc then '2' (leaving dumpEditing=false), then Undo ('u') back to Dump:
+    // Undo transitioning back to Dump restores Insert mode (dumpEditing=true) ready to type!
+    await press(controller, { name: 'escape' });
+    expect(controller.ui.dumpEditing).toBe(false);
+    await press(controller, { sequence: '2' });
+    expect(engine.state.phase).toBe('triage');
+    await press(controller, { sequence: 'u' });
+    expect(engine.state.phase).toBe('dump');
+    expect(controller.ui.dumpEditing).toBe(true);
+
+    // Go to Triage, accept Subtask -> Now so Parent (with [[childId]]) is the top Triage card
+    await press(controller, { name: 'tab' });
+    await press(controller, { sequence: 'l' });
+    const triageFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    // Parent (30m own + 30m child = 60m rollup) displays rollup badge directly in Triage!
+    expect(triageFrame).toContain('60m (30m + 1)');
+
+    // Open Quick-Add prompt ('a') in Triage, then press Alt+3 -> cancels prompt and jumps to Agenda!
+    await press(controller, { sequence: 'a' });
+    expect(controller.ui.inputMode.kind).toBe('append');
+    await press(controller, { name: '3', meta: true, sequence: '\x1b3' });
+    expect(controller.ui.inputMode.kind).toBe('none');
+    expect(engine.state.phase).toBe('agenda');
+
+    // Anchor Subtask at 18:00 to create a Ghost slot, then verify expanded Ghost hint on 'd' and 'r'
+    await press(controller, { sequence: 'S' });
+    await press(controller, { name: 'u', ctrl: true });
+    await typeText(controller, '18:00');
+    await press(controller, { name: 'return' });
+    await press(controller, { sequence: 'g' }); // Ghost slot at index 0
+    await press(controller, { sequence: 'd' });
+    expect(controller.ui.statusMessage).toContain('Ghost slot is ephemeral');
+    controller.ui.statusMessage = null;
+    await press(controller, { sequence: 'r' });
+    expect(controller.ui.statusMessage).toContain('Ghost slot is ephemeral');
+
+    // Scrollable Help overlay on short narrow terminal (60x16): starts at top, scrolls down to Agenda section with j / G!
+    await press(controller, { sequence: '?' });
+    const topHelp = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 60, rows: 16 },
+      ),
+    );
+    expect(topHelp.split('\n')).toHaveLength(16);
+    expect(topHelp).toContain('j/k: scroll');
+    expect(topHelp).not.toContain('Phase 3 — Agenda');
+
+    await press(controller, { sequence: 'G' });
+    const bottomHelp = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 60, rows: 16 },
+      ),
+    );
+    expect(bottomHelp.split('\n')).toHaveLength(16);
+    expect(bottomHelp).toContain('Materialize Ghost');
+    expect(bottomHelp).toContain('Press Esc, ?, or q to close help.');
+    expect(bottomHelp).toContain('▲ j/k: scroll');
+    for (const line of bottomHelp.split('\n')) {
+      expect(line.length).toBeLessThanOrEqual(60);
+    }
+    await press(controller, { name: 'escape' });
+    expect(controller.ui.showHelp).toBe(false);
+    expect(controller.ui.helpScrollOffset).toBe(0);
+  });
 });

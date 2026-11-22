@@ -90,6 +90,17 @@ export class ObsidianViewModel {
   private statusTone: 'info' | 'error' = 'info';
   private lastEmittedMinuteMs: number | null = null;
   private lastEmittedState: EngineState | null = null;
+  private cachedDerived: {
+    readonly state: EngineState;
+    readonly minuteMs: number;
+    readonly now: Date;
+    readonly nowFormatted: string;
+    readonly triageCard: TaskNode | null;
+    readonly triageCount: number;
+    readonly triageUpcoming: readonly TaskNode[];
+    readonly timeline: readonly ObsidianTimelineSlotView[];
+    readonly laterTasks: readonly TaskNode[];
+  } | null = null;
   private cachedSnapshot: {
     readonly state: EngineState;
     readonly minuteMs: number;
@@ -136,9 +147,21 @@ export class ObsidianViewModel {
     }
   }
 
-  private setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
+  private setStatus(message: string | null, tone: 'info' | 'error' = 'info'): void {
     this.statusMessage = message;
     this.statusTone = tone;
+  }
+
+  /**
+   * Surfaces a lightweight UI feedback message (e.g. search match count or ephemeral Ghost hint)
+   * without mutating engine state or rebuilding the timeline.
+   */
+  setTransientStatus(message: string | null, tone: 'info' | 'error' = 'info'): void {
+    if (this.statusMessage === message && this.statusTone === tone) {
+      return;
+    }
+    this.setStatus(message, tone);
+    this.emit();
   }
 
   getNow(): Date {
@@ -166,67 +189,83 @@ export class ObsidianViewModel {
       return cached.snapshot;
     }
 
-    const rawSlots = this.engine.getTimeline(now);
-    const needsLinkLookup = rawSlots.some((slot) => slot.kind === 'task' && slot.task.links.length > 0);
-    const taskMap = needsLinkLookup ? toTaskMap(Object.values(state.tasks)) : null;
+    let derived = this.cachedDerived;
+    if (derived === null || derived.state !== state || derived.minuteMs !== minuteMs) {
+      const rawSlots = this.engine.getTimeline(now);
+      const needsLinkLookup = rawSlots.some((slot) => slot.kind === 'task' && slot.task.links.length > 0);
+      const taskMap = needsLinkLookup ? toTaskMap(Object.values(state.tasks)) : null;
 
-    const timeline: ObsidianTimelineSlotView[] = rawSlots.map((slot) => {
-      if (slot.kind === 'ghost') {
+      const timeline: ObsidianTimelineSlotView[] = rawSlots.map((slot) => {
+        if (slot.kind === 'ghost') {
+          return {
+            kind: 'ghost',
+            ghost: slot,
+            start: slot.start,
+            end: slot.end,
+            startFormatted: formatHHMM(slot.start),
+            endFormatted: formatHHMM(slot.end),
+            durationMinutes: slot.durationMinutes,
+          };
+        }
+        const linkedTodoCount =
+          taskMap !== null && slot.task.links.length > 0
+            ? getReachableTodoDescendants(slot.task.id, taskMap).length
+            : 0;
         return {
-          kind: 'ghost',
-          ghost: slot,
+          kind: 'task',
+          task: slot.task,
           start: slot.start,
           end: slot.end,
           startFormatted: formatHHMM(slot.start),
           endFormatted: formatHHMM(slot.end),
-          durationMinutes: slot.durationMinutes,
+          ownDurationMinutes: slot.task.duration,
+          rollupDurationMinutes: slot.durationMinutes,
+          linkedTodoCount,
+          anchored: slot.anchored,
         };
+      });
+
+      const topTriageId = state.triageQueue[0];
+      const triageCard = topTriageId ? (state.tasks[topTriageId] ?? null) : null;
+      const triageUpcoming: TaskNode[] = [];
+      for (const id of state.triageQueue.slice(1, 6)) {
+        const task = state.tasks[id];
+        if (task) {
+          triageUpcoming.push(task);
+        }
       }
-      const linkedTodoCount =
-        taskMap !== null && slot.task.links.length > 0
-          ? getReachableTodoDescendants(slot.task.id, taskMap).length
-          : 0;
-      return {
-        kind: 'task',
-        task: slot.task,
-        start: slot.start,
-        end: slot.end,
-        startFormatted: formatHHMM(slot.start),
-        endFormatted: formatHHMM(slot.end),
-        ownDurationMinutes: slot.task.duration,
-        rollupDurationMinutes: slot.durationMinutes,
-        linkedTodoCount,
-        anchored: slot.anchored,
+
+      const laterTasks: TaskNode[] = [];
+      for (const id of state.laterOrder) {
+        const task = state.tasks[id];
+        if (task && task.status === 'todo') {
+          laterTasks.push(task);
+        }
+      }
+
+      derived = {
+        state,
+        minuteMs,
+        now,
+        nowFormatted: formatHHMM(now),
+        triageCard,
+        triageCount: state.triageQueue.length,
+        triageUpcoming,
+        timeline,
+        laterTasks,
       };
-    });
-
-    const topTriageId = state.triageQueue[0];
-    const triageCard = topTriageId ? (state.tasks[topTriageId] ?? null) : null;
-    const triageUpcoming: TaskNode[] = [];
-    for (const id of state.triageQueue.slice(1, 6)) {
-      const task = state.tasks[id];
-      if (task) {
-        triageUpcoming.push(task);
-      }
-    }
-
-    const laterTasks: TaskNode[] = [];
-    for (const id of state.laterOrder) {
-      const task = state.tasks[id];
-      if (task && task.status === 'todo') {
-        laterTasks.push(task);
-      }
+      this.cachedDerived = derived;
     }
 
     const snapshot: ObsidianViewSnapshot = {
       phase: state.phase,
-      now,
-      nowFormatted: formatHHMM(now),
-      triageCard,
-      triageCount: state.triageQueue.length,
-      triageUpcoming,
-      timeline,
-      laterTasks,
+      now: derived.now,
+      nowFormatted: derived.nowFormatted,
+      triageCard: derived.triageCard,
+      triageCount: derived.triageCount,
+      triageUpcoming: derived.triageUpcoming,
+      timeline: derived.timeline,
+      laterTasks: derived.laterTasks,
       canUndo,
       canRedo,
       warnings: this.warnings,
@@ -341,8 +380,20 @@ export class ObsidianViewModel {
   async reorderLiquid(taskId: string, delta: -1 | 1): Promise<void> {
     const state = this.engine.state;
     const target = state.tasks[taskId];
+    if (!target) {
+      return;
+    }
+    if (target.anchored) {
+      this.setTransientStatus(
+        'Stones are ordered chronologically by due time (press S to reschedule or s to unanchor).',
+      );
+      return;
+    }
     const targetNowIndex = getLiquidReorderTargetIndex(state, taskId, delta);
-    if (!target || targetNowIndex === null) {
+    if (targetNowIndex === null) {
+      this.setTransientStatus(
+        delta < 0 ? 'Already at top of liquid stream.' : 'Already at bottom of liquid stream.',
+      );
       return;
     }
 
@@ -466,6 +517,7 @@ export class ObsidianViewModel {
 
   async undo(): Promise<void> {
     if (!this.engine.canUndo) {
+      this.setTransientStatus('Nothing to undo.');
       return;
     }
     await this.engine.undo();
@@ -475,6 +527,7 @@ export class ObsidianViewModel {
 
   async redo(): Promise<void> {
     if (!this.engine.canRedo) {
+      this.setTransientStatus('Nothing to redo.');
       return;
     }
     await this.engine.redo();
