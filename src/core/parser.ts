@@ -338,8 +338,8 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
     const lowerDuration = rawDuration.toLowerCase();
     if (rawDuration.length > 0 && lowerDuration !== 'null' && lowerDuration !== '~') {
       const parsedDuration = Number(rawDuration);
-      if (!Number.isFinite(parsedDuration) || parsedDuration < 0) {
-        throw new Error(`Frontmatter field "duration" must be a non-negative number, got "${fields.duration}".`);
+      if (!Number.isFinite(parsedDuration) || parsedDuration < 1) {
+        throw new Error(`Frontmatter field "duration" must be a positive number (>= 1), got "${fields.duration}".`);
       }
       duration = parsedDuration;
     }

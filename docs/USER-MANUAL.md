@@ -57,7 +57,10 @@ Your day calculates itself automatically from the current clock:
 - When the next liquid task doesn't fit before a Stone, it **jumps the entire Stone intact**, leaving a dashed **`Ghost`** gap you can fill with one click.
 - Use **−** / **+** to adjust duration along the human-friendly scale (`1, 2, 5, 10, 15, 20, 25, 30, 45, 50m`, then `1h, 1.5h, 2h, 3h, 4h, 5h`).
 - Use **↑** / **↓** (or `K` / `J` in TUI) to reorder liquid tasks.
-- Click **✓** to mark done, **✎** to rename, **Later** to defer, or **Later (N)** in the header to pull deferred tasks back into today.
+- Click **✓** (or press `x` / `Space`) to mark a task done — completed tasks stay visible in place in the Agenda with **dimmed / italic / strikethrough** styling and their effective timeline duration collapsed to **`0m`** (preserving their saved & rollup durations in the `.md` file). Click **✓** (or press `x`) again to reopen a completed task, or press **`X`** (or run **Clear completed (done) tasks from Agenda**) to clear completed tasks from the Agenda view.
+- Click **↳** (or press `O` / `>`) on any task to open its direct `[[wikilinks]]` as a nested single-layer **Sub-Agenda** with a breadcrumb trail (`Agenda › Parent › Child`), and click **← Back** (or press `<` / `Backspace` / `Esc`) to return with your cursor restored on the parent task.
+- Press **`E`** (or run **Export Agenda to standalone Markdown file**) to save the current Agenda or Sub-Agenda to `agenda-YYYY-MM-DD.md`, and press **`f`** / **`F`** (or run **Load active Markdown file into Agenda / Triage**) to load single-layer wikilinks from any `.md` note into Agenda or Triage with zero file movement.
+- Click **✎** to rename, **→** to defer to Later, or **Later N** in the header to pull deferred tasks back into today.
 
 ![Phase 3: Agenda showing Ghost gap, Stone meeting, and linked subtask Rollup](media/obsidian-03-agenda-stream-and-stones.png)
 
@@ -125,16 +128,18 @@ npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
 | **Brain Dump** | `done` + `Enter`, `Esc Esc`, `Ctrl+d` | Finish Brain Dump → Triage / Agenda |
 | **Triage** | `l` or `→` | Swipe Right → **Now** (Agenda) |
 | **Triage** | `h` or `←` | Swipe Left → **Later** |
-| **Triage** | `A` / `a` / `r` / `o` | Accept All / Add next in queue / Rename card / Open `.md` |
-| **Agenda** | `j` / `k` / `g` / `G` | Move selection down / up / top / bottom |
-| **Agenda** | `a` | Quick-add directly below cursor |
-| **Agenda** | `J` / `K` | Reorder selected liquid task down / up |
+| **Triage** | `A` / `a` / `r` / `o` / `O` (`>`) | Accept All / Add next in queue / Rename card / Open `.md` / Open as sub-agenda |
+| **Agenda** | `j` / `k` / `g` / `G` / `^d` / `^u` | Move selection down / up / top / bottom / half-page |
+| **Agenda** | `a` | Quick-add directly below cursor (or add subtask inside a sub-agenda) |
+| **Agenda** | `J` / `K` (`Shift+↓` / `↑`) | Reorder selected liquid task down / up |
 | **Agenda** | `+` / `-` (or `]` / `[`) | Step duration up / down |
 | **Agenda** | `s` / `S` | Toggle `[STONE]` at current position / Set Stone time (`HH:MM`) |
-| **Agenda** | `r` / `i` | Rename task / Toggle Task Inspector |
+| **Agenda** | `r` / `i` / `o` | Rename task / Toggle Task Inspector / Open `.md` in `$EDITOR` |
+| **Agenda** | `O` / `>` and `<` / `Backspace` | Open task as nested Sub-Agenda / Return to parent agenda |
 | **Agenda** | `m` or `Enter` | Materialize selected Ghost gap into a task |
-| **Agenda** | `x` or `Space` | Mark task done |
-| **Agenda** | `d` / `L` | Defer to Later / Open Later drawer (`l` to promote) |
+| **Agenda** | `x` or `Space` / `X` | Toggle task done (0m in Agenda) / Clear completed tasks from Agenda |
+| **Agenda** | `d` / `L` | Defer to Later / Open Later drawer (`l` / `→` / `Enter` to promote) |
+| **Global / Agenda** | `E` / `f` / `F` | Export Agenda (`.md`) / Load single-layer links from file into Agenda (`f`) or Triage (`F`) |
 
 #### Scriptable CLI Commands
 
@@ -145,13 +150,21 @@ node dist/tui/cli.js ./tasks --add "Call dentist tomorrow"
 # Print today's calculated stream (plain text or JSON for scripts/status bars):
 node dist/tui/cli.js ./tasks --dump-timeline
 node dist/tui/cli.js ./tasks --dump-timeline --json
+
+# Load a Markdown file's single-layer wikilinks into Agenda or Triage, or export Agenda to .md:
+node dist/tui/cli.js ./tasks --input ./sprint-plan.md --phase agenda
+node dist/tui/cli.js ./tasks --export-agenda ./agenda-today.md
+
+# Initialize or inspect custom TUI JSON settings (keybindings, default duration, folders):
+node dist/tui/cli.js --init-settings
+node dist/tui/cli.js ./tasks --show-settings
 ```
 
 ---
 
-### Option C: Obsidian Plugin
+### Option C: Obsidian Plugin (Desktop & Mobile via BRAT)
 
-1. Build the installable plugin bundle:
+1. Build the installable plugin bundle (or install on mobile/desktop via **Obsidian BRAT** from GitHub Releases):
    ```bash
    npm install
    npm run build:obsidian
@@ -162,10 +175,12 @@ node dist/tui/cli.js ./tasks --dump-timeline --json
    ```
 3. In Obsidian, go to **Settings → Community Plugins**, enable **Stream & Stones**.
 4. Click the **waves icon** in the left ribbon (or open the Command Palette and run **Open Stream & Stones view**).
-5. Optional settings (**Settings → Stream & Stones**):
-   - **Tasks folder**: Vault-relative flat folder (default `StreamAndStones`, or empty for vault root).
-   - **Clock tick interval (ms)**: How often Present-Time Primacy recalculates (default `5000` ms).
-   - **Triage swipe threshold (px)**: Drag distance to trigger a Left/Right swipe (default `72` px).
+5. Configurable settings (**Settings → Stream & Stones**):
+   - **Workspace & Core**: **Tasks folder** (default `StreamAndStones`, or empty for vault root), **Export folder** (default folder for standalone exported Agenda `.md` files), **Clock tick interval (ms)** (`1000–300000`, default `5000`), and **Default task duration (minutes)** (`1–1440`, default `30`).
+   - **Desktop Mouse Controls**: Customizable single-click, double-click, middle-click, time-badge click actions, and toggleable hover action buttons (`enableHoverActions`).
+   - **Mobile Gestures**: Customizable **Triage swipe threshold (px)** (`24–300`, default `72`), **Swipe right / left actions** (`now` | `later` | `done` | `none`), **Touch edge guard (px)** (`0–100`, default `24`), **Two-tap title open on mobile**, and **Mobile task title tap action** (`open-edit` | `open-sub-agenda`).
+   - **Keyboard Shortcuts**: Full keybinding customization with 1-click **Reset defaults**.
+   - **Mobile Diagnostics & Benchmark**: Run the self-cleaning on-device UI & flash-storage benchmark (`stream-and-stones:run-mobile-benchmark`) and export `StreamAndStones-Mobile-Report.md` directly to your Vault.
 
 ---
 
@@ -209,4 +224,4 @@ By design! Stream & Stones enforces **Strict Liquid Order** — tasks never reor
 No. Ghosts exist purely in memory while the gap exists. A `.md` file is only created if you explicitly click/materialize the Ghost.
 
 **Q: What if I edit a `.md` file in another text editor or directly in Obsidian?**
-Obsidian automatically detects external edits via `VaultSync` (debounced) and reconciles the timeline. In the TUI, press **`R`** at any time to reload from disk.
+Both Obsidian (`VaultSync`, debounced with self-write echo filtering) and the interactive TUI (`fs.watch`, with self-write/self-delete echo guards) automatically detect external disk edits and reconcile the timeline while preserving your local Undo/Redo history. You can also press **`R`** at any time to trigger an immediate manual reload.

@@ -16,7 +16,7 @@ Each story below describes a real everyday goal in plain English, along with exa
   - *TUI (`npm run tui -- ./demo-tasks`)*: Press `1`, type a thought, press `Enter`.
 - **How you know it worked:**
   - Each line immediately appears as a flat `YYYY-MM-DD-HHmm-xxxx-slug.md` file in the Vault Inspector / folder.
-  - Inside the `.md` file, valid YAML frontmatter (`id`, `title`, `status: todo`, `anchored: false`, `duration: 30`, `links: []`) is already written.
+  - Inside the `.md` file, valid YAML frontmatter (`id`, `title`, `status: todo`, `anchored: false`, `duration: 30` — or your configured `defaultDurationMinutes`, `links: []`) is already written.
   - Zero subfolders (`now/` or `later/`) are created.
 
 ---
@@ -125,7 +125,7 @@ Each story below describes a real everyday goal in plain English, along with exa
 
 - **Try it:**
   - *Browser Playground*: Click `Review release notes`, change `duration: 30` to `duration: 15` in the right-hand Vault Inspector editor, and click **Save External Edit**.
-  - *TUI*: Edit any `.md` file in another terminal or editor, then press **`R`** in the TUI.
+  - *TUI*: Edit any `.md` file in another terminal or editor — the TUI's live `fs.watch` watcher automatically reloads it (or press **`R`** to reload manually).
 - **How you know it worked:**
   - The timeline recalculates immediately (`17:23 – 17:38`), and the Ghost gap before `18:00` widens from `7m` to `22m`!
 

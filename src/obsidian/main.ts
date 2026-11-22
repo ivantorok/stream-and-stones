@@ -420,7 +420,8 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       ['task.openEdit', 'Open task for editing'],
       ['task.openSubAgenda', 'Open task as sub-agenda'],
       ['subAgenda.back', 'Return from sub-agenda'],
-      ['task.done', 'Mark task done'],
+      ['task.done', 'Mark task done / Reopen'],
+      ['agenda.clearDone', 'Clear completed tasks from Agenda'],
       ['task.toggleStone', 'Toggle Stone at current position'],
       ['task.setStoneTime', 'Set / reschedule Stone time'],
       ['task.quickAdd', 'Quick-add task'],
@@ -577,6 +578,19 @@ export default class StreamAndStonesPlugin extends Plugin {
       callback: async () => {
         const { path, count } = await this.controller.exportAgendaToFile();
         new Notice(`Exported Agenda (${count} task(s)) to ${path}`);
+      },
+    });
+
+    this.addCommand({
+      id: 'clear-completed-from-agenda',
+      name: 'Clear completed (done) tasks from Agenda',
+      callback: async () => {
+        const cleared = await this.controller.viewModel.clearDoneFromAgenda();
+        new Notice(
+          cleared > 0
+            ? `Cleared ${cleared} completed task(s) from Agenda.`
+            : 'No completed tasks in Agenda to clear.',
+        );
       },
     });
 

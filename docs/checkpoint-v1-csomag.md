@@ -1,145 +1,267 @@
-# Checkpoint v1 Csomag: Rendszerterv, Architektúra és Verifikált Core Specifikáció
+# Checkpoint v1 Csomag: Rendszerterv, Architektúra és Verifikált Specifikáció
 
-Ez a dokumentum a rendszer kőbe vésett, első stabil referenciapontja (**Release Candidate 1 / Checkpoint v1**). Célja, hogy teljes, önmagában megálló specifikációt és architektúrális védőhálót biztosítson mind emberi fejlesztők, mind AI kódoló ágensek számára, garantálva a determinisztikus működést és a hibamentes implementációt.
+Ez a dokumentum a **Stream & Stones** rendszer kőbe vésett referenciapontja és élő architektúrális specifikációja. A kiinduló **Checkpoint v1 (Release Candidate 1)** matematikai és adatmodell-invariánsaira építve tükrözi a rendszer jelenlegi, élesben verifikált állapotát (**v0.1.4**, `kanban/done/001`–`061`, valamint az automatizált futási naplók alapján). *(Megjegyzés a `044` angol nyelvű kód- és dokumentációs szabványhoz: a kódbázis, UI, CLI, tesztek és felhasználói útmutatók 100%-ban angol nyelvűek; ez a kanonikus rendszerterv a szerző eredeti tervezési nyelvén, magyarul vezetett elsődleges architektúrális referencia.)*
+
+Célja, hogy teljes, önmagában megálló specifikációt és architektúrális védőhálót biztosítson mind emberi fejlesztők, mind AI kódoló ágensek számára, garantálva a determinisztikus működést és a regressziómentes továbbfejlesztést.
 
 ---
 
-## 1. Vízió és Kognitív Architektúra
+## 1. Vízió, Termékelvek és Kognitív Architektúra
 
-A rendszer célja a döntési helyzetekben jelentkező **kognitív és érzelmi tehermentesítés** biztosítása heterogén feladatok mellett. A felület egy őszinte tükör, amely mindig a valós helyzetet mutatja, de lehetővé teszi a felhasználó számára a gyors beavatkozást és önigazítást.
+A rendszer célja a döntési helyzetekben jelentkező **kognitív és érzelmi tehermentesítés** biztosítása heterogén feladatok mellett. A felület egy őszinte tükör, amely mindig a valós helyzetet mutatja, és lehetővé teszi a felhasználó számára a gyors beavatkozást és önigazítást.
 
-### A 3 Fázisú Munkafolyamat
+### Termékprioritások (`USER_WANTS.md`)
+- **Platform sorrend:** `1. TUI` → `2. Obsidian Desktop` → `3. Obsidian Mobile` *(+ Standalone Browser Playground vizuális demóhoz és gyors kipróbáláshoz)*.
+- **Közös alapelv (TUI, Desktop, Mobile):** **Minimalizmus** — zéró vizuális zaj, szegély nélküli tipográfia, kizárólag a fókuszban lévő elemhez tartozó vezérlők.
+- **TUI és Desktop alapelv:** **Keyboard-first** — teljes, egér nélküli Vim-alapú munkafolyamat, kontextuális gyorsbevitel, teljes billentyűzet-paritás a fázisok és fiókok között.
+- **Mobile alapelv:** **Teljesítmény és natív érintés-ergonómia** — szinkron optimista UI (`< 1 ms`), minimális flash-I/O, valódi mobil viewport/navbar/IME illeszkedés.
 
+### A 3 Fázisú Munkafolyamat + Fiókok és Al-agendák
+
+```text
+[ Fázis 1: Brain Dump ] ──( Tab / Alt+2 / 'done' )──► [ Fázis 2: Triage (Swipe) ] ──► [ Fázis 3: Agenda ]
+   - Ultra-minimalista, középre igazított prompt         - Balra: Később (Later)          - "Stream & Stones" (Patak és Kövek)
+   - Nincs alatta felgyülemlő lista                      - Jobbra: Most (Now)             - Jelen idő primátusa
+   - 1 sor = 1 azonnali lapos .md fájl                   - Konfigurálható swipe irányok   - Determinisztikus BFS rollup
+   - Vim Insert / Normal mód (Esc megőrzi a draftot)     - +, -, x, r, o, O/>, i, s       - Ghost materializálás & Undo/Redo
+                                                         - Accept All / Quick-Add (a)     - Beágyazott Sub-Agendák (O / >)
+                                                                                          - Egy-fájlos betöltés (f/F) & Export (E)
+                                                                                          - Later fiók (L) mappamozgatás nélkül
 ```
-[ Fázis 1: Brain Dump ] ──( 'done' / Gomb )──► [ Fázis 2: Triage (Swipe) ] ──► [ Fázis 3: Agenda ]
-   - 1 sor = 1 gondolat                             - Balra: Később (Later)           - "Patak és Kövek" modell
-   - Zéró zavaró tényező                           - Jobbra: Most (Now)              - Jelen idő primátusa
-   - Azonnali fájllétrehozás                       - Undo / Accept All / Append       - Determinisztikus rollup
-```
+
+#### Kulcs UX-szabályok a fázisok között
+- **Ultra-minimalista Brain Dump (`004`, `007`):** A beviteli mező függőlegesen és vízszintesen középen marad bő margóval; a rögzített gondolatok nem halmozódnak fel alatta listában. Az `Esc` billentyű Normal módba lép az írott draft elvesztése nélkül (`i`/`I`/`A` visszatér szerkesztésbe), míg a `Tab`/`Shift+Tab` és `Alt+1/2/3` bárhonnan — akár gépelés közben is — fázist vált.
+- **Kontextuális Quick-Add (`a`) (`005`, `046`):** Az új gondolat mindig az aktuális pozícióba szúródik be: Triage-ben közvetlenül a következő kártyaként, Agendában / Later fiókban a kijelölt elem alá, Al-agendában pedig közvetlenül az aktuális szülőfeladat új gyermekeként (automatikus wikilinkkel).
+- **Fókusz-stabilitás (`001`, `006`, `031`, `040`):** A háttér óra-tickek és külső szinkronizálások nem építhetik újra destruktívan az aktív beviteli mezőket; az inline szerkesztők és a Brain Dump kurzora percváltáskor is stabil marad.
 
 ---
 
 ## 2. Determinisztikus Adatmodell és Fájlszabályok
 
-A rendszer atomjai a tiszta Markdown (`.md`) fájlok. Nincs adatbázis és nincs fizikailag elkülönített mappa-mozgatás (`thoughts/now` és `thoughts/later` szigorúan tilos).
+A rendszer atomjai a tiszta Markdown (`.md`) fájlok egy **egyetlen lapos mappában**. Nincs adatbázis és nincs fizikailag elkülönített mappa-mozgatás (`thoughts/now` és `thoughts/later` almappák szigorúan tilosak).
 
 ### 2.1 Fájlnév és Azonosító Konvenció
-- Formátum: `YYYY-MM-DD-HHmm-abcd-[sanitized-szoveg].md`
-  - `YYYY-MM-DD-HHmm`: Pontos kor és időpont
-  - `abcd`: Véletlenszerű karakterlánc (azonos percen belüli ütközések ellen)
-  - `[sanitized-szoveg]`: A nyers szöveg érvényes, szanált változata (támogatja az Obsidian fuzzy search funkcióját).
+- Formátum: `YYYY-MM-DD-HHmm-abcd-[sanitized-text].md`
+  - `YYYY-MM-DD-HHmm`: Pontos helyi létrehozási dátum és időpont (`getDateParts` / `TimeFormatOptions` seam-en keresztül).
+  - `abcd`: 4 karakteres véletlenszerű alfanumerikus kód (azonos percen belüli ütközések ellen).
+  - `[sanitized-text]`: A nyers szöveg NFD-normalizált, ékezetmentes, legfeljebb 60 karakteres ASCII slug változata (üres esetben `untitled`; támogatja az Obsidian fuzzy search funkcióját).
+- **Ütközésvédelem (`032`, `041`):**
+  - Létrehozáskor az `allocateUniqueId()` duplikált ID esetén determinisztikus `-2`, `-3`, ... utótagot ad.
+  - Betöltéskor a `reconcileEngineState()` és a tároló adapterek kanonikus deduplikációval védik a rendszert azonos ID-jú fájlok ütközése ellen.
 
-### 2.2 Szigorú YAML Frontmatter Séma
+### 2.2 Workspace Sorrend Metaadat (`.stream-and-stones.json`)
+A lapos `.md` fájlok sorrendjét és az aktív fázist a munkamappában tárolt könnyűsúlyú `.stream-and-stones.json` (`WorkspaceMeta`, `version: 1`) őrzi:
+- Mezők: `version: 1`, `phase` (`'dump' | 'triage' | 'agenda'`), `triageQueue`, `nowOrder`, `laterOrder`.
+- A `reconcileEngineState()` minden külső betöltésnél kiszűri a már nem létező azonosítókat, a `laterOrder` és `triageQueue` listákból eltávolítja a `status: done` feladatokat (`011`), míg a `nowOrder` listában megtartja a `done` feladatokat (`060`), hogy azok az Agenda nézetben 0 perces időtartammal és kész stílussal láthatóak maradjanak a kifejezett takarításig (`clearDoneFromAgenda` / `X` billentyű / `clear-completed-from-agenda` parancs, `061`). Garantálja továbbá, hogy minden ID legfeljebb egy vödörben szerepeljen, és az indexeletlen új `todo` fájlokat determinisztikusan (ID szerint rendezve) a `triageQueue`-ba sorolja.
+- Redundáns metaadat-írás kihagyása (`029`): ha egy művelet csak feladat-tartalmat módosít (pl. `+`/`-` időtartam, átnevezés) és a fázis/vödrök nem változnak, `.stream-and-stones.json` írás nem történik.
+
+### 2.3 Szigorú YAML Frontmatter Séma és Round-Trip Robusztusság
 ```yaml
 ---
-id: "2026-11-19-1723-a1b2-feladat-slug"
-title: "A nyers szöveg pontosan úgy, ahogy beírtad"
+id: "2026-11-19-1723-a1b2-task-slug"
+title: "The exact raw text as entered"
 status: todo                      # Szigorúan: 'todo' | 'done'
-anchored: false                   # Logikai kapcsoló: true (Kő) | false (Folyékony)
-due: "2026-11-19T18:00:00"        # ISO időbélyeg (kötelező, ha anchored: true)
-duration: 30                      # Alapértelmezett: 30 perc
+anchored: false                   # Logikai kapcsoló: true (Stone) | false (Liquid)
+due: "2026-11-19T18:00:00"        # Helyi ISO időbélyeg (kötelező, ha anchored: true)
+duration: 30                      # Alapértelmezett: 30 perc (konfigurálható: defaultDurationMinutes)
 links: []                         # A törzsből kinyert wikilinkek deduplikált listája
 ---
 
-# A nyers szöveg pontosan úgy, ahogy beírtad
+# The exact raw text as entered
 ```
 
-### 2.3 Időtartam (Duration) és Gráfbejárási Szabályok
-- **Léptetési skála (UX):** Diszkrét ugrások: `1, 2, 5, 10, 15, 20, 25, 30, 45, 50` perc, majd `1, 1.5, 2, 3, 4, 5` óra.
-- **Rollup Sum (Számított időtartam):**
-  - Dinamikusan számított érték, soha nem mentjük fájlba.
-  - Queue-alapú bejárás látogatottsági (`visited`) halmazzal (ciklikus hivatkozások kizárva).
-  - Kizárólag a `status: todo` állapotú, elérhető gyermekek ideje adódik hozzá a gyökér saját idejéhez.
+#### Megvalósított Markdown / YAML védőhálók (`009`, `016`, `023`, `026`, `032`, `035`, `038`, `041`)
+- **Extra frontmatter megőrzése (`extraFrontmatter`):** Minden nem-core Obsidian Properties mező (`tags`, `aliases`, `project`, beágyazott objektumok, 0-indent YAML listák) veszteségmentesen megmarad mentéskor.
+- **H1 szinkronizálás átnevezéskor:** `updateTaskTitle()` a frontmatter `title` mezővel együtt a Markdown törzs egyező `# ...` H1 címsorát is frissíti.
+- **Obsidian Properties tolerancia:** UTF-8 BOM levágása; `\r`, `\t`, `\"`, `\\` szabványos escape-elése; trailing szóközök tolerálása a `---` határolókon; `null` / `~` / üres értékek és kis/nagybetű-független `True`/`False`/`Null`/`status` kezelése; üres YAML listaelemek ignorálása; `[[target#heading|alias]]` wikilinkek kibontása a YAML `links` tömbből; szögletes zárójeles skalár címek (`[TAG] ...`) helyes feldolgozása; szigorú `parseDueInput()` validáció (elutasítja a nem valós naptári/idő értékeket).
+
+### 2.4 Időtartam (Duration) és Gráfbejárási (Rollup) Szabályok
+- **Alapértelmezett és minimum mentett időtartam:** Konfigurálható (`defaultDurationMinutes`, alapértelmezett `30` perc, megengedett tartomány `1–1440` perc, `048`). Minden feladat fájlban tárolt `duration` mezője szigorúan **`>= 1` perc** (`parseTaskMarkdown` elutasítja a `< 1` értékeket, `normalizeDuration` pedig `< 1` esetén `DEFAULT_DURATION_MINUTES`-re áll vissza, `061`); a `0m` effektív idővonal-hossz kizárólag az Agenda nézetben lévő `status: done` feladatok sajátja (`060`).
+- **Léptetési skála (UX):** Diszkrét ugrások (`DURATION_STEPS_MINUTES`): `1, 2, 5, 10, 15, 20, 25, 30, 45, 50` perc, majd `60, 90, 120, 180, 240, 300` perc (`1, 1.5, 2, 3, 4, 5` óra).
+- **Rollup Sum (`calculateRollupSummary`, `calculateRollupDuration`, `getReachableTodoDescendants`):**
+  - Dinamikusan, egymenetes queue-alapú BFS bejárással számított érték (`038`, `041`), **soha nem mentjük fájlba**.
+  - Látogatottsági (`visited`) halmazzal véd a ciklikus hivatkozások (`A → B → A`) és a többszörös beszámítás ellen.
+  - Kizárólag a `status: todo` állapotú, elérhető gyermekek ideje adódik hozzá a gyökér saját idejéhez (a `done` gyermekek azonnal kiesnek a rollupból).
+  - A `resolveLinkedTask()` támogatja mind a közvetlen ID-kat, mind az útvonalas és `.md` végződésű wikilinkeket (`folder/task-id.md`).
+  - A kiszámított `linkedTodoCount` mezőt a `TaskSlot` közvetlenül hordozza (nincs másodlagos gráfbejárás rendereléskor).
+
+### 2.5 Egy-Fájlos Bemenet és Önálló Agenda Export (`src/core/list-file.ts`) (`045`, `048`, `052`, `061`)
+- **Egy-rétegű bemenet (Single-Layer Link Input):** Bármely Markdown fájlból (frontmatterrel vagy anélkül) kinyerhetők a közvetlen wikilinkek (`extractLinksFromMarkdown`, `extractSingleLayerLinkedTaskIds`), szigorúan **nem rekurzívan**, a fájl sorrendjét megőrizve, alapértelmezetten (`includeDone: false`) a `done` feladatokat kihagyva. A feloldott feladatok fájlmásolás/mozgatás nélkül betölthetők a **Triage** (`F` / CLI `--phase triage`) vagy **Agenda** (`f` / CLI `--phase agenda`) nézetbe, teljes Undo/Redo támogatással.
+- **Önálló Agenda Export (`exportAgendaMarkdown`):**
+  - Az aktuális Agenda vagy Al-agenda kiexportálható önálló Markdown fájlba `type: stream-and-stones-agenda` (`AGENDA_EXPORT_FRONTMATTER_TYPE`) frontmatterrel és `- [[task-id|Title]] — HH:MM–HH:MM (Xm)` listaelemekkel. Alapértelmezetten (`includeDone: false`) csak az aktív `todo` feladatokat exportálja (szimmetrikusan az egy-fájlos visszatöltéssel, `061`), de `includeDone: true` opcióval a `[DONE]` elemek is kiírhatók.
+  - Alapértelmezett fájlnév (`buildAgendaExportFilename`): gyökérnél `agenda-YYYY-MM-DD.md`, al-agendánál `agenda-<slug>-YYYY-MM-DD.md` (nem írja felül a napi fő exportot).
+  - Az exportált fájl később bemenetként újra visszatölthető; a tároló adapterek (`FsTaskRepository`, `ObsidianVaultRepository`) figyelmeztetés nélkül átugorják és stat-cache-elik (`task: null`), így nem okoznak hamis figyelmeztetést vagy watcher-echo újratöltést.
 
 ---
 
-## 3. A "Patak és Kövek" Agenda Motor Szabályrendszere
+## 3. A "Stream & Stones" (Patak és Kövek) Agenda Motor Szabályrendszere
 
 1. **Egységes Kártyaméret:** A feladatok grafikus megjelenítése a nézetben egységnyi méretű (nem naptár-szerűen nyújtott dobozok). Az időtartamot és a határokat numerikusan a rollup idő határozza meg.
-2. **A Jelen Idő Primátusa:** A valós jelen idő (`now()`) folyamatosan folyik és minden elemet maga előtt tol. Ha egy Kő `due` ideje a múltba kerül, a jelen idő azonnal eltolja azt is.
-3. **Szigorú Sorrendtartás:** A folyékony feladatok sorrendje sérthetetlen; nincs Tetris-típusú előreugrás.
+2. **A Jelen Idő Primátusa:** A valós jelen idő (`now()`) folyamatosan folyik és minden elemet maga előtt tol. Ha egy Kő (`[STONE]`) `due` ideje a múltba kerül, a jelen idő azonnal eltolja azt is `now()`-ra.
+3. **Szigorú Sorrendtartás:** A folyékony (Liquid) feladatok sorrendje sérthetetlen; nincs Tetris-típusú előreugrás.
 4. **Teljes Átugrás és Ghost Elemek:**
    - Ha egy folyékony feladat rollup ideje nem fér be a kurzor és a következő Kő közötti résbe, a feladat nem vágódik ketté, hanem **teljes egészében átugorja a Követ**.
-   - A keletkező időrésben megjelenik egy **Ghost feladat**: egy átmeneti, fájl nélküli elem, amely mutatja az üres sávot.
-   - A Ghost igény szerint egy kattintással materializálható, de ha a feladatok változása miatt a rés megszűnik, magától nyomtalanul felszívódik.
-5. **Kő-Kő Ütközések:** A folyékony feladatok a köveket nem tolhatják el, de a kövek a mögöttük álló köveket eltolják, ha rálógnának egymásra.
-6. **Kövesítés (Kővé Alakítás) a Feladat Aktuális Helyzetéhez:**
-   - Amikor egy folyékony feladatot kővé alakítunk (**kövesítés**, `anchored: true`), a Kő `due` időbélyege **nem az aktuális jelen időhöz (`now()`), hanem a feladat idővonalon elfoglalt aktuális pozíciójának kezdőidőpontjához (`slot.start`, teljes helyi ISO dátum + idő formátumban: `YYYY-MM-DDTHH:mm:00`)** rögzül.
+   - A keletkező időrésben megjelenik egy **Ghost feladat (`[GHOST]`)**: egy átmeneti, fájl nélküli elem, amely mutatja az üres sávot.
+   - **Sub-minute Ghost védelem (`016`):** Ghost kizárólag akkor jön létre, ha `Math.round(gapMs / 60_000) > 0` (soha nem jelenik meg értelmetlen `0m` Ghost).
+   - **Élő Ghost materializálás (`027`, `029`, `030`, `031`):** A Ghost egy kattintással / `m` gombbal materializálható valós `.md` feladattá. Ha a felhasználó lassan gépel, a mentés pillanatában az aktuális élő résidő (minimum `1` perc) kerül a létrehozott feladatba; ha a rés időközben eltűnt, a Ghost nyomtalanul felszívódik.
+5. **Kő-Kő Ütközések:** A folyékony feladatok a köveket nem tolhatják el, de a kövek a mögöttük álló köveket eltolják, ha rálógnának egymásra (azonos `due` esetén bemeneti sorrendtartással).
+6. **Kövesítés (`[STONE]` rögzítés) a Feladat Aktuális Helyzetéhez (`002`):**
+   - Amikor egy folyékony feladatot kővé alakítunk (`anchored: true`, `anchorAtCurrentPosition`), a Kő `due` időbélyege **nem az aktuális jelen időhöz (`now()`), hanem a feladat idővonalon elfoglalt aktuális pozíciójának kezdőidőpontjához (`slot.start`, teljes helyi ISO dátum + idő formátumban: `YYYY-MM-DDTHH:mm:00`)** rögzül.
    - A feladat így pontosan ott szilárdul meg a patakban, ahol éppen áll (éjféli dátumváltáson átnyúló feladatoknál is, visszaugrás nélkül).
    - A Kő időpontjának kézi eltolása külön újraidőzítési (`S` / reschedule) művelet, amely `HH:MM` megadásakor szintén a feladat aktuális idővonal-pozíciójának (`slot.start`) naptári napját veszi alapul.
-   - A kő feloldása (`s` egy már rögzített Kövön) eltávolítja a `due` időbélyeget és visszaállítja a feladatot folyékony állapotba (`anchored: false`).
+   - A kő feloldása (`s` egy már rögzített Kövön — Agendában, Triage-ben és Later fiókban is) eltávolítja a `due` időbélyeget és visszaállítja a feladatot folyékony állapotba (`anchored: false`).
+7. **Beágyazott Egyrétegű Al-agendák (Sub-Agendas) (`046`, `048`, `051`):**
+   - Bármely feladat megnyitható szerkesztés (`o`) mellett **Al-agendaként** is (`O` / `>` / `↳` gomb / konfigurálható egér- vagy érintés-művelet) Agendából, Triage-ből vagy Later fiókból.
+   - Egy Al-agenda szigorúan a szülőfeladat közvetlen, egyrétegű `links` listájából (`getDirectLinkedTaskIds`) áll össze, miközben a rollup számításhoz a teljes workspace feladat-térképét használja.
+   - Tetszőleges mélységig egymásba ágyazható (`Agenda › Parent › Child` morzsaút-sávval); kilépéskor (`<` / `Backspace` / `Esc`) a szülő nézetben pontosan az adott feladaton áll vissza a kurzor.
+   - Teljes al-agenda műveletkészlet: gyors gyermekfeladat-hozzáadás (`addSubtaskToParent`), átrendezés a szülő linkjein belül (`reorderSubtaskInParent`), al-agenda pozícióhoz kövesítés (`anchorAtSubAgendaPosition`), Ghost materializálás (`materializeGhostInSubAgenda`), önálló export (`exportSubAgendaMarkdown`). A gyökér `nowOrder`-re vonatkozó `deferNowToLater` művelet al-agendában biztonságosan védett.
+8. **Undo / Redo és Külső Újratöltés Invariánsok (`010`, `011`, `023`, `026`, `029`):**
+   - Korlátos history stack (`DEFAULT_MAX_HISTORY_SIZE = 100`), no-op állapotváltozások nem hoznak létre felesleges Undo bejegyzést.
+   - Külső fájl/Vault szerkesztésnél a `syncExternalState()` megőrzi és rebázisolja az Undo/Redo történetet (beleértve a külsőleg újranyitott `done` → `todo` feladatokat is).
+   - A `PersistentEngine` monoton `mutationGeneration` számlálóval védi a párhuzamos `reload()` hívásokat a friss felhasználói műveletek felülírásától.
 
 ---
 
-## 4. Architektúra: Decoupled Core (Hexagonal Architecture)
+## 4. Architektúra: Decoupled Core (Hexagonális Architektúra)
 
-A korábbi hibák elkerülése érdekében a rendszer szigorúan leválasztott rétegekből áll:
+A rendszer szigorúan leválasztott rétegekből épül fel, **zéró UI-keretrendszer függőséggel** a Core, a TUI és az Obsidian rétegekben egyaránt:
 
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│                        CORE ENGINE (src/core/ — Pure TS)                   │
+│  - Types & Duration Scale (types.ts)                                       │
+│  - Timeline Calculator (timeline.ts: calculateTimeline, formatTimeline)    │
+│  - Single-Pass BFS Graph Walker (graph.ts: calculateRollupSummary)         │
+│  - Strict YAML/Markdown Parser & Serializer (parser.ts)                    │
+│  - Single-Layer Link Input & Agenda Export (list-file.ts)                  │
+│  - State Machine + Sub-Agendas + Bounded Undo/Redo (state.ts)              │
+│  - Persistence Ports & Reconciliation (ports.ts)                           │
+│  - Shared Headless UI Interaction Helpers (interactions.ts)                │
+│  - Unified Settings & Control Schema (settings.ts)                         │
+│  - i18n & Timezone Seams (i18n.ts, time.ts)                                │
+└──────────────────────────────────────┬─────────────────────────────────────┘
+                                       │ TaskRepository Port
+                                       ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                   PERSISTENCE ENGINE (src/adapters/)                       │
+│  - PersistentEngine (mutationGeneration guard, Promise.all I/O, onMutated) │
+│  - FsTaskRepository (atomic write, stat cache, fs.watch self-echo guard)   │
+└──────────────┬───────────────────────┴───────────────────────┬─────────────┘
+               ▼                                               ▼
+┌──────────────────────────────┐               ┌─────────────────────────────┐
+│   VIM TUI & CLI (src/tui/)   │               │  OBSIDIAN PLUGIN & DEMO     │
+│ - Zero-dep ANSI Renderer     │               │  (src/obsidian/, src/demo/) │
+│ - Vim Bindings + Custom Keys │               │ - VaultRepository (stat/O1) │
+│ - O(1) Timeline Memoization  │               │ - VaultSync (serialized)    │
+│ - 40-col & 7-row Safe Layout │               │ - ViewModel (optimistic UI) │
+│ - Scrollable Help & Inspector│               │ - Phase-Scoped DOM Views    │
+│ - JSON Config & CLI Flags    │               │ - Desktop Keyboard & Mouse  │
+└──────────────────────────────┘               │ - Mobile Touch & Benchmark  │
+                                               │ - Browser Playground Demo   │
+                                               └─────────────────────────────┘
 ```
-┌────────────────────────────────────────────────────────┐
-│                   CORE ENGINE (Pure TS)                │
-│  - Timeline Calculator (calculateTimeline)             │
-│  - Graph Walker (calculateRollupDuration)              │
-│  - Memory State Machine (Undo/Redo, Reorder)           │
-│  - Parser & Serializer (Frontmatter & Wikilinks)       │
-└───────────────────────┬────────────────────────────────┘
-                        │
-         ┌──────────────┴──────────────┐
-         ▼                             ▼
-┌──────────────────┐          ┌──────────────────┐
-│  Obsidian Plugin │          │    TUI Client    │
-│  - App Cache/Vault│         │  - Blessed / Ink │
-│  - Touch / Swipe │          │  - Direct File IO│
-│  - Svelte View   │          │  - Vim bindings  │
-└──────────────────┘          └──────────────────┘
-```
 
-- **A Mag Szabálya:** A `src/core/` nem tartalmazhat `import from 'obsidian'`, `import from 'fs'` hívást vagy globális böngésző/Node objektumokat.
+### Rétegszabályok és Teljesítmény-Garanciák
+- **A Mag Szabálya (`tests/core/purity.test.ts` által kikényszerítve):** A `src/core/` nem tartalmazhat `import from 'obsidian'`, `node:*` / `fs` / `path` importot, sem globális böngésző/Node objektumokat (`window`, `document`, `process`).
+- **Angol nyelvű kódbázis + előkészített bővítési pontok (`044`):** A kód, UI, CLI és tesztek egységesen angol nyelvűek (`[TASK]`, `[STONE]`, `[GHOST]`). A `src/core/i18n.ts` (`DEFAULT_LOCALE = 'en'`, `EN_MESSAGES`, `createTranslator`) és a `src/core/time.ts` (`DEFAULT_TIME_ZONE = 'local'`, `getDateParts`, `TimeFormatOptions`) központi bővítési pontokat biztosít későbbi fordításokhoz és IANA időzónákhoz.
+- **Adapter & Sync teljesítmény (`022`, `028`, `029`, `032`, `035`, `052`, `055`):**
+  - Stat-gated `O(changed)` fájlolvasás és exportált Agenda cache (`task: null`) a felesleges mobil flash-I/O elkerülésére.
+  - Self-write és self-delete echo-szűrés mind `FsTaskRepository` (`fs.watch`), mind `ObsidianVaultRepository` (`VaultSyncController`) oldalon; sorosított `VaultSync` újratöltések.
+  - `PersistentEngine`: párhuzamos (`Promise.all`) task `.md` és `.stream-and-stones.json` írás + szinkron `onMutated` callback, így az `ObsidianViewModel` `< 1 ms` alatt frissíti a DOM-ot még `4×` lassított CPU és `10 ms` Android Capacitor flash-késleltetés mellett is.
+- **Obsidian Desktop & Mobile UI architektúra (`013`, `019`, `025`, `034`, `050`, `052`, `055`, `058`, `059`):**
+  - Fázisokra bontott nézetmodulok (`views/{phase-dump,phase-triage,phase-agenda,overlays,keyboard,dom-utils}.ts`).
+  - Kétlépcsős `O(1)` derived `(state, minuteMs)` + snapshot memoizálás, in-place DOM óra/Ghost frissítések, `O(N)` lineáris Agenda kártya render (`nowOrderSet`), inaktív nézeteknél tick kihagyás, rögzített fejléc és lábléc görgethető `.sns-body` mellett.
+  - **Obsidian Mobile (`body.is-mobile.is-phone`) specifikus garanciák:**
+    - Floating `.mobile-navbar` alatti kitakarás kizárása (`max(var(--view-bottom-spacing, 0px), var(--navbar-height, 52px) + ...)` mind `.sns-root`, mind `.sns-help-backdrop` esetén).
+    - Egysoros kompakt fejléc (`34–38px`), egysoros 9-gombos touch műveletsáv `360px` telefonokon (`33×34px`, `gap: 2px`), teljes szélességű inline átnevezés (`~234px`) és Ghost kitöltés (`~244px`), egysoros sub-agenda breadcrumb (`~39px`), valamint egyoszlopos, görgetés nélküli Help overlay (`360×800 @ 3×` / `1080×2400` képernyőn a teljes 22 sor látható a `.mobile-navbar` felett).
+    - Virtuális billentyűzet (`max-height: 480px`) nézettömörítés (`390×440` IME viewport).
+    - `data-ignore-swipe="true"` a Triage kártyákon és Help overlay-en (nem nyitja meg az Obsidian Mobile oldalsávját), `pointer-events: none` a nem-szerkesztett kártyacímeken + `ev.target === card` szűrés `lostpointercapture`-re (nem szakítja meg a húzást), rAF-összevont swipe fizika, élvédő (`touchEdgeGuardPx`), multi-touch és dupla-swipe védelem, `twoTapTitleOpen` biztonságos két-koppintásos jegyzetmegnyitás.
 
 ---
 
-## 5. Verifikált Kód és Teszteredmények
+## 5. Egységes Beállítások és Testreszabható Vezérlés (`src/core/settings.ts`)
 
-Az alábbi TypeScript / JavaScript referencia algoritmus sikeresen lefutott a sandbox környezetben, igazolva a matematikai és logikai modellt:
+A TUI (`src/tui/settings.ts`, `--config`, `--init-settings`, `--show-settings`) és az Obsidian Plugin (`StreamAndStonesSettingTab`) közös, tiszta sémára (`CoreSettings`, `sanitizeCoreSettings`) épül (`047`, `048`, `049`, `051`):
 
+- **Munkaterület és Alapok:** `homeFolder` (Obsidian `tasksFolder` alias kompatibilitással), `exportFolder`, `locale` (`'en'`), `timeZone` (`'local'`), `tickIntervalMs` (`1000–300000`, alap: `5000`), `defaultDurationMinutes` (`1–1440`, alap: `30`).
+- **Billentyűzet (`KeybindingMap` — 43 `ControlActionId`):** Minden navigációs, fázisváltó, Triage, Agenda, Later, Sub-Agenda, export/betöltés, kész feladatok takarítása (`agenda.clearDone`: `X`) és Undo/Redo művelet szabadon átköthető; a módosított billentyűk dinamikusan megjelennek a gombokon, lábléc-tippekben és Help overlay-ekben (`formatActionKeyLabel`).
+- **Desktop Egér (`MouseControlSettings`):** `titleClickAction` (`open-edit` | `open-sub-agenda` | `select-only`), `titleDoubleClickAction` (`open-edit` | `open-sub-agenda` | `rename` | `none`), `middleClickAction` (`open-sub-agenda` | `open-edit` | `done` | `none`), `timeClickAction` (`set-stone-time` | `toggle-stone` | `none`), `enableHoverActions`.
+- **Mobil Gesztusok (`MobileGestureSettings`):** `swipeThresholdPx` (`24–300`, alap: `72`), `swipeRightAction` / `swipeLeftAction` (`now` | `later` | `done` | `none`), `touchEdgeGuardPx` (`0–100`, alap: `24`), `dragStartSlopPx` (`2–32`, alap: `6`), `twoTapTitleOpen` (`true`), `tapTitleAction` (`open-edit` | `open-sub-agenda`).
+
+---
+
+## 6. Verifikált Core Algoritmus, Tesztelési Piramis és Kiadás (BRAT)
+
+### 6.1 Core Referencia Algoritmus és Alap Tesztkimenet
 ```typescript
-export function calculateTimeline(tasks: TaskNode[], currentTime: Date): TimelineSlot[] {
-  // 1. Kövek összegyűjtése, rendezése és tolása now() alapján
-  // 2. Kő-kő ütközések feloldása
-  // 3. Folyékony feladatok sorba állítása teljes kő-átugrással és Ghost képzéssel
-  // 4. Maradék kövek és rések lezárása
+export function calculateTimeline(
+  tasks: readonly TaskNode[],
+  currentTime: Date,
+  taskLookup?: TaskCollection,
+): TimelineSlot[] {
+  // 1. Aktív (todo) kövek és folyékony feladatok szétválasztása (egymenetes BFS rollup-pal)
+  // 2. Kövek időrendi rendezése, eltolása now() alapján és kő-kő ütközések feloldása
+  // 3. Folyékony feladatok szigorú sorrendű elhelyezése teljes kő-átugrással és >=1m Ghost képzéssel
+  // 4. Maradék kövek és megelőző rések lezárása
 }
 ```
 
-### Futási Napló (Verifikációs Kimenet)
-```
---- 1. TESZT: Alapeset (3 db 30 perces folyékony feladat) ---
-17:23 - 17:53 [TASK] Feladat A (30m)
-17:53 - 18:23 [TASK] Feladat B (30m)
-18:23 - 18:53 [TASK] Feladat C (30m)
+#### Referencia Futási Kimenet (`formatTimeline`, angol standardizálás után)
+```text
+--- 1. TEST: Baseline (3x 30m liquid tasks) ---
+17:23 - 17:53 [TASK] Task A (30m)
+17:53 - 18:23 [TASK] Task B (30m)
+18:23 - 18:53 [TASK] Task C (30m)
 
---- 2. TESZT: Kő a patakban + Teljes átugrás + Ghost rés ---
-17:23 - 17:53 [TASK] Feladat A (30m)
+--- 2. TEST: Stone in stream + Full jump + Ghost gap ---
+17:23 - 17:53 [TASK] Task A (30m)
 17:53 - 18:00 [GHOST] Ghost (7m)
-18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)
-18:30 - 19:00 [TASK] Feladat B (30m)
+18:00 - 18:30 [TASK] [STONE] Meeting (30m)
+18:30 - 19:00 [TASK] Task B (30m)
 
---- 3. TESZT: Jelen idő tolása (Múltbéli Kő tolódik now()-ra) ---
-17:23 - 17:43 [TASK] [KŐ] Múltbéli Kő (20m)
-17:43 - 17:58 [TASK] Folyékony feladat (15m)
+--- 3. TEST: Present-time primacy (Past Stone pushed to now()) ---
+17:23 - 17:43 [TASK] [STONE] Past Stone (20m)
+17:43 - 17:58 [TASK] Liquid Task (15m)
 ```
+
+### 6.2 Többszintű Verifikációs Piramis és Spike-First TDD (`054`–`058`)
+- **Spike-First TDD alapelv (`058`):** UI-, layout- vagy mobil-teszt rögzítése előtt mindig kötelező egy gyors, empirikus spike (élő DOM geometria, CSS custom property értékek, `getEventListeners()`, screenshot vizsgálat), hogy téves feltételezések ne okozzanak vakvágányokat.
+- **Automatizált kapuk:**
+  1. `npm run typecheck && npm test` — szigorú TypeScript ellenőrzés + 17 Vitest tesztfájl (`core` purity, timeline, graph, parser, state, interactions, list-file, sub-agenda, i18n-time, settings-controls; `adapters` fs-repository; `tui`; `obsidian` repository/sync/UI/list-file/mobile+BRAT; `demo`).
+  2. `npm run verify` — 10/10 User Story (`US-01`–`US-10`) végponttól végpontig valós lapos `.md` fájlokon.
+  3. `npm run verify:obsidian` — 9/9 élő Obsidian Desktop E2E ellenőrzés Obsidian CLI-vel (DOM, fókusz, túlcsorduló scroll pin, külső `property:set` szinkron, 0 `dev:errors`).
+  4. `npm run verify:mobile` — 10/10 élő Obsidian Mobile (`obsidian dev:mobile on` + CDP) ellenőrzés: `390×844`, `360×640`, `360×800 @ 3×` (`1080×2400`) és `390×440` (IME) viewportok, valódi compositor touch swipe (`Input.dispatchTouchEvent`), élvédő, Help overlay és egysoros 9-gombos action strip geometria, `4×` CPU throttling + `10 ms` szimulált Capacitor flash-I/O késleltetés, in-app benchmark, 0 `dev:errors` (részletek: `docs/MOBILE-TESTING-EVALUATION.md`).
+  5. **On-Device Mobil Benchmark (`src/obsidian/mobile-benchmark.ts`, `057`):** Valódi telefonon futtatható `stream-and-stones:run-mobile-benchmark` parancs (és Settings gomb), amely izolált `_sns_mobile_bench_*` mappában méri a tényleges Android/iOS flash-I/O és UI késleltetést + DOM geometriát, takarít, és kiírja a `StreamAndStones-Mobile-Report.md` riportot a Vaultba.
+
+### 6.3 Folyamatos Kiadás Mobilra (Obsidian BRAT) (`053`)
+- `npm run release:brat` (`scripts/release-brat.mjs`) és `.github/workflows/release.yml`: szinkronban tartja a `package.json`, a gyökér `manifest.json`, az `obsidian/manifest.json` és a `versions.json` fájlokat, validálja a 3 BRAT csatolmányt (`main.js`, `manifest.json`, `styles.css`, `isDesktopOnly: false`), és publikálja a GitHub Release-t (aktuális kiadások: `0.1.1`, `0.1.2`, `0.1.3`, `0.1.4`).
 
 ---
 
-## 6. Fejlesztői / Ágens Indító Prompt (Task Hand-off)
+## 7. Kész (`status: done`) Feladatok Viselkedése az Agenda Nézetben (`060`, `061`)
 
-Ha ezt a feladatot kiadod egy emberi fejlesztőnek vagy kódoló ágensnek, a következő utasítással indíthatod el:
+- **Láthatóság és Vizuális Megkülönböztetés (`060`):**
+  - Amikor egy feladatot az Agenda (vagy Al-agenda) nézetben készre (`status: done`) állítunk (`x` / `Space` / `✓`), az elem a helyén marad (`nowOrder`-ben, illetve a szülő `links` listájában), és nem tűnik el azonnal. (A `triageQueue` és `laterOrder` listákból a `done` feladatok továbbra is azonnal kikerülnek.)
+  - Megjelenése minden platformon egységesen elkülönül az aktív `todo` feladatoktól:
+    - **TUI (`src/tui/render.ts`):** `[DONE] ` címke, `(0m)` időtartam-jelvény, valamint kombinált **ANSI dim (`\x1b[2m`), szürke (`\x1b[90m`), dőlt (`\x1b[3m`) és áthúzott (`\x1b[9m`)** formázás. A Task Inspector (`i`) egyszerre mutatja a 0 perces Agenda-összecsukást és a fájlban megőrzött/rollup időtartamot (`Done (0m in Agenda; saved 30m)`).
+    - **Obsidian Desktop & Mobile (`src/obsidian/views/phase-agenda.ts`, `obsidian/styles.css`):** `.is-done` (`data-status="done"`), `✓` `.sns-badge-done` jelvény, `0m` időtartam, valamint **halványított (`opacity: 0.58`) + áthúzott (`text-decoration: line-through`) + dőlt (`font-style: italic`)** stílus a címen, időintervallumon és időtartam-jelvényen.
+  - **1-gombos újranyitás (Toggle Done/Todo):** Egy már `done` feladaton az `x` / `Space` billentyű vagy a `✓` gomb megnyomása visszaállítja `status: todo` állapotba, azonnal visszaadva a teljes mentett/rollup időtartamát az idővonalon.
+- **Nulla Effektív Időtartam és Befejezett Kő (`[DONE] [STONE]`) Szabály (`060`, `061`):**
+  - A `calculateTimeline()` számításában minden `status: done` feladat effektív időtartama **0 percre zsugorodik** (`start === end`), miközben a `TaskNode` és a `.md` fájl `duration` mezője, valamint a `calculateRollupSummary()` érintetlen marad.
+  - Ha egy rögzített Kő (`anchored: true`) kerül `status: done` állapotba, többé **nem képez blokkoló akadályt a jövőben**: a folyékony feladatok nem ugranak át felette, és nem keletkezik Ghost rés egy már elvégzett Kő előtt (`061`).
+- **Skálázható Takarítás (`clearDoneFromAgenda` / `X`) és Export Szimmetria (`061`):**
+  - Az Agenda nézetben az `X` billentyűvel (`agenda.clearDone`) vagy az Obsidian `Clear completed (done) tasks from Agenda` paranccsal egyetlen művelettel (teljes Undo/Redo támogatással) eltávolíthatók a befejezett `done` elemek a `nowOrder` listából (vagy al-agendában a szülő hivatkozásaiból), így a `.stream-and-stones.json` hosszú távon sem nő korlátlanul, miközben a `.md` fájlok megmaradnak.
+  - Az `exportAgendaMarkdown()` alapértelmezetten (`includeDone: false`) csak az aktív `todo` feladatokat exportálja, teljes szimmetriában az `extractSingleLayerLinkedTaskIds()` alapértelmezett betöltési viselkedésével.
+
+---
+
+## 8. Fejlesztői / Ágens Direktíva (Task Hand-off & Védőkorlátok)
+
+Ha új fejlesztést vagy hibajavítást adsz ki emberi fejlesztőnek vagy kódoló ágensnek, a következő szabályok kötelezőek:
 
 > **Fejlesztői direktíva:**
-> „Implementáld a `src/core/` modult a csatolt `checkpoint-v1-csomag.md` specifikáció alapján. A megvalósításnak tisztán TypeScriptben kell készülnie, zéró külső függőséggel (sem Obsidian API, sem Node fs nem megengedett a core rétegben). 
-> Írj egységteszteket a `tests/core/timeline.test.ts` és `tests/core/graph.test.ts` fájlokban, lefedve:
-> 1. A 3 tesztesetet a fenti verifikációs naplóból.
-> 2. Ciklikus gráfhivatkozások kezelését.
-> 3. Kő-kő ütközéseket.
-> 4. A szigorú sorrendtartást (nincs Tetris-ugrálás).
-> A feladat akkor kész, ha a tesztek 100%-ban zöldek.”
+> 1. **Hexagonális tisztaság:** A `src/core/` réteg kizárólag tiszta TypeScript lehet, zéró külső függőséggel (sem Obsidian API, sem Node `fs`/globális objektumok nem megengedettek; `tests/core/purity.test.ts` mindig zöld).
+> 2. **Adatmodell-invariánsok:** Lapos `.md` tárolás (`now/` és `later/` almappák tilosak), `extraFrontmatter` megőrzése, dinamikus (nem perzisztált) BFS rollup, angol nyelvű kód/UI az `i18n` és `timeZone` seam-ek megtartásával.
+> 3. **Termékprioritás és minimalizmus:** Tartsd tiszteletben a `USER_WANTS.md` sorrendjét (TUI → Desktop → Mobile; minimalizmus mindenhol, keyboard-first TUI+Desktopon, optimista teljesítmény Mobilon).
+> 4. **Spike-First TDD és Kanban fegyelem:** UI/mobil tesztek előtt végezz gyors empirikus spike-ot; a munkát vezesd a `kanban/` mappában (`todo/` → `in-progress/` → `done/` + `kanban/board.md`).
+> 5. **Verifikáció:** A feladat akkor kész, ha a releváns egység- és integrációs tesztek (`npm run typecheck && npm test`), a termék-ellenőrzés (`npm run verify`), valamint UI/Obsidian módosításnál a `npm run verify:obsidian` és `npm run verify:mobile` 100%-ban zöldek.

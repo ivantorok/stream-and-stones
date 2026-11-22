@@ -19,6 +19,7 @@ export type ControlActionId =
   | 'view.searchNext'
   | 'view.searchPrev'
   | 'agenda.export'
+  | 'agenda.clearDone'
   | 'agenda.loadFile'
   | 'triage.loadFile'
   | 'nav.down'
@@ -66,6 +67,7 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
   'view.searchNext': ['n'],
   'view.searchPrev': ['N'],
   'agenda.export': ['E'],
+  'agenda.clearDone': ['X'],
   'agenda.loadFile': ['f'],
   'triage.loadFile': ['F'],
   'nav.down': ['j', 'ArrowDown'],

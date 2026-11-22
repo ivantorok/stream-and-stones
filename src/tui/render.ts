@@ -665,7 +665,7 @@ function renderHelpOverlay(
       `${k('task.rename')} / ${k('task.inspect')} / ${k('task.openEdit')}   Rename/Inspect/Edit`,
       `${k('task.openSubAgenda', 2)}  ${k('subAgenda.back')}    Sub-agenda / Back`,
       `${k('ghost.materialize', 2)}   Fill Ghost / Open`,
-      `${k('task.done', 2)}   Mark done`,
+      `${k('task.done', 2)} / ${k('agenda.clearDone')}   Done / Clear done`,
       `${k('task.defer')} / ${k('task.promote')}       Defer / Promote`,
       `${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}   Export / Load file`,
     ];
@@ -720,7 +720,7 @@ function renderHelpOverlay(
       `${padKey(`${k('task.rename')} / ${k('task.inspect')} / ${k('task.openEdit')}`)}Rename / Task inspector / Open .md in $EDITOR`,
       `${padKey(`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`)}Open task as sub-agenda / Return to parent agenda`,
       `${padKey(k('ghost.materialize', 2))}Materialize Ghost (or open/inspect task)`,
-      `${padKey(`${k('task.done', 2)} / ${k('task.defer')}`)}Mark done / Defer to Later (${k('task.promote')}: promote in Later)`,
+      `${padKey(`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('task.defer')}`)}Toggle done / Clear done / Defer (${k('task.promote')}: promote in Later)`,
       `${padKey(`${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}`)}Export Agenda (.md) / Load file → Agenda or Triage`,
       '',
       `${ANSI.gray}Press Esc, ${k('overlay.help')}, or ${k('app.quit')} to close help.${ANSI.reset}`,

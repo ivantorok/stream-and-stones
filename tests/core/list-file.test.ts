@@ -129,8 +129,22 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
     expect(exported).toContain(`[[${b.id}|Task B]]`);
     expect(exported).toContain(`[[${a.id}|Task A]]`);
 
+    // Completed tasks in Agenda are excluded from export by default (matching extractSingleLayerLinkedTaskIds default)
+    // and can be included explicitly via includeDone: true
+    machine.setStatus(a.id, 'done');
+    const exportedTodoOnly = machine.exportAgendaMarkdown(at(17, 23), { title: 'Active Only' });
+    expect(exportedTodoOnly).toContain(`[[${b.id}|Task B]]`);
+    expect(exportedTodoOnly).not.toContain(`[[${a.id}|Task A]]`);
+    const exportedWithDone = machine.exportAgendaMarkdown(at(17, 23), {
+      title: 'With Completed',
+      includeDone: true,
+    });
+    expect(exportedWithDone).toContain(`[[${a.id}|Task A]]`);
+    expect(exportedWithDone).toContain('[DONE]');
+
     // Undo restores previous state cleanly
-    machine.undo();
+    machine.undo(); // undo setStatus(a, 'done')
+    machine.undo(); // undo loadFromLinkFile
     expect(machine.state.nowOrder).toEqual([b.id]);
     expect(machine.state.laterOrder).toEqual([a.id]);
   });

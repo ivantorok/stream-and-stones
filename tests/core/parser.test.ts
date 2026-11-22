@@ -263,7 +263,10 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     expect(parsedEmpty.anchored).toBe(false);
     expect(parsedEmpty.duration).toBe(30);
 
-    // Invalid non-null values are still strictly rejected
+    // Invalid non-null values (including 0 or negative duration) are strictly rejected
+    expect(() =>
+      parseTaskMarkdown(md.replace('duration: null', 'duration: 0')),
+    ).toThrow(/duration/i);
     expect(() =>
       parseTaskMarkdown(md.replace('duration: null', 'duration: -5')),
     ).toThrow(/duration/i);

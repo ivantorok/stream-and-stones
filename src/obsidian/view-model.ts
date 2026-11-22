@@ -737,6 +737,28 @@ export class ObsidianViewModel {
     }
   }
 
+  async clearDoneFromAgenda(): Promise<number> {
+    const subParentId = this.activeSubAgendaParentId;
+    const doneCount = this.getSnapshot().timeline.filter(
+      (s) => s.kind === 'task' && s.task.status === 'done',
+    ).length;
+    if (doneCount === 0) {
+      this.setTransientStatus(t('status.noDoneToClear'));
+      return 0;
+    }
+    let emitted = false;
+    await this.engine.clearDoneFromAgenda(subParentId, () => {
+      emitted = true;
+      this.setStatus(t('status.clearedDone', { count: doneCount }));
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(t('status.clearedDone', { count: doneCount }));
+      this.emit();
+    }
+    return doneCount;
+  }
+
   async deferToLater(taskId: string): Promise<void> {
     if (!this.engine.state.nowOrder.includes(taskId)) {
       this.setTransientStatus('Subtask is not in root Now agenda (< to return).');

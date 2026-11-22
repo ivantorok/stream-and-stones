@@ -949,6 +949,69 @@ export class CoreStateMachine {
   }
 
   /**
+   * Clears all completed (`status === 'done'`) task IDs from `nowOrder` (or removes completed
+   * direct subtask wikilinks from `parentTaskId` when clearing inside a sub-agenda) so `nowOrder`
+   * and `.stream-and-stones.json` never accumulate unboundedly while task `.md` files remain intact.
+   */
+  clearDoneFromAgenda(parentTaskId?: string | null): EngineState {
+    if (parentTaskId) {
+      const parent = this.current.tasks[parentTaskId];
+      if (!parent) {
+        return this.current;
+      }
+      const allTasks = Object.values(this.current.tasks);
+      const allTasksMap = toTaskMap(allTasks);
+      const doneDirectIds = new Set(
+        getDirectLinkedTaskIds(parent, allTasks, { includeDone: true }).filter(
+          (id) => this.current.tasks[id]?.status === 'done',
+        ),
+      );
+      if (doneDirectIds.size === 0) {
+        return this.current;
+      }
+      const updatedParent = cloneTaskNode(parent);
+      const filteredLinks = updatedParent.links.filter((rawLink) => {
+        const resolved = resolveLinkedTask(rawLink, allTasksMap);
+        return !resolved || !doneDirectIds.has(resolved.id);
+      });
+      if (updatedParent.body !== undefined) {
+        const hasTrailingNewline = updatedParent.body.endsWith('\n');
+        const keptLines = updatedParent.body
+          .replace(/\r?\n$/, '')
+          .split(/\r?\n/)
+          .filter((line) => {
+            const lineLinks = extractWikilinks(line);
+            if (lineLinks.length === 0) {
+              return true;
+            }
+            return !lineLinks.every((l) => {
+              const resolved = resolveLinkedTask(l, allTasksMap);
+              return Boolean(resolved && doneDirectIds.has(resolved.id));
+            });
+          });
+        updatedParent.body = keptLines.join('\n') + (hasTrailingNewline ? '\n' : '');
+        const bodyLinks = extractWikilinks(updatedParent.body);
+        updatedParent.links = bodyLinks.length > 0 ? bodyLinks : filteredLinks;
+      } else {
+        updatedParent.links = filteredLinks;
+      }
+      const next = cloneState(this.current);
+      next.tasks[parentTaskId] = updatedParent;
+      return this.commit(next);
+    }
+
+    const filteredNow = this.current.nowOrder.filter(
+      (id) => this.current.tasks[id]?.status !== 'done',
+    );
+    if (filteredNow.length === this.current.nowOrder.length) {
+      return this.current;
+    }
+    const next = cloneState(this.current);
+    next.nowOrder = filteredNow;
+    return this.commit(next);
+  }
+
+  /**
    * Materializes an ephemeral Ghost slot into a concrete liquid TaskNode
    * inserted right before the task that jumped over the stone.
    */
@@ -1000,7 +1063,9 @@ export class CoreStateMachine {
   loadTaskIdsIntoPhase(
     taskIds: readonly string[],
     targetPhase: 'triage' | 'agenda',
+    options?: { readonly includeDone?: boolean },
   ): EngineState {
+    const allowDone = Boolean(options?.includeDone && targetPhase === 'agenda');
     const validIds: string[] = [];
     const seen = new Set<string>();
     for (const id of taskIds) {
@@ -1008,7 +1073,7 @@ export class CoreStateMachine {
         continue;
       }
       const task = this.current.tasks[id];
-      if (task && task.status === 'todo') {
+      if (task && (task.status === 'todo' || (allowDone && task.status === 'done'))) {
         seen.add(id);
         validIds.push(id);
       }
@@ -1034,7 +1099,7 @@ export class CoreStateMachine {
 
   /**
    * Parses a single Markdown file's single-layer wikilinks (no recursive traversal)
-   * and loads the resolved `todo` tasks into Triage or Agenda without moving files.
+   * and loads the resolved tasks into Triage or Agenda without moving files.
    */
   loadFromLinkFile(
     markdown: string,
@@ -1046,7 +1111,9 @@ export class CoreStateMachine {
       Object.values(this.current.tasks),
       options,
     );
-    this.loadTaskIdsIntoPhase(extracted.taskIds, targetPhase);
+    this.loadTaskIdsIntoPhase(extracted.taskIds, targetPhase, {
+      includeDone: options?.includeDone,
+    });
     return extracted;
   }
 

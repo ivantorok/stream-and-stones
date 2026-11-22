@@ -90,18 +90,23 @@ export function calculateTimeline(
 
   const lookupMap = toTaskMap(taskLookup ?? tasks);
 
-  // 1. Collect stones and sort chronologically (preserving input order on ties).
-  //    Completed tasks (status === 'done') remain visible in the Agenda timeline but their
-  //    effective timeline duration collapses to 0 minutes (preserving their saved & rollup durations).
+  // 1. Collect active (todo) stones and sort chronologically (preserving input order on ties).
+  //    Completed tasks (status === 'done') remain visible in the Agenda timeline with their
+  //    effective timeline duration collapsed to 0 minutes (preserving their saved & rollup durations).
+  //    A completed Stone (anchored && status === 'done') no longer acts as a future blocking barrier
+  //    (it never forces liquid tasks to jump over it or emits a Ghost gap before a finished task).
   const rawStones: Array<{ task: TaskNode; dueMs: number; index: number }> = [];
   const liquidTasks: LiquidEntry[] = [];
 
   for (let i = 0; i < tasks.length; i++) {
     const task = tasks[i]!;
     const isDone = task.status === 'done';
-    if (task.anchored) {
+    if (task.anchored && !isDone) {
       rawStones.push({ task, dueMs: parseStoneDueMs(task), index: i });
     } else {
+      if (task.anchored) {
+        parseStoneDueMs(task);
+      }
       const summary = calculateRollupSummary(task.id, lookupMap);
       liquidTasks.push({
         task,

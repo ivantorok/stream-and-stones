@@ -402,6 +402,13 @@ export class PersistentEngine {
     return this.run(() => this.machine.setStatus(taskId, status), onMutated);
   }
 
+  async clearDoneFromAgenda(
+    parentTaskId?: string | null,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.clearDoneFromAgenda(parentTaskId), onMutated);
+  }
+
   async updateTaskTitle(
     taskId: string,
     rawTitle: string,
@@ -430,9 +437,13 @@ export class PersistentEngine {
   async loadTaskIdsIntoPhase(
     taskIds: readonly string[],
     targetPhase: 'triage' | 'agenda',
+    options?: { readonly includeDone?: boolean },
     onMutated?: (state: EngineState) => void,
   ): Promise<EngineState> {
-    return this.run(() => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase), onMutated);
+    return this.run(
+      () => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase, options),
+      onMutated,
+    );
   }
 
   async loadFromLinkFile(

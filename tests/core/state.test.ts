@@ -324,6 +324,17 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     expect(reconciled.state.nowOrder).toEqual([a.id, b.id]);
     expect(reconciled.state.laterOrder).toEqual([]);
     expect(reconciled.state.tasks[b.id]?.status).toBe('done');
+
+    // clearDoneFromAgenda() prunes completed tasks out of nowOrder (with full Undo/Redo support) while keeping the .md TaskNode intact
+    machine.setStatus(b.id, 'done');
+    expect(machine.state.nowOrder).toEqual([a.id, b.id]);
+    machine.clearDoneFromAgenda();
+    expect(machine.state.nowOrder).toEqual([a.id]);
+    expect(machine.state.tasks[b.id]?.status).toBe('done');
+    machine.undo();
+    expect(machine.state.nowOrder).toEqual([a.id, b.id]);
+    machine.redo();
+    expect(machine.state.nowOrder).toEqual([a.id]);
   });
 
   it('bounds Undo history via maxHistorySize and shares unchanged TaskNode references', () => {

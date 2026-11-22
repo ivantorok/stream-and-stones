@@ -768,7 +768,7 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         [`${k('task.durationUp')} / ${k('task.durationDown')}`, 'Step duration'],
         [`${k('task.toggleStone')} / ${k('task.setStoneTime')}`, 'Toggle Stone at position / Set time'],
         [k('task.rename'), 'Rename task'],
-        [k('task.done', 2), 'Mark done'],
+        [`${k('task.done', 2)} / ${k('agenda.clearDone')}`, 'Toggle done / Clear done'],
         [k('task.defer'), 'Defer to Later'],
         [k('task.openEdit', 2), 'Open note / Materialize ghost'],
         [`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`, 'Open task as sub-agenda / Back'],

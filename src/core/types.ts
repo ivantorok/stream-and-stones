@@ -149,7 +149,7 @@ export function toFilename(taskId: string): string {
 }
 
 export function normalizeDuration(duration: number | undefined): number {
-  if (duration === undefined || !Number.isFinite(duration) || duration < 0) {
+  if (duration === undefined || !Number.isFinite(duration) || duration < 1) {
     return DEFAULT_DURATION_MINUTES;
   }
   return duration;

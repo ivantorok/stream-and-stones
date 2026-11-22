@@ -48,14 +48,16 @@ A calm, deterministic daily planner powered by plain flat Markdown (`.md`) files
 ## Architecture (Hexagonal / Checkpoint v1)
 
 - **Zero-dependency core (`src/core/`)** — no Obsidian API, no Node `fs`, no browser/Node globals.
-  - **Timeline Calculator (`calculateTimeline`)** — Stream & Stones engine with present-time primacy, stone-stone collision resolution, strict liquid task ordering (no Tetris jumping), full stone jumps, and ephemeral Ghost slots.
-  - **Graph Walker (`calculateRollupDuration`, `getReachableTodoDescendants`)** — queue-based BFS rollup duration with cycle protection and `status: todo` filtering.
-  - **Parser & Serializer (`parseTaskMarkdown`, `serializeTaskMarkdown`)** — strict YAML frontmatter schema and wikilink extraction.
-  - **In-Memory State Machine (`CoreStateMachine`)** — 3-phase workflow (Brain Dump → Triage → Agenda) with Undo/Redo, reordering, Later ↔ Now transitions, title/body editing, and Ghost materialization.
+  - **Timeline Calculator (`calculateTimeline`)** — Stream & Stones engine with present-time primacy, stone-stone collision resolution, strict liquid task ordering (no Tetris jumping), full stone jumps, ephemeral Ghost slots, and 0-minute effective timeline collapse for completed (`status: done`) Agenda tasks.
+  - **Graph Walker (`calculateRollupSummary`, `calculateRollupDuration`, `getReachableTodoDescendants`)** — single-pass queue-based BFS rollup duration with cycle protection and `status: todo` filtering.
+  - **Parser & Serializer (`parseTaskMarkdown`, `serializeTaskMarkdown`)** — strict YAML frontmatter schema, `extraFrontmatter` round-trip preservation, H1 title sync, and wikilink extraction.
+  - **Single-File Link Input & Agenda Export (`extractSingleLayerLinkedTaskIds`, `exportAgendaMarkdown`)** — non-recursive single-layer wikilink loader for Triage/Agenda and standalone Markdown Agenda export (`type: stream-and-stones-agenda`).
+  - **In-Memory State Machine (`CoreStateMachine`)** — 3-phase workflow (Brain Dump → Triage → Agenda) with nested single-layer Sub-Agendas (`getSubAgendaTimeline`), bounded Undo/Redo (`maxHistorySize = 100`), external-sync Undo rebasing, reordering, Later ↔ Now transitions, title/body editing, Ghost materialization, and completed Agenda task clearing (`clearDoneFromAgenda`).
+  - **Unified Settings & Controls (`CoreSettings`, `sanitizeCoreSettings`)** — configurable `homeFolder`/`tasksFolder`, `exportFolder`, `defaultDurationMinutes` (`1–1440`), `tickIntervalMs`, 43 customizable `keybindings`, desktop `mouse` controls, `mobile` gesture controls, and prepared `locale`/`timeZone` seams.
   - **Storage Ports & Time Utilities (`TaskRepository`, `reconcileEngineState`, `parseDueInput`)** — clean hexagonal boundary for persistence adapters.
-- **Direct File IO Adapter (`src/adapters/`)** — flat `.md` file persistence (`FsTaskRepository` + `PersistentEngine`) with atomic writes, immediate file creation on Brain Dump, `.stream-and-stones.json` ordering metadata, disk reload reconciliation (`reload()`), and zero `now/` or `later/` folder moves.
-- **Interactive TUI Client (`src/tui/`)** — zero-dependency ANSI terminal UI with Vim keybindings across Brain Dump, Triage, and Agenda phases, live clock tick, viewport scrolling, task inspector (`i`), inline rename (`r`), disk reload (`R`), Stone anchoring (`HH:MM`), Ghost materialization, Later drawer, and scriptable CLI flags (`--dump-timeline`, `--json`, `--add`).
-- **Obsidian Plugin (`src/obsidian/`, `obsidian/`)** — flat Vault persistence adapter (`ObsidianVaultRepository`), reactive ViewModel (`ObsidianViewModel`), debounced external Vault file-sync (`VaultSyncController`), interactive 3-phase DOM renderer (`StreamAndStonesViewRenderer`), plugin lifecycle/settings controller (`StreamAndStonesPluginController`), real Obsidian `Plugin`/`ItemView`/`PluginSettingTab` entry point (`src/obsidian/main.ts`), and bundle build script (`npm run build:obsidian` → `dist/obsidian-plugin/{main.js,manifest.json,styles.css}`).
+- **Direct File IO Adapter (`src/adapters/`)** — flat `.md` file persistence (`FsTaskRepository` + `PersistentEngine`) with atomic writes, parallel task + metadata persistence, stat-gated `O(changed)` caching, self-write/self-delete echo filtering, immediate file creation on Brain Dump, `.stream-and-stones.json` ordering metadata, disk reload reconciliation (`reload()`), and zero `now/` or `later/` folder moves.
+- **Interactive TUI Client (`src/tui/`)** — zero-dependency ANSI terminal UI with customizable Vim keybindings across Brain Dump, Triage, Agenda, Later drawer, and nested Sub-Agendas (`O` / `>` / `<`), live clock tick & automatic `fs.watch` background disk sync, viewport scrolling, task inspector (`i`), inline rename (`r`), Stone anchoring (`s` / `S`), Ghost materialization (`m`), single-file load (`f` / `F`), Agenda export (`E`), clear done (`X`), JSON config (`--config`, `--init-settings`, `--show-settings`), and scriptable CLI flags (`--dump-timeline`, `--json`, `--add`, `--input`, `--phase`, `--export-agenda`).
+- **Obsidian Plugin (`src/obsidian/`, `obsidian/`)** — flat Vault persistence adapter (`ObsidianVaultRepository`), reactive optimistic-UI ViewModel (`ObsidianViewModel`), serialized debounced external Vault file-sync (`VaultSyncController`), phase-scoped 3-phase DOM renderer (`StreamAndStonesViewRenderer`), nested Sub-Agendas, on-device Mobile UI & Performance Benchmark (`runMobileBenchmark`), plugin lifecycle/settings controller (`StreamAndStonesPluginController`), real Obsidian `Plugin`/`ItemView`/`PluginSettingTab` entry point (`src/obsidian/main.ts`), and bundle build script (`npm run build:obsidian` → `dist/obsidian-plugin/{main.js,manifest.json,styles.css}`).
 - **Standalone Browser Playground (`src/demo/`, `demo/`)** — runs the exact `StreamAndStonesViewRenderer` + `ObsidianViewModel` + `ObsidianVaultRepository` in any browser with a simulated clock and a live Flat Markdown Vault Inspector.
 
 ---
@@ -80,6 +82,10 @@ npm run tui -- ./tasks     # Open interactive Vim TUI on any flat folder
 node dist/tui/cli.js ./tasks --add "Quick thought"
 node dist/tui/cli.js ./tasks --dump-timeline
 node dist/tui/cli.js ./tasks --dump-timeline --json
+node dist/tui/cli.js ./tasks --input ./plan.md --phase agenda
+node dist/tui/cli.js ./tasks --export-agenda ./agenda-today.md
+node dist/tui/cli.js --init-settings
+node dist/tui/cli.js ./tasks --show-settings
 ```
 
 ### Installing the Obsidian Plugin
@@ -111,13 +117,15 @@ Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obs
 | Triage | `l` / `→` | Swipe Right → Now (Agenda) |
 | Triage | `h` / `←` | Swipe Left → Later |
 | Triage | `+` / `-` / `x` | Step duration / Mark card done |
-| Triage | `A` / `a` / `r` / `o` | Accept All / Add next in queue / Rename card / Open note |
+| Triage | `A` / `a` / `r` / `o` / `O` (`>`) | Accept All / Add next in queue / Rename card / Open note / Open as sub-agenda |
 | Agenda | `j` / `k` / `g` / `G` / `^d` / `^u` | Navigate timeline slots (line / ends / half-page) |
-| Agenda | `a` | Quick-add directly below cursor |
+| Agenda | `a` | Quick-add directly below cursor (or add linked subtask in a sub-agenda) |
 | Agenda | `/` / `n` / `N` | Search & jump to task / Next & previous match |
-| Agenda | `J` / `K` | Reorder selected liquid task down / up |
+| Agenda | `J` / `K` (`Shift+↓` / `↑`) | Reorder selected liquid task down / up |
 | Agenda | `+` / `-` (`]` / `[`) | Step duration along discrete UX scale |
 | Agenda | `s` / `S` | Toggle Stone at current position / Reschedule Stone (`HH:MM`) |
 | Agenda | `o` / `r` / `i` | Open `.md` in `$EDITOR` / Rename / Toggle inspector |
+| Agenda | `O` / `>` and `<` / `Backspace` | Open task as nested single-layer Sub-Agenda / Return to parent agenda |
 | Agenda | `m` / `Enter` | Materialize Ghost gap (or open/inspect task) |
-| Agenda | `x` / `Space` / `d` | Mark task done / Defer to Later |
+| Agenda | `x` / `Space` / `X` / `d` | Toggle task done (0m in Agenda) / Clear completed tasks / Defer to Later |
+| Global / Agenda | `E` / `f` / `F` | Export Agenda to standalone `.md` / Load `.md` link file into Agenda (`f`) or Triage (`F`) |

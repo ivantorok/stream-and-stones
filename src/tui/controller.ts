@@ -382,6 +382,21 @@ export class TuiController {
     };
   }
 
+  private async clearDoneFromAgenda(): Promise<void> {
+    const subParentId = this.getActiveSubAgendaParentId();
+    const slotsBefore = this.getTimeline();
+    const doneCount = slotsBefore.filter(
+      (s) => s.kind === 'task' && s.task.status === 'done',
+    ).length;
+    if (doneCount === 0) {
+      this.setStatus(t('status.noDoneToClear'));
+      return;
+    }
+    await this.engine.clearDoneFromAgenda(subParentId);
+    this.getTimeline();
+    this.setStatus(t('status.clearedDone', { count: doneCount }));
+  }
+
   private openLoadFilePrompt(targetPhase: 'triage' | 'agenda'): void {
     this.ui.inputMode = {
       kind: 'load-file',
@@ -869,7 +884,9 @@ export class TuiController {
           const targetPath = value.endsWith('.md') ? value : `${value}.md`;
           const now = this.getNow();
           const slots = this.getTimeline();
-          const taskCount = slots.filter((s) => s.kind === 'task').length;
+          const taskCount = slots.filter(
+            (s) => s.kind === 'task' && s.task.status === 'todo',
+          ).length;
           const subParentId = this.getActiveSubAgendaParentId();
           const markdown = subParentId
             ? this.engine.exportSubAgendaMarkdown(subParentId, now)
@@ -1184,6 +1201,10 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'agenda.export')) {
       this.openExportAgendaPrompt();
+      return 'continue';
+    }
+    if (this.matchesAction(key, 'agenda.clearDone')) {
+      await this.clearDoneFromAgenda();
       return 'continue';
     }
     if (this.matchesAction(key, 'view.search')) {

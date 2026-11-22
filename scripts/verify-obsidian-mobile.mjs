@@ -455,7 +455,7 @@ try {
     'Edge x=10 blocked, vertical drag ignored, 3 Right (Now) + 2 Left (Later) committed',
   );
 
-  // 6. Phase 3 Agenda: Two-tap title open, coarse-touch action strip dimensions (>=36x34px), and Sub-Agenda cursor restoration
+  // 6. Phase 3 Agenda: Two-tap title open, single-row 9-button coarse-touch action strip dimensions (>=33x34px), and Sub-Agenda cursor restoration
   const agendaTouchAudit = evalObs(`
     const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
     await plugin.controller.updateSettings({

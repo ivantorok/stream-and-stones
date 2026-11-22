@@ -54,6 +54,8 @@ export interface ExportAgendaOptions {
   readonly tasks?: TaskCollection;
   readonly exportedAt?: Date;
   readonly includeScheduleInfo?: boolean;
+  /** When false (default), excludes completed (`status === 'done'`) tasks from exported links. */
+  readonly includeDone?: boolean;
   readonly timeOptions?: TimeFormatOptions;
   readonly translate?: Translator;
 }
@@ -287,21 +289,27 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
   const timeOptions = options.timeOptions;
   const translate = options.translate ?? t;
   const includeScheduleInfo = options.includeScheduleInfo ?? true;
+  const includeDone = options.includeDone ?? false;
   const defaultTitle = `${translate('phase.agenda')} ${formatLocalIsoDate(exportedAt, timeOptions)}`;
   const title = (options.title ?? defaultTitle).trim() || defaultTitle;
 
   const entryLines: string[] = [];
   if (options.slots) {
     const stoneTag = translate('timeline.stoneTag');
+    const doneTag = translate('timeline.doneTag');
     for (const slot of options.slots) {
       if (slot.kind !== 'task') {
+        continue;
+      }
+      if (!includeDone && slot.task.status !== 'todo') {
         continue;
       }
       const wikilink = `[[${slot.task.id}|${slot.task.title}]]`;
       if (includeScheduleInfo) {
         const range = `${formatHHMM(slot.start, timeOptions)}–${formatHHMM(slot.end, timeOptions)}`;
+        const donePrefix = slot.task.status === 'done' ? `${doneTag} ` : '';
         const stonePrefix = slot.anchored ? `${stoneTag} ` : '';
-        entryLines.push(`- ${wikilink} — ${stonePrefix}${range} (${slot.durationMinutes}m)`);
+        entryLines.push(`- ${wikilink} — ${donePrefix}${stonePrefix}${range} (${slot.durationMinutes}m)`);
       } else {
         entryLines.push(`- ${wikilink}`);
       }
@@ -310,13 +318,15 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
     const taskMap = toTaskMap(options.tasks);
     for (const id of options.taskIds) {
       const task = taskMap.get(id);
-      if (!task || task.status !== 'todo') {
+      if (!task || (!includeDone && task.status !== 'todo')) {
         continue;
       }
       const wikilink = `[[${task.id}|${task.title}]]`;
       if (includeScheduleInfo) {
+        const donePrefix = task.status === 'done' ? `${translate('timeline.doneTag')} ` : '';
         const stonePrefix = task.anchored ? `${translate('timeline.stoneTag')} ` : '';
-        entryLines.push(`- ${wikilink} — ${stonePrefix}(${task.duration}m)`);
+        const dur = task.status === 'done' ? 0 : task.duration;
+        entryLines.push(`- ${wikilink} — ${donePrefix}${stonePrefix}(${dur}m)`);
       } else {
         entryLines.push(`- ${wikilink}`);
       }

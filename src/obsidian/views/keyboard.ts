@@ -212,6 +212,13 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
+  if (isCustomBound('agenda.clearDone') && snapshot.phase === 'agenda' && !host.laterDrawerOpen) {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.clearDoneFromAgenda());
+    return;
+  }
+
   // Later drawer keyboard navigation takes priority when open
   if (host.laterDrawerOpen) {
     if (isCustomBound('task.quickAdd')) {

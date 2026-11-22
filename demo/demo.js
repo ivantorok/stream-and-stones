@@ -39,6 +39,8 @@
     "status.undid": "Undid last action.",
     "status.redid": "Redid action.",
     "status.exportedAgenda": "Exported Agenda ({count} task(s)) \u2192 {path}",
+    "status.clearedDone": "Cleared {count} completed task(s) from Agenda.",
+    "status.noDoneToClear": "No completed tasks in Agenda to clear.",
     "status.loadedFile": 'Loaded {count} task(s) from "{source}" into {phase}.',
     "status.openedSubAgenda": "Opened sub-agenda: {title}",
     "status.closedSubAgenda": "Returned to {target}.",
@@ -200,7 +202,7 @@
     return taskId.endsWith(".md") ? taskId : `${taskId}.md`;
   }
   function normalizeDuration(duration) {
-    if (duration === void 0 || !Number.isFinite(duration) || duration < 0) {
+    if (duration === void 0 || !Number.isFinite(duration) || duration < 1) {
       return DEFAULT_DURATION_MINUTES;
     }
     return duration;
@@ -557,8 +559,8 @@
       const lowerDuration = rawDuration.toLowerCase();
       if (rawDuration.length > 0 && lowerDuration !== "null" && lowerDuration !== "~") {
         const parsedDuration = Number(rawDuration);
-        if (!Number.isFinite(parsedDuration) || parsedDuration < 0) {
-          throw new Error(`Frontmatter field "duration" must be a non-negative number, got "${fields.duration}".`);
+        if (!Number.isFinite(parsedDuration) || parsedDuration < 1) {
+          throw new Error(`Frontmatter field "duration" must be a positive number (>= 1), got "${fields.duration}".`);
         }
         duration = parsedDuration;
       }
@@ -787,20 +789,26 @@
     const timeOptions = options.timeOptions;
     const translate = options.translate ?? t;
     const includeScheduleInfo = options.includeScheduleInfo ?? true;
+    const includeDone = options.includeDone ?? false;
     const defaultTitle = `${translate("phase.agenda")} ${formatLocalIsoDate(exportedAt, timeOptions)}`;
     const title = (options.title ?? defaultTitle).trim() || defaultTitle;
     const entryLines = [];
     if (options.slots) {
       const stoneTag = translate("timeline.stoneTag");
+      const doneTag = translate("timeline.doneTag");
       for (const slot of options.slots) {
         if (slot.kind !== "task") {
+          continue;
+        }
+        if (!includeDone && slot.task.status !== "todo") {
           continue;
         }
         const wikilink = `[[${slot.task.id}|${slot.task.title}]]`;
         if (includeScheduleInfo) {
           const range = `${formatHHMM(slot.start, timeOptions)}\u2013${formatHHMM(slot.end, timeOptions)}`;
+          const donePrefix = slot.task.status === "done" ? `${doneTag} ` : "";
           const stonePrefix = slot.anchored ? `${stoneTag} ` : "";
-          entryLines.push(`- ${wikilink} \u2014 ${stonePrefix}${range} (${slot.durationMinutes}m)`);
+          entryLines.push(`- ${wikilink} \u2014 ${donePrefix}${stonePrefix}${range} (${slot.durationMinutes}m)`);
         } else {
           entryLines.push(`- ${wikilink}`);
         }
@@ -809,13 +817,15 @@
       const taskMap = toTaskMap(options.tasks);
       for (const id of options.taskIds) {
         const task = taskMap.get(id);
-        if (!task || task.status !== "todo") {
+        if (!task || !includeDone && task.status !== "todo") {
           continue;
         }
         const wikilink = `[[${task.id}|${task.title}]]`;
         if (includeScheduleInfo) {
+          const donePrefix = task.status === "done" ? `${translate("timeline.doneTag")} ` : "";
           const stonePrefix = task.anchored ? `${translate("timeline.stoneTag")} ` : "";
-          entryLines.push(`- ${wikilink} \u2014 ${stonePrefix}(${task.duration}m)`);
+          const dur = task.status === "done" ? 0 : task.duration;
+          entryLines.push(`- ${wikilink} \u2014 ${donePrefix}${stonePrefix}(${dur}m)`);
         } else {
           entryLines.push(`- ${wikilink}`);
         }
@@ -886,9 +896,12 @@
     for (let i = 0; i < tasks.length; i++) {
       const task = tasks[i];
       const isDone = task.status === "done";
-      if (task.anchored) {
+      if (task.anchored && !isDone) {
         rawStones.push({ task, dueMs: parseStoneDueMs(task), index: i });
       } else {
+        if (task.anchored) {
+          parseStoneDueMs(task);
+        }
         const summary = calculateRollupSummary(task.id, lookupMap);
         liquidTasks.push({
           task,
@@ -1813,6 +1826,64 @@
       return this.commit(next);
     }
     /**
+     * Clears all completed (`status === 'done'`) task IDs from `nowOrder` (or removes completed
+     * direct subtask wikilinks from `parentTaskId` when clearing inside a sub-agenda) so `nowOrder`
+     * and `.stream-and-stones.json` never accumulate unboundedly while task `.md` files remain intact.
+     */
+    clearDoneFromAgenda(parentTaskId) {
+      if (parentTaskId) {
+        const parent = this.current.tasks[parentTaskId];
+        if (!parent) {
+          return this.current;
+        }
+        const allTasks = Object.values(this.current.tasks);
+        const allTasksMap = toTaskMap(allTasks);
+        const doneDirectIds = new Set(
+          getDirectLinkedTaskIds(parent, allTasks, { includeDone: true }).filter(
+            (id) => this.current.tasks[id]?.status === "done"
+          )
+        );
+        if (doneDirectIds.size === 0) {
+          return this.current;
+        }
+        const updatedParent = cloneTaskNode(parent);
+        const filteredLinks = updatedParent.links.filter((rawLink) => {
+          const resolved = resolveLinkedTask(rawLink, allTasksMap);
+          return !resolved || !doneDirectIds.has(resolved.id);
+        });
+        if (updatedParent.body !== void 0) {
+          const hasTrailingNewline = updatedParent.body.endsWith("\n");
+          const keptLines = updatedParent.body.replace(/\r?\n$/, "").split(/\r?\n/).filter((line) => {
+            const lineLinks = extractWikilinks(line);
+            if (lineLinks.length === 0) {
+              return true;
+            }
+            return !lineLinks.every((l) => {
+              const resolved = resolveLinkedTask(l, allTasksMap);
+              return Boolean(resolved && doneDirectIds.has(resolved.id));
+            });
+          });
+          updatedParent.body = keptLines.join("\n") + (hasTrailingNewline ? "\n" : "");
+          const bodyLinks = extractWikilinks(updatedParent.body);
+          updatedParent.links = bodyLinks.length > 0 ? bodyLinks : filteredLinks;
+        } else {
+          updatedParent.links = filteredLinks;
+        }
+        const next2 = cloneState(this.current);
+        next2.tasks[parentTaskId] = updatedParent;
+        return this.commit(next2);
+      }
+      const filteredNow = this.current.nowOrder.filter(
+        (id) => this.current.tasks[id]?.status !== "done"
+      );
+      if (filteredNow.length === this.current.nowOrder.length) {
+        return this.current;
+      }
+      const next = cloneState(this.current);
+      next.nowOrder = filteredNow;
+      return this.commit(next);
+    }
+    /**
      * Materializes an ephemeral Ghost slot into a concrete liquid TaskNode
      * inserted right before the task that jumped over the stone.
      */
@@ -1853,7 +1924,8 @@
      * Loads an explicit single-layer list of task IDs into either Triage or Agenda
      * without moving or deleting any task files. Commits through Undo/Redo history.
      */
-    loadTaskIdsIntoPhase(taskIds, targetPhase) {
+    loadTaskIdsIntoPhase(taskIds, targetPhase, options) {
+      const allowDone = Boolean(options?.includeDone && targetPhase === "agenda");
       const validIds = [];
       const seen = /* @__PURE__ */ new Set();
       for (const id of taskIds) {
@@ -1861,7 +1933,7 @@
           continue;
         }
         const task = this.current.tasks[id];
-        if (task && task.status === "todo") {
+        if (task && (task.status === "todo" || allowDone && task.status === "done")) {
           seen.add(id);
           validIds.push(id);
         }
@@ -1884,7 +1956,7 @@
     }
     /**
      * Parses a single Markdown file's single-layer wikilinks (no recursive traversal)
-     * and loads the resolved `todo` tasks into Triage or Agenda without moving files.
+     * and loads the resolved tasks into Triage or Agenda without moving files.
      */
     loadFromLinkFile(markdown, targetPhase, options) {
       const extracted = extractSingleLayerLinkedTaskIds(
@@ -1892,7 +1964,9 @@
         Object.values(this.current.tasks),
         options
       );
-      this.loadTaskIdsIntoPhase(extracted.taskIds, targetPhase);
+      this.loadTaskIdsIntoPhase(extracted.taskIds, targetPhase, {
+        includeDone: options?.includeDone
+      });
       return extracted;
     }
     /**
@@ -2105,6 +2179,7 @@
     "view.searchNext": ["n"],
     "view.searchPrev": ["N"],
     "agenda.export": ["E"],
+    "agenda.clearDone": ["X"],
     "agenda.loadFile": ["f"],
     "triage.loadFile": ["F"],
     "nav.down": ["j", "ArrowDown"],
@@ -2833,6 +2908,9 @@
     async setStatus(taskId, status, onMutated) {
       return this.run(() => this.machine.setStatus(taskId, status), onMutated);
     }
+    async clearDoneFromAgenda(parentTaskId, onMutated) {
+      return this.run(() => this.machine.clearDoneFromAgenda(parentTaskId), onMutated);
+    }
     async updateTaskTitle(taskId, rawTitle, onMutated) {
       return this.run(() => this.machine.updateTaskTitle(taskId, rawTitle), onMutated);
     }
@@ -2842,8 +2920,11 @@
     async materializeGhost(ghost, rawTitle, timestamp = /* @__PURE__ */ new Date(), onMutated) {
       return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp), onMutated);
     }
-    async loadTaskIdsIntoPhase(taskIds, targetPhase, onMutated) {
-      return this.run(() => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase), onMutated);
+    async loadTaskIdsIntoPhase(taskIds, targetPhase, options, onMutated) {
+      return this.run(
+        () => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase, options),
+        onMutated
+      );
     }
     async loadFromLinkFile(markdown, targetPhase, options, onMutated) {
       return this.run(() => this.machine.loadFromLinkFile(markdown, targetPhase, options), onMutated);
@@ -3818,6 +3899,27 @@
         this.emit();
       }
     }
+    async clearDoneFromAgenda() {
+      const subParentId = this.activeSubAgendaParentId;
+      const doneCount = this.getSnapshot().timeline.filter(
+        (s) => s.kind === "task" && s.task.status === "done"
+      ).length;
+      if (doneCount === 0) {
+        this.setTransientStatus(t("status.noDoneToClear"));
+        return 0;
+      }
+      let emitted = false;
+      await this.engine.clearDoneFromAgenda(subParentId, () => {
+        emitted = true;
+        this.setStatus(t("status.clearedDone", { count: doneCount }));
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(t("status.clearedDone", { count: doneCount }));
+        this.emit();
+      }
+      return doneCount;
+    }
     async deferToLater(taskId) {
       if (!this.engine.state.nowOrder.includes(taskId)) {
         this.setTransientStatus("Subtask is not in root Now agenda (< to return).");
@@ -4434,6 +4536,12 @@
     if (isCustomBound("agenda.export") && host.onExportAgenda) {
       ev.preventDefault();
       host.runAsync(async () => host.onExportAgenda());
+      return;
+    }
+    if (isCustomBound("agenda.clearDone") && snapshot.phase === "agenda" && !host.laterDrawerOpen) {
+      ev.preventDefault();
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.clearDoneFromAgenda());
       return;
     }
     if (host.laterDrawerOpen) {
@@ -6210,7 +6318,7 @@
           [`${k("task.durationUp")} / ${k("task.durationDown")}`, "Step duration"],
           [`${k("task.toggleStone")} / ${k("task.setStoneTime")}`, "Toggle Stone at position / Set time"],
           [k("task.rename"), "Rename task"],
-          [k("task.done", 2), "Mark done"],
+          [`${k("task.done", 2)} / ${k("agenda.clearDone")}`, "Toggle done / Clear done"],
           [k("task.defer"), "Defer to Later"],
           [k("task.openEdit", 2), "Open note / Materialize ghost"],
           [`${k("task.openSubAgenda", 2)}  ${k("subAgenda.back", 2)}`, "Open task as sub-agenda / Back"],

@@ -307,6 +307,25 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
       ].join('\n'),
     );
     expect(subtaskDone.duration).toBe(50);
+
+    // A completed future Stone (anchored + status: done) must NOT act as a blocking barrier or generate a Ghost gap
+    const completedFutureStone = makeTask({
+      id: 'stone-done',
+      title: 'Finished Future Stone',
+      status: 'done',
+      anchored: true,
+      due: isoLocal(17, 40),
+      duration: 30,
+    });
+    const activeLiquid = makeTask({ id: 'active-liq', title: 'Active Focus', duration: 30 });
+    const slotsWithDoneStone = calculateTimeline([completedFutureStone, activeLiquid], at(17, 23));
+    expect(formatTimeline(slotsWithDoneStone)).toBe(
+      [
+        '17:23 - 17:23 [DONE] [STONE] Finished Future Stone (0m)',
+        '17:23 - 17:53 [TASK] Active Focus (30m)',
+      ].join('\n'),
+    );
+    expect(slotsWithDoneStone.some((s) => s.kind === 'ghost')).toBe(false);
   });
 
   it('throws on anchored tasks missing a valid due timestamp', () => {
