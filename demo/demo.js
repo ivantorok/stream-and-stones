@@ -250,7 +250,9 @@
         if (liquidDurationMs <= gapMs) {
           break;
         }
-        slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id, liquid.task.id));
+        if (Math.round(gapMs / MS_PER_MINUTE) > 0) {
+          slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id, liquid.task.id));
+        }
         slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
         cursorMs = stone.endMs;
         stoneIdx++;
@@ -261,7 +263,7 @@
     }
     while (stoneIdx < resolvedStones.length) {
       const stone = resolvedStones[stoneIdx];
-      if (cursorMs < stone.startMs) {
+      if (cursorMs < stone.startMs && Math.round((stone.startMs - cursorMs) / MS_PER_MINUTE) > 0) {
         slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id));
       }
       slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
@@ -377,6 +379,7 @@
     const extraLines = [];
     let currentKey = null;
     let currentListKey = null;
+    let currentExtraList = false;
     for (let i = 0; i < lines.length; i++) {
       const rawLine = lines[i];
       const trimmed = rawLine.trim();
@@ -399,6 +402,7 @@
         }
         currentKey = null;
         currentListKey = null;
+        currentExtraList = false;
         continue;
       }
       if (!isIndented && trimmed.startsWith("#")) {
@@ -422,15 +426,22 @@
         }
         throw new Error(`Invalid YAML frontmatter line: "${rawLine}"`);
       }
-      if (currentListKey !== null && /^\s*-\s+/.test(rawLine)) {
-        const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ""));
-        const list = fields[currentListKey];
-        if (Array.isArray(list)) {
-          list.push(unquoteYamlString(itemText));
+      if (/^\s*-\s+/.test(rawLine)) {
+        if (currentListKey !== null) {
+          const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ""));
+          const list = fields[currentListKey];
+          if (Array.isArray(list)) {
+            list.push(unquoteYamlString(itemText));
+          }
+          continue;
         }
-        continue;
+        if (currentExtraList) {
+          extraLines.push(rawLine);
+          continue;
+        }
       }
       currentListKey = null;
+      currentExtraList = false;
       const colonIdx = rawLine.indexOf(":");
       if (colonIdx === -1) {
         throw new Error(`Invalid YAML frontmatter line: "${rawLine}"`);
@@ -439,6 +450,7 @@
       currentKey = key;
       if (!CORE_FRONTMATTER_KEYS.has(key)) {
         extraLines.push(rawLine);
+        currentExtraList = stripInlineComment(rawLine.slice(colonIdx + 1)) === "";
         continue;
       }
       const rawValue = stripInlineComment(rawLine.slice(colonIdx + 1));
@@ -457,13 +469,14 @@
     if (typeof value !== "string") {
       throw new Error(`Frontmatter field "${field}" must be a boolean.`);
     }
-    if (value === "true") {
+    const unquoted = unquoteYamlString(value);
+    if (unquoted === "true") {
       return true;
     }
-    if (value === "false") {
+    if (unquoted === "false") {
       return false;
     }
-    throw new Error(`Frontmatter field "${field}" must be "true" or "false", got "${value}".`);
+    throw new Error(`Frontmatter field "${field}" must be "true" or "false", got "${unquoted}".`);
   }
   function parseStatus(value) {
     if (typeof value !== "string") {
@@ -505,8 +518,9 @@
     }
     let duration = DEFAULT_DURATION_MINUTES;
     if (typeof fields.duration === "string" && fields.duration.length > 0) {
-      const parsedDuration = Number(fields.duration);
-      if (!Number.isFinite(parsedDuration) || parsedDuration < 0) {
+      const rawDuration = unquoteYamlString(fields.duration);
+      const parsedDuration = Number(rawDuration);
+      if (rawDuration.length === 0 || !Number.isFinite(parsedDuration) || parsedDuration < 0) {
         throw new Error(`Frontmatter field "duration" must be a non-negative number, got "${fields.duration}".`);
       }
       duration = parsedDuration;
@@ -1183,7 +1197,8 @@
       return this.commit(next);
     }
     /**
-     * Updates a task's title cleanly.
+     * Updates a task's title cleanly and keeps a matching default H1 heading (`# <old title>`)
+     * in sync without touching custom headings or note content.
      */
     updateTaskTitle(taskId, rawTitle) {
       const existing = this.current.tasks[taskId];
@@ -1197,11 +1212,25 @@
       if (existing.title === title) {
         return this.current;
       }
+      const updated = cloneTaskNode(existing);
+      updated.title = title;
+      if (updated.body !== void 0) {
+        const firstNewline = updated.body.indexOf("\n");
+        const firstLine = firstNewline === -1 ? updated.body : updated.body.slice(0, firstNewline);
+        const cleanFirstLine = firstLine.replace(/\r$/, "");
+        if (cleanFirstLine === `# ${existing.title}`) {
+          const prevBodyLinks = extractWikilinks(updated.body);
+          const lineEnding = firstLine.endsWith("\r") ? "\r" : "";
+          const rest = firstNewline === -1 ? "" : updated.body.slice(firstNewline);
+          updated.body = `# ${title}${lineEnding}${rest}`;
+          const nextBodyLinks = extractWikilinks(updated.body);
+          if (nextBodyLinks.length > 0 || prevBodyLinks.length > 0) {
+            updated.links = nextBodyLinks;
+          }
+        }
+      }
       const next = cloneState(this.current);
-      next.tasks[taskId] = {
-        ...cloneTaskNode(existing),
-        title
-      };
+      next.tasks[taskId] = updated;
       return this.commit(next);
     }
     /**
@@ -3168,12 +3197,13 @@
       input.value = host.ghostDraft;
       const commit = () => {
         const title = (input.value ?? "").trim();
-        if (title.length === 0) {
-          return;
-        }
         host.materializingGhostKey = null;
         host.ghostDraft = "";
         host.pendingFocusTarget = "root";
+        if (title.length === 0) {
+          host.renderSnapshot(host.viewModel.getSnapshot());
+          return;
+        }
         host.runAsync(() => host.viewModel.materializeGhost(slot.ghost, title));
       };
       const cancel = () => {
@@ -3859,6 +3889,14 @@
         host.setDumpNormalMode(true, host.viewModel.getSnapshot());
         input.blur?.();
         host.dom.rootEl?.focus?.();
+      } else if (ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === "d") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.dumpDraft = "";
+        host.dumpNormalMode = false;
+        input.value = "";
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.finishDump());
       } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
         ev.preventDefault();
         ev.stopPropagation();
@@ -4713,17 +4751,19 @@
         focusTargets.set("append", input);
         body.appendChild(bar);
       }
-      if (this.searchOpen && snapshot.phase !== "dump") {
+      if (this.searchOpen && (snapshot.phase !== "dump" || this.laterDrawerOpen)) {
         const { bar, input } = renderSearchBar(this.host);
         this.dom.activeInlineInputEl = input;
         focusTargets.set("search", input);
         body.appendChild(bar);
       }
       if (snapshot.phase === "dump") {
-        const { section, input } = renderDumpPhase(this.host, snapshot);
-        this.dom.dumpInputEl = input;
-        focusTargets.set("dump", input);
-        body.appendChild(section);
+        if (!this.laterDrawerOpen) {
+          const { section, input } = renderDumpPhase(this.host, snapshot);
+          this.dom.dumpInputEl = input;
+          focusTargets.set("dump", input);
+          body.appendChild(section);
+        }
       } else if (snapshot.phase === "triage") {
         body.appendChild(renderTriagePhase(this.host, snapshot, focusTargets));
       } else {

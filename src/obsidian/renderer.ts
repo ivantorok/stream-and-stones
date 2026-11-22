@@ -772,7 +772,7 @@ export class StreamAndStonesViewRenderer {
       body.appendChild(bar);
     }
 
-    if (this.searchOpen && snapshot.phase !== 'dump') {
+    if (this.searchOpen && (snapshot.phase !== 'dump' || this.laterDrawerOpen)) {
       const { bar, input } = renderSearchBar(this.host);
       this.dom.activeInlineInputEl = input;
       focusTargets.set('search', input);
@@ -780,10 +780,12 @@ export class StreamAndStonesViewRenderer {
     }
 
     if (snapshot.phase === 'dump') {
-      const { section, input } = renderDumpPhase(this.host, snapshot);
-      this.dom.dumpInputEl = input;
-      focusTargets.set('dump', input);
-      body.appendChild(section);
+      if (!this.laterDrawerOpen) {
+        const { section, input } = renderDumpPhase(this.host, snapshot);
+        this.dom.dumpInputEl = input;
+        focusTargets.set('dump', input);
+        body.appendChild(section);
+      }
     } else if (snapshot.phase === 'triage') {
       body.appendChild(renderTriagePhase(this.host, snapshot, focusTargets));
     } else {

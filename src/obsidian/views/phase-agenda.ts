@@ -526,12 +526,13 @@ export function renderGhostCard(
 
     const commit = (): void => {
       const title = (input.value ?? '').trim();
-      if (title.length === 0) {
-        return;
-      }
       host.materializingGhostKey = null;
       host.ghostDraft = '';
       host.pendingFocusTarget = 'root';
+      if (title.length === 0) {
+        host.renderSnapshot(host.viewModel.getSnapshot());
+        return;
+      }
       host.runAsync(() => host.viewModel.materializeGhost(slot.ghost, title));
     };
 

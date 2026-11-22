@@ -82,6 +82,14 @@ export function renderDumpPhase(
       host.setDumpNormalMode(true, host.viewModel.getSnapshot());
       input.blur?.();
       host.dom.rootEl?.focus?.();
+    } else if (ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === 'd') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.dumpDraft = '';
+      host.dumpNormalMode = false;
+      input.value = '';
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.finishDump());
     } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
       ev.preventDefault();
       ev.stopPropagation();

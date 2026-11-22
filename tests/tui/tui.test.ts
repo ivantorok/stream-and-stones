@@ -546,4 +546,104 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       'Later Addition',
     ]);
   });
+
+  it('renders Later drawer from Brain Dump, fits help & long prompts in 80x24, and follows stepped tasks across Stones', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-ui${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    for (const title of ['Quick Task', 'Fixed Meeting', 'Deferred Item']) {
+      await typeText(controller, title);
+      await press(controller, { name: 'return' });
+    }
+    await press(controller, { name: 'tab' });
+    await press(controller, { sequence: 'l' }); // Quick Task -> Now
+    await press(controller, { sequence: 'l' }); // Fixed Meeting -> Now
+    await press(controller, { sequence: 'h' }); // Deferred Item -> Later
+
+    // Switch back to Brain Dump, enter Normal mode, and open Later drawer ('L')
+    await press(controller, { sequence: '1' });
+    await press(controller, { name: 'escape' });
+    await press(controller, { sequence: 'L' });
+    expect(controller.ui.showLater).toBe(true);
+
+    const laterFromDumpFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(laterFromDumpFrame).toContain('Later (1)');
+    expect(laterFromDumpFrame).toContain('Deferred Item');
+    expect(laterFromDumpFrame).toContain('L/Esc: back');
+
+    // Close Later drawer and jump to Agenda
+    await press(controller, { name: 'escape' });
+    await press(controller, { sequence: '3' });
+
+    // Anchor Fixed Meeting at 18:00, then step Quick Task (30m -> 45m) so it jumps past the Stone
+    await press(controller, { sequence: 'j' }); // Fixed Meeting
+    await press(controller, { sequence: 'S' });
+    await press(controller, { name: 'u', ctrl: true });
+    await typeText(controller, '18:00');
+    await press(controller, { name: 'return' });
+
+    await press(controller, { sequence: 'g' }); // Quick Task (index 0, 30m fits in 37m before 18:00)
+    await press(controller, { sequence: '+' }); // 30m -> 45m -> jumps past Stone to index 2!
+    const selectedAfterStep = controller.getTimeline()[controller.ui.selectedIndex];
+    expect(selectedAfterStep?.kind).toBe('task');
+    if (selectedAfterStep?.kind === 'task') {
+      expect(selectedAfterStep.task.title).toBe('Quick Task');
+    }
+
+    // Long prompt text never exceeds 80 columns
+    await press(controller, { sequence: 'a' });
+    await typeText(controller, 'A very long quick-add thought title that would otherwise wrap an 80-column terminal screen');
+    const promptFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    const promptLines = promptFrame.split('\n');
+    expect(promptLines).toHaveLength(24);
+    for (const line of promptLines) {
+      expect(line.length).toBeLessThanOrEqual(80);
+    }
+    await press(controller, { name: 'escape' });
+
+    // Help overlay fits completely inside standard 80x24 viewport (including Agenda & close hint)
+    await press(controller, { sequence: '?' });
+    const helpFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    const helpLines = helpFrame.split('\n');
+    expect(helpLines).toHaveLength(24);
+    expect(helpFrame).toContain('Agenda & Later');
+    expect(helpFrame).toContain('Press Esc, ?, or q to close help.');
+    for (const line of helpLines) {
+      expect(line.length).toBeLessThanOrEqual(80);
+    }
+  });
 });

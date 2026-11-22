@@ -1344,6 +1344,23 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     container.byRole('dump-view').dispatch('click');
     expect(doc.activeElement).toBe(dumpAfterBoundary);
 
+    // Opening Later drawer from Brain Dump (Esc -> L) hides centered dump stage & supports '/' search
+    dumpAfterBoundary.dispatch('keydown', { key: 'Escape' });
+    container.dispatch('keydown', { key: 'L', target: container });
+    expect(container.byRole('later-drawer')).toBeTruthy();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'dump-view')).toHaveLength(0);
+    container.dispatch('keydown', { key: '/', target: container });
+    expect(container.byRole('search-input')).toBeTruthy();
+    container.byRole('search-input').dispatch('keydown', { key: 'Escape' });
+    container.dispatch('keydown', { key: 'Escape', target: container }); // close Later drawer
+
+    // Ctrl+d inside Brain Dump finishes dump into Triage/Agenda (parity with TUI)
+    container.dispatch('keydown', { key: 'i', target: container });
+    const dumpForCtrlD = container.byRole('dump-input');
+    dumpForCtrlD.dispatch('keydown', { key: 'd', ctrlKey: true });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+
     controller.unload();
   });
 });

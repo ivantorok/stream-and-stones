@@ -725,6 +725,14 @@ export class TuiController {
     return this.handleTaskSlotKey(key, selected);
   }
 
+  private followTaskInTimeline(taskId: string): void {
+    const nextSlots = this.getTimeline();
+    const idx = nextSlots.findIndex((s) => s.kind === 'task' && s.task.id === taskId);
+    if (idx !== -1) {
+      this.ui.selectedIndex = idx;
+    }
+  }
+
   private async handleTaskSlotKey(
     key: KeyEvent,
     selected: TaskSlot,
@@ -734,6 +742,7 @@ export class TuiController {
 
     if (seq === '+' || seq === '=' || seq === ']') {
       await this.engine.stepTaskDuration(task.id, 'up');
+      this.followTaskInTimeline(task.id);
       const updated = this.engine.state.tasks[task.id]!;
       this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
       return 'continue';
@@ -741,6 +750,7 @@ export class TuiController {
 
     if (seq === '-' || seq === '[') {
       await this.engine.stepTaskDuration(task.id, 'down');
+      this.followTaskInTimeline(task.id);
       const updated = this.engine.state.tasks[task.id]!;
       this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
       return 'continue';
@@ -772,9 +782,11 @@ export class TuiController {
     if (seq === 's') {
       if (task.anchored) {
         await this.engine.setAnchored(task.id, false);
+        this.followTaskInTimeline(task.id);
         this.setStatus(`Unanchored "${task.title}" back to Liquid.`);
       } else {
         await this.engine.anchorAtCurrentPosition(task.id, this.getNow());
+        this.followTaskInTimeline(task.id);
         this.setStatus(`Anchored "${task.title}" as Stone at ${formatHHMM(selected.start)}.`);
       }
       return 'continue';

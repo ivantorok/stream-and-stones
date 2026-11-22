@@ -107,6 +107,7 @@ declare module 'obsidian' {
     containerEl: HTMLElement;
     constructor(app: App, plugin: Plugin);
     abstract display(): void;
+    hide?(): void;
   }
 
   export abstract class Plugin {

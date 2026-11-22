@@ -74,7 +74,7 @@ function renderHeader(
   const brand = cols >= 84 ? `${ANSI.bold}Stream & Stones${ANSI.reset}` : `${ANSI.bold}S&S${ANSI.reset}`;
 
   const tabs = [
-    tab('1', dumpLabel, state.phase === 'dump'),
+    tab('1', dumpLabel, state.phase === 'dump' && !ui.showLater),
     tab('2', triageCount > 0 ? `Triage (${triageCount})` : 'Triage', state.phase === 'triage' && !ui.showLater),
     tab('3', activeNowCount > 0 ? `Agenda (${activeNowCount})` : 'Agenda', state.phase === 'agenda' && !ui.showLater),
   ].join('  ');
@@ -192,9 +192,11 @@ function renderTriagePhase(state: EngineState, cols: number): string[] {
   lines.push(`│ ${ANSI.bold}${truncate(task?.title ?? topId, cardWidth - 4).padEnd(cardWidth - 4)}${ANSI.reset} │`);
   lines.push(`└${border}┘`);
   lines.push('');
-  lines.push(
-    `  ${ANSI.magenta}[h] ← Later${ANSI.reset}      ${ANSI.cyan}[A] All (${queue.length})${ANSI.reset}      ${ANSI.green}Now → [l]${ANSI.reset}`,
-  );
+  const actionRow =
+    cols >= 56
+      ? `  ${ANSI.magenta}[h] ← Later${ANSI.reset}      ${ANSI.cyan}[A] All (${queue.length})${ANSI.reset}      ${ANSI.green}Now → [l]${ANSI.reset}`
+      : `${ANSI.magenta}[h] Later${ANSI.reset}  ${ANSI.cyan}[A] All(${queue.length})${ANSI.reset}  ${ANSI.green}Now [l]${ANSI.reset}`;
+  lines.push(visibleLength(actionRow) <= cols ? actionRow : truncate(stripAnsi(actionRow), cols));
 
   if (queue.length > 1) {
     lines.push('');
@@ -423,7 +425,68 @@ function renderLaterDrawer(
   return lines;
 }
 
-function renderHelpOverlay(): string[] {
+function padVisibleRight(text: string, width: number): string {
+  const len = visibleLength(text);
+  if (len >= width) {
+    return truncate(stripAnsi(text), width);
+  }
+  return `${text}${' '.repeat(width - len)}`;
+}
+
+function renderHelpOverlay(cols: number, bodyBudget: number): string[] {
+  if (cols >= 76 && bodyBudget < 28) {
+    const leftWidth = Math.floor((cols - 3) / 2);
+    const rightWidth = cols - leftWidth - 3;
+
+    const leftRows = [
+      `${ANSI.bold}Global${ANSI.reset}`,
+      '1/2/3       Switch phase',
+      'Alt+1-3     Jump (even typing)',
+      'Tab / S-Tab Cycle phase',
+      'L / R       Later / Reload disk',
+      'u / ^r      Undo / Redo',
+      '? / q / ^c  Help / Quit / Exit',
+      '',
+      `${ANSI.bold}Brain Dump & Triage${ANSI.reset}`,
+      'Enter       Capture ("done": end)',
+      'Esc / ^d    Normal / Finish dump',
+      'h/←   l/→   Later / Now',
+      'A/a/r/o     All/Add/Rename/Edit',
+    ];
+
+    const rightRows = [
+      `${ANSI.bold}Agenda & Later${ANSI.reset}`,
+      'j/k  g/G    Move / Ends',
+      '^d / ^u     Half-page scroll',
+      'a           Quick-add below',
+      '/   n / N   Find / Next & prev',
+      'J / K       Reorder liquid task',
+      '+ / -       Step duration',
+      's / S       Toggle Stone / Time',
+      'r / i / o   Rename/Inspect/Edit',
+      'm / Enter   Fill Ghost / Open',
+      'x / Space   Mark done',
+      'd / l       Defer / Promote',
+      '',
+    ];
+
+    const rowCount = Math.max(leftRows.length, rightRows.length);
+    const lines: string[] = [
+      `${ANSI.bold}${ANSI.cyan}${truncate('Stream & Stones — Vim Keybindings', cols)}${ANSI.reset}`,
+      '',
+    ];
+    for (let i = 0; i < rowCount; i++) {
+      const l = leftRows[i] ?? '';
+      const r = rightRows[i] ?? '';
+      const leftCol = padVisibleRight(l, leftWidth);
+      const rightCol = visibleLength(r) > rightWidth ? truncate(stripAnsi(r), rightWidth) : r;
+      lines.push(`${leftCol} ${ANSI.gray}│${ANSI.reset} ${rightCol}`);
+    }
+    lines.push('');
+    lines.push(`${ANSI.gray}${truncate('Press Esc, ?, or q to close help.', cols)}${ANSI.reset}`);
+    return lines;
+  }
+
   return [
     `${ANSI.bold}${ANSI.cyan}Stream & Stones — Vim Keybindings${ANSI.reset}`,
     '',
@@ -458,30 +521,82 @@ function renderHelpOverlay(): string[] {
     '  x / Space / d  Mark done / Defer to Later (l: promote in Later)',
     '',
     `${ANSI.gray}Press Esc, ?, or q to close help.${ANSI.reset}`,
-  ];
+  ].map((line) => (visibleLength(line) <= cols ? line : truncate(stripAnsi(line), cols)));
 }
 
-function renderPrompt(ui: TuiUiState): string | null {
+function formatBoundedInputPrompt(
+  prefixAnsi: string,
+  buffer: string,
+  hintText: string,
+  cols: number,
+): string {
+  const prefixLen = visibleLength(prefixAnsi);
+  const fullHint = `  ${ANSI.gray}${hintText}${ANSI.reset}`;
+  const fullHintLen = 2 + hintText.length;
+
+  // Keep cursor visible on the right; drop optional hint when space gets tight
+  const includeHint = prefixLen + buffer.length + 1 + fullHintLen <= cols;
+  const suffix = includeHint ? fullHint : '';
+  const suffixLen = includeHint ? fullHintLen : 0;
+  const maxBuf = Math.max(4, cols - prefixLen - 1 - suffixLen);
+  const visibleBuf =
+    buffer.length > maxBuf ? `…${buffer.slice(-(maxBuf - 1))}` : buffer;
+
+  const composed = `${prefixAnsi}${visibleBuf}${ANSI.inverse} ${ANSI.reset}${suffix}`;
+  return visibleLength(composed) <= cols ? composed : truncate(stripAnsi(composed), cols);
+}
+
+function renderPrompt(ui: TuiUiState, cols: number): string | null {
   const mode = ui.inputMode;
   if (mode.kind === 'none') {
     return null;
   }
   if (mode.kind === 'confirm-quit') {
-    return `${ANSI.yellow}${ANSI.bold}Quit Stream & Stones?${ANSI.reset} [y/N]  ${ANSI.gray}(y: quit · n/Esc: cancel)${ANSI.reset}`;
+    const full = `${ANSI.yellow}${ANSI.bold}Quit Stream & Stones?${ANSI.reset} [y/N]  ${ANSI.gray}(y: quit · n/Esc: cancel)${ANSI.reset}`;
+    if (visibleLength(full) <= cols) {
+      return full;
+    }
+    return `${ANSI.yellow}${ANSI.bold}Quit Stream & Stones?${ANSI.reset} [y/N]`;
   }
   if (mode.kind === 'search') {
-    return `${ANSI.yellow}/${ANSI.reset}${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: jump · Esc: cancel)${ANSI.reset}`;
+    return formatBoundedInputPrompt(
+      `${ANSI.yellow}/${ANSI.reset}`,
+      mode.buffer,
+      '(Enter: jump · Esc: cancel)',
+      cols,
+    );
   }
   if (mode.kind === 'append') {
-    return `${ANSI.cyan}${mode.promptLabel}:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: save · ^w/^u: edit · Esc: cancel)${ANSI.reset}`;
+    return formatBoundedInputPrompt(
+      `${ANSI.cyan}${mode.promptLabel}:${ANSI.reset} `,
+      mode.buffer,
+      '(Enter: save · ^w/^u: edit · Esc: cancel)',
+      cols,
+    );
   }
   if (mode.kind === 'materialize') {
-    return `${ANSI.yellow}Fill ${mode.ghost.durationMinutes}m gap:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: create · Esc: cancel)${ANSI.reset}`;
+    return formatBoundedInputPrompt(
+      `${ANSI.yellow}Fill ${mode.ghost.durationMinutes}m gap:${ANSI.reset} `,
+      mode.buffer,
+      '(Enter: create · Esc: cancel)',
+      cols,
+    );
   }
   if (mode.kind === 'rename') {
-    return `${ANSI.cyan}Rename:${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: save · ^w/^u: edit · Esc: cancel)${ANSI.reset}`;
+    return formatBoundedInputPrompt(
+      `${ANSI.cyan}Rename:${ANSI.reset} `,
+      mode.buffer,
+      '(Enter: save · ^w/^u: edit · Esc: cancel)',
+      cols,
+    );
   }
-  return `${ANSI.magenta}Stone time (HH:MM) for "${mode.taskTitle}":${ANSI.reset} ${mode.buffer}${ANSI.inverse} ${ANSI.reset}  ${ANSI.gray}(Enter: set · Esc: cancel)${ANSI.reset}`;
+  const clippedTitle = truncate(mode.taskTitle, Math.max(10, Math.floor(cols * 0.35)));
+  return formatBoundedInputPrompt(
+    `${ANSI.magenta}Stone time (HH:MM) for "${clippedTitle}":${ANSI.reset} `,
+    mode.buffer,
+    '(Enter: set · Esc: cancel)',
+    cols,
+  );
 }
 
 function renderFooter(
@@ -492,7 +607,7 @@ function renderFooter(
 ): string[] {
   const lines: string[] = [horizontalRule(cols)];
 
-  const prompt = renderPrompt(ui);
+  const prompt = renderPrompt(ui, cols);
   if (prompt) {
     lines.push(prompt);
   } else if (ui.statusMessage) {
@@ -505,14 +620,14 @@ function renderFooter(
   let hints: string;
   if (ui.inputMode.kind === 'confirm-quit') {
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
-  } else if (state.phase === 'dump') {
-    hints = ui.dumpEditing
-      ? 'Enter: capture · Esc: normal (2/3) · Tab/S-Tab: phase · Alt+1-3: jump'
-      : 'i: type · 2: triage · 3: agenda · Tab: next · L: later · ?: keys · q: quit';
   } else if (ui.showLater) {
     hints = ui.searchQuery
       ? `/${ui.searchQuery} · n/N: next · l: now · x: done · o: edit · Esc: clear`
       : 'j/k: nav · l: now · x: done · r: rename · o: edit · /: find · L/Esc: back';
+  } else if (state.phase === 'dump') {
+    hints = ui.dumpEditing
+      ? 'Enter: capture · Esc: normal (2/3) · Tab/S-Tab: phase · Alt+1-3: jump'
+      : 'i: type · 2: triage · 3: agenda · Tab: next · L: later · ?: keys · q: quit';
   } else if (state.phase === 'triage') {
     hints = 'h: later · l: now · A: all · a: add · r: rename · o: edit · u: undo · ?: keys';
   } else {
@@ -553,11 +668,11 @@ export function renderTui(
 
   let body: string[];
   if (ui.showHelp) {
-    body = renderHelpOverlay();
-  } else if (state.phase === 'dump') {
-    body = renderDumpPhase(state, ui, cols, bodyBudget);
+    body = renderHelpOverlay(cols, bodyBudget);
   } else if (ui.showLater) {
     body = renderLaterDrawer(state, ui, cols, bodyBudget);
+  } else if (state.phase === 'dump') {
+    body = renderDumpPhase(state, ui, cols, bodyBudget);
   } else if (state.phase === 'triage') {
     body = renderTriagePhase(state, cols);
   } else {

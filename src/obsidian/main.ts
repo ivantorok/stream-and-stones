@@ -76,6 +76,8 @@ class StreamAndStonesItemView extends ItemView {
 }
 
 class StreamAndStonesSettingTab extends PluginSettingTab {
+  private folderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor(
     app: App,
     plugin: StreamAndStonesPlugin,
@@ -84,7 +86,15 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
     super(app, plugin);
   }
 
+  hide(): void {
+    if (this.folderDebounceTimer !== null) {
+      clearTimeout(this.folderDebounceTimer);
+      this.folderDebounceTimer = null;
+    }
+  }
+
   display(): void {
+    this.hide();
     const { containerEl } = this;
     containerEl.innerHTML = '';
 
@@ -101,8 +111,14 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
         text
           .setPlaceholder(DEFAULT_OBSIDIAN_SETTINGS.tasksFolder)
           .setValue(this.controller.settings.tasksFolder)
-          .onChange(async (value) => {
-            await this.controller.updateSettings({ tasksFolder: value });
+          .onChange((value) => {
+            if (this.folderDebounceTimer !== null) {
+              clearTimeout(this.folderDebounceTimer);
+            }
+            this.folderDebounceTimer = setTimeout(() => {
+              this.folderDebounceTimer = null;
+              void this.controller.updateSettings({ tasksFolder: value });
+            }, 350);
           }),
       );
 
