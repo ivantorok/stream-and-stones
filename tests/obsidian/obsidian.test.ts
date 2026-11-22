@@ -362,6 +362,9 @@ describe('ObsidianViewModel & VaultSyncController — 3-phase flow, swipe triage
         expect(parentSlot.linkedTodoCount).toBe(1);
       }
 
+      // Undo history remains intact after external VaultSync reload
+      expect(snapshot.canUndo).toBe(true);
+
       sync.dispose();
       expect(vault.activeListenerCount).toBe(0);
     } finally {

@@ -2,6 +2,7 @@ import {
   CoreStateMachine,
   diffModifiedTasks,
   diffRemovedTaskIds,
+  reconcileEngineState,
   type CoreStateMachineOptions,
   type EngineState,
   type GhostSlot,
@@ -82,7 +83,8 @@ export class PersistentEngine {
 
   /**
    * Waits for any in-flight persistence writes to finish, then reloads all Markdown files
-   * and workspace metadata from storage, reconciling external edits cleanly.
+   * and workspace metadata from storage, reconciling external edits cleanly while preserving
+   * and rebasing local Undo/Redo history.
    */
   async reload(): Promise<ReloadPersistentEngineResult> {
     await this.writeQueue;
@@ -91,10 +93,10 @@ export class PersistentEngine {
       this.repository.loadTasks(),
       this.repository.loadWorkspaceMeta(),
     ]);
-    const nextMachine = CoreStateMachine.fromStorage(tasks, meta, this.machineOptions);
-    const changed = !areEngineStatesEqual(prevState, nextMachine.state);
+    const reconciled = reconcileEngineState(tasks, meta);
+    const changed = !areEngineStatesEqual(prevState, reconciled);
     if (changed) {
-      this._machine = nextMachine;
+      this._machine.syncExternalState(reconciled);
     }
     return { state: this._machine.state, warnings, changed };
   }

@@ -256,4 +256,150 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     );
     expect(machine.state.laterOrder).toEqual([c.id, laterBelow.id]);
   });
+
+  it('prunes completed (done) tasks from active ordering lists and restores them cleanly on Undo or Reopen', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: () => `prune-${++seq}`,
+    });
+
+    const a = machine.captureThought('First', at(17, 23));
+    const b = machine.captureThought('Second', at(17, 23));
+    const c = machine.captureThought('Third', at(17, 23));
+    machine.finishDump();
+    machine.acceptAllTriage();
+    machine.deferNowToLater(c.id);
+
+    // Mark 'Second' done -> removed from nowOrder, retained in tasks map as done
+    machine.setStatus(b.id, 'done');
+    expect(machine.state.nowOrder).toEqual([a.id]);
+    expect(machine.state.tasks[b.id]?.status).toBe('done');
+
+    // Mark 'Third' done from Later -> removed from laterOrder
+    machine.setStatus(c.id, 'done');
+    expect(machine.state.laterOrder).toEqual([]);
+    expect(machine.state.tasks[c.id]?.status).toBe('done');
+
+    // Undo restores 'Third' back to laterOrder and 'Second' back to nowOrder at exact index 1
+    machine.undo();
+    expect(machine.state.laterOrder).toEqual([c.id]);
+    machine.undo();
+    expect(machine.state.nowOrder).toEqual([a.id, b.id]);
+
+    // Reopening a done task re-adds it to nowOrder
+    machine.setStatus(b.id, 'done');
+    expect(machine.state.nowOrder).toEqual([a.id]);
+    machine.setStatus(b.id, 'todo');
+    expect(machine.state.nowOrder).toEqual([a.id, b.id]);
+
+    // Reconciling persisted meta that still references a done ID automatically strips it
+    const staleMeta = {
+      version: 1 as const,
+      phase: 'agenda' as const,
+      triageQueue: [],
+      nowOrder: [a.id, b.id],
+      laterOrder: [c.id],
+    };
+    const reconciled = CoreStateMachine.fromStorage(
+      [
+        machine.state.tasks[a.id]!,
+        { ...machine.state.tasks[b.id]!, status: 'done' },
+        { ...machine.state.tasks[c.id]!, status: 'done' },
+      ],
+      staleMeta,
+    );
+    expect(reconciled.state.nowOrder).toEqual([a.id]);
+    expect(reconciled.state.laterOrder).toEqual([]);
+    expect(reconciled.state.tasks[b.id]?.status).toBe('done');
+  });
+
+  it('bounds Undo history via maxHistorySize and shares unchanged TaskNode references', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: () => `cap-${++seq}`,
+      maxHistorySize: 3,
+    });
+
+    const a = machine.captureThought('Alpha', at(17, 23));
+    const b = machine.captureThought('Beta', at(17, 23));
+    const refA = machine.state.tasks[a.id];
+
+    // Mutating Beta should share Alpha's immutable TaskNode reference (copy-on-write)
+    machine.stepTaskDuration(b.id, 'up'); // 45
+    expect(machine.state.tasks[a.id]).toBe(refA);
+
+    machine.stepTaskDuration(b.id, 'up'); // 50
+    machine.stepTaskDuration(b.id, 'up'); // 60
+    expect(machine.undoDepth).toBe(3);
+
+    // Can undo 3 times (60 -> 50 -> 45 -> 30), then stack is exhausted
+    machine.undo();
+    expect(machine.state.tasks[b.id]?.duration).toBe(50);
+    machine.undo();
+    expect(machine.state.tasks[b.id]?.duration).toBe(45);
+    machine.undo();
+    expect(machine.state.tasks[b.id]?.duration).toBe(30);
+    expect(machine.canUndo).toBe(false);
+  });
+
+  it('rebases Undo/Redo history across syncExternalState without losing external edits', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: () => `sync-${++seq}`,
+    });
+
+    const a = machine.captureThought('Alpha', at(17, 23));
+    const b = machine.captureThought('Beta', at(17, 23));
+    machine.finishDump();
+    machine.acceptAllTriage();
+
+    // Local edit: step Alpha 30m -> 45m
+    machine.stepTaskDuration(a.id, 'up');
+    expect(machine.state.tasks[a.id]?.duration).toBe(45);
+    expect(machine.canUndo).toBe(true);
+
+    // External sync: adds Gamma to triage, adds tags/body to Alpha, and deletes Beta
+    const gamma = {
+      id: 'ext-gamma',
+      title: 'Gamma from Mobile',
+      status: 'todo' as const,
+      anchored: false,
+      duration: 20,
+      links: [],
+      body: '# Gamma from Mobile\n',
+    };
+    const extAlpha = {
+      ...machine.state.tasks[a.id]!,
+      body: '# Alpha\n\nSynced note from mobile\n',
+      extraFrontmatter: ['tags: [mobile-sync]'],
+    };
+    machine.syncExternalState({
+      phase: 'agenda',
+      tasks: {
+        [a.id]: extAlpha,
+        [gamma.id]: gamma,
+      },
+      triageQueue: [gamma.id],
+      nowOrder: [a.id],
+      laterOrder: [],
+    });
+
+    // Undo history survives external reload!
+    expect(machine.canUndo).toBe(true);
+    machine.undo();
+
+    // Local duration edit is undone (45m -> 30m), while ALL external edits are preserved!
+    expect(machine.state.tasks[a.id]?.duration).toBe(30);
+    expect(machine.state.tasks[a.id]?.body).toContain('Synced note from mobile');
+    expect(machine.state.tasks[a.id]?.extraFrontmatter).toEqual(['tags: [mobile-sync]']);
+    expect(machine.state.tasks[gamma.id]?.title).toBe('Gamma from Mobile');
+    expect(machine.state.triageQueue).toEqual([gamma.id]);
+    expect(machine.state.tasks[b.id]).toBeUndefined();
+
+    // Redo re-applies local duration 30m -> 45m while still preserving external edits
+    machine.redo();
+    expect(machine.state.tasks[a.id]?.duration).toBe(45);
+    expect(machine.state.tasks[a.id]?.extraFrontmatter).toEqual(['tags: [mobile-sync]']);
+    expect(machine.state.tasks[gamma.id]).toBeDefined();
+  });
 });

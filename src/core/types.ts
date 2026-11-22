@@ -9,6 +9,24 @@ export interface TaskNode {
   duration: number;
   links: string[];
   body?: string;
+  /**
+   * Preserved raw YAML frontmatter lines for non-core Obsidian properties
+   * (e.g. tags, aliases, project, nested metadata) so round-trip edits never drop them.
+   */
+  extraFrontmatter?: string[];
+}
+
+export function cloneTaskNode(task: TaskNode): TaskNode {
+  const cloned: TaskNode = {
+    ...task,
+    links: [...task.links],
+  };
+  if (task.extraFrontmatter && task.extraFrontmatter.length > 0) {
+    cloned.extraFrontmatter = [...task.extraFrontmatter];
+  } else {
+    delete cloned.extraFrontmatter;
+  }
+  return cloned;
 }
 
 export interface TaskSlot {

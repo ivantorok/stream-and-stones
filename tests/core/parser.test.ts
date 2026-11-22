@@ -101,6 +101,60 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     expect(toFilename(id)).toBe('2026-11-19-1723-a1b2-feladat-slug.md');
   });
 
+  it('preserves extra Obsidian YAML frontmatter properties (tags, aliases, scalars, nested blocks) on round-trip', () => {
+    const md = [
+      '---',
+      'id: "2026-11-22-0100-x1y2-obsidian-props"',
+      'title: "Deep work session"',
+      'status: todo',
+      'anchored: false',
+      'duration: 45',
+      'links: []',
+      'tags:',
+      '  - work',
+      '  - deep-focus',
+      'aliases: ["Deep Work", "Focus Block"]',
+      'project: "Stream & Stones"',
+      'priority: 1',
+      'meta:',
+      '  owner: ivan',
+      '  energy: high',
+      '---',
+      '',
+      '# Deep work session',
+      '',
+      'Notes here.',
+      '',
+    ].join('\n');
+
+    const parsed = parseTaskMarkdown(md);
+    expect(parsed.extraFrontmatter).toEqual([
+      'tags:',
+      '  - work',
+      '  - deep-focus',
+      'aliases: ["Deep Work", "Focus Block"]',
+      'project: "Stream & Stones"',
+      'priority: 1',
+      'meta:',
+      '  owner: ivan',
+      '  energy: high',
+    ]);
+
+    // Modify a Stream & Stones core field (duration + status) and re-serialize
+    const updated: TaskNode = { ...parsed, duration: 60, status: 'done' };
+    const serialized = serializeTaskMarkdown(updated);
+
+    expect(serialized).toContain('duration: 60');
+    expect(serialized).toContain('status: done');
+    expect(serialized).toContain('tags:\n  - work\n  - deep-focus');
+    expect(serialized).toContain('aliases: ["Deep Work", "Focus Block"]');
+    expect(serialized).toContain('project: "Stream & Stones"');
+    expect(serialized).toContain('meta:\n  owner: ivan\n  energy: high');
+
+    // Second round-trip produces the exact updated TaskNode
+    expect(parseTaskMarkdown(serialized)).toEqual(updated);
+  });
+
   it('follows the exact Checkpoint v1 UX duration stepping scale', () => {
     expect([...DURATION_STEPS_MINUTES]).toEqual([
       1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,

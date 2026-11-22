@@ -1,8 +1,14 @@
 import { extractWikilinks } from './parser.js';
-import { extractWorkspaceMeta, reconcileEngineState, type WorkspaceMeta } from './ports.js';
+import {
+  areTasksEqual,
+  extractWorkspaceMeta,
+  reconcileEngineState,
+  type WorkspaceMeta,
+} from './ports.js';
 import { formatLocalIsoDateTime } from './time.js';
 import { calculateTimeline } from './timeline.js';
 import {
+  cloneTaskNode,
   DEFAULT_DURATION_MINUTES,
   generateTaskId,
   stepDurationDown,
@@ -11,6 +17,8 @@ import {
   type TaskNode,
   type TimelineSlot,
 } from './types.js';
+
+export const DEFAULT_MAX_HISTORY_SIZE = 100;
 
 export type WorkflowPhase = 'dump' | 'triage' | 'agenda';
 
@@ -45,6 +53,8 @@ export interface EngineState {
 export interface CoreStateMachineOptions {
   initialState?: EngineState;
   idGenerator?: (title: string, timestamp: Date) => string;
+  /** Maximum number of Undo snapshots retained in memory (defaults to 100). */
+  maxHistorySize?: number;
 }
 
 interface MutableEngineState {
@@ -55,10 +65,43 @@ interface MutableEngineState {
   laterOrder: string[];
 }
 
-function cloneState(state: EngineState): MutableEngineState {
+function areStringArraysEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  return listA.length === listB.length && listA.every((item, idx) => item === listB[idx]);
+}
+
+function areStatesEqual(a: EngineState, b: EngineState): boolean {
+  if (
+    a.phase !== b.phase ||
+    !areStringArraysEqual(a.triageQueue, b.triageQueue) ||
+    !areStringArraysEqual(a.nowOrder, b.nowOrder) ||
+    !areStringArraysEqual(a.laterOrder, b.laterOrder)
+  ) {
+    return false;
+  }
+  const aKeys = Object.keys(a.tasks);
+  const bKeys = Object.keys(b.tasks);
+  if (aKeys.length !== bKeys.length) {
+    return false;
+  }
+  for (const id of aKeys) {
+    const taskA = a.tasks[id];
+    const taskB = b.tasks[id];
+    if (!taskA || !taskB || !areTasksEqual(taskA, taskB)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function cloneStateDeep(state: EngineState): MutableEngineState {
   const clonedTasks: Record<string, TaskNode> = {};
   for (const [id, task] of Object.entries(state.tasks)) {
-    clonedTasks[id] = { ...task, links: [...task.links] };
+    clonedTasks[id] = cloneTaskNode(task);
   }
   return {
     phase: state.phase,
@@ -66,6 +109,144 @@ function cloneState(state: EngineState): MutableEngineState {
     triageQueue: [...state.triageQueue],
     nowOrder: [...state.nowOrder],
     laterOrder: [...state.laterOrder],
+  };
+}
+
+/**
+ * Copy-on-write shallow state clone for internal mutations:
+ * unchanged TaskNode objects are shared across history snapshots while
+ * only modified TaskNodes are replaced with freshly cloned objects.
+ */
+function cloneState(state: EngineState): MutableEngineState {
+  return {
+    phase: state.phase,
+    tasks: { ...state.tasks },
+    triageQueue: [...state.triageQueue],
+    nowOrder: [...state.nowOrder],
+    laterOrder: [...state.laterOrder],
+  };
+}
+
+function mergeExternalTaskChange(
+  snapTask: TaskNode,
+  prevTask: TaskNode,
+  incTask: TaskNode,
+): TaskNode {
+  if (areTasksEqual(snapTask, prevTask)) {
+    return cloneTaskNode(incTask);
+  }
+  const merged = cloneTaskNode(snapTask);
+
+  if (prevTask.title !== incTask.title && snapTask.title === prevTask.title) {
+    merged.title = incTask.title;
+  }
+  if (prevTask.status !== incTask.status && snapTask.status === prevTask.status) {
+    merged.status = incTask.status;
+  }
+  if (prevTask.duration !== incTask.duration && snapTask.duration === prevTask.duration) {
+    merged.duration = incTask.duration;
+  }
+  if (
+    (prevTask.anchored !== incTask.anchored || prevTask.due !== incTask.due) &&
+    snapTask.anchored === prevTask.anchored &&
+    snapTask.due === prevTask.due
+  ) {
+    merged.anchored = incTask.anchored;
+    if (incTask.due !== undefined) {
+      merged.due = incTask.due;
+    } else {
+      delete merged.due;
+    }
+  }
+  if (
+    (prevTask.body !== incTask.body || !areStringArraysEqual(prevTask.links, incTask.links)) &&
+    snapTask.body === prevTask.body &&
+    areStringArraysEqual(snapTask.links, prevTask.links)
+  ) {
+    if (incTask.body !== undefined) {
+      merged.body = incTask.body;
+    } else {
+      delete merged.body;
+    }
+    merged.links = [...incTask.links];
+  }
+  if (
+    !areStringArraysEqual(prevTask.extraFrontmatter, incTask.extraFrontmatter) &&
+    areStringArraysEqual(snapTask.extraFrontmatter, prevTask.extraFrontmatter)
+  ) {
+    if (incTask.extraFrontmatter && incTask.extraFrontmatter.length > 0) {
+      merged.extraFrontmatter = [...incTask.extraFrontmatter];
+    } else {
+      delete merged.extraFrontmatter;
+    }
+  }
+
+  return merged;
+}
+
+function rebaseSnapshotAgainstExternal(
+  snapshot: EngineState,
+  prev: EngineState,
+  incoming: EngineState,
+): EngineState {
+  const tasks: Record<string, TaskNode> = { ...snapshot.tasks };
+
+  const externallyAddedIds: string[] = [];
+  for (const [id, incTask] of Object.entries(incoming.tasks)) {
+    const prevTask = prev.tasks[id];
+    if (!prevTask) {
+      externallyAddedIds.push(id);
+      if (!(id in tasks)) {
+        tasks[id] = cloneTaskNode(incTask);
+      }
+    } else if (!areTasksEqual(prevTask, incTask)) {
+      const snapTask = tasks[id];
+      if (snapTask) {
+        tasks[id] = mergeExternalTaskChange(snapTask, prevTask, incTask);
+      }
+    }
+  }
+
+  for (const [id, prevTask] of Object.entries(prev.tasks)) {
+    if (!(id in incoming.tasks)) {
+      const snapTask = tasks[id];
+      if (snapTask && areTasksEqual(snapTask, prevTask)) {
+        delete tasks[id];
+      }
+    }
+  }
+
+  const keepActive = (id: string): boolean => {
+    const task = tasks[id];
+    return Boolean(task && task.status === 'todo');
+  };
+
+  const triageQueue = snapshot.triageQueue.filter(keepActive);
+  const nowOrder = snapshot.nowOrder.filter(keepActive);
+  const laterOrder = snapshot.laterOrder.filter(keepActive);
+
+  const presentInAnyBucket = new Set<string>([...triageQueue, ...nowOrder, ...laterOrder]);
+  for (const id of externallyAddedIds) {
+    const task = tasks[id];
+    if (!task || task.status !== 'todo' || presentInAnyBucket.has(id)) {
+      continue;
+    }
+    if (incoming.nowOrder.includes(id)) {
+      nowOrder.push(id);
+    } else if (incoming.laterOrder.includes(id)) {
+      laterOrder.push(id);
+    } else if (incoming.triageQueue.includes(id)) {
+      triageQueue.push(id);
+    }
+    presentInAnyBucket.add(id);
+  }
+
+  return {
+    phase: snapshot.phase,
+    tasks,
+    triageQueue,
+    nowOrder,
+    laterOrder,
   };
 }
 
@@ -89,11 +270,16 @@ export class CoreStateMachine {
   private undoStack: EngineState[] = [];
   private redoStack: EngineState[] = [];
   private readonly idGenerator: (title: string, timestamp: Date) => string;
+  private readonly maxHistorySize: number;
 
   constructor(options: CoreStateMachineOptions = {}) {
-    this.current = options.initialState ? cloneState(options.initialState) : createEmptyState();
+    this.current = options.initialState ? cloneStateDeep(options.initialState) : createEmptyState();
     this.idGenerator =
       options.idGenerator ?? ((title, timestamp) => generateTaskId(title, timestamp));
+    this.maxHistorySize = Math.max(
+      0,
+      Math.floor(options.maxHistorySize ?? DEFAULT_MAX_HISTORY_SIZE),
+    );
   }
 
   static fromStorage(
@@ -123,10 +309,64 @@ export class CoreStateMachine {
     return this.redoStack.length > 0;
   }
 
+  get undoDepth(): number {
+    return this.undoStack.length;
+  }
+
+  get redoDepth(): number {
+    return this.redoStack.length;
+  }
+
+  private pushUndoSnapshot(snapshot: EngineState): void {
+    if (this.maxHistorySize <= 0) {
+      return;
+    }
+    this.undoStack.push(snapshot);
+    if (this.undoStack.length > this.maxHistorySize) {
+      this.undoStack.splice(0, this.undoStack.length - this.maxHistorySize);
+    }
+  }
+
   private commit(next: EngineState): EngineState {
-    this.undoStack.push(this.current);
+    this.pushUndoSnapshot(this.current);
     this.redoStack = [];
     this.current = next;
+    return this.current;
+  }
+
+  /**
+   * Reconciles externally loaded state (e.g. from disk or Obsidian Sync) into the machine
+   * while preserving and rebasing local Undo/Redo history against non-conflicting external edits.
+   */
+  syncExternalState(nextState: EngineState): EngineState {
+    const incoming = cloneStateDeep(nextState);
+    const prev = this.current;
+
+    if (this.undoStack.length > 0) {
+      this.undoStack = this.undoStack.map((snap) =>
+        rebaseSnapshotAgainstExternal(snap, prev, incoming),
+      );
+      while (
+        this.undoStack.length > 0 &&
+        areStatesEqual(this.undoStack[this.undoStack.length - 1]!, incoming)
+      ) {
+        this.undoStack.pop();
+      }
+    }
+
+    if (this.redoStack.length > 0) {
+      this.redoStack = this.redoStack.map((snap) =>
+        rebaseSnapshotAgainstExternal(snap, prev, incoming),
+      );
+      while (
+        this.redoStack.length > 0 &&
+        areStatesEqual(this.redoStack[this.redoStack.length - 1]!, incoming)
+      ) {
+        this.redoStack.pop();
+      }
+    }
+
+    this.current = incoming;
     return this.current;
   }
 
@@ -145,7 +385,7 @@ export class CoreStateMachine {
     if (!next) {
       return this.current;
     }
-    this.undoStack.push(this.current);
+    this.pushUndoSnapshot(this.current);
     this.current = next;
     return this.current;
   }
@@ -354,8 +594,7 @@ export class CoreStateMachine {
 
     const next = cloneState(this.current);
     next.tasks[taskId] = {
-      ...existing,
-      links: [...existing.links],
+      ...cloneTaskNode(existing),
       duration: nextDuration,
     };
     return this.commit(next);
@@ -411,8 +650,7 @@ export class CoreStateMachine {
 
     const next = cloneState(this.current);
     next.tasks[taskId] = {
-      ...existing,
-      links: [...existing.links],
+      ...cloneTaskNode(existing),
       title,
     };
     return this.commit(next);
@@ -437,7 +675,7 @@ export class CoreStateMachine {
 
     const next = cloneState(this.current);
     next.tasks[taskId] = {
-      ...existing,
+      ...cloneTaskNode(existing),
       body,
       links,
     };
@@ -463,8 +701,7 @@ export class CoreStateMachine {
 
     const next = cloneState(this.current);
     const updated: TaskNode = {
-      ...existing,
-      links: [...existing.links],
+      ...cloneTaskNode(existing),
       anchored,
     };
     if (anchored && due) {
@@ -497,6 +734,8 @@ export class CoreStateMachine {
 
   /**
    * Marks a task as 'done' or 'todo'.
+   * Completed tasks are pruned from active ordering buckets (`nowOrder`, `laterOrder`, `triageQueue`)
+   * so workspace metadata stays lean over time; Undo restores the exact previous bucket & position.
    */
   setStatus(taskId: string, status: 'todo' | 'done'): EngineState {
     const existing = this.current.tasks[taskId];
@@ -509,10 +748,22 @@ export class CoreStateMachine {
 
     const next = cloneState(this.current);
     next.tasks[taskId] = {
-      ...existing,
-      links: [...existing.links],
+      ...cloneTaskNode(existing),
       status,
     };
+
+    if (status === 'done') {
+      next.nowOrder = next.nowOrder.filter((id) => id !== taskId);
+      next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
+      next.triageQueue = next.triageQueue.filter((id) => id !== taskId);
+    } else if (
+      !next.nowOrder.includes(taskId) &&
+      !next.laterOrder.includes(taskId) &&
+      !next.triageQueue.includes(taskId)
+    ) {
+      next.nowOrder.push(taskId);
+    }
+
     return this.commit(next);
   }
 

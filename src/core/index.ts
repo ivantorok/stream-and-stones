@@ -1,4 +1,5 @@
 export {
+  cloneTaskNode,
   DEFAULT_DURATION_MINUTES,
   DURATION_STEPS_MINUTES,
   generateRandomSuffix,
@@ -33,6 +34,7 @@ export {
 export {
   CoreStateMachine,
   createEmptyState,
+  DEFAULT_MAX_HISTORY_SIZE,
   type CoreStateMachineOptions,
   type EngineState,
   type QuickAddPlacement,
@@ -40,6 +42,7 @@ export {
 } from './state.js';
 
 export {
+  areTasksEqual,
   diffModifiedTasks,
   diffRemovedTaskIds,
   extractWorkspaceMeta,

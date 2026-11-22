@@ -162,4 +162,69 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     expect(slots).toHaveLength(1);
     expect(slots[0]?.durationMinutes).toBe(35);
   });
+
+  it('preserves Undo/Redo history and extra YAML frontmatter across external disk reloads', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => '2026-11-22-0100-u999-local',
+    });
+
+    const localTask = await engine.captureThought('Local Task', at(17, 23));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    await engine.stepTaskDuration(localTask.id, 'up'); // 30 -> 45
+    expect(engine.canUndo).toBe(true);
+
+    // Simulate external sync adding a new task AND adding Obsidian tags/project to localTask
+    await writeFile(
+      join(tempDir, '2026-11-22-0101-sync-external.md'),
+      [
+        '---',
+        'id: "2026-11-22-0101-sync-external"',
+        'title: "Synced From Phone"',
+        'status: todo',
+        'anchored: false',
+        'duration: 15',
+        'links: []',
+        '---',
+        '',
+        '# Synced From Phone',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await writeFile(
+      join(tempDir, `${localTask.id}.md`),
+      [
+        '---',
+        `id: "${localTask.id}"`,
+        'title: "Local Task"',
+        'status: todo',
+        'anchored: false',
+        'duration: 45',
+        'links: []',
+        'tags:',
+        '  - deep-work',
+        'project: "Core"',
+        '---',
+        '',
+        '# Local Task',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const { changed } = await engine.reload();
+    expect(changed).toBe(true);
+    expect(engine.canUndo).toBe(true);
+
+    // Undo reverts duration (45 -> 30) on disk WITHOUT losing external tags/project or synced note!
+    await engine.undo();
+    expect(engine.state.tasks[localTask.id]?.duration).toBe(30);
+    const diskLocal = await readFile(join(tempDir, `${localTask.id}.md`), 'utf8');
+    expect(diskLocal).toContain('duration: 30');
+    expect(diskLocal).toContain('tags:\n  - deep-work');
+    expect(diskLocal).toContain('project: "Core"');
+    expect(await readdir(tempDir)).toContain('2026-11-22-0101-sync-external.md');
+  });
 });

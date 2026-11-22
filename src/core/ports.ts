@@ -1,5 +1,5 @@
 import type { EngineState, WorkflowPhase } from './state.js';
-import type { TaskNode } from './types.js';
+import { cloneTaskNode, type TaskNode } from './types.js';
 
 export interface WorkspaceMeta {
   readonly version: 1;
@@ -49,7 +49,7 @@ export function reconcileEngineState(
 ): EngineState {
   const taskRecord: Record<string, TaskNode> = {};
   for (const task of tasks) {
-    taskRecord[task.id] = { ...task, links: [...task.links] };
+    taskRecord[task.id] = cloneTaskNode(task);
   }
 
   const assigned = new Set<string>();
@@ -59,19 +59,22 @@ export function reconcileEngineState(
 
   if (meta) {
     for (const id of meta.nowOrder) {
-      if (taskRecord[id] && !assigned.has(id)) {
+      const task = taskRecord[id];
+      if (task && task.status === 'todo' && !assigned.has(id)) {
         nowOrder.push(id);
         assigned.add(id);
       }
     }
     for (const id of meta.laterOrder) {
-      if (taskRecord[id] && !assigned.has(id)) {
+      const task = taskRecord[id];
+      if (task && task.status === 'todo' && !assigned.has(id)) {
         laterOrder.push(id);
         assigned.add(id);
       }
     }
     for (const id of meta.triageQueue) {
-      if (taskRecord[id] && !assigned.has(id)) {
+      const task = taskRecord[id];
+      if (task && task.status === 'todo' && !assigned.has(id)) {
         triageQueue.push(id);
         assigned.add(id);
       }
@@ -150,7 +153,9 @@ export function diffRemovedTaskIds(prev: EngineState, next: EngineState): string
   return removed;
 }
 
-function areTasksEqual(a: TaskNode, b: TaskNode): boolean {
+export function areTasksEqual(a: TaskNode, b: TaskNode): boolean {
+  const aExtra = a.extraFrontmatter ?? [];
+  const bExtra = b.extraFrontmatter ?? [];
   if (
     a.id !== b.id ||
     a.title !== b.title ||
@@ -159,12 +164,18 @@ function areTasksEqual(a: TaskNode, b: TaskNode): boolean {
     a.due !== b.due ||
     a.duration !== b.duration ||
     a.body !== b.body ||
-    a.links.length !== b.links.length
+    a.links.length !== b.links.length ||
+    aExtra.length !== bExtra.length
   ) {
     return false;
   }
   for (let i = 0; i < a.links.length; i++) {
     if (a.links[i] !== b.links[i]) {
+      return false;
+    }
+  }
+  for (let i = 0; i < aExtra.length; i++) {
+    if (aExtra[i] !== bExtra[i]) {
       return false;
     }
   }

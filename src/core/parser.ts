@@ -109,20 +109,81 @@ function parseInlineArray(raw: string): string[] {
   return items;
 }
 
-function parseYamlBlock(yamlText: string): Record<string, string | string[]> {
+const CORE_FRONTMATTER_KEYS = new Set([
+  'id',
+  'title',
+  'status',
+  'anchored',
+  'due',
+  'duration',
+  'links',
+]);
+
+interface ParsedYamlBlock {
+  readonly fields: Record<string, string | string[]>;
+  readonly extraLines: string[];
+}
+
+function parseYamlBlock(yamlText: string): ParsedYamlBlock {
   const lines = yamlText.split(/\r?\n/);
-  const result: Record<string, string | string[]> = {};
+  const fields: Record<string, string | string[]> = {};
+  const extraLines: string[] = [];
+  let currentKey: string | null = null;
   let currentListKey: string | null = null;
 
-  for (const rawLine of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i]!;
     const trimmed = rawLine.trim();
-    if (trimmed.length === 0 || trimmed.startsWith('#')) {
+    const isIndented = /^[ \t]+/.test(rawLine);
+
+    if (trimmed.length === 0) {
+      if (currentKey !== null && !CORE_FRONTMATTER_KEYS.has(currentKey)) {
+        // Keep blank lines inside multi-line extra YAML blocks (e.g. block scalars)
+        let hasIndentedContinuation = false;
+        for (let j = i + 1; j < lines.length; j++) {
+          const lookahead = lines[j]!;
+          if (lookahead.trim().length === 0) {
+            continue;
+          }
+          hasIndentedContinuation = /^[ \t]+/.test(lookahead);
+          break;
+        }
+        if (hasIndentedContinuation) {
+          extraLines.push(rawLine);
+          continue;
+        }
+      }
+      currentKey = null;
+      currentListKey = null;
       continue;
+    }
+
+    if (!isIndented && trimmed.startsWith('#')) {
+      continue;
+    }
+
+    if (isIndented) {
+      if (currentKey !== null && !CORE_FRONTMATTER_KEYS.has(currentKey)) {
+        extraLines.push(rawLine);
+        continue;
+      }
+      if (trimmed.startsWith('#')) {
+        continue;
+      }
+      if (currentListKey !== null && /^\s*-\s+/.test(rawLine)) {
+        const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ''));
+        const list = fields[currentListKey];
+        if (Array.isArray(list)) {
+          list.push(unquoteYamlString(itemText));
+        }
+        continue;
+      }
+      throw new Error(`Invalid YAML frontmatter line: "${rawLine}"`);
     }
 
     if (currentListKey !== null && /^\s*-\s+/.test(rawLine)) {
       const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ''));
-      const list = result[currentListKey];
+      const list = fields[currentListKey];
       if (Array.isArray(list)) {
         list.push(unquoteYamlString(itemText));
       }
@@ -136,19 +197,26 @@ function parseYamlBlock(yamlText: string): Record<string, string | string[]> {
     }
 
     const key = rawLine.slice(0, colonIdx).trim();
+    currentKey = key;
+
+    if (!CORE_FRONTMATTER_KEYS.has(key)) {
+      extraLines.push(rawLine);
+      continue;
+    }
+
     const rawValue = stripInlineComment(rawLine.slice(colonIdx + 1));
 
     if (rawValue === '') {
-      result[key] = [];
+      fields[key] = [];
       currentListKey = key;
     } else if (rawValue.startsWith('[') && rawValue.endsWith(']')) {
-      result[key] = parseInlineArray(rawValue);
+      fields[key] = parseInlineArray(rawValue);
     } else {
-      result[key] = rawValue;
+      fields[key] = rawValue;
     }
   }
 
-  return result;
+  return { fields, extraLines };
 }
 
 function parseBoolean(value: string | string[] | undefined, field: string): boolean {
@@ -186,7 +254,7 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
 
   const yamlText = match[1]!;
   const body = (match[2] ?? '').replace(/^\r?\n/, '');
-  const fields = parseYamlBlock(yamlText);
+  const { fields, extraLines } = parseYamlBlock(yamlText);
 
   if (typeof fields.id !== 'string' || unquoteYamlString(fields.id).length === 0) {
     throw new Error('Frontmatter field "id" is required.');
@@ -239,6 +307,10 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
     node.due = due;
   }
 
+  if (extraLines.length > 0) {
+    node.extraFrontmatter = extraLines;
+  }
+
   return node;
 }
 
@@ -280,6 +352,10 @@ export function serializeTaskMarkdown(task: TaskNode): string {
   } else {
     const serializedItems = effectiveLinks.map((link) => `"${escapeYamlString(link)}"`).join(', ');
     lines.push(`links: [${serializedItems}]`);
+  }
+
+  if (task.extraFrontmatter && task.extraFrontmatter.length > 0) {
+    lines.push(...task.extraFrontmatter);
   }
 
   lines.push('---', '', body);
