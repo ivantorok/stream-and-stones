@@ -932,7 +932,11 @@
 /* Narrow sidebar / mobile container adaptation */
 @container sns-root (max-width: 520px) {
   .sns-root {
-    padding: 10px 12px 8px;
+    padding:
+      10px
+      calc(12px + env(safe-area-inset-right, 0px))
+      calc(8px + env(safe-area-inset-bottom, 0px))
+      calc(12px + env(safe-area-inset-left, 0px));
   }
 
   .sns-tabs {
@@ -961,5 +965,13 @@
 
   .sns-root input.sns-dump-input {
     font-size: 1.12em;
+  }
+}
+
+/* Keep Brain Dump prompt cleanly visible above mobile virtual keyboards */
+@media (max-height: 480px) {
+  .sns-dump-section {
+    padding-top: 16px;
+    padding-bottom: 16px;
   }
 }

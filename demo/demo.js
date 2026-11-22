@@ -1,6 +1,18 @@
 "use strict";
 (() => {
   // src/core/types.ts
+  function cloneTaskNode(task) {
+    const cloned = {
+      ...task,
+      links: [...task.links]
+    };
+    if (task.extraFrontmatter && task.extraFrontmatter.length > 0) {
+      cloned.extraFrontmatter = [...task.extraFrontmatter];
+    } else {
+      delete cloned.extraFrontmatter;
+    }
+    return cloned;
+  }
   var DEFAULT_DURATION_MINUTES = 30;
   var DURATION_STEPS_MINUTES = [
     1,
@@ -350,18 +362,69 @@
     }
     return items;
   }
+  var CORE_FRONTMATTER_KEYS = /* @__PURE__ */ new Set([
+    "id",
+    "title",
+    "status",
+    "anchored",
+    "due",
+    "duration",
+    "links"
+  ]);
   function parseYamlBlock(yamlText) {
     const lines = yamlText.split(/\r?\n/);
-    const result = {};
+    const fields = {};
+    const extraLines = [];
+    let currentKey = null;
     let currentListKey = null;
-    for (const rawLine of lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const rawLine = lines[i];
       const trimmed = rawLine.trim();
-      if (trimmed.length === 0 || trimmed.startsWith("#")) {
+      const isIndented = /^[ \t]+/.test(rawLine);
+      if (trimmed.length === 0) {
+        if (currentKey !== null && !CORE_FRONTMATTER_KEYS.has(currentKey)) {
+          let hasIndentedContinuation = false;
+          for (let j = i + 1; j < lines.length; j++) {
+            const lookahead = lines[j];
+            if (lookahead.trim().length === 0) {
+              continue;
+            }
+            hasIndentedContinuation = /^[ \t]+/.test(lookahead);
+            break;
+          }
+          if (hasIndentedContinuation) {
+            extraLines.push(rawLine);
+            continue;
+          }
+        }
+        currentKey = null;
+        currentListKey = null;
         continue;
+      }
+      if (!isIndented && trimmed.startsWith("#")) {
+        continue;
+      }
+      if (isIndented) {
+        if (currentKey !== null && !CORE_FRONTMATTER_KEYS.has(currentKey)) {
+          extraLines.push(rawLine);
+          continue;
+        }
+        if (trimmed.startsWith("#")) {
+          continue;
+        }
+        if (currentListKey !== null && /^\s*-\s+/.test(rawLine)) {
+          const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ""));
+          const list = fields[currentListKey];
+          if (Array.isArray(list)) {
+            list.push(unquoteYamlString(itemText));
+          }
+          continue;
+        }
+        throw new Error(`Invalid YAML frontmatter line: "${rawLine}"`);
       }
       if (currentListKey !== null && /^\s*-\s+/.test(rawLine)) {
         const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ""));
-        const list = result[currentListKey];
+        const list = fields[currentListKey];
         if (Array.isArray(list)) {
           list.push(unquoteYamlString(itemText));
         }
@@ -373,17 +436,22 @@
         throw new Error(`Invalid YAML frontmatter line: "${rawLine}"`);
       }
       const key = rawLine.slice(0, colonIdx).trim();
+      currentKey = key;
+      if (!CORE_FRONTMATTER_KEYS.has(key)) {
+        extraLines.push(rawLine);
+        continue;
+      }
       const rawValue = stripInlineComment(rawLine.slice(colonIdx + 1));
       if (rawValue === "") {
-        result[key] = [];
+        fields[key] = [];
         currentListKey = key;
       } else if (rawValue.startsWith("[") && rawValue.endsWith("]")) {
-        result[key] = parseInlineArray(rawValue);
+        fields[key] = parseInlineArray(rawValue);
       } else {
-        result[key] = rawValue;
+        fields[key] = rawValue;
       }
     }
-    return result;
+    return { fields, extraLines };
   }
   function parseBoolean(value, field) {
     if (typeof value !== "string") {
@@ -414,7 +482,7 @@
     }
     const yamlText = match[1];
     const body = (match[2] ?? "").replace(/^\r?\n/, "");
-    const fields = parseYamlBlock(yamlText);
+    const { fields, extraLines } = parseYamlBlock(yamlText);
     if (typeof fields.id !== "string" || unquoteYamlString(fields.id).length === 0) {
       throw new Error('Frontmatter field "id" is required.');
     }
@@ -458,6 +526,9 @@
     if (due !== void 0) {
       node.due = due;
     }
+    if (extraLines.length > 0) {
+      node.extraFrontmatter = extraLines;
+    }
     return node;
   }
   function escapeYamlString(value) {
@@ -491,6 +562,9 @@
       const serializedItems = effectiveLinks.map((link) => `"${escapeYamlString(link)}"`).join(", ");
       lines.push(`links: [${serializedItems}]`);
     }
+    if (task.extraFrontmatter && task.extraFrontmatter.length > 0) {
+      lines.push(...task.extraFrontmatter);
+    }
     lines.push("---", "", body);
     return lines.join("\n");
   }
@@ -502,7 +576,7 @@
   function reconcileEngineState(tasks, meta) {
     const taskRecord = {};
     for (const task of tasks) {
-      taskRecord[task.id] = { ...task, links: [...task.links] };
+      taskRecord[task.id] = cloneTaskNode(task);
     }
     const assigned = /* @__PURE__ */ new Set();
     const nowOrder = [];
@@ -510,19 +584,22 @@
     const triageQueue = [];
     if (meta) {
       for (const id of meta.nowOrder) {
-        if (taskRecord[id] && !assigned.has(id)) {
+        const task = taskRecord[id];
+        if (task && task.status === "todo" && !assigned.has(id)) {
           nowOrder.push(id);
           assigned.add(id);
         }
       }
       for (const id of meta.laterOrder) {
-        if (taskRecord[id] && !assigned.has(id)) {
+        const task = taskRecord[id];
+        if (task && task.status === "todo" && !assigned.has(id)) {
           laterOrder.push(id);
           assigned.add(id);
         }
       }
       for (const id of meta.triageQueue) {
-        if (taskRecord[id] && !assigned.has(id)) {
+        const task = taskRecord[id];
+        if (task && task.status === "todo" && !assigned.has(id)) {
           triageQueue.push(id);
           assigned.add(id);
         }
@@ -583,11 +660,18 @@
     return removed;
   }
   function areTasksEqual(a, b) {
-    if (a.id !== b.id || a.title !== b.title || a.status !== b.status || a.anchored !== b.anchored || a.due !== b.due || a.duration !== b.duration || a.body !== b.body || a.links.length !== b.links.length) {
+    const aExtra = a.extraFrontmatter ?? [];
+    const bExtra = b.extraFrontmatter ?? [];
+    if (a.id !== b.id || a.title !== b.title || a.status !== b.status || a.anchored !== b.anchored || a.due !== b.due || a.duration !== b.duration || a.body !== b.body || a.links.length !== b.links.length || aExtra.length !== bExtra.length) {
       return false;
     }
     for (let i = 0; i < a.links.length; i++) {
       if (a.links[i] !== b.links[i]) {
+        return false;
+      }
+    }
+    for (let i = 0; i < aExtra.length; i++) {
+      if (aExtra[i] !== bExtra[i]) {
         return false;
       }
     }
@@ -639,10 +723,34 @@
   }
 
   // src/core/state.ts
-  function cloneState(state) {
+  var DEFAULT_MAX_HISTORY_SIZE = 100;
+  function areStringArraysEqual(a, b) {
+    const listA = a ?? [];
+    const listB = b ?? [];
+    return listA.length === listB.length && listA.every((item, idx) => item === listB[idx]);
+  }
+  function areStatesEqual(a, b) {
+    if (a.phase !== b.phase || !areStringArraysEqual(a.triageQueue, b.triageQueue) || !areStringArraysEqual(a.nowOrder, b.nowOrder) || !areStringArraysEqual(a.laterOrder, b.laterOrder)) {
+      return false;
+    }
+    const aKeys = Object.keys(a.tasks);
+    const bKeys = Object.keys(b.tasks);
+    if (aKeys.length !== bKeys.length) {
+      return false;
+    }
+    for (const id of aKeys) {
+      const taskA = a.tasks[id];
+      const taskB = b.tasks[id];
+      if (!taskA || !taskB || !areTasksEqual(taskA, taskB)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  function cloneStateDeep(state) {
     const clonedTasks = {};
     for (const [id, task] of Object.entries(state.tasks)) {
-      clonedTasks[id] = { ...task, links: [...task.links] };
+      clonedTasks[id] = cloneTaskNode(task);
     }
     return {
       phase: state.phase,
@@ -650,6 +758,109 @@
       triageQueue: [...state.triageQueue],
       nowOrder: [...state.nowOrder],
       laterOrder: [...state.laterOrder]
+    };
+  }
+  function cloneState(state) {
+    return {
+      phase: state.phase,
+      tasks: { ...state.tasks },
+      triageQueue: [...state.triageQueue],
+      nowOrder: [...state.nowOrder],
+      laterOrder: [...state.laterOrder]
+    };
+  }
+  function mergeExternalTaskChange(snapTask, prevTask, incTask) {
+    if (areTasksEqual(snapTask, prevTask)) {
+      return cloneTaskNode(incTask);
+    }
+    const merged = cloneTaskNode(snapTask);
+    if (prevTask.title !== incTask.title && snapTask.title === prevTask.title) {
+      merged.title = incTask.title;
+    }
+    if (prevTask.status !== incTask.status && snapTask.status === prevTask.status) {
+      merged.status = incTask.status;
+    }
+    if (prevTask.duration !== incTask.duration && snapTask.duration === prevTask.duration) {
+      merged.duration = incTask.duration;
+    }
+    if ((prevTask.anchored !== incTask.anchored || prevTask.due !== incTask.due) && snapTask.anchored === prevTask.anchored && snapTask.due === prevTask.due) {
+      merged.anchored = incTask.anchored;
+      if (incTask.due !== void 0) {
+        merged.due = incTask.due;
+      } else {
+        delete merged.due;
+      }
+    }
+    if ((prevTask.body !== incTask.body || !areStringArraysEqual(prevTask.links, incTask.links)) && snapTask.body === prevTask.body && areStringArraysEqual(snapTask.links, prevTask.links)) {
+      if (incTask.body !== void 0) {
+        merged.body = incTask.body;
+      } else {
+        delete merged.body;
+      }
+      merged.links = [...incTask.links];
+    }
+    if (!areStringArraysEqual(prevTask.extraFrontmatter, incTask.extraFrontmatter) && areStringArraysEqual(snapTask.extraFrontmatter, prevTask.extraFrontmatter)) {
+      if (incTask.extraFrontmatter && incTask.extraFrontmatter.length > 0) {
+        merged.extraFrontmatter = [...incTask.extraFrontmatter];
+      } else {
+        delete merged.extraFrontmatter;
+      }
+    }
+    return merged;
+  }
+  function rebaseSnapshotAgainstExternal(snapshot, prev, incoming) {
+    const tasks = { ...snapshot.tasks };
+    const externallyAddedIds = [];
+    for (const [id, incTask] of Object.entries(incoming.tasks)) {
+      const prevTask = prev.tasks[id];
+      if (!prevTask) {
+        externallyAddedIds.push(id);
+        if (!(id in tasks)) {
+          tasks[id] = cloneTaskNode(incTask);
+        }
+      } else if (!areTasksEqual(prevTask, incTask)) {
+        const snapTask = tasks[id];
+        if (snapTask) {
+          tasks[id] = mergeExternalTaskChange(snapTask, prevTask, incTask);
+        }
+      }
+    }
+    for (const [id, prevTask] of Object.entries(prev.tasks)) {
+      if (!(id in incoming.tasks)) {
+        const snapTask = tasks[id];
+        if (snapTask && areTasksEqual(snapTask, prevTask)) {
+          delete tasks[id];
+        }
+      }
+    }
+    const keepActive = (id) => {
+      const task = tasks[id];
+      return Boolean(task && task.status === "todo");
+    };
+    const triageQueue = snapshot.triageQueue.filter(keepActive);
+    const nowOrder = snapshot.nowOrder.filter(keepActive);
+    const laterOrder = snapshot.laterOrder.filter(keepActive);
+    const presentInAnyBucket = /* @__PURE__ */ new Set([...triageQueue, ...nowOrder, ...laterOrder]);
+    for (const id of externallyAddedIds) {
+      const task = tasks[id];
+      if (!task || task.status !== "todo" || presentInAnyBucket.has(id)) {
+        continue;
+      }
+      if (incoming.nowOrder.includes(id)) {
+        nowOrder.push(id);
+      } else if (incoming.laterOrder.includes(id)) {
+        laterOrder.push(id);
+      } else if (incoming.triageQueue.includes(id)) {
+        triageQueue.push(id);
+      }
+      presentInAnyBucket.add(id);
+    }
+    return {
+      phase: snapshot.phase,
+      tasks,
+      triageQueue,
+      nowOrder,
+      laterOrder
     };
   }
   function createEmptyState() {
@@ -666,9 +877,14 @@
     undoStack = [];
     redoStack = [];
     idGenerator;
+    maxHistorySize;
     constructor(options = {}) {
-      this.current = options.initialState ? cloneState(options.initialState) : createEmptyState();
+      this.current = options.initialState ? cloneStateDeep(options.initialState) : createEmptyState();
       this.idGenerator = options.idGenerator ?? ((title, timestamp) => generateTaskId(title, timestamp));
+      this.maxHistorySize = Math.max(
+        0,
+        Math.floor(options.maxHistorySize ?? DEFAULT_MAX_HISTORY_SIZE)
+      );
     }
     static fromStorage(tasks, meta, options = {}) {
       return new _CoreStateMachine({
@@ -688,10 +904,51 @@
     get canRedo() {
       return this.redoStack.length > 0;
     }
+    get undoDepth() {
+      return this.undoStack.length;
+    }
+    get redoDepth() {
+      return this.redoStack.length;
+    }
+    pushUndoSnapshot(snapshot) {
+      if (this.maxHistorySize <= 0) {
+        return;
+      }
+      this.undoStack.push(snapshot);
+      if (this.undoStack.length > this.maxHistorySize) {
+        this.undoStack.splice(0, this.undoStack.length - this.maxHistorySize);
+      }
+    }
     commit(next) {
-      this.undoStack.push(this.current);
+      this.pushUndoSnapshot(this.current);
       this.redoStack = [];
       this.current = next;
+      return this.current;
+    }
+    /**
+     * Reconciles externally loaded state (e.g. from disk or Obsidian Sync) into the machine
+     * while preserving and rebasing local Undo/Redo history against non-conflicting external edits.
+     */
+    syncExternalState(nextState) {
+      const incoming = cloneStateDeep(nextState);
+      const prev = this.current;
+      if (this.undoStack.length > 0) {
+        this.undoStack = this.undoStack.map(
+          (snap) => rebaseSnapshotAgainstExternal(snap, prev, incoming)
+        );
+        while (this.undoStack.length > 0 && areStatesEqual(this.undoStack[this.undoStack.length - 1], incoming)) {
+          this.undoStack.pop();
+        }
+      }
+      if (this.redoStack.length > 0) {
+        this.redoStack = this.redoStack.map(
+          (snap) => rebaseSnapshotAgainstExternal(snap, prev, incoming)
+        );
+        while (this.redoStack.length > 0 && areStatesEqual(this.redoStack[this.redoStack.length - 1], incoming)) {
+          this.redoStack.pop();
+        }
+      }
+      this.current = incoming;
       return this.current;
     }
     undo() {
@@ -708,7 +965,7 @@
       if (!next) {
         return this.current;
       }
-      this.undoStack.push(this.current);
+      this.pushUndoSnapshot(this.current);
       this.current = next;
       return this.current;
     }
@@ -890,8 +1147,7 @@
       }
       const next = cloneState(this.current);
       next.tasks[taskId] = {
-        ...existing,
-        links: [...existing.links],
+        ...cloneTaskNode(existing),
         duration: nextDuration
       };
       return this.commit(next);
@@ -943,8 +1199,7 @@
       }
       const next = cloneState(this.current);
       next.tasks[taskId] = {
-        ...existing,
-        links: [...existing.links],
+        ...cloneTaskNode(existing),
         title
       };
       return this.commit(next);
@@ -963,7 +1218,7 @@
       }
       const next = cloneState(this.current);
       next.tasks[taskId] = {
-        ...existing,
+        ...cloneTaskNode(existing),
         body,
         links
       };
@@ -987,8 +1242,7 @@
       }
       const next = cloneState(this.current);
       const updated = {
-        ...existing,
-        links: [...existing.links],
+        ...cloneTaskNode(existing),
         anchored
       };
       if (anchored && due) {
@@ -1018,6 +1272,8 @@
     }
     /**
      * Marks a task as 'done' or 'todo'.
+     * Completed tasks are pruned from active ordering buckets (`nowOrder`, `laterOrder`, `triageQueue`)
+     * so workspace metadata stays lean over time; Undo restores the exact previous bucket & position.
      */
     setStatus(taskId, status) {
       const existing = this.current.tasks[taskId];
@@ -1029,10 +1285,16 @@
       }
       const next = cloneState(this.current);
       next.tasks[taskId] = {
-        ...existing,
-        links: [...existing.links],
+        ...cloneTaskNode(existing),
         status
       };
+      if (status === "done") {
+        next.nowOrder = next.nowOrder.filter((id) => id !== taskId);
+        next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
+        next.triageQueue = next.triageQueue.filter((id) => id !== taskId);
+      } else if (!next.nowOrder.includes(taskId) && !next.laterOrder.includes(taskId) && !next.triageQueue.includes(taskId)) {
+        next.nowOrder.push(taskId);
+      }
       return this.commit(next);
     }
     /**
@@ -1087,12 +1349,150 @@
     }
   };
 
+  // src/core/interactions.ts
+  var PHASE_ORDER = ["dump", "triage", "agenda"];
+  function cycleWorkflowPhase(current, direction) {
+    const idx = PHASE_ORDER.indexOf(current);
+    return PHASE_ORDER[(idx + direction + PHASE_ORDER.length) % PHASE_ORDER.length];
+  }
+  function deleteLastWord(text) {
+    return text.replace(/\s*\S+\s*$/, "");
+  }
+  function findTimelineSearchMatches(slots, query) {
+    const needle = query.trim().toLowerCase();
+    if (needle.length === 0) {
+      return [];
+    }
+    const matches = [];
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      if (slot.kind === "task" && slot.task && slot.task.title.toLowerCase().includes(needle)) {
+        matches.push(i);
+      } else if (slot.kind === "ghost" && "ghost gap".includes(needle)) {
+        matches.push(i);
+      }
+    }
+    return matches;
+  }
+  function findLaterSearchMatches(tasks, query) {
+    const needle = query.trim().toLowerCase();
+    if (needle.length === 0) {
+      return [];
+    }
+    const matches = [];
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i];
+      if (task && task.title.toLowerCase().includes(needle)) {
+        matches.push(i);
+      }
+    }
+    return matches;
+  }
+  function resolveNextSearchMatchIndex(matches, currentIndex, direction, includeCurrent = false) {
+    if (matches.length === 0) {
+      return null;
+    }
+    if (direction === 1) {
+      const next = matches.find((idx) => includeCurrent ? idx >= currentIndex : idx > currentIndex);
+      return next ?? matches[0];
+    }
+    for (let i = matches.length - 1; i >= 0; i--) {
+      const idx = matches[i];
+      if (includeCurrent ? idx <= currentIndex : idx < currentIndex) {
+        return idx;
+      }
+    }
+    return matches[matches.length - 1];
+  }
+  function resolveContextualQuickAdd(ctx) {
+    if (ctx.laterOpen) {
+      const afterTaskId = ctx.selectedLaterTaskId ?? null;
+      return {
+        placement: { target: "later-after", afterTaskId },
+        promptLabel: afterTaskId ? "Add below (Later)" : "Add to Later",
+        placeholder: afterTaskId ? "Add task below selected (Later)\u2026" : "Add task to Later\u2026"
+      };
+    }
+    if (ctx.phase === "triage") {
+      return {
+        placement: { target: "triage-next" },
+        promptLabel: "Add next (Triage)",
+        placeholder: "Add next in Triage\u2026"
+      };
+    }
+    const selected = ctx.timeline[ctx.selectedIndex];
+    if (selected?.kind === "task" && !selected.anchored && selected.task) {
+      return {
+        placement: { target: "now-after", afterTaskId: selected.task.id },
+        promptLabel: "Add below cursor",
+        placeholder: "Add task below cursor\u2026"
+      };
+    }
+    if (selected) {
+      const nextLiquid = ctx.timeline.slice(ctx.selectedIndex + 1).find((slot) => slot.kind === "task" && !slot.anchored && slot.task !== void 0);
+      return {
+        placement: nextLiquid?.task ? { target: "now-after", beforeTaskId: nextLiquid.task.id } : { target: "now-after" },
+        promptLabel: "Add below cursor",
+        placeholder: "Add task below cursor\u2026"
+      };
+    }
+    return {
+      placement: { target: "now-after" },
+      promptLabel: "Add to Agenda",
+      placeholder: "Add task to Agenda\u2026"
+    };
+  }
+  function formatQuickAddStatus(title, placement) {
+    if (placement.target === "now-after") {
+      return `Added "${title}" to Agenda.`;
+    }
+    if (placement.target === "later-after") {
+      return `Added "${title}" to Later.`;
+    }
+    if (placement.target === "triage-next") {
+      return `Added "${title}" next in Triage.`;
+    }
+    return `Appended "${title}" to Triage.`;
+  }
+  function getLiquidReorderTargetIndex(state, taskId, delta) {
+    const target = state.tasks[taskId];
+    if (!target || target.anchored || target.status !== "todo") {
+      return null;
+    }
+    const liquidIndices = [];
+    for (let i = 0; i < state.nowOrder.length; i++) {
+      const id = state.nowOrder[i];
+      const task = state.tasks[id];
+      if (task && task.status === "todo" && !task.anchored) {
+        liquidIndices.push(i);
+      }
+    }
+    const currentPos = liquidIndices.findIndex((idx) => state.nowOrder[idx] === taskId);
+    if (currentPos === -1) {
+      return null;
+    }
+    const nextPos = currentPos + delta;
+    if (nextPos < 0 || nextPos >= liquidIndices.length) {
+      return null;
+    }
+    return liquidIndices[nextPos];
+  }
+  function canReorderLiquidTask(state, taskId, delta) {
+    return getLiquidReorderTargetIndex(state, taskId, delta) !== null;
+  }
+  function formatDurationBadge(ownDurationMinutes, rollupDurationMinutes, linkedTodoCount) {
+    if (linkedTodoCount > 0 && rollupDurationMinutes !== ownDurationMinutes) {
+      return `${rollupDurationMinutes}m (${ownDurationMinutes}m + ${linkedTodoCount})`;
+    }
+    return `${rollupDurationMinutes}m`;
+  }
+
   // src/adapters/persistent-engine.ts
-  function areStringArraysEqual(a, b) {
+  function areStringArraysEqual2(a, b) {
     return a.length === b.length && a.every((item, idx) => item === b[idx]);
   }
   function areEngineStatesEqual(a, b) {
-    if (a.phase !== b.phase || !areStringArraysEqual(a.triageQueue, b.triageQueue) || !areStringArraysEqual(a.nowOrder, b.nowOrder) || !areStringArraysEqual(a.laterOrder, b.laterOrder)) {
+    if (a.phase !== b.phase || !areStringArraysEqual2(a.triageQueue, b.triageQueue) || !areStringArraysEqual2(a.nowOrder, b.nowOrder) || !areStringArraysEqual2(a.laterOrder, b.laterOrder)) {
       return false;
     }
     const aIds = Object.keys(a.tasks);
@@ -1126,7 +1526,8 @@
     }
     /**
      * Waits for any in-flight persistence writes to finish, then reloads all Markdown files
-     * and workspace metadata from storage, reconciling external edits cleanly.
+     * and workspace metadata from storage, reconciling external edits cleanly while preserving
+     * and rebasing local Undo/Redo history.
      */
     async reload() {
       await this.writeQueue;
@@ -1135,10 +1536,10 @@
         this.repository.loadTasks(),
         this.repository.loadWorkspaceMeta()
       ]);
-      const nextMachine = CoreStateMachine.fromStorage(tasks, meta, this.machineOptions);
-      const changed = !areEngineStatesEqual(prevState, nextMachine.state);
+      const reconciled = reconcileEngineState(tasks, meta);
+      const changed = !areEngineStatesEqual(prevState, reconciled);
       if (changed) {
-        this._machine = nextMachine;
+        this._machine.syncExternalState(reconciled);
       }
       return { state: this._machine.state, warnings, changed };
     }
@@ -1639,38 +2040,18 @@
         return null;
       }
       const task = await this.engine.insertThought(trimmed, placement, this.nowFn());
-      if (placement.target === "now-after") {
-        this.setStatus(`Added "${task.title}" to Agenda.`);
-      } else if (placement.target === "later-after") {
-        this.setStatus(`Added "${task.title}" to Later.`);
-      } else if (placement.target === "triage-next") {
-        this.setStatus(`Added "${task.title}" next in Triage.`);
-      } else {
-        this.setStatus(`Appended "${task.title}" to Triage.`);
-      }
+      this.setStatus(formatQuickAddStatus(task.title, placement));
       this.emit();
       return task;
     }
     async reorderLiquid(taskId, delta) {
       const state = this.engine.state;
       const target = state.tasks[taskId];
-      if (!target || target.anchored || target.status !== "todo") {
+      const targetNowIndex = getLiquidReorderTargetIndex(state, taskId, delta);
+      if (!target || targetNowIndex === null) {
         return;
       }
-      const liquidIndices = [];
-      for (let i = 0; i < state.nowOrder.length; i++) {
-        const id = state.nowOrder[i];
-        const task = state.tasks[id];
-        if (task && task.status === "todo" && !task.anchored) {
-          liquidIndices.push(i);
-        }
-      }
-      const pos = liquidIndices.findIndex((idx) => state.nowOrder[idx] === taskId);
-      const nextPos = pos + delta;
-      if (pos === -1 || nextPos < 0 || nextPos >= liquidIndices.length) {
-        return;
-      }
-      await this.engine.reorderNow(taskId, liquidIndices[nextPos]);
+      await this.engine.reorderNow(taskId, targetNowIndex);
       this.setStatus(`Moved "${target.title}" ${delta > 0 ? "down" : "up"}.`);
       this.emit();
     }
@@ -1859,9 +2240,32 @@
     }
   };
 
-  // src/obsidian/renderer.ts
-  function deleteLastWord(text) {
-    return text.replace(/\s*\S+\s*$/, "");
+  // src/obsidian/views/dom-utils.ts
+  function createEmptyDomRefs() {
+    return {
+      rootEl: null,
+      clockEl: null,
+      dumpPromptEl: null,
+      dumpInputEl: null,
+      dumpCountEl: null,
+      footerStatusEl: null,
+      triageTabEl: null,
+      triageCountBadgeEl: null,
+      laterToggleBtnEl: null,
+      undoBtnEl: null,
+      redoBtnEl: null,
+      activeInlineInputEl: null,
+      slotCardEls: [],
+      slotTimeEls: [],
+      renderedSlotKeys: [],
+      renderedSlotDurations: [],
+      laterItemEls: [],
+      keyhintsEl: null,
+      lastRenderedPhase: null,
+      lastRenderedState: null,
+      lastRenderedLaterOpen: false,
+      lastRenderedHelpOpen: false
+    };
   }
   function clearElement(el) {
     while (el.firstChild) {
@@ -1874,12 +2278,6 @@
   function slotKey(slot) {
     return slot.kind === "task" ? `task:${slot.task.id}` : `ghost:${ghostKey(slot.ghost)}`;
   }
-  function formatDurationBadge(slot) {
-    if (slot.linkedTodoCount > 0 && slot.rollupDurationMinutes !== slot.ownDurationMinutes) {
-      return `${slot.rollupDurationMinutes}m (${slot.ownDurationMinutes}m + ${slot.linkedTodoCount})`;
-    }
-    return `${slot.rollupDurationMinutes}m`;
-  }
   function isEditableTarget(target) {
     if (!target) {
       return false;
@@ -1887,7 +2285,6 @@
     const tag = target.tagName.toUpperCase();
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   }
-  var PHASE_ORDER = ["dump", "triage", "agenda"];
   function getAltPhaseShortcut(ev) {
     if (!ev.altKey || ev.ctrlKey || ev.metaKey) {
       return null;
@@ -1903,6 +2300,1826 @@
     }
     return null;
   }
+  function createDomElement(doc, tag, className, text, attrs) {
+    const node = doc.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== void 0) {
+      node.textContent = text;
+    }
+    if (attrs) {
+      for (const [key, value] of Object.entries(attrs)) {
+        node.setAttribute(key, value);
+      }
+    }
+    return node;
+  }
+  function createDomButton(doc, isDisposed, label, className, action, onClick, options = {}) {
+    const btn = createDomElement(doc, "button", className, label, {
+      "data-action": action,
+      ...options.extraAttrs
+    });
+    btn.type = "button";
+    if (options.disabled) {
+      btn.disabled = true;
+    }
+    if (options.title) {
+      btn.title = options.title;
+    }
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!btn.disabled && !isDisposed()) {
+        onClick();
+      }
+    });
+    return btn;
+  }
+  function createDomKeyedAction(doc, isDisposed, shortcut, label, className, action, onClick) {
+    const btn = createDomElement(doc, "button", className, void 0, { "data-action": action });
+    btn.type = "button";
+    btn.appendChild(createDomElement(doc, "kbd", "sns-kbd", shortcut));
+    btn.appendChild(createDomElement(doc, "span", void 0, label));
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!isDisposed()) {
+        onClick();
+      }
+    });
+    return btn;
+  }
+
+  // src/obsidian/views/keyboard.ts
+  function handleRendererKeyDown(host, ev) {
+    if (host.disposed) {
+      return;
+    }
+    if (isEditableTarget(ev.target)) {
+      return;
+    }
+    const key = ev.key;
+    const mod = Boolean(ev.ctrlKey || ev.metaKey);
+    const snapshot = host.viewModel.getSnapshot();
+    if (host.helpOpen) {
+      if (key === "Escape" || key === "?") {
+        ev.preventDefault();
+        host.helpOpen = false;
+        host.pendingFocusTarget = "root";
+        host.renderSnapshot(snapshot);
+      }
+      return;
+    }
+    if (mod && key.toLowerCase() === "z") {
+      ev.preventDefault();
+      const canRun = ev.shiftKey ? snapshot.canRedo : snapshot.canUndo;
+      if (canRun) {
+        host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+        host.runAsync(() => ev.shiftKey ? host.viewModel.redo() : host.viewModel.undo());
+      }
+      return;
+    }
+    if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "r") {
+      ev.preventDefault();
+      if (snapshot.canRedo) {
+        host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+        host.runAsync(() => host.viewModel.redo());
+      }
+      return;
+    }
+    const altPhase = getAltPhaseShortcut(ev);
+    if (altPhase && !host.helpOpen) {
+      ev.preventDefault();
+      host.switchToPhase(altPhase);
+      return;
+    }
+    if (mod || ev.altKey) {
+      return;
+    }
+    if (key === "Tab" && !host.hasOpenInlineEditor()) {
+      ev.preventDefault();
+      host.cyclePhase(snapshot.phase, ev.shiftKey ? -1 : 1);
+      return;
+    }
+    if (key === "?") {
+      ev.preventDefault();
+      host.helpOpen = true;
+      host.pendingFocusTarget = "root";
+      host.renderSnapshot(snapshot);
+      return;
+    }
+    if (key === "1") {
+      ev.preventDefault();
+      if (snapshot.phase === "dump" && !host.laterDrawerOpen && host.dumpNormalMode) {
+        host.setDumpNormalMode(false, snapshot);
+        host.dom.dumpInputEl?.focus?.();
+        return;
+      }
+      host.switchToPhase("dump");
+      return;
+    }
+    if (key === "2") {
+      ev.preventDefault();
+      host.switchToPhase("triage");
+      return;
+    }
+    if (key === "3") {
+      ev.preventDefault();
+      host.switchToPhase("agenda");
+      return;
+    }
+    if (key === "u") {
+      ev.preventDefault();
+      if (snapshot.canUndo) {
+        host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+        host.runAsync(() => host.viewModel.undo());
+      }
+      return;
+    }
+    if (key === "R") {
+      ev.preventDefault();
+      host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+      host.runAsync(() => host.viewModel.reloadFromVault());
+      return;
+    }
+    if (key === "L") {
+      ev.preventDefault();
+      host.laterDrawerOpen = !host.laterDrawerOpen;
+      host.pendingFocusTarget = "root";
+      host.renderSnapshot(snapshot);
+      return;
+    }
+    if (host.laterDrawerOpen) {
+      if (key === "a") {
+        ev.preventDefault();
+        host.openAppendEditor(snapshot);
+        return;
+      }
+      handleLaterKeyDown(host, ev, snapshot);
+      return;
+    }
+    if (key === "a" && snapshot.phase !== "dump") {
+      ev.preventDefault();
+      host.openAppendEditor(snapshot);
+      return;
+    }
+    if (snapshot.phase === "dump") {
+      if (key === "Escape") {
+        ev.preventDefault();
+        host.dumpNormalMode = false;
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.finishDump());
+      } else if (key === "i" || key === "a" || key === "Enter") {
+        ev.preventDefault();
+        host.setDumpNormalMode(false, snapshot);
+        if (host.dom.dumpInputEl && host.dom.dumpInputEl.isConnected !== false) {
+          host.dom.dumpInputEl.focus?.();
+        } else {
+          host.pendingFocusTarget = "dump";
+          host.renderSnapshot(snapshot);
+        }
+      }
+      return;
+    }
+    if (snapshot.phase === "triage") {
+      handleTriageKeyDown(host, ev, snapshot);
+      return;
+    }
+    handleAgendaKeyDown(host, ev, snapshot);
+  }
+  function handleLaterKeyDown(host, ev, snapshot) {
+    const key = ev.key;
+    const tasks = snapshot.laterTasks;
+    if (key === "Escape") {
+      ev.preventDefault();
+      if (host.searchQuery.length > 0) {
+        host.searchQuery = "";
+        host.pendingFocusTarget = "root";
+        host.renderSnapshot(snapshot);
+        return;
+      }
+      host.laterDrawerOpen = false;
+      host.pendingFocusTarget = "root";
+      host.renderSnapshot(snapshot);
+      return;
+    }
+    if (key === "/") {
+      ev.preventDefault();
+      host.openSearchEditor();
+      return;
+    }
+    if (key === "n" && host.searchQuery.length > 0) {
+      ev.preventDefault();
+      host.jumpToSearchMatch(snapshot, 1, false);
+      return;
+    }
+    if (key === "N" && host.searchQuery.length > 0) {
+      ev.preventDefault();
+      host.jumpToSearchMatch(snapshot, -1, false);
+      return;
+    }
+    if (key === "j" || key === "ArrowDown") {
+      ev.preventDefault();
+      host.selectLaterAt(host.laterSelectedIndex + 1, snapshot);
+      return;
+    }
+    if (key === "k" || key === "ArrowUp") {
+      ev.preventDefault();
+      host.selectLaterAt(host.laterSelectedIndex - 1, snapshot);
+      return;
+    }
+    if (key === "g") {
+      ev.preventDefault();
+      host.selectLaterAt(0, snapshot);
+      return;
+    }
+    if (key === "G") {
+      ev.preventDefault();
+      host.selectLaterAt(tasks.length - 1, snapshot);
+      return;
+    }
+    const selected = tasks[host.laterSelectedIndex];
+    if (!selected) {
+      return;
+    }
+    if (key === "l" || key === "Enter") {
+      ev.preventDefault();
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.promoteToNow(selected.id));
+      return;
+    }
+    if (key === "x" || key === " ") {
+      ev.preventDefault();
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.setTaskStatus(selected.id, "done"));
+      return;
+    }
+    if (key === "r") {
+      ev.preventDefault();
+      host.openRenameEditorForTask(selected, false);
+      return;
+    }
+    if (key === "o" && host.onOpenTask) {
+      ev.preventDefault();
+      host.runAsync(async () => host.onOpenTask(selected.id));
+    }
+  }
+  function handleTriageKeyDown(host, ev, snapshot) {
+    const key = ev.key;
+    if (key === "l" || key === "ArrowRight") {
+      ev.preventDefault();
+      if (snapshot.triageCard) {
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.triageDecision("now"));
+      }
+      return;
+    }
+    if (key === "h" || key === "ArrowLeft") {
+      ev.preventDefault();
+      if (snapshot.triageCard) {
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.triageDecision("later"));
+      }
+      return;
+    }
+    if (key === "A") {
+      ev.preventDefault();
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.acceptAllTriage());
+      return;
+    }
+    if (key === "r" && snapshot.triageCard) {
+      ev.preventDefault();
+      host.openRenameEditorForTask(snapshot.triageCard, false);
+      return;
+    }
+    if (key === "o" && snapshot.triageCard && host.onOpenTask) {
+      ev.preventDefault();
+      host.runAsync(async () => host.onOpenTask(snapshot.triageCard.id));
+      return;
+    }
+    if (key === "Enter" && !snapshot.triageCard) {
+      ev.preventDefault();
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.setPhase("agenda"));
+    }
+  }
+  function handleAgendaKeyDown(host, ev, snapshot) {
+    const key = ev.key;
+    const timeline = snapshot.timeline;
+    if (key === "Escape" && host.searchQuery.length > 0) {
+      ev.preventDefault();
+      host.searchQuery = "";
+      host.pendingFocusTarget = "root";
+      host.renderSnapshot(snapshot);
+      return;
+    }
+    if (key === "/") {
+      ev.preventDefault();
+      host.openSearchEditor();
+      return;
+    }
+    if (key === "n" && host.searchQuery.length > 0) {
+      ev.preventDefault();
+      host.jumpToSearchMatch(snapshot, 1, false);
+      return;
+    }
+    if (key === "N" && host.searchQuery.length > 0) {
+      ev.preventDefault();
+      host.jumpToSearchMatch(snapshot, -1, false);
+      return;
+    }
+    if (key === "j" || key === "ArrowDown" && !ev.shiftKey) {
+      ev.preventDefault();
+      host.selectSlotAt(host.selectedIndex + 1, snapshot);
+      return;
+    }
+    if (key === "k" || key === "ArrowUp" && !ev.shiftKey) {
+      ev.preventDefault();
+      host.selectSlotAt(host.selectedIndex - 1, snapshot);
+      return;
+    }
+    if (key === "g") {
+      ev.preventDefault();
+      host.selectSlotAt(0, snapshot);
+      return;
+    }
+    if (key === "G") {
+      ev.preventDefault();
+      host.selectSlotAt(timeline.length - 1, snapshot);
+      return;
+    }
+    const selected = timeline[host.selectedIndex];
+    if (!selected) {
+      return;
+    }
+    if (selected.kind === "ghost") {
+      if (key === "m" || key === "Enter") {
+        ev.preventDefault();
+        host.openGhostEditor(selected);
+      }
+      return;
+    }
+    const task = selected.task;
+    if (key === "J" || key === "ArrowDown" && ev.shiftKey) {
+      ev.preventDefault();
+      if (!selected.anchored && canReorderLiquidTask(host.viewModel.engine.state, task.id, 1)) {
+        host.selectedSlotKey = `task:${task.id}`;
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.reorderLiquid(task.id, 1));
+      }
+      return;
+    }
+    if (key === "K" || key === "ArrowUp" && ev.shiftKey) {
+      ev.preventDefault();
+      if (!selected.anchored && canReorderLiquidTask(host.viewModel.engine.state, task.id, -1)) {
+        host.selectedSlotKey = `task:${task.id}`;
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.reorderLiquid(task.id, -1));
+      }
+      return;
+    }
+    if (key === "+" || key === "=" || key === "]") {
+      ev.preventDefault();
+      host.selectedSlotKey = `task:${task.id}`;
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.stepDuration(task.id, "up"));
+      return;
+    }
+    if (key === "-" || key === "[") {
+      ev.preventDefault();
+      host.selectedSlotKey = `task:${task.id}`;
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.stepDuration(task.id, "down"));
+      return;
+    }
+    if (key === "S") {
+      ev.preventDefault();
+      host.openAnchorEditor(selected);
+      return;
+    }
+    if (key === "s") {
+      ev.preventDefault();
+      host.selectedSlotKey = `task:${task.id}`;
+      host.pendingFocusTarget = "root";
+      if (selected.anchored) {
+        host.runAsync(() => host.viewModel.unanchorStone(task.id));
+      } else {
+        host.runAsync(() => host.viewModel.anchorStoneAtCurrentPosition(task.id));
+      }
+      return;
+    }
+    if (key === "r") {
+      ev.preventDefault();
+      host.openRenameEditor(selected);
+      return;
+    }
+    if (key === "x" || key === " ") {
+      ev.preventDefault();
+      host.selectedSlotKey = null;
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.setTaskStatus(task.id, "done"));
+      return;
+    }
+    if (key === "d") {
+      ev.preventDefault();
+      host.selectedSlotKey = null;
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.deferToLater(task.id));
+      return;
+    }
+    if (key === "o" || key === "Enter") {
+      if (host.onOpenTask) {
+        ev.preventDefault();
+        host.runAsync(async () => host.onOpenTask(task.id));
+      }
+    }
+  }
+
+  // src/obsidian/views/phase-agenda.ts
+  function updateAgendaClockInPlace(dom, snapshot) {
+    if (dom.slotCardEls.length === 0 || dom.slotCardEls.length !== snapshot.timeline.length || dom.slotTimeEls.length !== snapshot.timeline.length || dom.renderedSlotKeys.length !== snapshot.timeline.length || dom.renderedSlotDurations.length !== snapshot.timeline.length) {
+      return false;
+    }
+    for (let i = 0; i < snapshot.timeline.length; i++) {
+      const slot = snapshot.timeline[i];
+      if (slotKey(slot) !== dom.renderedSlotKeys[i]) {
+        return false;
+      }
+      const duration = slot.kind === "ghost" ? slot.durationMinutes : slot.rollupDurationMinutes;
+      if (duration !== dom.renderedSlotDurations[i]) {
+        return false;
+      }
+    }
+    if (dom.clockEl) {
+      dom.clockEl.textContent = snapshot.nowFormatted;
+    }
+    for (let i = 0; i < snapshot.timeline.length; i++) {
+      const slot = snapshot.timeline[i];
+      dom.slotTimeEls[i].textContent = `${slot.startFormatted} \u2013 ${slot.endFormatted}`;
+    }
+    return true;
+  }
+  function renderAgendaPhase(host, snapshot, focusTargets) {
+    const section = host.el("div", "sns-agenda-section", void 0, { "data-role": "agenda-view" });
+    if (snapshot.timeline.length === 0) {
+      const emptyWrap = host.el("div", "sns-empty-state");
+      emptyWrap.appendChild(host.el("div", "sns-empty", "Stream is clear."));
+      emptyWrap.appendChild(
+        host.button(
+          "Capture a thought",
+          "sns-ghost-btn is-accent",
+          "phase-dump",
+          () => {
+            host.pendingFocusTarget = "dump";
+            host.runAsync(() => host.viewModel.setPhase("dump"));
+          },
+          { title: "Switch to Brain Dump (1)" }
+        )
+      );
+      section.appendChild(emptyWrap);
+      return section;
+    }
+    const list = host.el("div", "sns-timeline-list", void 0, { "data-role": "timeline-list" });
+    const liquidIds = snapshot.timeline.filter((s) => s.kind === "task" && !s.anchored).map((s) => s.task.id);
+    for (let i = 0; i < snapshot.timeline.length; i++) {
+      const slot = snapshot.timeline[i];
+      const isSelected = !host.laterDrawerOpen && i === host.selectedIndex;
+      let cardEl;
+      if (slot.kind === "ghost") {
+        cardEl = renderGhostCard(host, slot, i, isSelected, focusTargets);
+      } else {
+        const liquidPos = liquidIds.indexOf(slot.task.id);
+        cardEl = renderTaskCard(
+          host,
+          slot,
+          i,
+          isSelected,
+          {
+            canMoveUp: liquidPos > 0,
+            canMoveDown: liquidPos !== -1 && liquidPos < liquidIds.length - 1
+          },
+          focusTargets
+        );
+      }
+      host.dom.slotCardEls.push(cardEl);
+      host.dom.renderedSlotKeys.push(slotKey(slot));
+      host.dom.renderedSlotDurations.push(
+        slot.kind === "ghost" ? slot.durationMinutes : slot.rollupDurationMinutes
+      );
+      list.appendChild(cardEl);
+    }
+    section.appendChild(list);
+    return section;
+  }
+  function renderTaskCard(host, slot, index, isSelected, reorder, focusTargets) {
+    const isEditing = host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id;
+    const isSearchMatch = host.searchQuery.length > 0 && slot.task.title.toLowerCase().includes(host.searchQuery.toLowerCase());
+    const classes = [
+      "sns-slot-card",
+      slot.anchored ? "is-stone" : "is-liquid",
+      isSelected ? "is-selected" : "",
+      isEditing ? "is-editing" : "",
+      isSearchMatch ? "is-search-match" : ""
+    ].filter(Boolean).join(" ");
+    const card = host.el("div", classes, void 0, {
+      "data-slot-kind": "task",
+      "data-task-id": slot.task.id,
+      "data-anchored": String(slot.anchored),
+      "data-selected": String(isSelected)
+    });
+    card.addEventListener("click", () => {
+      if (!host.disposed && !isEditing && host.selectedIndex !== index) {
+        host.selectSlotAt(index, host.viewModel.getSnapshot());
+      }
+    });
+    const main = host.el("div", "sns-slot-main");
+    const timeBtn = host.el(
+      "button",
+      "sns-slot-time",
+      `${slot.startFormatted} \u2013 ${slot.endFormatted}`,
+      {
+        "data-role": "slot-time",
+        "data-action": "reschedule-anchor",
+        "data-task-id": slot.task.id
+      }
+    );
+    host.dom.slotTimeEls.push(timeBtn);
+    timeBtn.type = "button";
+    timeBtn.title = "Set / reschedule Stone time (S)";
+    timeBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!host.disposed) {
+        host.selectedIndex = index;
+        const freshSlot = host.viewModel.getSnapshot().timeline[index];
+        host.openAnchorEditor(freshSlot?.kind === "task" ? freshSlot : slot);
+      }
+    });
+    main.appendChild(timeBtn);
+    if (slot.anchored) {
+      main.appendChild(host.el("span", "sns-badge-stone", "\u25C6", { title: "Anchored Stone (K\u0151)" }));
+    }
+    if (host.renamingTaskId === slot.task.id) {
+      const { form, input } = renderInlineRenameForm(host, slot.task);
+      host.dom.activeInlineInputEl = input;
+      focusTargets.set("rename", input);
+      main.appendChild(form);
+    } else {
+      const titleBtn = host.el("button", "sns-slot-title", slot.task.title, {
+        "data-action": "open-task",
+        "data-task-id": slot.task.id
+      });
+      titleBtn.type = "button";
+      titleBtn.title = `Open ${slot.task.id}.md (Enter / o)`;
+      titleBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.selectedIndex = index;
+        host.selectedSlotKey = `task:${slot.task.id}`;
+        if (host.onOpenTask) {
+          host.runAsync(async () => host.onOpenTask(slot.task.id));
+        }
+      });
+      main.appendChild(titleBtn);
+    }
+    main.appendChild(
+      host.el(
+        "span",
+        "sns-slot-duration",
+        formatDurationBadge(
+          slot.ownDurationMinutes,
+          slot.rollupDurationMinutes,
+          slot.linkedTodoCount
+        ),
+        { "data-role": "slot-duration" }
+      )
+    );
+    card.appendChild(main);
+    const actions = host.el("div", "sns-slot-actions");
+    if (host.anchoringTaskId === slot.task.id) {
+      const { form, input } = renderInlineAnchorForm(host, slot.task);
+      host.dom.activeInlineInputEl = input;
+      focusTargets.set("anchor", input);
+      actions.appendChild(form);
+    } else {
+      actions.appendChild(
+        host.button(
+          "\u2713",
+          "sns-icon-btn",
+          "done",
+          () => {
+            host.selectedSlotKey = null;
+            host.pendingFocusTarget = "root";
+            host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, "done"));
+          },
+          { title: "Done (x)", extraAttrs: { "data-task-id": slot.task.id } }
+        )
+      );
+      if (!slot.anchored) {
+        actions.appendChild(
+          host.button(
+            "\u2191",
+            "sns-icon-btn",
+            "move-up",
+            () => {
+              host.selectedSlotKey = `task:${slot.task.id}`;
+              host.pendingFocusTarget = "root";
+              host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, -1));
+            },
+            {
+              disabled: !reorder.canMoveUp,
+              title: "Move up (K)",
+              extraAttrs: { "data-task-id": slot.task.id }
+            }
+          )
+        );
+        actions.appendChild(
+          host.button(
+            "\u2193",
+            "sns-icon-btn",
+            "move-down",
+            () => {
+              host.selectedSlotKey = `task:${slot.task.id}`;
+              host.pendingFocusTarget = "root";
+              host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, 1));
+            },
+            {
+              disabled: !reorder.canMoveDown,
+              title: "Move down (J)",
+              extraAttrs: { "data-task-id": slot.task.id }
+            }
+          )
+        );
+      }
+      actions.appendChild(
+        host.button(
+          "\u2212",
+          "sns-icon-btn",
+          "dur-down",
+          () => {
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = "root";
+            host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "down"));
+          },
+          { title: "Shorter (-)", extraAttrs: { "data-task-id": slot.task.id } }
+        )
+      );
+      actions.appendChild(
+        host.button(
+          "+",
+          "sns-icon-btn",
+          "dur-up",
+          () => {
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = "root";
+            host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "up"));
+          },
+          { title: "Longer (+)", extraAttrs: { "data-task-id": slot.task.id } }
+        )
+      );
+      actions.appendChild(
+        host.button(
+          slot.anchored ? "\u25C7" : "\u25C6",
+          "sns-icon-btn",
+          "toggle-anchor",
+          () => {
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = "root";
+            if (slot.anchored) {
+              host.runAsync(() => host.viewModel.unanchorStone(slot.task.id));
+            } else {
+              host.runAsync(() => host.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
+            }
+          },
+          {
+            title: slot.anchored ? "Unanchor back to Liquid (s)" : "Anchor as Stone at current position (s)",
+            extraAttrs: { "data-task-id": slot.task.id }
+          }
+        )
+      );
+      actions.appendChild(
+        host.button(
+          "\u270E",
+          "sns-icon-btn",
+          "start-rename",
+          () => host.openRenameEditor(slot),
+          { title: "Rename (r)", extraAttrs: { "data-task-id": slot.task.id } }
+        )
+      );
+      actions.appendChild(
+        host.button(
+          "\u2192",
+          "sns-icon-btn",
+          "defer",
+          () => {
+            host.selectedSlotKey = null;
+            host.pendingFocusTarget = "root";
+            host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
+          },
+          { title: "Defer to Later (d)", extraAttrs: { "data-task-id": slot.task.id } }
+        )
+      );
+    }
+    card.appendChild(actions);
+    return card;
+  }
+  function renderInlineAnchorForm(host, task) {
+    const form = host.el("div", "sns-inline-form", void 0, {
+      "data-role": "anchor-form",
+      "data-task-id": task.id
+    });
+    const input = host.el("input", "sns-inline-input sns-time-input", void 0, {
+      "data-role": "anchor-input",
+      "data-task-id": task.id,
+      "data-focus-key": "anchor"
+    });
+    input.type = "text";
+    input.placeholder = "HH:MM";
+    input.value = host.anchorDraft;
+    const commit = () => {
+      const value = input.value ?? "";
+      const refDate = host.anchoringReferenceDate ?? void 0;
+      host.anchoringTaskId = null;
+      host.anchorDraft = "";
+      host.anchoringReferenceDate = null;
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.anchorStone(task.id, value, refDate));
+    };
+    const cancel = () => {
+      host.anchoringTaskId = null;
+      host.anchorDraft = "";
+      host.anchoringReferenceDate = null;
+      host.pendingFocusTarget = "root";
+      host.renderSnapshot(host.viewModel.getSnapshot());
+    };
+    input.addEventListener("input", () => {
+      host.anchorDraft = input.value ?? "";
+    });
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        commit();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancel();
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.anchorDraft = "";
+        input.value = "";
+      }
+    });
+    form.appendChild(input);
+    form.appendChild(
+      host.button("Set", "sns-btn-primary sns-btn-compact", "anchor-confirm", commit)
+    );
+    form.appendChild(host.button("\xD7", "sns-ghost-icon", "anchor-cancel", cancel));
+    return { form, input };
+  }
+  function renderInlineRenameForm(host, task) {
+    const form = host.el("div", "sns-inline-form", void 0, {
+      "data-role": "rename-form",
+      "data-task-id": task.id
+    });
+    const input = host.el("input", "sns-inline-input", void 0, {
+      "data-role": "rename-input",
+      "data-task-id": task.id,
+      "data-focus-key": "rename"
+    });
+    input.type = "text";
+    input.value = host.renameDraft;
+    const commit = () => {
+      const value = input.value ?? "";
+      host.renamingTaskId = null;
+      host.renameDraft = "";
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.renameTask(task.id, value));
+    };
+    const cancel = () => {
+      host.renamingTaskId = null;
+      host.renameDraft = "";
+      host.pendingFocusTarget = "root";
+      host.renderSnapshot(host.viewModel.getSnapshot());
+    };
+    input.addEventListener("input", () => {
+      host.renameDraft = input.value ?? "";
+    });
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        commit();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancel();
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.renameDraft = "";
+        input.value = "";
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.renameDraft = deleteLastWord(input.value ?? "");
+        input.value = host.renameDraft;
+      }
+    });
+    form.appendChild(input);
+    form.appendChild(
+      host.button("Save", "sns-btn-primary sns-btn-compact", "rename-confirm", commit)
+    );
+    form.appendChild(host.button("\xD7", "sns-ghost-icon", "rename-cancel", cancel));
+    return { form, input };
+  }
+  function renderGhostCard(host, slot, index, isSelected, focusTargets) {
+    const key = ghostKey(slot.ghost);
+    const isMaterializing = host.materializingGhostKey === key;
+    const classes = [
+      "sns-slot-card",
+      "is-ghost",
+      isSelected ? "is-selected" : "",
+      isMaterializing ? "is-editing" : ""
+    ].filter(Boolean).join(" ");
+    const card = host.el("div", classes, void 0, {
+      "data-slot-kind": "ghost",
+      "data-ghost-key": key,
+      "data-selected": String(isSelected)
+    });
+    const main = host.el("div", "sns-slot-main");
+    const ghostTimeEl = host.el("span", "sns-slot-time", `${slot.startFormatted} \u2013 ${slot.endFormatted}`, {
+      "data-role": "slot-time"
+    });
+    host.dom.slotTimeEls.push(ghostTimeEl);
+    main.appendChild(ghostTimeEl);
+    if (isMaterializing) {
+      const form = host.el("div", "sns-inline-form", void 0, { "data-role": "ghost-form" });
+      const input = host.el("input", "sns-inline-input", void 0, {
+        "data-role": "ghost-input",
+        "data-ghost-key": key,
+        "data-focus-key": "ghost"
+      });
+      input.type = "text";
+      input.placeholder = `Fill ${slot.durationMinutes}m gap\u2026`;
+      input.value = host.ghostDraft;
+      const commit = () => {
+        const title = (input.value ?? "").trim();
+        if (title.length === 0) {
+          return;
+        }
+        host.materializingGhostKey = null;
+        host.ghostDraft = "";
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.materializeGhost(slot.ghost, title));
+      };
+      const cancel = () => {
+        host.materializingGhostKey = null;
+        host.ghostDraft = "";
+        host.pendingFocusTarget = "root";
+        host.renderSnapshot(host.viewModel.getSnapshot());
+      };
+      input.addEventListener("input", () => {
+        host.ghostDraft = input.value ?? "";
+      });
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          commit();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          cancel();
+        } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          host.ghostDraft = "";
+          input.value = "";
+        } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          host.ghostDraft = deleteLastWord(input.value ?? "");
+          input.value = host.ghostDraft;
+        }
+      });
+      form.appendChild(input);
+      form.appendChild(
+        host.button("Fill", "sns-btn-primary sns-btn-compact", "ghost-confirm", commit)
+      );
+      form.appendChild(host.button("\xD7", "sns-ghost-icon", "ghost-cancel", cancel));
+      main.appendChild(form);
+      host.dom.activeInlineInputEl = input;
+      focusTargets.set("ghost", input);
+    } else {
+      main.appendChild(host.el("span", "sns-ghost-label", `${slot.durationMinutes}m gap`));
+      card.addEventListener("click", () => {
+        if (host.disposed) {
+          return;
+        }
+        host.selectedIndex = index;
+        const freshSlot = host.viewModel.getSnapshot().timeline[index];
+        host.openGhostEditor(freshSlot?.kind === "ghost" ? freshSlot : slot);
+      });
+    }
+    main.appendChild(
+      host.el("span", "sns-slot-duration", `${slot.durationMinutes}m`, {
+        "data-role": "slot-duration"
+      })
+    );
+    card.appendChild(main);
+    return card;
+  }
+
+  // src/obsidian/views/overlays.ts
+  function renderPhaseTab(host, shortcut, label, active, action, onClick, count) {
+    const btn = host.el("button", `sns-tab${active ? " is-active" : ""}`, void 0, {
+      "data-action": action
+    });
+    btn.type = "button";
+    btn.title = `${label} (${shortcut})`;
+    btn.appendChild(host.el("span", "sns-tab-key", shortcut));
+    btn.appendChild(host.el("span", "sns-tab-label", label));
+    let countEl = null;
+    if (count !== void 0) {
+      countEl = host.el("span", "sns-tab-count", String(count));
+      btn.appendChild(countEl);
+    }
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!host.disposed) {
+        onClick();
+      }
+    });
+    return { button: btn, countEl };
+  }
+  function renderHeader(host, snapshot) {
+    const header = host.el("header", "sns-header");
+    const tabs = host.el("nav", "sns-tabs", void 0, { "aria-label": "Workflow phases" });
+    tabs.appendChild(
+      renderPhaseTab(host, "1", "Dump", snapshot.phase === "dump", "phase-dump", () => {
+        host.switchToPhase("dump");
+      }).button
+    );
+    const triageTab = renderPhaseTab(
+      host,
+      "2",
+      "Triage",
+      snapshot.phase === "triage",
+      "phase-triage",
+      () => {
+        host.switchToPhase("triage");
+      },
+      snapshot.triageCount > 0 ? snapshot.triageCount : void 0
+    );
+    host.dom.triageTabEl = triageTab.button;
+    host.dom.triageCountBadgeEl = triageTab.countEl;
+    tabs.appendChild(triageTab.button);
+    tabs.appendChild(
+      renderPhaseTab(host, "3", "Agenda", snapshot.phase === "agenda", "phase-agenda", () => {
+        host.switchToPhase("agenda");
+      }).button
+    );
+    header.appendChild(tabs);
+    const toolbar = host.el("div", "sns-toolbar");
+    const laterBtn = host.button(
+      snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : "Later",
+      `sns-ghost-btn${host.laterDrawerOpen ? " is-active" : ""}`,
+      "toggle-later",
+      () => {
+        host.laterDrawerOpen = !host.laterDrawerOpen;
+        host.pendingFocusTarget = "root";
+        host.renderSnapshot(host.viewModel.getSnapshot());
+      },
+      { title: "Toggle Later drawer (L)" }
+    );
+    host.dom.laterToggleBtnEl = laterBtn;
+    toolbar.appendChild(laterBtn);
+    const undoBtn = host.button(
+      "\u21B6",
+      "sns-ghost-icon",
+      "undo",
+      () => {
+        if (!host.viewModel.getSnapshot().canUndo) {
+          return;
+        }
+        host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+        host.runAsync(() => host.viewModel.undo());
+      },
+      { disabled: !snapshot.canUndo, title: "Undo (u)" }
+    );
+    host.dom.undoBtnEl = undoBtn;
+    toolbar.appendChild(undoBtn);
+    const redoBtn = host.button(
+      "\u21B7",
+      `sns-ghost-icon${snapshot.canRedo ? "" : " sns-is-hidden"}`,
+      "redo",
+      () => {
+        if (!host.viewModel.getSnapshot().canRedo) {
+          return;
+        }
+        host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+        host.runAsync(() => host.viewModel.redo());
+      },
+      { disabled: !snapshot.canRedo, title: "Redo (Ctrl+r)" }
+    );
+    host.dom.redoBtnEl = redoBtn;
+    toolbar.appendChild(redoBtn);
+    toolbar.appendChild(
+      host.button(
+        "\u21BB",
+        "sns-ghost-icon",
+        "reload",
+        () => {
+          host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+          host.runAsync(() => host.viewModel.reloadFromVault());
+        },
+        { title: "Sync from Vault (R)" }
+      )
+    );
+    toolbar.appendChild(
+      host.button(
+        "?",
+        `sns-ghost-icon${host.helpOpen ? " is-active" : ""}`,
+        "toggle-help",
+        () => {
+          host.helpOpen = !host.helpOpen;
+          host.pendingFocusTarget = "root";
+          host.renderSnapshot(host.viewModel.getSnapshot());
+        },
+        { title: "Keyboard shortcuts (?)" }
+      )
+    );
+    const clockEl = host.el("span", "sns-clock", snapshot.nowFormatted, { "data-role": "clock" });
+    host.dom.clockEl = clockEl;
+    toolbar.appendChild(clockEl);
+    header.appendChild(toolbar);
+    return header;
+  }
+  function renderQuickAppendBar(host) {
+    const bar = host.el("div", "sns-quick-append", void 0, { "data-role": "append-bar" });
+    bar.appendChild(host.el("span", "sns-prompt-glyph", "+"));
+    const input = host.el("input", "sns-inline-input sns-append-input", void 0, {
+      "data-role": "append-input",
+      "data-focus-key": "append"
+    });
+    input.type = "text";
+    input.placeholder = host.appendPlaceholder;
+    input.value = host.appendDraft;
+    const commit = () => {
+      const value = input.value ?? "";
+      const placement = host.appendPlacement;
+      host.appendDraft = "";
+      input.value = "";
+      if (value.trim().length === 0) {
+        host.appendOpen = false;
+        host.pendingFocusTarget = "root";
+        host.renderSnapshot(host.viewModel.getSnapshot());
+        return;
+      }
+      host.appendOpen = false;
+      host.pendingFocusTarget = "root";
+      host.runAsync(async () => {
+        const created = await host.viewModel.appendThought(value, placement);
+        if (!created || host.disposed) {
+          return;
+        }
+        const fresh = host.viewModel.getSnapshot();
+        if (placement.target === "now-after") {
+          const insertedIdx = fresh.timeline.findIndex(
+            (slot) => slot.kind === "task" && slot.task.id === created.id
+          );
+          if (insertedIdx !== -1) {
+            host.selectSlotAt(insertedIdx, fresh);
+          }
+        } else if (placement.target === "later-after") {
+          const insertedIdx = fresh.laterTasks.findIndex((t) => t.id === created.id);
+          if (insertedIdx !== -1) {
+            host.selectLaterAt(insertedIdx, fresh);
+          }
+        }
+      });
+    };
+    const cancel = () => {
+      host.appendOpen = false;
+      host.appendDraft = "";
+      host.pendingFocusTarget = "root";
+      host.renderSnapshot(host.viewModel.getSnapshot());
+    };
+    input.addEventListener("input", () => {
+      host.appendDraft = input.value ?? "";
+    });
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        commit();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancel();
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.appendDraft = "";
+        input.value = "";
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.appendDraft = deleteLastWord(input.value ?? "");
+        input.value = host.appendDraft;
+      }
+    });
+    bar.appendChild(input);
+    bar.appendChild(
+      host.button("Add", "sns-btn-primary sns-btn-compact", "triage-append", commit)
+    );
+    bar.appendChild(host.button("\xD7", "sns-ghost-icon", "append-cancel", cancel));
+    return { bar, input };
+  }
+  function renderSearchBar(host) {
+    const bar = host.el("div", "sns-search-bar", void 0, { "data-role": "search-bar" });
+    bar.appendChild(host.el("span", "sns-prompt-glyph", "/"));
+    const input = host.el("input", "sns-inline-input sns-append-input", void 0, {
+      "data-role": "search-input",
+      "data-focus-key": "search"
+    });
+    input.type = "text";
+    input.placeholder = "Jump to task\u2026";
+    input.value = host.searchDraft;
+    const commit = () => {
+      const value = (input.value ?? "").trim();
+      host.searchOpen = false;
+      host.searchDraft = "";
+      host.searchQuery = value;
+      host.pendingFocusTarget = "root";
+      const fresh = host.viewModel.getSnapshot();
+      host.renderSnapshot(fresh);
+      if (value.length > 0) {
+        host.jumpToSearchMatch(fresh, 1, true);
+      }
+    };
+    const cancel = () => {
+      host.searchOpen = false;
+      host.searchDraft = "";
+      host.pendingFocusTarget = "root";
+      host.renderSnapshot(host.viewModel.getSnapshot());
+    };
+    input.addEventListener("input", () => {
+      host.searchDraft = input.value ?? "";
+    });
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        commit();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancel();
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.searchDraft = "";
+        input.value = "";
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.searchDraft = deleteLastWord(input.value ?? "");
+        input.value = host.searchDraft;
+      }
+    });
+    bar.appendChild(input);
+    bar.appendChild(host.button("Jump", "sns-btn-primary sns-btn-compact", "search-confirm", commit));
+    bar.appendChild(host.button("\xD7", "sns-ghost-icon", "search-cancel", cancel));
+    return { bar, input };
+  }
+  function renderLaterDrawer(host, laterTasks, focusTargets) {
+    const drawer = host.el("section", "sns-later-drawer", void 0, {
+      "data-role": "later-drawer"
+    });
+    const head = host.el("div", "sns-later-header");
+    head.appendChild(host.el("span", "sns-section-label", `Later \xB7 ${laterTasks.length}`));
+    head.appendChild(
+      host.button(
+        "\xD7",
+        "sns-ghost-icon",
+        "close-later",
+        () => {
+          host.laterDrawerOpen = false;
+          host.pendingFocusTarget = "root";
+          host.renderSnapshot(host.viewModel.getSnapshot());
+        },
+        { title: "Close Later (L / Esc)" }
+      )
+    );
+    drawer.appendChild(head);
+    if (laterTasks.length === 0) {
+      drawer.appendChild(host.el("div", "sns-empty", "Nothing deferred."));
+      return drawer;
+    }
+    const list = host.el("div", "sns-later-list");
+    const needle = host.searchQuery.toLowerCase();
+    for (let i = 0; i < laterTasks.length; i++) {
+      const task = laterTasks[i];
+      const isSelected = i === host.laterSelectedIndex;
+      const isRenaming = host.renamingTaskId === task.id;
+      const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);
+      const rowClass = [
+        "sns-later-item",
+        isSelected ? "is-selected" : "",
+        isRenaming ? "is-editing" : "",
+        isMatch ? "is-search-match" : ""
+      ].filter(Boolean).join(" ");
+      const row = host.el("div", rowClass, void 0, {
+        "data-task-id": task.id,
+        "data-selected": String(isSelected)
+      });
+      host.dom.laterItemEls.push(row);
+      row.addEventListener("click", () => {
+        if (!host.disposed && !isRenaming && host.laterSelectedIndex !== i) {
+          host.selectLaterAt(i, host.viewModel.getSnapshot());
+        }
+      });
+      if (isRenaming) {
+        const { form, input } = renderInlineRenameForm(host, task);
+        host.dom.activeInlineInputEl = input;
+        focusTargets.set("rename", input);
+        row.appendChild(form);
+      } else {
+        const titleBtn = host.el("button", "sns-slot-title", task.title, {
+          "data-action": "open-task",
+          "data-task-id": task.id
+        });
+        titleBtn.type = "button";
+        titleBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          host.laterSelectedIndex = i;
+          if (host.onOpenTask) {
+            host.runAsync(async () => host.onOpenTask(task.id));
+          }
+        });
+        row.appendChild(titleBtn);
+      }
+      row.appendChild(host.el("span", "sns-slot-duration", `${task.duration}m`));
+      const actions = host.el("div", "sns-later-actions");
+      actions.appendChild(
+        host.button(
+          "\u2192 Now",
+          "sns-ghost-btn",
+          "promote",
+          () => {
+            host.pendingFocusTarget = "root";
+            host.runAsync(() => host.viewModel.promoteToNow(task.id));
+          },
+          { title: "Promote to Now (l / Enter)", extraAttrs: { "data-task-id": task.id } }
+        )
+      );
+      actions.appendChild(
+        host.button(
+          "\u2713",
+          "sns-icon-btn",
+          "done",
+          () => {
+            host.pendingFocusTarget = "root";
+            host.runAsync(() => host.viewModel.setTaskStatus(task.id, "done"));
+          },
+          { title: "Done (x)", extraAttrs: { "data-task-id": task.id } }
+        )
+      );
+      row.appendChild(actions);
+      list.appendChild(row);
+    }
+    drawer.appendChild(list);
+    return drawer;
+  }
+  function getContextualHints(host, snapshot) {
+    if (host.laterDrawerOpen) {
+      return [
+        { key: "j/k", label: "nav" },
+        { key: "l", label: "now" },
+        { key: "r", label: "rename" },
+        { key: "x", label: "done" },
+        { key: "Esc", label: "close" }
+      ];
+    }
+    if (snapshot.phase === "dump") {
+      if (host.dumpNormalMode) {
+        return [
+          { key: "i", label: "type" },
+          { key: "2", label: "triage" },
+          { key: "3", label: "agenda" },
+          { key: "Tab", label: "next" },
+          { key: "?", label: "keys" }
+        ];
+      }
+      return [
+        { key: "Enter", label: "capture" },
+        { key: "Esc", label: "normal (2/3)" },
+        { key: "Tab", label: "phase" },
+        { key: "Alt+1-3", label: "jump" }
+      ];
+    }
+    if (snapshot.phase === "triage") {
+      return [
+        { key: "h", label: "later" },
+        { key: "l", label: "now" },
+        { key: "A", label: "all" },
+        { key: "r", label: "rename" },
+        { key: "a", label: "add" },
+        { key: "u", label: "undo" }
+      ];
+    }
+    const selected = snapshot.timeline[host.selectedIndex];
+    if (host.searchQuery) {
+      return [
+        { key: "n/N", label: "match" },
+        { key: "Esc", label: "clear" },
+        { key: "Enter", label: "open" }
+      ];
+    }
+    if (selected?.kind === "ghost") {
+      return [
+        { key: "Enter", label: "fill gap" },
+        { key: "j/k", label: "nav" },
+        { key: "/", label: "find" },
+        { key: "?", label: "keys" }
+      ];
+    }
+    if (selected?.kind === "task" && selected.anchored) {
+      return [
+        { key: "j/k", label: "nav" },
+        { key: "+/-", label: "dur" },
+        { key: "S", label: "time" },
+        { key: "s", label: "liquid" },
+        { key: "x", label: "done" },
+        { key: "?", label: "keys" }
+      ];
+    }
+    return [
+      { key: "j/k", label: "nav" },
+      { key: "J/K", label: "move" },
+      { key: "a", label: "add" },
+      { key: "+/-", label: "dur" },
+      { key: "s", label: "stone" },
+      { key: "x", label: "done" },
+      { key: "?", label: "keys" }
+    ];
+  }
+  function refreshKeyhintsInPlace(host, snapshot) {
+    if (!host.dom.keyhintsEl) {
+      return;
+    }
+    clearElement(host.dom.keyhintsEl);
+    for (const item of getContextualHints(host, snapshot)) {
+      const pair = host.el("span", "sns-keyhint");
+      pair.appendChild(host.el("kbd", "sns-kbd", item.key));
+      pair.appendChild(host.el("span", void 0, item.label));
+      host.dom.keyhintsEl.appendChild(pair);
+    }
+  }
+  function renderFooter(host, snapshot) {
+    const footer = host.el("footer", "sns-footer");
+    const statusWrap = host.el("div", "sns-footer-status");
+    host.dom.footerStatusEl = statusWrap;
+    if (snapshot.statusMessage) {
+      const toneClass = snapshot.statusTone === "error" ? "is-error" : "is-info";
+      statusWrap.appendChild(
+        host.el("span", `sns-status ${toneClass}`, snapshot.statusMessage, {
+          "data-role": "status"
+        })
+      );
+    }
+    footer.appendChild(statusWrap);
+    const hints = host.el("div", "sns-keyhints", void 0, { "data-role": "keyhints" });
+    host.dom.keyhintsEl = hints;
+    refreshKeyhintsInPlace(host, snapshot);
+    footer.appendChild(hints);
+    return footer;
+  }
+  function renderHelpOverlay(host) {
+    const backdrop = host.el("div", "sns-help-backdrop", void 0, {
+      "data-role": "help-overlay"
+    });
+    backdrop.addEventListener("click", () => {
+      if (!host.disposed) {
+        host.helpOpen = false;
+        host.pendingFocusTarget = "root";
+        host.renderSnapshot(host.viewModel.getSnapshot());
+      }
+    });
+    const dialog = host.el("div", "sns-help-dialog");
+    dialog.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+    });
+    const head = host.el("div", "sns-help-header");
+    head.appendChild(host.el("span", "sns-help-title", "Keyboard shortcuts"));
+    head.appendChild(
+      host.button(
+        "\xD7",
+        "sns-ghost-icon",
+        "close-help",
+        () => {
+          host.helpOpen = false;
+          host.pendingFocusTarget = "root";
+          host.renderSnapshot(host.viewModel.getSnapshot());
+        },
+        { title: "Close (Esc / ?)" }
+      )
+    );
+    dialog.appendChild(head);
+    const groups = [
+      {
+        title: "Global",
+        rows: [
+          ["1 / 2 / 3", "Switch Dump / Triage / Agenda"],
+          ["Alt+1/2/3", "Jump directly (even while typing)"],
+          ["Tab / S-Tab", "Cycle phase forward / backward"],
+          ["a", "Quick-add here (below cursor / next in Triage)"],
+          ["L", "Toggle Later drawer"],
+          ["u / ^r", "Undo / Redo"],
+          ["R", "Sync from Vault"],
+          ["?", "Toggle this guide"]
+        ]
+      },
+      {
+        title: "Brain Dump & Triage",
+        rows: [
+          ["Enter", 'Capture thought (type "done" to finish)'],
+          ["Esc", "Exit input \u2192 Normal mode (then 2/3, i to type)"],
+          ["Esc Esc", "Finish Dump \u2192 Triage / Agenda"],
+          ["h / \u2190", "Triage \u2192 Later"],
+          ["l / \u2192", "Triage \u2192 Now"],
+          ["A / r / o", "Accept all / Rename / Open note"]
+        ]
+      },
+      {
+        title: "Agenda",
+        rows: [
+          ["j / k / g / G", "Move selection"],
+          ["/  n / N", "Find task / Next & prev"],
+          ["J / K", "Reorder liquid task"],
+          ["+ / -", "Step duration"],
+          ["s / S", "Toggle Stone at position / Set time"],
+          ["r", "Rename task"],
+          ["x / Space", "Mark done"],
+          ["d", "Defer to Later"],
+          ["Enter / o", "Open note / Materialize ghost"]
+        ]
+      }
+    ];
+    const grid = host.el("div", "sns-help-grid");
+    for (const group of groups) {
+      const col = host.el("div", "sns-help-group");
+      col.appendChild(host.el("div", "sns-section-label", group.title));
+      for (const [k, desc] of group.rows) {
+        const row = host.el("div", "sns-help-row");
+        row.appendChild(host.el("kbd", "sns-kbd", k));
+        row.appendChild(host.el("span", "sns-help-desc", desc));
+        col.appendChild(row);
+      }
+      grid.appendChild(col);
+    }
+    dialog.appendChild(grid);
+    backdrop.appendChild(dialog);
+    return backdrop;
+  }
+
+  // src/obsidian/views/phase-dump.ts
+  function renderDumpPhase(host, snapshot) {
+    const section = host.el("div", "sns-dump-section", void 0, { "data-role": "dump-view" });
+    const stage = host.el("div", "sns-dump-stage", void 0, { "data-role": "dump-stage" });
+    const promptRow = host.el(
+      "div",
+      `sns-dump-prompt${host.dumpNormalMode ? " is-normal" : ""}`,
+      void 0,
+      {
+        "data-role": "dump-prompt",
+        "data-dump-mode": host.dumpNormalMode ? "normal" : "insert"
+      }
+    );
+    host.dom.dumpPromptEl = promptRow;
+    const input = host.el("input", "sns-dump-input", void 0, {
+      "data-role": "dump-input",
+      "data-focus-key": "dump",
+      enterkeyhint: "send"
+    });
+    input.type = "text";
+    input.placeholder = "Write a thought\u2026";
+    input.value = host.dumpDraft;
+    const submit = () => {
+      const value = input.value ?? "";
+      const trimmed = value.trim();
+      if (trimmed.length === 0) {
+        return;
+      }
+      const isDone = trimmed.toLowerCase() === "done";
+      host.dumpDraft = "";
+      host.dumpNormalMode = false;
+      input.value = "";
+      host.pendingFocusTarget = isDone ? "root" : "dump";
+      host.runAsync(() => host.viewModel.submitDumpLine(value));
+    };
+    input.addEventListener("focus", () => {
+      host.pendingFocusTarget = null;
+      if (host.dumpNormalMode && !host.disposed) {
+        host.setDumpNormalMode(false, host.viewModel.getSnapshot());
+      }
+    });
+    input.addEventListener("input", () => {
+      host.pendingFocusTarget = null;
+      host.dumpDraft = input.value ?? "";
+    });
+    input.addEventListener("keydown", (ev) => {
+      const altPhase = getAltPhaseShortcut(ev);
+      if (altPhase) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.switchToPhase(altPhase);
+        return;
+      }
+      if (ev.key === "Tab" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.cyclePhase("dump", ev.shiftKey ? -1 : 1);
+        return;
+      }
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        submit();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.setDumpNormalMode(true, host.viewModel.getSnapshot());
+        input.blur?.();
+        host.dom.rootEl?.focus?.();
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.dumpDraft = "";
+        input.value = "";
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.dumpDraft = deleteLastWord(input.value ?? "");
+        input.value = host.dumpDraft;
+      }
+    });
+    promptRow.appendChild(input);
+    stage.appendChild(promptRow);
+    const metaRow = host.el("div", "sns-dump-meta");
+    const countEl = host.el(
+      "span",
+      "sns-dump-count",
+      snapshot.triageCount === 0 ? "" : `${snapshot.triageCount} queued`,
+      { "data-role": "dump-queue-count" }
+    );
+    host.dom.dumpCountEl = countEl;
+    metaRow.appendChild(countEl);
+    stage.appendChild(metaRow);
+    section.addEventListener("click", () => {
+      if (!host.disposed && !host.dumpNormalMode && host.doc.activeElement !== input) {
+        input.focus?.();
+      }
+    });
+    section.appendChild(stage);
+    return { section, input };
+  }
+  function updateDumpPhaseInPlace(host, snapshot) {
+    const dom = host.dom;
+    dom.lastRenderedState = host.viewModel.engine.state;
+    if (dom.clockEl) {
+      dom.clockEl.textContent = snapshot.nowFormatted;
+    }
+    if (dom.laterToggleBtnEl) {
+      dom.laterToggleBtnEl.textContent = snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : "Later";
+    }
+    if (dom.undoBtnEl) {
+      dom.undoBtnEl.disabled = !snapshot.canUndo;
+    }
+    if (dom.redoBtnEl) {
+      dom.redoBtnEl.disabled = !snapshot.canRedo;
+      dom.redoBtnEl.classList.toggle("sns-is-hidden", !snapshot.canRedo);
+    }
+    if (dom.triageTabEl) {
+      if (snapshot.triageCount > 0) {
+        if (!dom.triageCountBadgeEl) {
+          dom.triageCountBadgeEl = host.el("span", "sns-tab-count", String(snapshot.triageCount));
+          dom.triageTabEl.appendChild(dom.triageCountBadgeEl);
+        } else {
+          dom.triageCountBadgeEl.textContent = String(snapshot.triageCount);
+        }
+      } else if (dom.triageCountBadgeEl) {
+        dom.triageTabEl.removeChild(dom.triageCountBadgeEl);
+        dom.triageCountBadgeEl = null;
+      }
+    }
+    if (dom.dumpCountEl) {
+      dom.dumpCountEl.textContent = snapshot.triageCount === 0 ? "" : `${snapshot.triageCount} queued`;
+    }
+    if (dom.footerStatusEl) {
+      clearElement(dom.footerStatusEl);
+      if (snapshot.statusMessage) {
+        const toneClass = snapshot.statusTone === "error" ? "is-error" : "is-info";
+        dom.footerStatusEl.appendChild(
+          host.el("span", `sns-status ${toneClass}`, snapshot.statusMessage, {
+            "data-role": "status"
+          })
+        );
+      }
+    }
+    const target = host.pendingFocusTarget;
+    host.pendingFocusTarget = null;
+    const dumpIsActivelyFocused = dom.dumpInputEl !== null && host.doc.activeElement === dom.dumpInputEl && !host.dumpNormalMode;
+    if (target === "dump" && dom.dumpInputEl) {
+      dom.dumpInputEl.focus?.();
+    } else if (target === "root" && dom.rootEl && !dumpIsActivelyFocused) {
+      dom.rootEl.focus?.();
+    }
+  }
+
+  // src/obsidian/views/phase-triage.ts
+  var TOUCH_EDGE_GUARD_PX = 24;
+  function isTouchEdgeGesture(ev) {
+    if (ev.pointerType !== "touch") {
+      return false;
+    }
+    if (ev.clientX <= TOUCH_EDGE_GUARD_PX) {
+      return true;
+    }
+    const viewportWidth = typeof globalThis.innerWidth === "number" && globalThis.innerWidth > 0 ? globalThis.innerWidth : null;
+    if (viewportWidth !== null && ev.clientX >= viewportWidth - TOUCH_EDGE_GUARD_PX) {
+      return true;
+    }
+    return false;
+  }
+  function renderTriagePhase(host, snapshot, focusTargets) {
+    const section = host.el("div", "sns-triage-section", void 0, { "data-role": "triage-view" });
+    if (!snapshot.triageCard) {
+      const emptyWrap = host.el("div", "sns-empty-state");
+      emptyWrap.appendChild(host.el("div", "sns-empty", "Queue clear."));
+      emptyWrap.appendChild(
+        host.button(
+          "Open Agenda \u2192",
+          "sns-ghost-btn is-accent",
+          "phase-agenda",
+          () => {
+            host.pendingFocusTarget = "root";
+            host.runAsync(() => host.viewModel.setPhase("agenda"));
+          },
+          { title: "Switch to Agenda (3 / Enter)" }
+        )
+      );
+      section.appendChild(emptyWrap);
+      return section;
+    }
+    section.appendChild(
+      renderSwipeCard(host, snapshot.triageCard, snapshot.triageCount, focusTargets)
+    );
+    const controls = host.el("div", "sns-triage-actions");
+    controls.appendChild(
+      host.renderKeyedAction("h", "\u2190 Later", "sns-ghost-btn sns-btn-later", "triage-later", () => {
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.triageDecision("later"));
+      })
+    );
+    controls.appendChild(
+      host.renderKeyedAction("A", "Accept all", "sns-ghost-btn", "triage-accept-all", () => {
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.acceptAllTriage());
+      })
+    );
+    controls.appendChild(
+      host.renderKeyedAction("l", "Now \u2192", "sns-ghost-btn sns-btn-now", "triage-now", () => {
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.triageDecision("now"));
+      })
+    );
+    section.appendChild(controls);
+    if (snapshot.triageUpcoming.length > 0) {
+      const upNext = host.el("div", "sns-triage-upcoming");
+      const list = host.el("ul", "sns-quiet-list");
+      for (const task of snapshot.triageUpcoming.slice(0, 4)) {
+        list.appendChild(host.el("li", "sns-quiet-item", task.title));
+      }
+      upNext.appendChild(list);
+      section.appendChild(upNext);
+    }
+    return section;
+  }
+  function renderSwipeCard(host, task, remainingCount, focusTargets) {
+    const isRenaming = host.renamingTaskId === task.id;
+    const card = host.el("div", `sns-triage-card${isRenaming ? " is-editing" : ""}`, void 0, {
+      "data-role": "triage-card",
+      "data-task-id": task.id
+    });
+    card.appendChild(
+      host.el("div", "sns-triage-meta", `1 / ${remainingCount}  \xB7  ${task.duration}m`)
+    );
+    if (isRenaming) {
+      const { form, input } = renderInlineRenameForm(host, task);
+      host.dom.activeInlineInputEl = input;
+      focusTargets.set("rename", input);
+      card.appendChild(form);
+      return card;
+    }
+    card.appendChild(
+      host.el("div", "sns-triage-title", task.title, { "data-role": "triage-title" })
+    );
+    let activePointerId = null;
+    let startX = 0;
+    let pendingDeltaX = 0;
+    let swipeZone = 0;
+    const applyDragFrame = (deltaX) => {
+      const rotation = Math.max(-10, Math.min(10, deltaX / 20));
+      card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
+      const nextZone = deltaX >= host.swipeThresholdPx ? 1 : deltaX <= -host.swipeThresholdPx ? -1 : 0;
+      if (nextZone !== swipeZone) {
+        swipeZone = nextZone;
+        card.classList.toggle("swipe-now", nextZone === 1);
+        card.classList.toggle("swipe-later", nextZone === -1);
+      }
+    };
+    const cancelSwipeRaf = () => {
+      if (host.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+        globalThis.cancelAnimationFrame(host.swipeRafId);
+        host.swipeRafId = null;
+      }
+    };
+    const resetVisual = () => {
+      cancelSwipeRaf();
+      card.style.transform = "";
+      swipeZone = 0;
+      card.classList.remove("swipe-now", "swipe-later", "is-dragging");
+    };
+    card.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== void 0 && ev.button !== 0) {
+        return;
+      }
+      if (isTouchEdgeGesture(ev)) {
+        return;
+      }
+      activePointerId = ev.pointerId;
+      startX = ev.clientX;
+      pendingDeltaX = 0;
+      swipeZone = 0;
+      host.isDraggingCard = true;
+      card.classList.add("is-dragging");
+      card.setPointerCapture?.(ev.pointerId);
+    });
+    card.addEventListener("pointermove", (ev) => {
+      if (activePointerId === null || ev.pointerId !== activePointerId) {
+        return;
+      }
+      pendingDeltaX = ev.clientX - startX;
+      if (typeof globalThis.requestAnimationFrame === "function") {
+        if (host.swipeRafId === null) {
+          host.swipeRafId = globalThis.requestAnimationFrame(() => {
+            host.swipeRafId = null;
+            if (!host.disposed && activePointerId !== null) {
+              applyDragFrame(pendingDeltaX);
+            }
+          });
+        }
+      } else {
+        applyDragFrame(pendingDeltaX);
+      }
+    });
+    const finishDrag = (ev, cancelled) => {
+      if (activePointerId === null || ev.pointerId !== activePointerId) {
+        return;
+      }
+      const deltaX = cancelled ? 0 : ev.clientX - startX;
+      const pointerId = activePointerId;
+      activePointerId = null;
+      host.isDraggingCard = false;
+      card.releasePointerCapture?.(pointerId);
+      resetVisual();
+      const pending = host.deferredSnapshot;
+      host.deferredSnapshot = null;
+      const committed = !cancelled && Math.abs(deltaX) >= host.swipeThresholdPx;
+      if (!cancelled && deltaX !== 0) {
+        if (committed) {
+          host.pendingFocusTarget = "root";
+        }
+        host.runAsync(() => host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx));
+      }
+      if (!committed && pending) {
+        host.renderSnapshot(pending);
+      }
+    };
+    card.addEventListener("pointerup", (ev) => finishDrag(ev, false));
+    card.addEventListener("pointercancel", (ev) => finishDrag(ev, true));
+    return card;
+  }
+
+  // src/obsidian/renderer.ts
   var StreamAndStonesViewRenderer = class {
     constructor(container, doc, viewModel, options = {}) {
       this.container = container;
@@ -1910,6 +4127,7 @@
       this.viewModel = viewModel;
       this.swipeThresholdPx = options.swipeThresholdPx ?? DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx;
       this.onOpenTask = options.onOpenTask;
+      this.host = this.createHostBridge();
       this.container.addEventListener("keydown", this.boundKeyDown);
       this.unsubscribe = this.viewModel.subscribe((snapshot) => {
         this.render(snapshot);
@@ -1946,35 +4164,206 @@
     materializingGhostKey = null;
     ghostDraft = "";
     pendingFocusTarget = null;
-    // Live DOM references for zero-rebuild in-place selection, clock/dump updates & drag-safe rendering
-    rootEl = null;
-    clockEl = null;
-    dumpPromptEl = null;
-    dumpInputEl = null;
-    dumpCountEl = null;
-    footerStatusEl = null;
-    triageTabEl = null;
-    triageCountBadgeEl = null;
-    laterToggleBtnEl = null;
-    undoBtnEl = null;
-    redoBtnEl = null;
-    activeInlineInputEl = null;
-    slotCardEls = [];
-    slotTimeEls = [];
-    renderedSlotKeys = [];
-    renderedSlotDurations = [];
-    laterItemEls = [];
-    keyhintsEl = null;
-    lastRenderedPhase = null;
-    lastRenderedState = null;
-    lastRenderedLaterOpen = false;
-    lastRenderedHelpOpen = false;
+    // Live DOM references for zero-rebuild in-place updates & drag-safe rendering
+    dom = createEmptyDomRefs();
     isDraggingCard = false;
     swipeRafId = null;
     deferredSnapshot = null;
+    host;
     boundKeyDown = (ev) => {
-      this.handleKeyDown(ev);
+      handleRendererKeyDown(this.host, ev);
     };
+    createHostBridge() {
+      const self = this;
+      return {
+        get doc() {
+          return self.doc;
+        },
+        get viewModel() {
+          return self.viewModel;
+        },
+        get disposed() {
+          return self.disposed;
+        },
+        get swipeThresholdPx() {
+          return self.swipeThresholdPx;
+        },
+        get onOpenTask() {
+          return self.onOpenTask;
+        },
+        get dom() {
+          return self.dom;
+        },
+        get selectedIndex() {
+          return self.selectedIndex;
+        },
+        set selectedIndex(v) {
+          self.selectedIndex = v;
+        },
+        get selectedSlotKey() {
+          return self.selectedSlotKey;
+        },
+        set selectedSlotKey(v) {
+          self.selectedSlotKey = v;
+        },
+        get laterDrawerOpen() {
+          return self.laterDrawerOpen;
+        },
+        set laterDrawerOpen(v) {
+          self.laterDrawerOpen = v;
+        },
+        get laterSelectedIndex() {
+          return self.laterSelectedIndex;
+        },
+        set laterSelectedIndex(v) {
+          self.laterSelectedIndex = v;
+        },
+        get helpOpen() {
+          return self.helpOpen;
+        },
+        set helpOpen(v) {
+          self.helpOpen = v;
+        },
+        get appendOpen() {
+          return self.appendOpen;
+        },
+        set appendOpen(v) {
+          self.appendOpen = v;
+        },
+        get searchOpen() {
+          return self.searchOpen;
+        },
+        set searchOpen(v) {
+          self.searchOpen = v;
+        },
+        get dumpDraft() {
+          return self.dumpDraft;
+        },
+        set dumpDraft(v) {
+          self.dumpDraft = v;
+        },
+        get dumpNormalMode() {
+          return self.dumpNormalMode;
+        },
+        set dumpNormalMode(v) {
+          self.dumpNormalMode = v;
+        },
+        get appendDraft() {
+          return self.appendDraft;
+        },
+        set appendDraft(v) {
+          self.appendDraft = v;
+        },
+        get appendPlacement() {
+          return self.appendPlacement;
+        },
+        set appendPlacement(v) {
+          self.appendPlacement = v;
+        },
+        get appendPlaceholder() {
+          return self.appendPlaceholder;
+        },
+        set appendPlaceholder(v) {
+          self.appendPlaceholder = v;
+        },
+        get searchDraft() {
+          return self.searchDraft;
+        },
+        set searchDraft(v) {
+          self.searchDraft = v;
+        },
+        get searchQuery() {
+          return self.searchQuery;
+        },
+        set searchQuery(v) {
+          self.searchQuery = v;
+        },
+        get anchoringTaskId() {
+          return self.anchoringTaskId;
+        },
+        set anchoringTaskId(v) {
+          self.anchoringTaskId = v;
+        },
+        get anchorDraft() {
+          return self.anchorDraft;
+        },
+        set anchorDraft(v) {
+          self.anchorDraft = v;
+        },
+        get anchoringReferenceDate() {
+          return self.anchoringReferenceDate;
+        },
+        set anchoringReferenceDate(v) {
+          self.anchoringReferenceDate = v;
+        },
+        get renamingTaskId() {
+          return self.renamingTaskId;
+        },
+        set renamingTaskId(v) {
+          self.renamingTaskId = v;
+        },
+        get renameDraft() {
+          return self.renameDraft;
+        },
+        set renameDraft(v) {
+          self.renameDraft = v;
+        },
+        get materializingGhostKey() {
+          return self.materializingGhostKey;
+        },
+        set materializingGhostKey(v) {
+          self.materializingGhostKey = v;
+        },
+        get ghostDraft() {
+          return self.ghostDraft;
+        },
+        set ghostDraft(v) {
+          self.ghostDraft = v;
+        },
+        get pendingFocusTarget() {
+          return self.pendingFocusTarget;
+        },
+        set pendingFocusTarget(v) {
+          self.pendingFocusTarget = v;
+        },
+        get isDraggingCard() {
+          return self.isDraggingCard;
+        },
+        set isDraggingCard(v) {
+          self.isDraggingCard = v;
+        },
+        get swipeRafId() {
+          return self.swipeRafId;
+        },
+        set swipeRafId(v) {
+          self.swipeRafId = v;
+        },
+        get deferredSnapshot() {
+          return self.deferredSnapshot;
+        },
+        set deferredSnapshot(v) {
+          self.deferredSnapshot = v;
+        },
+        el: (tag, className, text, attrs) => createDomElement(self.doc, tag, className, text, attrs),
+        button: (label, className, action, onClick, options) => createDomButton(self.doc, () => self.disposed, label, className, action, onClick, options),
+        renderKeyedAction: (shortcut, label, className, action, onClick) => createDomKeyedAction(self.doc, () => self.disposed, shortcut, label, className, action, onClick),
+        runAsync: (op) => self.runAsync(op),
+        renderSnapshot: (snap) => self.render(snap),
+        switchToPhase: (phase) => self.switchToPhase(phase),
+        cyclePhase: (phase, dir) => self.cyclePhase(phase, dir),
+        setDumpNormalMode: (normal, snap) => self.setDumpNormalMode(normal, snap),
+        selectSlotAt: (idx, snap) => self.selectSlotAt(idx, snap),
+        selectLaterAt: (idx, snap) => self.selectLaterAt(idx, snap),
+        jumpToSearchMatch: (snap, dir, inc) => self.jumpToSearchMatch(snap, dir, inc),
+        openAnchorEditor: (slot) => self.openAnchorEditor(slot),
+        openRenameEditor: (slot) => self.openRenameEditor(slot),
+        openRenameEditorForTask: (task, selectAgendaSlot) => self.openRenameEditorForTask(task, selectAgendaSlot),
+        openGhostEditor: (slot) => self.openGhostEditor(slot),
+        openSearchEditor: () => self.openSearchEditor(),
+        openAppendEditor: (snap) => self.openAppendEditor(snap),
+        hasOpenInlineEditor: () => self.hasOpenInlineEditor()
+      };
+    }
     updateOptions(options) {
       if (options.swipeThresholdPx !== void 0) {
         this.swipeThresholdPx = options.swipeThresholdPx;
@@ -1984,28 +4373,7 @@
       }
     }
     resetDomRefs() {
-      this.rootEl = null;
-      this.clockEl = null;
-      this.dumpPromptEl = null;
-      this.dumpInputEl = null;
-      this.dumpCountEl = null;
-      this.footerStatusEl = null;
-      this.triageTabEl = null;
-      this.triageCountBadgeEl = null;
-      this.laterToggleBtnEl = null;
-      this.undoBtnEl = null;
-      this.redoBtnEl = null;
-      this.activeInlineInputEl = null;
-      this.slotCardEls = [];
-      this.slotTimeEls = [];
-      this.renderedSlotKeys = [];
-      this.renderedSlotDurations = [];
-      this.laterItemEls = [];
-      this.keyhintsEl = null;
-      this.lastRenderedPhase = null;
-      this.lastRenderedState = null;
-      this.lastRenderedLaterOpen = false;
-      this.lastRenderedHelpOpen = false;
+      this.dom = createEmptyDomRefs();
     }
     /**
      * Focuses the primary interactive element for the current phase (the Brain Dump input,
@@ -2015,15 +4383,15 @@
       if (this.disposed) {
         return;
       }
-      if (this.activeInlineInputEl && this.activeInlineInputEl.isConnected !== false) {
-        this.activeInlineInputEl.focus?.();
+      if (this.dom.activeInlineInputEl && this.dom.activeInlineInputEl.isConnected !== false) {
+        this.dom.activeInlineInputEl.focus?.();
         return;
       }
-      if (this.lastRenderedPhase === "dump" && !this.dumpNormalMode && !this.helpOpen && !this.laterDrawerOpen && this.dumpInputEl && this.dumpInputEl.isConnected !== false) {
-        this.dumpInputEl.focus?.();
+      if (this.dom.lastRenderedPhase === "dump" && !this.dumpNormalMode && !this.helpOpen && !this.laterDrawerOpen && this.dom.dumpInputEl && this.dom.dumpInputEl.isConnected !== false) {
+        this.dom.dumpInputEl.focus?.();
         return;
       }
-      this.rootEl?.focus?.();
+      this.dom.rootEl?.focus?.();
     }
     switchToPhase(phase) {
       this.laterDrawerOpen = false;
@@ -2033,20 +4401,18 @@
       this.runAsync(() => this.viewModel.setPhase(phase));
     }
     cyclePhase(currentPhase, direction) {
-      const idx = PHASE_ORDER.indexOf(currentPhase);
-      const next = PHASE_ORDER[(idx + direction + PHASE_ORDER.length) % PHASE_ORDER.length];
-      this.switchToPhase(next);
+      this.switchToPhase(cycleWorkflowPhase(currentPhase, direction));
     }
     setDumpNormalMode(normal, snapshot) {
       this.dumpNormalMode = normal;
       if (!normal) {
         this.pendingFocusTarget = null;
       }
-      if (this.dumpPromptEl) {
-        this.dumpPromptEl.classList.toggle("is-normal", normal);
-        this.dumpPromptEl.setAttribute("data-dump-mode", normal ? "normal" : "insert");
+      if (this.dom.dumpPromptEl) {
+        this.dom.dumpPromptEl.classList.toggle("is-normal", normal);
+        this.dom.dumpPromptEl.setAttribute("data-dump-mode", normal ? "normal" : "insert");
       }
-      this.refreshKeyhintsInPlace(snapshot);
+      refreshKeyhintsInPlace(this.host, snapshot);
     }
     hasOpenInlineEditor() {
       return Boolean(
@@ -2108,7 +4474,7 @@
       this.appendDraft = "";
       this.searchOpen = false;
       this.searchDraft = "";
-      this.activeInlineInputEl = null;
+      this.dom.activeInlineInputEl = null;
     }
     runAsync(operation) {
       void operation().catch(() => {
@@ -2138,18 +4504,6 @@
         );
       }
     }
-    refreshKeyhintsInPlace(snapshot) {
-      if (!this.keyhintsEl) {
-        return;
-      }
-      clearElement(this.keyhintsEl);
-      for (const item of this.getContextualHints(snapshot)) {
-        const pair = this.el("span", "sns-keyhint");
-        pair.appendChild(this.el("kbd", "sns-kbd", item.key));
-        pair.appendChild(this.el("span", void 0, item.label));
-        this.keyhintsEl.appendChild(pair);
-      }
-    }
     selectSlotAt(index, snapshot) {
       if (snapshot.timeline.length === 0) {
         return;
@@ -2158,17 +4512,17 @@
       const clamped = Math.max(0, Math.min(snapshot.timeline.length - 1, index));
       this.selectedIndex = clamped;
       this.selectedSlotKey = slotKey(snapshot.timeline[clamped]);
-      if (!this.laterDrawerOpen && this.slotCardEls.length === snapshot.timeline.length && this.slotCardEls[clamped]) {
-        if (prev !== clamped && this.slotCardEls[prev]) {
-          this.slotCardEls[prev].classList.remove("is-selected");
-          this.slotCardEls[prev].setAttribute("data-selected", "false");
+      if (!this.laterDrawerOpen && this.dom.slotCardEls.length === snapshot.timeline.length && this.dom.slotCardEls[clamped]) {
+        if (prev !== clamped && this.dom.slotCardEls[prev]) {
+          this.dom.slotCardEls[prev].classList.remove("is-selected");
+          this.dom.slotCardEls[prev].setAttribute("data-selected", "false");
         }
-        const nextCard = this.slotCardEls[clamped];
+        const nextCard = this.dom.slotCardEls[clamped];
         nextCard.classList.add("is-selected");
         nextCard.setAttribute("data-selected", "true");
         nextCard.scrollIntoView?.({ block: "nearest" });
-        this.refreshKeyhintsInPlace(snapshot);
-        this.rootEl?.focus?.();
+        refreshKeyhintsInPlace(this.host, snapshot);
+        this.dom.rootEl?.focus?.();
         return;
       }
       this.pendingFocusTarget = "root";
@@ -2181,16 +4535,16 @@
       const prev = this.laterSelectedIndex;
       const clamped = Math.max(0, Math.min(snapshot.laterTasks.length - 1, index));
       this.laterSelectedIndex = clamped;
-      if (this.laterItemEls.length === snapshot.laterTasks.length && this.laterItemEls[clamped]) {
-        if (prev !== clamped && this.laterItemEls[prev]) {
-          this.laterItemEls[prev].classList.remove("is-selected");
-          this.laterItemEls[prev].setAttribute("data-selected", "false");
+      if (this.dom.laterItemEls.length === snapshot.laterTasks.length && this.dom.laterItemEls[clamped]) {
+        if (prev !== clamped && this.dom.laterItemEls[prev]) {
+          this.dom.laterItemEls[prev].classList.remove("is-selected");
+          this.dom.laterItemEls[prev].setAttribute("data-selected", "false");
         }
-        const nextRow = this.laterItemEls[clamped];
+        const nextRow = this.dom.laterItemEls[clamped];
         nextRow.classList.add("is-selected");
         nextRow.setAttribute("data-selected", "true");
         nextRow.scrollIntoView?.({ block: "nearest" });
-        this.rootEl?.focus?.();
+        this.dom.rootEl?.focus?.();
         return;
       }
       this.pendingFocusTarget = "root";
@@ -2203,48 +4557,12 @@
       this.pendingFocusTarget = "search";
       this.render(this.viewModel.getSnapshot());
     }
-    findSearchMatches(snapshot, query) {
-      const needle = query.trim().toLowerCase();
-      if (needle.length === 0) {
-        return [];
-      }
-      const matches = [];
-      if (this.laterDrawerOpen) {
-        for (let i = 0; i < snapshot.laterTasks.length; i++) {
-          if (snapshot.laterTasks[i].title.toLowerCase().includes(needle)) {
-            matches.push(i);
-          }
-        }
-        return matches;
-      }
-      for (let i = 0; i < snapshot.timeline.length; i++) {
-        const slot = snapshot.timeline[i];
-        if (slot.kind === "task" && slot.task.title.toLowerCase().includes(needle)) {
-          matches.push(i);
-        } else if (slot.kind === "ghost" && "ghost gap".includes(needle)) {
-          matches.push(i);
-        }
-      }
-      return matches;
-    }
     jumpToSearchMatch(snapshot, direction, includeCurrent = false) {
-      const matches = this.findSearchMatches(snapshot, this.searchQuery);
-      if (matches.length === 0) {
-        return;
-      }
+      const matches = this.laterDrawerOpen ? findLaterSearchMatches(snapshot.laterTasks, this.searchQuery) : findTimelineSearchMatches(snapshot.timeline, this.searchQuery);
       const current = this.laterDrawerOpen ? this.laterSelectedIndex : this.selectedIndex;
-      let target;
-      if (direction === 1) {
-        target = matches.find((idx) => includeCurrent ? idx >= current : idx > current) ?? matches[0];
-      } else {
-        let prev;
-        for (let i = matches.length - 1; i >= 0; i--) {
-          if (includeCurrent ? matches[i] <= current : matches[i] < current) {
-            prev = matches[i];
-            break;
-          }
-        }
-        target = prev ?? matches[matches.length - 1];
+      const target = resolveNextSearchMatchIndex(matches, current, direction, includeCurrent);
+      if (target === null) {
+        return;
       }
       if (this.laterDrawerOpen) {
         this.selectLaterAt(target, snapshot);
@@ -2283,542 +4601,21 @@
       this.pendingFocusTarget = "ghost";
       this.render(this.viewModel.getSnapshot());
     }
-    resolveAppendContext(snapshot) {
-      if (this.laterDrawerOpen) {
-        const selectedLater = snapshot.laterTasks[this.laterSelectedIndex];
-        return {
-          placement: { target: "later-after", afterTaskId: selectedLater?.id ?? null },
-          placeholder: selectedLater ? "Add task below selected (Later)\u2026" : "Add task to Later\u2026"
-        };
-      }
-      if (snapshot.phase === "triage") {
-        return {
-          placement: { target: "triage-next" },
-          placeholder: "Add next in Triage\u2026"
-        };
-      }
-      const selected = snapshot.timeline[this.selectedIndex];
-      if (selected?.kind === "task" && !selected.anchored) {
-        return {
-          placement: { target: "now-after", afterTaskId: selected.task.id },
-          placeholder: "Add task below cursor\u2026"
-        };
-      }
-      if (selected) {
-        const nextLiquid = snapshot.timeline.slice(this.selectedIndex + 1).find((s) => s.kind === "task" && !s.anchored);
-        return {
-          placement: nextLiquid ? { target: "now-after", beforeTaskId: nextLiquid.task.id } : { target: "now-after" },
-          placeholder: "Add task below cursor\u2026"
-        };
-      }
-      return {
-        placement: { target: "now-after" },
-        placeholder: "Add task to Agenda\u2026"
-      };
-    }
     openAppendEditor(snapshot = this.viewModel.getSnapshot()) {
       this.clearInlineEditors();
-      const context = this.resolveAppendContext(snapshot);
-      this.appendPlacement = context.placement;
-      this.appendPlaceholder = context.placeholder;
+      const resolved = resolveContextualQuickAdd({
+        phase: snapshot.phase,
+        laterOpen: this.laterDrawerOpen,
+        selectedLaterTaskId: snapshot.laterTasks[this.laterSelectedIndex]?.id ?? null,
+        timeline: snapshot.timeline,
+        selectedIndex: this.selectedIndex
+      });
+      this.appendPlacement = resolved.placement;
+      this.appendPlaceholder = resolved.placeholder;
       this.appendOpen = true;
       this.appendDraft = "";
       this.pendingFocusTarget = "append";
       this.render(snapshot);
-    }
-    handleKeyDown(ev) {
-      if (this.disposed) {
-        return;
-      }
-      if (isEditableTarget(ev.target)) {
-        return;
-      }
-      const key = ev.key;
-      const mod = Boolean(ev.ctrlKey || ev.metaKey);
-      const snapshot = this.viewModel.getSnapshot();
-      if (this.helpOpen) {
-        if (key === "Escape" || key === "?") {
-          ev.preventDefault();
-          this.helpOpen = false;
-          this.pendingFocusTarget = "root";
-          this.render(snapshot);
-        }
-        return;
-      }
-      if (mod && key.toLowerCase() === "z") {
-        ev.preventDefault();
-        const canRun = ev.shiftKey ? snapshot.canRedo : snapshot.canUndo;
-        if (canRun) {
-          this.pendingFocusTarget = snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
-          this.runAsync(() => ev.shiftKey ? this.viewModel.redo() : this.viewModel.undo());
-        }
-        return;
-      }
-      if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "r") {
-        ev.preventDefault();
-        if (snapshot.canRedo) {
-          this.pendingFocusTarget = snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
-          this.runAsync(() => this.viewModel.redo());
-        }
-        return;
-      }
-      const altPhase = getAltPhaseShortcut(ev);
-      if (altPhase && !this.helpOpen) {
-        ev.preventDefault();
-        this.switchToPhase(altPhase);
-        return;
-      }
-      if (mod || ev.altKey) {
-        return;
-      }
-      if (key === "Tab" && !this.hasOpenInlineEditor()) {
-        ev.preventDefault();
-        this.cyclePhase(snapshot.phase, ev.shiftKey ? -1 : 1);
-        return;
-      }
-      if (key === "?") {
-        ev.preventDefault();
-        this.helpOpen = true;
-        this.pendingFocusTarget = "root";
-        this.render(snapshot);
-        return;
-      }
-      if (key === "1") {
-        ev.preventDefault();
-        if (snapshot.phase === "dump" && !this.laterDrawerOpen && this.dumpNormalMode) {
-          this.setDumpNormalMode(false, snapshot);
-          this.dumpInputEl?.focus?.();
-          return;
-        }
-        this.switchToPhase("dump");
-        return;
-      }
-      if (key === "2") {
-        ev.preventDefault();
-        this.switchToPhase("triage");
-        return;
-      }
-      if (key === "3") {
-        ev.preventDefault();
-        this.switchToPhase("agenda");
-        return;
-      }
-      if (key === "u") {
-        ev.preventDefault();
-        if (snapshot.canUndo) {
-          this.pendingFocusTarget = snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
-          this.runAsync(() => this.viewModel.undo());
-        }
-        return;
-      }
-      if (key === "R") {
-        ev.preventDefault();
-        this.pendingFocusTarget = snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
-        this.runAsync(() => this.viewModel.reloadFromVault());
-        return;
-      }
-      if (key === "L") {
-        ev.preventDefault();
-        this.laterDrawerOpen = !this.laterDrawerOpen;
-        this.pendingFocusTarget = "root";
-        this.render(snapshot);
-        return;
-      }
-      if (this.laterDrawerOpen) {
-        if (key === "a") {
-          ev.preventDefault();
-          this.openAppendEditor(snapshot);
-          return;
-        }
-        this.handleLaterKeyDown(ev, snapshot);
-        return;
-      }
-      if (key === "a" && snapshot.phase !== "dump") {
-        ev.preventDefault();
-        this.openAppendEditor(snapshot);
-        return;
-      }
-      if (snapshot.phase === "dump") {
-        if (key === "Escape") {
-          ev.preventDefault();
-          this.dumpNormalMode = false;
-          this.pendingFocusTarget = "root";
-          this.runAsync(() => this.viewModel.finishDump());
-        } else if (key === "i" || key === "a" || key === "Enter") {
-          ev.preventDefault();
-          this.setDumpNormalMode(false, snapshot);
-          if (this.dumpInputEl && this.dumpInputEl.isConnected !== false) {
-            this.dumpInputEl.focus?.();
-          } else {
-            this.pendingFocusTarget = "dump";
-            this.render(snapshot);
-          }
-        }
-        return;
-      }
-      if (snapshot.phase === "triage") {
-        this.handleTriageKeyDown(ev, snapshot);
-        return;
-      }
-      this.handleAgendaKeyDown(ev, snapshot);
-    }
-    handleLaterKeyDown(ev, snapshot) {
-      const key = ev.key;
-      const tasks = snapshot.laterTasks;
-      if (key === "Escape") {
-        ev.preventDefault();
-        if (this.searchQuery.length > 0) {
-          this.searchQuery = "";
-          this.pendingFocusTarget = "root";
-          this.render(snapshot);
-          return;
-        }
-        this.laterDrawerOpen = false;
-        this.pendingFocusTarget = "root";
-        this.render(snapshot);
-        return;
-      }
-      if (key === "/") {
-        ev.preventDefault();
-        this.openSearchEditor();
-        return;
-      }
-      if (key === "n" && this.searchQuery.length > 0) {
-        ev.preventDefault();
-        this.jumpToSearchMatch(snapshot, 1, false);
-        return;
-      }
-      if (key === "N" && this.searchQuery.length > 0) {
-        ev.preventDefault();
-        this.jumpToSearchMatch(snapshot, -1, false);
-        return;
-      }
-      if (key === "j" || key === "ArrowDown") {
-        ev.preventDefault();
-        this.selectLaterAt(this.laterSelectedIndex + 1, snapshot);
-        return;
-      }
-      if (key === "k" || key === "ArrowUp") {
-        ev.preventDefault();
-        this.selectLaterAt(this.laterSelectedIndex - 1, snapshot);
-        return;
-      }
-      if (key === "g") {
-        ev.preventDefault();
-        this.selectLaterAt(0, snapshot);
-        return;
-      }
-      if (key === "G") {
-        ev.preventDefault();
-        this.selectLaterAt(tasks.length - 1, snapshot);
-        return;
-      }
-      const selected = tasks[this.laterSelectedIndex];
-      if (!selected) {
-        return;
-      }
-      if (key === "l" || key === "Enter") {
-        ev.preventDefault();
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.promoteToNow(selected.id));
-        return;
-      }
-      if (key === "x" || key === " ") {
-        ev.preventDefault();
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.setTaskStatus(selected.id, "done"));
-        return;
-      }
-      if (key === "r") {
-        ev.preventDefault();
-        this.openRenameEditorForTask(selected, false);
-        return;
-      }
-      if (key === "o" && this.onOpenTask) {
-        ev.preventDefault();
-        this.runAsync(async () => this.onOpenTask(selected.id));
-      }
-    }
-    handleTriageKeyDown(ev, snapshot) {
-      const key = ev.key;
-      if (key === "l" || key === "ArrowRight") {
-        ev.preventDefault();
-        if (snapshot.triageCard) {
-          this.pendingFocusTarget = "root";
-          this.runAsync(() => this.viewModel.triageDecision("now"));
-        }
-        return;
-      }
-      if (key === "h" || key === "ArrowLeft") {
-        ev.preventDefault();
-        if (snapshot.triageCard) {
-          this.pendingFocusTarget = "root";
-          this.runAsync(() => this.viewModel.triageDecision("later"));
-        }
-        return;
-      }
-      if (key === "A") {
-        ev.preventDefault();
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.acceptAllTriage());
-        return;
-      }
-      if (key === "r" && snapshot.triageCard) {
-        ev.preventDefault();
-        this.openRenameEditorForTask(snapshot.triageCard, false);
-        return;
-      }
-      if (key === "o" && snapshot.triageCard && this.onOpenTask) {
-        ev.preventDefault();
-        this.runAsync(async () => this.onOpenTask(snapshot.triageCard.id));
-        return;
-      }
-      if (key === "Enter" && !snapshot.triageCard) {
-        ev.preventDefault();
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.setPhase("agenda"));
-      }
-    }
-    handleAgendaKeyDown(ev, snapshot) {
-      const key = ev.key;
-      const timeline = snapshot.timeline;
-      if (key === "Escape" && this.searchQuery.length > 0) {
-        ev.preventDefault();
-        this.searchQuery = "";
-        this.pendingFocusTarget = "root";
-        this.render(snapshot);
-        return;
-      }
-      if (key === "/") {
-        ev.preventDefault();
-        this.openSearchEditor();
-        return;
-      }
-      if (key === "n" && this.searchQuery.length > 0) {
-        ev.preventDefault();
-        this.jumpToSearchMatch(snapshot, 1, false);
-        return;
-      }
-      if (key === "N" && this.searchQuery.length > 0) {
-        ev.preventDefault();
-        this.jumpToSearchMatch(snapshot, -1, false);
-        return;
-      }
-      if (key === "j" || key === "ArrowDown" && !ev.shiftKey) {
-        ev.preventDefault();
-        this.selectSlotAt(this.selectedIndex + 1, snapshot);
-        return;
-      }
-      if (key === "k" || key === "ArrowUp" && !ev.shiftKey) {
-        ev.preventDefault();
-        this.selectSlotAt(this.selectedIndex - 1, snapshot);
-        return;
-      }
-      if (key === "g") {
-        ev.preventDefault();
-        this.selectSlotAt(0, snapshot);
-        return;
-      }
-      if (key === "G") {
-        ev.preventDefault();
-        this.selectSlotAt(timeline.length - 1, snapshot);
-        return;
-      }
-      const selected = timeline[this.selectedIndex];
-      if (!selected) {
-        return;
-      }
-      if (selected.kind === "ghost") {
-        if (key === "m" || key === "Enter") {
-          ev.preventDefault();
-          this.openGhostEditor(selected);
-        }
-        return;
-      }
-      const task = selected.task;
-      if (key === "J" || key === "ArrowDown" && ev.shiftKey) {
-        ev.preventDefault();
-        if (!selected.anchored && this.canReorderLiquid(snapshot, task.id, 1)) {
-          this.selectedSlotKey = `task:${task.id}`;
-          this.pendingFocusTarget = "root";
-          this.runAsync(() => this.viewModel.reorderLiquid(task.id, 1));
-        }
-        return;
-      }
-      if (key === "K" || key === "ArrowUp" && ev.shiftKey) {
-        ev.preventDefault();
-        if (!selected.anchored && this.canReorderLiquid(snapshot, task.id, -1)) {
-          this.selectedSlotKey = `task:${task.id}`;
-          this.pendingFocusTarget = "root";
-          this.runAsync(() => this.viewModel.reorderLiquid(task.id, -1));
-        }
-        return;
-      }
-      if (key === "+" || key === "=" || key === "]") {
-        ev.preventDefault();
-        this.selectedSlotKey = `task:${task.id}`;
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.stepDuration(task.id, "up"));
-        return;
-      }
-      if (key === "-" || key === "[") {
-        ev.preventDefault();
-        this.selectedSlotKey = `task:${task.id}`;
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.stepDuration(task.id, "down"));
-        return;
-      }
-      if (key === "S") {
-        ev.preventDefault();
-        this.openAnchorEditor(selected);
-        return;
-      }
-      if (key === "s") {
-        ev.preventDefault();
-        this.selectedSlotKey = `task:${task.id}`;
-        this.pendingFocusTarget = "root";
-        if (selected.anchored) {
-          this.runAsync(() => this.viewModel.unanchorStone(task.id));
-        } else {
-          this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(task.id));
-        }
-        return;
-      }
-      if (key === "r") {
-        ev.preventDefault();
-        this.openRenameEditor(selected);
-        return;
-      }
-      if (key === "x" || key === " ") {
-        ev.preventDefault();
-        this.selectedSlotKey = null;
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.setTaskStatus(task.id, "done"));
-        return;
-      }
-      if (key === "d") {
-        ev.preventDefault();
-        this.selectedSlotKey = null;
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.deferToLater(task.id));
-        return;
-      }
-      if (key === "o" || key === "Enter") {
-        if (this.onOpenTask) {
-          ev.preventDefault();
-          this.runAsync(async () => this.onOpenTask(task.id));
-        }
-      }
-    }
-    el(tag, className, text, attrs) {
-      const node = this.doc.createElement(tag);
-      if (className) {
-        node.className = className;
-      }
-      if (text !== void 0) {
-        node.textContent = text;
-      }
-      if (attrs) {
-        for (const [key, value] of Object.entries(attrs)) {
-          node.setAttribute(key, value);
-        }
-      }
-      return node;
-    }
-    button(label, className, action, onClick, options = {}) {
-      const btn = this.el("button", className, label, {
-        "data-action": action,
-        ...options.extraAttrs
-      });
-      btn.type = "button";
-      if (options.disabled) {
-        btn.disabled = true;
-      }
-      if (options.title) {
-        btn.title = options.title;
-      }
-      btn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (!btn.disabled && !this.disposed) {
-          onClick();
-        }
-      });
-      return btn;
-    }
-    updateDumpPhaseInPlace(snapshot) {
-      this.lastRenderedState = this.viewModel.engine.state;
-      if (this.clockEl) {
-        this.clockEl.textContent = snapshot.nowFormatted;
-      }
-      if (this.laterToggleBtnEl) {
-        this.laterToggleBtnEl.textContent = snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : "Later";
-      }
-      if (this.undoBtnEl) {
-        this.undoBtnEl.disabled = !snapshot.canUndo;
-      }
-      if (this.redoBtnEl) {
-        this.redoBtnEl.disabled = !snapshot.canRedo;
-        this.redoBtnEl.classList.toggle("sns-is-hidden", !snapshot.canRedo);
-      }
-      if (this.triageTabEl) {
-        if (snapshot.triageCount > 0) {
-          if (!this.triageCountBadgeEl) {
-            this.triageCountBadgeEl = this.el("span", "sns-tab-count", String(snapshot.triageCount));
-            this.triageTabEl.appendChild(this.triageCountBadgeEl);
-          } else {
-            this.triageCountBadgeEl.textContent = String(snapshot.triageCount);
-          }
-        } else if (this.triageCountBadgeEl) {
-          this.triageTabEl.removeChild(this.triageCountBadgeEl);
-          this.triageCountBadgeEl = null;
-        }
-      }
-      if (this.dumpCountEl) {
-        this.dumpCountEl.textContent = snapshot.triageCount === 0 ? "" : `${snapshot.triageCount} queued`;
-      }
-      if (this.footerStatusEl) {
-        clearElement(this.footerStatusEl);
-        if (snapshot.statusMessage) {
-          const toneClass = snapshot.statusTone === "error" ? "is-error" : "is-info";
-          this.footerStatusEl.appendChild(
-            this.el("span", `sns-status ${toneClass}`, snapshot.statusMessage, {
-              "data-role": "status"
-            })
-          );
-        }
-      }
-      const target = this.pendingFocusTarget;
-      this.pendingFocusTarget = null;
-      const dumpIsActivelyFocused = this.dumpInputEl !== null && this.doc.activeElement === this.dumpInputEl && !this.dumpNormalMode;
-      if (target === "dump" && this.dumpInputEl) {
-        this.dumpInputEl.focus?.();
-      } else if (target === "root" && this.rootEl && !dumpIsActivelyFocused) {
-        this.rootEl.focus?.();
-      }
-    }
-    updateAgendaClockInPlace(snapshot) {
-      if (this.slotCardEls.length === 0 || this.slotCardEls.length !== snapshot.timeline.length || this.slotTimeEls.length !== snapshot.timeline.length || this.renderedSlotKeys.length !== snapshot.timeline.length || this.renderedSlotDurations.length !== snapshot.timeline.length) {
-        return false;
-      }
-      for (let i = 0; i < snapshot.timeline.length; i++) {
-        const slot = snapshot.timeline[i];
-        if (slotKey(slot) !== this.renderedSlotKeys[i]) {
-          return false;
-        }
-        const duration = slot.kind === "ghost" ? slot.durationMinutes : slot.rollupDurationMinutes;
-        if (duration !== this.renderedSlotDurations[i]) {
-          return false;
-        }
-      }
-      if (this.clockEl) {
-        this.clockEl.textContent = snapshot.nowFormatted;
-      }
-      for (let i = 0; i < snapshot.timeline.length; i++) {
-        const slot = snapshot.timeline[i];
-        this.slotTimeEls[i].textContent = `${slot.startFormatted} \u2013 ${slot.endFormatted}`;
-      }
-      return true;
     }
     render(snapshot) {
       if (this.disposed) {
@@ -2832,24 +4629,24 @@
         this.dumpNormalMode = false;
       }
       const engineState = this.viewModel.engine.state;
-      const sameChrome = this.rootEl !== null && snapshot.phase === this.lastRenderedPhase && this.laterDrawerOpen === this.lastRenderedLaterOpen && this.helpOpen === this.lastRenderedHelpOpen;
-      if (sameChrome && this.hasOpenInlineEditor() && this.activeInlineInputEl !== null && this.activeInlineInputEl.isConnected !== false && (this.pendingFocusTarget === null || this.pendingFocusTarget === "root")) {
+      const sameChrome = this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen && this.helpOpen === this.dom.lastRenderedHelpOpen;
+      if (sameChrome && this.hasOpenInlineEditor() && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && (this.pendingFocusTarget === null || this.pendingFocusTarget === "root")) {
         this.pendingFocusTarget = null;
-        if (this.clockEl) {
-          this.clockEl.textContent = snapshot.nowFormatted;
+        if (this.dom.clockEl) {
+          this.dom.clockEl.textContent = snapshot.nowFormatted;
         }
         this.deferredSnapshot = snapshot;
         return;
       }
-      if (sameChrome && this.clockEl !== null && engineState === this.lastRenderedState && snapshot.phase !== "agenda" && this.pendingFocusTarget === null) {
-        this.clockEl.textContent = snapshot.nowFormatted;
+      if (sameChrome && this.dom.clockEl !== null && engineState === this.dom.lastRenderedState && snapshot.phase !== "agenda" && this.pendingFocusTarget === null) {
+        this.dom.clockEl.textContent = snapshot.nowFormatted;
         return;
       }
-      if (sameChrome && this.clockEl !== null && engineState === this.lastRenderedState && snapshot.phase === "agenda" && !this.hasOpenInlineEditor() && this.pendingFocusTarget === null && this.updateAgendaClockInPlace(snapshot)) {
+      if (sameChrome && this.dom.clockEl !== null && engineState === this.dom.lastRenderedState && snapshot.phase === "agenda" && !this.hasOpenInlineEditor() && this.pendingFocusTarget === null && updateAgendaClockInPlace(this.dom, snapshot)) {
         return;
       }
-      if (sameChrome && snapshot.phase === "dump" && !this.laterDrawerOpen && !this.helpOpen && this.dumpInputEl !== null && this.dumpInputEl.isConnected !== false) {
-        this.updateDumpPhaseInPlace(snapshot);
+      if (sameChrome && snapshot.phase === "dump" && !this.laterDrawerOpen && !this.helpOpen && this.dom.dumpInputEl !== null && this.dom.dumpInputEl.isConnected !== false) {
+        updateDumpPhaseInPlace(this.host, snapshot);
         return;
       }
       const activeEl = this.doc.activeElement ?? null;
@@ -2898,52 +4695,52 @@
       this.deferredSnapshot = null;
       const focusTargets = /* @__PURE__ */ new Map();
       clearElement(this.container);
-      const root = this.el("div", "sns-root", void 0, {
+      const root = this.host.el("div", "sns-root", void 0, {
         "data-phase": snapshot.phase,
         tabindex: "-1"
       });
       root.tabIndex = -1;
-      this.rootEl = root;
+      this.dom.rootEl = root;
       focusTargets.set("root", root);
-      const shell = this.el("div", "sns-shell");
+      const shell = this.host.el("div", "sns-shell");
       root.appendChild(shell);
-      shell.appendChild(this.renderHeader(snapshot));
-      const body = this.el("div", "sns-body");
+      shell.appendChild(renderHeader(this.host, snapshot));
+      const body = this.host.el("div", "sns-body");
       shell.appendChild(body);
       if (this.appendOpen && (snapshot.phase !== "dump" || this.laterDrawerOpen)) {
-        const { bar, input } = this.renderQuickAppendBar();
-        this.activeInlineInputEl = input;
+        const { bar, input } = renderQuickAppendBar(this.host);
+        this.dom.activeInlineInputEl = input;
         focusTargets.set("append", input);
         body.appendChild(bar);
       }
       if (this.searchOpen && snapshot.phase !== "dump") {
-        const { bar, input } = this.renderSearchBar(snapshot);
-        this.activeInlineInputEl = input;
+        const { bar, input } = renderSearchBar(this.host);
+        this.dom.activeInlineInputEl = input;
         focusTargets.set("search", input);
         body.appendChild(bar);
       }
       if (snapshot.phase === "dump") {
-        const { section, input } = this.renderDumpPhase(snapshot);
-        this.dumpInputEl = input;
+        const { section, input } = renderDumpPhase(this.host, snapshot);
+        this.dom.dumpInputEl = input;
         focusTargets.set("dump", input);
         body.appendChild(section);
       } else if (snapshot.phase === "triage") {
-        body.appendChild(this.renderTriagePhase(snapshot, focusTargets));
+        body.appendChild(renderTriagePhase(this.host, snapshot, focusTargets));
       } else {
-        body.appendChild(this.renderAgendaPhase(snapshot, focusTargets));
+        body.appendChild(renderAgendaPhase(this.host, snapshot, focusTargets));
       }
       if (this.laterDrawerOpen) {
-        body.appendChild(this.renderLaterDrawer(snapshot.laterTasks, focusTargets));
+        body.appendChild(renderLaterDrawer(this.host, snapshot.laterTasks, focusTargets));
       }
-      shell.appendChild(this.renderFooter(snapshot));
+      shell.appendChild(renderFooter(this.host, snapshot));
       if (this.helpOpen) {
-        root.appendChild(this.renderHelpOverlay(snapshot));
+        root.appendChild(renderHelpOverlay(this.host));
       }
       this.container.appendChild(root);
-      this.lastRenderedPhase = snapshot.phase;
-      this.lastRenderedState = engineState;
-      this.lastRenderedLaterOpen = this.laterDrawerOpen;
-      this.lastRenderedHelpOpen = this.helpOpen;
+      this.dom.lastRenderedPhase = snapshot.phase;
+      this.dom.lastRenderedState = engineState;
+      this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
+      this.dom.lastRenderedHelpOpen = this.helpOpen;
       const target = this.pendingFocusTarget;
       this.pendingFocusTarget = null;
       let resolvedFocusKey = null;
@@ -2970,1288 +4767,6 @@
           }
         }
       }
-    }
-    renderHeader(snapshot) {
-      const header = this.el("header", "sns-header");
-      const tabs = this.el("nav", "sns-tabs", void 0, { "aria-label": "Workflow phases" });
-      tabs.appendChild(
-        this.renderPhaseTab("1", "Dump", snapshot.phase === "dump", "phase-dump", () => {
-          this.switchToPhase("dump");
-        }).button
-      );
-      const triageTab = this.renderPhaseTab(
-        "2",
-        "Triage",
-        snapshot.phase === "triage",
-        "phase-triage",
-        () => {
-          this.switchToPhase("triage");
-        },
-        snapshot.triageCount > 0 ? snapshot.triageCount : void 0
-      );
-      this.triageTabEl = triageTab.button;
-      this.triageCountBadgeEl = triageTab.countEl;
-      tabs.appendChild(triageTab.button);
-      tabs.appendChild(
-        this.renderPhaseTab("3", "Agenda", snapshot.phase === "agenda", "phase-agenda", () => {
-          this.switchToPhase("agenda");
-        }).button
-      );
-      header.appendChild(tabs);
-      const toolbar = this.el("div", "sns-toolbar");
-      const laterBtn = this.button(
-        snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : "Later",
-        `sns-ghost-btn${this.laterDrawerOpen ? " is-active" : ""}`,
-        "toggle-later",
-        () => {
-          this.laterDrawerOpen = !this.laterDrawerOpen;
-          this.pendingFocusTarget = "root";
-          this.render(this.viewModel.getSnapshot());
-        },
-        { title: "Toggle Later drawer (L)" }
-      );
-      this.laterToggleBtnEl = laterBtn;
-      toolbar.appendChild(laterBtn);
-      const undoBtn = this.button(
-        "\u21B6",
-        "sns-ghost-icon",
-        "undo",
-        () => {
-          if (!this.viewModel.getSnapshot().canUndo) {
-            return;
-          }
-          this.pendingFocusTarget = this.lastRenderedPhase === "dump" && !this.dumpNormalMode ? "dump" : "root";
-          this.runAsync(() => this.viewModel.undo());
-        },
-        { disabled: !snapshot.canUndo, title: "Undo (u)" }
-      );
-      this.undoBtnEl = undoBtn;
-      toolbar.appendChild(undoBtn);
-      const redoBtn = this.button(
-        "\u21B7",
-        `sns-ghost-icon${snapshot.canRedo ? "" : " sns-is-hidden"}`,
-        "redo",
-        () => {
-          if (!this.viewModel.getSnapshot().canRedo) {
-            return;
-          }
-          this.pendingFocusTarget = this.lastRenderedPhase === "dump" && !this.dumpNormalMode ? "dump" : "root";
-          this.runAsync(() => this.viewModel.redo());
-        },
-        { disabled: !snapshot.canRedo, title: "Redo (Ctrl+r)" }
-      );
-      this.redoBtnEl = redoBtn;
-      toolbar.appendChild(redoBtn);
-      toolbar.appendChild(
-        this.button(
-          "\u21BB",
-          "sns-ghost-icon",
-          "reload",
-          () => {
-            this.pendingFocusTarget = this.lastRenderedPhase === "dump" && !this.dumpNormalMode ? "dump" : "root";
-            this.runAsync(() => this.viewModel.reloadFromVault());
-          },
-          { title: "Sync from Vault (R)" }
-        )
-      );
-      toolbar.appendChild(
-        this.button(
-          "?",
-          `sns-ghost-icon${this.helpOpen ? " is-active" : ""}`,
-          "toggle-help",
-          () => {
-            this.helpOpen = !this.helpOpen;
-            this.pendingFocusTarget = "root";
-            this.render(this.viewModel.getSnapshot());
-          },
-          { title: "Keyboard shortcuts (?)" }
-        )
-      );
-      const clockEl = this.el("span", "sns-clock", snapshot.nowFormatted, { "data-role": "clock" });
-      this.clockEl = clockEl;
-      toolbar.appendChild(clockEl);
-      header.appendChild(toolbar);
-      return header;
-    }
-    renderPhaseTab(shortcut, label, active, action, onClick, count) {
-      const btn = this.el("button", `sns-tab${active ? " is-active" : ""}`, void 0, {
-        "data-action": action
-      });
-      btn.type = "button";
-      btn.title = `${label} (${shortcut})`;
-      btn.appendChild(this.el("span", "sns-tab-key", shortcut));
-      btn.appendChild(this.el("span", "sns-tab-label", label));
-      let countEl = null;
-      if (count !== void 0) {
-        countEl = this.el("span", "sns-tab-count", String(count));
-        btn.appendChild(countEl);
-      }
-      btn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (!this.disposed) {
-          onClick();
-        }
-      });
-      return { button: btn, countEl };
-    }
-    canReorderLiquid(snapshot, taskId, delta) {
-      const liquidIds = snapshot.timeline.filter((s) => s.kind === "task" && !s.anchored).map((s) => s.task.id);
-      const pos = liquidIds.indexOf(taskId);
-      const nextPos = pos + delta;
-      return pos !== -1 && nextPos >= 0 && nextPos < liquidIds.length;
-    }
-    renderDumpPhase(snapshot) {
-      const section = this.el("div", "sns-dump-section", void 0, { "data-role": "dump-view" });
-      const stage = this.el("div", "sns-dump-stage", void 0, { "data-role": "dump-stage" });
-      const promptRow = this.el(
-        "div",
-        `sns-dump-prompt${this.dumpNormalMode ? " is-normal" : ""}`,
-        void 0,
-        {
-          "data-role": "dump-prompt",
-          "data-dump-mode": this.dumpNormalMode ? "normal" : "insert"
-        }
-      );
-      this.dumpPromptEl = promptRow;
-      const input = this.el("input", "sns-dump-input", void 0, {
-        "data-role": "dump-input",
-        "data-focus-key": "dump",
-        enterkeyhint: "send"
-      });
-      input.type = "text";
-      input.placeholder = "Write a thought\u2026";
-      input.value = this.dumpDraft;
-      const submit = () => {
-        const value = input.value ?? "";
-        const trimmed = value.trim();
-        if (trimmed.length === 0) {
-          return;
-        }
-        const isDone = trimmed.toLowerCase() === "done";
-        this.dumpDraft = "";
-        this.dumpNormalMode = false;
-        input.value = "";
-        this.pendingFocusTarget = isDone ? "root" : "dump";
-        this.runAsync(() => this.viewModel.submitDumpLine(value));
-      };
-      input.addEventListener("focus", () => {
-        this.pendingFocusTarget = null;
-        if (this.dumpNormalMode && !this.disposed) {
-          this.setDumpNormalMode(false, this.viewModel.getSnapshot());
-        }
-      });
-      input.addEventListener("input", () => {
-        this.pendingFocusTarget = null;
-        this.dumpDraft = input.value ?? "";
-      });
-      input.addEventListener("keydown", (ev) => {
-        const altPhase = getAltPhaseShortcut(ev);
-        if (altPhase) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.switchToPhase(altPhase);
-          return;
-        }
-        if (ev.key === "Tab" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.cyclePhase("dump", ev.shiftKey ? -1 : 1);
-          return;
-        }
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          submit();
-        } else if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.setDumpNormalMode(true, this.viewModel.getSnapshot());
-          input.blur?.();
-          this.rootEl?.focus?.();
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.dumpDraft = "";
-          input.value = "";
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.dumpDraft = deleteLastWord(input.value ?? "");
-          input.value = this.dumpDraft;
-        }
-      });
-      promptRow.appendChild(input);
-      stage.appendChild(promptRow);
-      const metaRow = this.el("div", "sns-dump-meta");
-      const countEl = this.el(
-        "span",
-        "sns-dump-count",
-        snapshot.triageCount === 0 ? "" : `${snapshot.triageCount} queued`,
-        { "data-role": "dump-queue-count" }
-      );
-      this.dumpCountEl = countEl;
-      metaRow.appendChild(countEl);
-      stage.appendChild(metaRow);
-      section.addEventListener("click", () => {
-        if (!this.disposed && !this.dumpNormalMode && this.doc.activeElement !== input) {
-          input.focus?.();
-        }
-      });
-      section.appendChild(stage);
-      return { section, input };
-    }
-    renderQuickAppendBar() {
-      const bar = this.el("div", "sns-quick-append", void 0, { "data-role": "append-bar" });
-      bar.appendChild(this.el("span", "sns-prompt-glyph", "+"));
-      const input = this.el("input", "sns-inline-input sns-append-input", void 0, {
-        "data-role": "append-input",
-        "data-focus-key": "append"
-      });
-      input.type = "text";
-      input.placeholder = this.appendPlaceholder;
-      input.value = this.appendDraft;
-      const commit = () => {
-        const value = input.value ?? "";
-        const placement = this.appendPlacement;
-        this.appendDraft = "";
-        input.value = "";
-        if (value.trim().length === 0) {
-          this.appendOpen = false;
-          this.pendingFocusTarget = "root";
-          this.render(this.viewModel.getSnapshot());
-          return;
-        }
-        this.appendOpen = false;
-        this.pendingFocusTarget = "root";
-        this.runAsync(async () => {
-          const created = await this.viewModel.appendThought(value, placement);
-          if (!created || this.disposed) {
-            return;
-          }
-          const fresh = this.viewModel.getSnapshot();
-          if (placement.target === "now-after") {
-            const insertedIdx = fresh.timeline.findIndex(
-              (slot) => slot.kind === "task" && slot.task.id === created.id
-            );
-            if (insertedIdx !== -1) {
-              this.selectSlotAt(insertedIdx, fresh);
-            }
-          } else if (placement.target === "later-after") {
-            const insertedIdx = fresh.laterTasks.findIndex((t) => t.id === created.id);
-            if (insertedIdx !== -1) {
-              this.selectLaterAt(insertedIdx, fresh);
-            }
-          }
-        });
-      };
-      const cancel = () => {
-        this.appendOpen = false;
-        this.appendDraft = "";
-        this.pendingFocusTarget = "root";
-        this.render(this.viewModel.getSnapshot());
-      };
-      input.addEventListener("input", () => {
-        this.appendDraft = input.value ?? "";
-      });
-      input.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          commit();
-        } else if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          cancel();
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.appendDraft = "";
-          input.value = "";
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.appendDraft = deleteLastWord(input.value ?? "");
-          input.value = this.appendDraft;
-        }
-      });
-      bar.appendChild(input);
-      bar.appendChild(
-        this.button("Add", "sns-btn-primary sns-btn-compact", "triage-append", commit)
-      );
-      bar.appendChild(this.button("\xD7", "sns-ghost-icon", "append-cancel", cancel));
-      return { bar, input };
-    }
-    renderSearchBar(snapshot) {
-      const bar = this.el("div", "sns-search-bar", void 0, { "data-role": "search-bar" });
-      bar.appendChild(this.el("span", "sns-prompt-glyph", "/"));
-      const input = this.el("input", "sns-inline-input sns-append-input", void 0, {
-        "data-role": "search-input",
-        "data-focus-key": "search"
-      });
-      input.type = "text";
-      input.placeholder = "Jump to task\u2026";
-      input.value = this.searchDraft;
-      const commit = () => {
-        const value = (input.value ?? "").trim();
-        this.searchOpen = false;
-        this.searchDraft = "";
-        this.searchQuery = value;
-        this.pendingFocusTarget = "root";
-        const fresh = this.viewModel.getSnapshot();
-        this.render(fresh);
-        if (value.length > 0) {
-          this.jumpToSearchMatch(fresh, 1, true);
-        }
-      };
-      const cancel = () => {
-        this.searchOpen = false;
-        this.searchDraft = "";
-        this.pendingFocusTarget = "root";
-        this.render(this.viewModel.getSnapshot());
-      };
-      input.addEventListener("input", () => {
-        this.searchDraft = input.value ?? "";
-      });
-      input.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          commit();
-        } else if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          cancel();
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.searchDraft = "";
-          input.value = "";
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.searchDraft = deleteLastWord(input.value ?? "");
-          input.value = this.searchDraft;
-        }
-      });
-      bar.appendChild(input);
-      bar.appendChild(this.button("Jump", "sns-btn-primary sns-btn-compact", "search-confirm", commit));
-      bar.appendChild(this.button("\xD7", "sns-ghost-icon", "search-cancel", cancel));
-      return { bar, input };
-    }
-    renderTriagePhase(snapshot, focusTargets) {
-      const section = this.el("div", "sns-triage-section", void 0, { "data-role": "triage-view" });
-      if (!snapshot.triageCard) {
-        const emptyWrap = this.el("div", "sns-empty-state");
-        emptyWrap.appendChild(this.el("div", "sns-empty", "Queue clear."));
-        emptyWrap.appendChild(
-          this.button(
-            "Open Agenda \u2192",
-            "sns-ghost-btn is-accent",
-            "phase-agenda",
-            () => {
-              this.pendingFocusTarget = "root";
-              this.runAsync(() => this.viewModel.setPhase("agenda"));
-            },
-            { title: "Switch to Agenda (3 / Enter)" }
-          )
-        );
-        section.appendChild(emptyWrap);
-        return section;
-      }
-      section.appendChild(
-        this.renderSwipeCard(snapshot.triageCard, snapshot.triageCount, focusTargets)
-      );
-      const controls = this.el("div", "sns-triage-actions");
-      controls.appendChild(
-        this.renderKeyedAction("h", "\u2190 Later", "sns-ghost-btn sns-btn-later", "triage-later", () => {
-          this.pendingFocusTarget = "root";
-          this.runAsync(() => this.viewModel.triageDecision("later"));
-        })
-      );
-      controls.appendChild(
-        this.renderKeyedAction("A", "Accept all", "sns-ghost-btn", "triage-accept-all", () => {
-          this.pendingFocusTarget = "root";
-          this.runAsync(() => this.viewModel.acceptAllTriage());
-        })
-      );
-      controls.appendChild(
-        this.renderKeyedAction("l", "Now \u2192", "sns-ghost-btn sns-btn-now", "triage-now", () => {
-          this.pendingFocusTarget = "root";
-          this.runAsync(() => this.viewModel.triageDecision("now"));
-        })
-      );
-      section.appendChild(controls);
-      if (snapshot.triageUpcoming.length > 0) {
-        const upNext = this.el("div", "sns-triage-upcoming");
-        const list = this.el("ul", "sns-quiet-list");
-        for (const task of snapshot.triageUpcoming.slice(0, 4)) {
-          list.appendChild(this.el("li", "sns-quiet-item", task.title));
-        }
-        upNext.appendChild(list);
-        section.appendChild(upNext);
-      }
-      return section;
-    }
-    renderKeyedAction(shortcut, label, className, action, onClick) {
-      const btn = this.el("button", className, void 0, { "data-action": action });
-      btn.type = "button";
-      btn.appendChild(this.el("kbd", "sns-kbd", shortcut));
-      btn.appendChild(this.el("span", void 0, label));
-      btn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (!this.disposed) {
-          onClick();
-        }
-      });
-      return btn;
-    }
-    renderSwipeCard(task, remainingCount, focusTargets) {
-      const isRenaming = this.renamingTaskId === task.id;
-      const card = this.el("div", `sns-triage-card${isRenaming ? " is-editing" : ""}`, void 0, {
-        "data-role": "triage-card",
-        "data-task-id": task.id
-      });
-      card.appendChild(
-        this.el("div", "sns-triage-meta", `1 / ${remainingCount}  \xB7  ${task.duration}m`)
-      );
-      if (isRenaming) {
-        const { form, input } = this.renderInlineRenameForm(task);
-        this.activeInlineInputEl = input;
-        focusTargets.set("rename", input);
-        card.appendChild(form);
-        return card;
-      }
-      card.appendChild(
-        this.el("div", "sns-triage-title", task.title, { "data-role": "triage-title" })
-      );
-      let activePointerId = null;
-      let startX = 0;
-      let pendingDeltaX = 0;
-      let swipeZone = 0;
-      const applyDragFrame = (deltaX) => {
-        const rotation = Math.max(-10, Math.min(10, deltaX / 20));
-        card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
-        const nextZone = deltaX >= this.swipeThresholdPx ? 1 : deltaX <= -this.swipeThresholdPx ? -1 : 0;
-        if (nextZone !== swipeZone) {
-          swipeZone = nextZone;
-          card.classList.toggle("swipe-now", nextZone === 1);
-          card.classList.toggle("swipe-later", nextZone === -1);
-        }
-      };
-      const cancelSwipeRaf = () => {
-        if (this.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
-          globalThis.cancelAnimationFrame(this.swipeRafId);
-          this.swipeRafId = null;
-        }
-      };
-      const resetVisual = () => {
-        cancelSwipeRaf();
-        card.style.transform = "";
-        swipeZone = 0;
-        card.classList.remove("swipe-now", "swipe-later", "is-dragging");
-      };
-      card.addEventListener("pointerdown", (ev) => {
-        if (ev.button !== void 0 && ev.button !== 0) {
-          return;
-        }
-        activePointerId = ev.pointerId;
-        startX = ev.clientX;
-        pendingDeltaX = 0;
-        swipeZone = 0;
-        this.isDraggingCard = true;
-        card.classList.add("is-dragging");
-        card.setPointerCapture?.(ev.pointerId);
-      });
-      card.addEventListener("pointermove", (ev) => {
-        if (activePointerId === null || ev.pointerId !== activePointerId) {
-          return;
-        }
-        pendingDeltaX = ev.clientX - startX;
-        if (typeof globalThis.requestAnimationFrame === "function") {
-          if (this.swipeRafId === null) {
-            this.swipeRafId = globalThis.requestAnimationFrame(() => {
-              this.swipeRafId = null;
-              if (!this.disposed && activePointerId !== null) {
-                applyDragFrame(pendingDeltaX);
-              }
-            });
-          }
-        } else {
-          applyDragFrame(pendingDeltaX);
-        }
-      });
-      const finishDrag = (ev, cancelled) => {
-        if (activePointerId === null || ev.pointerId !== activePointerId) {
-          return;
-        }
-        const deltaX = cancelled ? 0 : ev.clientX - startX;
-        const pointerId = activePointerId;
-        activePointerId = null;
-        this.isDraggingCard = false;
-        card.releasePointerCapture?.(pointerId);
-        resetVisual();
-        const pending = this.deferredSnapshot;
-        this.deferredSnapshot = null;
-        const committed = !cancelled && Math.abs(deltaX) >= this.swipeThresholdPx;
-        if (!cancelled && deltaX !== 0) {
-          if (committed) {
-            this.pendingFocusTarget = "root";
-          }
-          this.runAsync(() => this.viewModel.handleSwipeEnd(deltaX, this.swipeThresholdPx));
-        }
-        if (!committed && pending) {
-          this.render(pending);
-        }
-      };
-      card.addEventListener("pointerup", (ev) => finishDrag(ev, false));
-      card.addEventListener("pointercancel", (ev) => finishDrag(ev, true));
-      return card;
-    }
-    renderAgendaPhase(snapshot, focusTargets) {
-      const section = this.el("div", "sns-agenda-section", void 0, { "data-role": "agenda-view" });
-      if (snapshot.timeline.length === 0) {
-        const emptyWrap = this.el("div", "sns-empty-state");
-        emptyWrap.appendChild(this.el("div", "sns-empty", "Stream is clear."));
-        emptyWrap.appendChild(
-          this.button(
-            "Capture a thought",
-            "sns-ghost-btn is-accent",
-            "phase-dump",
-            () => {
-              this.pendingFocusTarget = "dump";
-              this.runAsync(() => this.viewModel.setPhase("dump"));
-            },
-            { title: "Switch to Brain Dump (1)" }
-          )
-        );
-        section.appendChild(emptyWrap);
-        return section;
-      }
-      const list = this.el("div", "sns-timeline-list", void 0, { "data-role": "timeline-list" });
-      const liquidIds = snapshot.timeline.filter((s) => s.kind === "task" && !s.anchored).map((s) => s.task.id);
-      for (let i = 0; i < snapshot.timeline.length; i++) {
-        const slot = snapshot.timeline[i];
-        const isSelected = !this.laterDrawerOpen && i === this.selectedIndex;
-        let cardEl;
-        if (slot.kind === "ghost") {
-          cardEl = this.renderGhostCard(slot, i, isSelected, snapshot, focusTargets);
-        } else {
-          const liquidPos = liquidIds.indexOf(slot.task.id);
-          cardEl = this.renderTaskCard(
-            slot,
-            i,
-            isSelected,
-            snapshot,
-            {
-              canMoveUp: liquidPos > 0,
-              canMoveDown: liquidPos !== -1 && liquidPos < liquidIds.length - 1
-            },
-            focusTargets
-          );
-        }
-        this.slotCardEls.push(cardEl);
-        this.renderedSlotKeys.push(slotKey(slot));
-        this.renderedSlotDurations.push(
-          slot.kind === "ghost" ? slot.durationMinutes : slot.rollupDurationMinutes
-        );
-        list.appendChild(cardEl);
-      }
-      section.appendChild(list);
-      return section;
-    }
-    renderTaskCard(slot, index, isSelected, snapshot, reorder, focusTargets) {
-      const isEditing = this.anchoringTaskId === slot.task.id || this.renamingTaskId === slot.task.id;
-      const isSearchMatch = this.searchQuery.length > 0 && slot.task.title.toLowerCase().includes(this.searchQuery.toLowerCase());
-      const classes = [
-        "sns-slot-card",
-        slot.anchored ? "is-stone" : "is-liquid",
-        isSelected ? "is-selected" : "",
-        isEditing ? "is-editing" : "",
-        isSearchMatch ? "is-search-match" : ""
-      ].filter(Boolean).join(" ");
-      const card = this.el("div", classes, void 0, {
-        "data-slot-kind": "task",
-        "data-task-id": slot.task.id,
-        "data-anchored": String(slot.anchored),
-        "data-selected": String(isSelected)
-      });
-      card.addEventListener("click", () => {
-        if (!this.disposed && !isEditing && this.selectedIndex !== index) {
-          this.selectSlotAt(index, this.viewModel.getSnapshot());
-        }
-      });
-      const main = this.el("div", "sns-slot-main");
-      const timeBtn = this.el(
-        "button",
-        "sns-slot-time",
-        `${slot.startFormatted} \u2013 ${slot.endFormatted}`,
-        {
-          "data-role": "slot-time",
-          "data-action": "reschedule-anchor",
-          "data-task-id": slot.task.id
-        }
-      );
-      this.slotTimeEls.push(timeBtn);
-      timeBtn.type = "button";
-      timeBtn.title = "Set / reschedule Stone time (S)";
-      timeBtn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (!this.disposed) {
-          this.selectedIndex = index;
-          const freshSlot = this.viewModel.getSnapshot().timeline[index];
-          this.openAnchorEditor(freshSlot?.kind === "task" ? freshSlot : slot);
-        }
-      });
-      main.appendChild(timeBtn);
-      if (slot.anchored) {
-        main.appendChild(this.el("span", "sns-badge-stone", "\u25C6", { title: "Anchored Stone (K\u0151)" }));
-      }
-      if (this.renamingTaskId === slot.task.id) {
-        const { form, input } = this.renderInlineRenameForm(slot.task);
-        this.activeInlineInputEl = input;
-        focusTargets.set("rename", input);
-        main.appendChild(form);
-      } else {
-        const titleBtn = this.el("button", "sns-slot-title", slot.task.title, {
-          "data-action": "open-task",
-          "data-task-id": slot.task.id
-        });
-        titleBtn.type = "button";
-        titleBtn.title = `Open ${slot.task.id}.md (Enter / o)`;
-        titleBtn.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.selectedIndex = index;
-          this.selectedSlotKey = `task:${slot.task.id}`;
-          if (this.onOpenTask) {
-            this.runAsync(async () => this.onOpenTask(slot.task.id));
-          }
-        });
-        main.appendChild(titleBtn);
-      }
-      main.appendChild(
-        this.el("span", "sns-slot-duration", formatDurationBadge(slot), {
-          "data-role": "slot-duration"
-        })
-      );
-      card.appendChild(main);
-      const actions = this.el("div", "sns-slot-actions");
-      if (this.anchoringTaskId === slot.task.id) {
-        const { form, input } = this.renderInlineAnchorForm(slot.task);
-        this.activeInlineInputEl = input;
-        focusTargets.set("anchor", input);
-        actions.appendChild(form);
-      } else {
-        actions.appendChild(
-          this.button(
-            "\u2713",
-            "sns-icon-btn",
-            "done",
-            () => {
-              this.selectedSlotKey = null;
-              this.pendingFocusTarget = "root";
-              this.runAsync(() => this.viewModel.setTaskStatus(slot.task.id, "done"));
-            },
-            { title: "Done (x)", extraAttrs: { "data-task-id": slot.task.id } }
-          )
-        );
-        if (!slot.anchored) {
-          actions.appendChild(
-            this.button(
-              "\u2191",
-              "sns-icon-btn",
-              "move-up",
-              () => {
-                this.selectedSlotKey = `task:${slot.task.id}`;
-                this.pendingFocusTarget = "root";
-                this.runAsync(() => this.viewModel.reorderLiquid(slot.task.id, -1));
-              },
-              {
-                disabled: !reorder.canMoveUp,
-                title: "Move up (K)",
-                extraAttrs: { "data-task-id": slot.task.id }
-              }
-            )
-          );
-          actions.appendChild(
-            this.button(
-              "\u2193",
-              "sns-icon-btn",
-              "move-down",
-              () => {
-                this.selectedSlotKey = `task:${slot.task.id}`;
-                this.pendingFocusTarget = "root";
-                this.runAsync(() => this.viewModel.reorderLiquid(slot.task.id, 1));
-              },
-              {
-                disabled: !reorder.canMoveDown,
-                title: "Move down (J)",
-                extraAttrs: { "data-task-id": slot.task.id }
-              }
-            )
-          );
-        }
-        actions.appendChild(
-          this.button(
-            "\u2212",
-            "sns-icon-btn",
-            "dur-down",
-            () => {
-              this.selectedSlotKey = `task:${slot.task.id}`;
-              this.pendingFocusTarget = "root";
-              this.runAsync(() => this.viewModel.stepDuration(slot.task.id, "down"));
-            },
-            { title: "Shorter (-)", extraAttrs: { "data-task-id": slot.task.id } }
-          )
-        );
-        actions.appendChild(
-          this.button(
-            "+",
-            "sns-icon-btn",
-            "dur-up",
-            () => {
-              this.selectedSlotKey = `task:${slot.task.id}`;
-              this.pendingFocusTarget = "root";
-              this.runAsync(() => this.viewModel.stepDuration(slot.task.id, "up"));
-            },
-            { title: "Longer (+)", extraAttrs: { "data-task-id": slot.task.id } }
-          )
-        );
-        actions.appendChild(
-          this.button(
-            slot.anchored ? "\u25C7" : "\u25C6",
-            "sns-icon-btn",
-            "toggle-anchor",
-            () => {
-              this.selectedSlotKey = `task:${slot.task.id}`;
-              this.pendingFocusTarget = "root";
-              if (slot.anchored) {
-                this.runAsync(() => this.viewModel.unanchorStone(slot.task.id));
-              } else {
-                this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
-              }
-            },
-            {
-              title: slot.anchored ? "Unanchor back to Liquid (s)" : "Anchor as Stone at current position (s)",
-              extraAttrs: { "data-task-id": slot.task.id }
-            }
-          )
-        );
-        actions.appendChild(
-          this.button(
-            "\u270E",
-            "sns-icon-btn",
-            "start-rename",
-            () => this.openRenameEditor(slot),
-            { title: "Rename (r)", extraAttrs: { "data-task-id": slot.task.id } }
-          )
-        );
-        actions.appendChild(
-          this.button(
-            "\u2192",
-            "sns-icon-btn",
-            "defer",
-            () => {
-              this.selectedSlotKey = null;
-              this.pendingFocusTarget = "root";
-              this.runAsync(() => this.viewModel.deferToLater(slot.task.id));
-            },
-            { title: "Defer to Later (d)", extraAttrs: { "data-task-id": slot.task.id } }
-          )
-        );
-      }
-      card.appendChild(actions);
-      return card;
-    }
-    renderInlineAnchorForm(task) {
-      const form = this.el("div", "sns-inline-form", void 0, {
-        "data-role": "anchor-form",
-        "data-task-id": task.id
-      });
-      const input = this.el("input", "sns-inline-input sns-time-input", void 0, {
-        "data-role": "anchor-input",
-        "data-task-id": task.id,
-        "data-focus-key": "anchor"
-      });
-      input.type = "text";
-      input.placeholder = "HH:MM";
-      input.value = this.anchorDraft;
-      const commit = () => {
-        const value = input.value ?? "";
-        const refDate = this.anchoringReferenceDate ?? void 0;
-        this.anchoringTaskId = null;
-        this.anchorDraft = "";
-        this.anchoringReferenceDate = null;
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.anchorStone(task.id, value, refDate));
-      };
-      const cancel = () => {
-        this.anchoringTaskId = null;
-        this.anchorDraft = "";
-        this.anchoringReferenceDate = null;
-        this.pendingFocusTarget = "root";
-        this.render(this.viewModel.getSnapshot());
-      };
-      input.addEventListener("input", () => {
-        this.anchorDraft = input.value ?? "";
-      });
-      input.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          commit();
-        } else if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          cancel();
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.anchorDraft = "";
-          input.value = "";
-        }
-      });
-      form.appendChild(input);
-      form.appendChild(
-        this.button("Set", "sns-btn-primary sns-btn-compact", "anchor-confirm", commit)
-      );
-      form.appendChild(this.button("\xD7", "sns-ghost-icon", "anchor-cancel", cancel));
-      return { form, input };
-    }
-    renderInlineRenameForm(task) {
-      const form = this.el("div", "sns-inline-form", void 0, {
-        "data-role": "rename-form",
-        "data-task-id": task.id
-      });
-      const input = this.el("input", "sns-inline-input", void 0, {
-        "data-role": "rename-input",
-        "data-task-id": task.id,
-        "data-focus-key": "rename"
-      });
-      input.type = "text";
-      input.value = this.renameDraft;
-      const commit = () => {
-        const value = input.value ?? "";
-        this.renamingTaskId = null;
-        this.renameDraft = "";
-        this.pendingFocusTarget = "root";
-        this.runAsync(() => this.viewModel.renameTask(task.id, value));
-      };
-      const cancel = () => {
-        this.renamingTaskId = null;
-        this.renameDraft = "";
-        this.pendingFocusTarget = "root";
-        this.render(this.viewModel.getSnapshot());
-      };
-      input.addEventListener("input", () => {
-        this.renameDraft = input.value ?? "";
-      });
-      input.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          commit();
-        } else if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          cancel();
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.renameDraft = "";
-          input.value = "";
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.renameDraft = deleteLastWord(input.value ?? "");
-          input.value = this.renameDraft;
-        }
-      });
-      form.appendChild(input);
-      form.appendChild(
-        this.button("Save", "sns-btn-primary sns-btn-compact", "rename-confirm", commit)
-      );
-      form.appendChild(this.button("\xD7", "sns-ghost-icon", "rename-cancel", cancel));
-      return { form, input };
-    }
-    renderGhostCard(slot, index, isSelected, snapshot, focusTargets) {
-      const key = ghostKey(slot.ghost);
-      const isMaterializing = this.materializingGhostKey === key;
-      const classes = [
-        "sns-slot-card",
-        "is-ghost",
-        isSelected ? "is-selected" : "",
-        isMaterializing ? "is-editing" : ""
-      ].filter(Boolean).join(" ");
-      const card = this.el("div", classes, void 0, {
-        "data-slot-kind": "ghost",
-        "data-ghost-key": key,
-        "data-selected": String(isSelected)
-      });
-      const main = this.el("div", "sns-slot-main");
-      const ghostTimeEl = this.el("span", "sns-slot-time", `${slot.startFormatted} \u2013 ${slot.endFormatted}`, {
-        "data-role": "slot-time"
-      });
-      this.slotTimeEls.push(ghostTimeEl);
-      main.appendChild(ghostTimeEl);
-      if (isMaterializing) {
-        const form = this.el("div", "sns-inline-form", void 0, { "data-role": "ghost-form" });
-        const input = this.el("input", "sns-inline-input", void 0, {
-          "data-role": "ghost-input",
-          "data-ghost-key": key,
-          "data-focus-key": "ghost"
-        });
-        input.type = "text";
-        input.placeholder = `Fill ${slot.durationMinutes}m gap\u2026`;
-        input.value = this.ghostDraft;
-        const commit = () => {
-          const title = (input.value ?? "").trim();
-          if (title.length === 0) {
-            return;
-          }
-          this.materializingGhostKey = null;
-          this.ghostDraft = "";
-          this.pendingFocusTarget = "root";
-          this.runAsync(() => this.viewModel.materializeGhost(slot.ghost, title));
-        };
-        const cancel = () => {
-          this.materializingGhostKey = null;
-          this.ghostDraft = "";
-          this.pendingFocusTarget = "root";
-          this.render(this.viewModel.getSnapshot());
-        };
-        input.addEventListener("input", () => {
-          this.ghostDraft = input.value ?? "";
-        });
-        input.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            commit();
-          } else if (ev.key === "Escape") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            cancel();
-          } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            this.ghostDraft = "";
-            input.value = "";
-          } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            this.ghostDraft = deleteLastWord(input.value ?? "");
-            input.value = this.ghostDraft;
-          }
-        });
-        form.appendChild(input);
-        form.appendChild(
-          this.button("Fill", "sns-btn-primary sns-btn-compact", "ghost-confirm", commit)
-        );
-        form.appendChild(this.button("\xD7", "sns-ghost-icon", "ghost-cancel", cancel));
-        main.appendChild(form);
-        this.activeInlineInputEl = input;
-        focusTargets.set("ghost", input);
-      } else {
-        main.appendChild(this.el("span", "sns-ghost-label", `${slot.durationMinutes}m gap`));
-        card.addEventListener("click", () => {
-          if (this.disposed) {
-            return;
-          }
-          this.selectedIndex = index;
-          const freshSlot = this.viewModel.getSnapshot().timeline[index];
-          this.openGhostEditor(freshSlot?.kind === "ghost" ? freshSlot : slot);
-        });
-      }
-      main.appendChild(
-        this.el("span", "sns-slot-duration", `${slot.durationMinutes}m`, {
-          "data-role": "slot-duration"
-        })
-      );
-      card.appendChild(main);
-      return card;
-    }
-    renderLaterDrawer(laterTasks, focusTargets) {
-      const drawer = this.el("section", "sns-later-drawer", void 0, {
-        "data-role": "later-drawer"
-      });
-      const head = this.el("div", "sns-later-header");
-      head.appendChild(this.el("span", "sns-section-label", `Later \xB7 ${laterTasks.length}`));
-      head.appendChild(
-        this.button(
-          "\xD7",
-          "sns-ghost-icon",
-          "close-later",
-          () => {
-            this.laterDrawerOpen = false;
-            this.pendingFocusTarget = "root";
-            this.render(this.viewModel.getSnapshot());
-          },
-          { title: "Close Later (L / Esc)" }
-        )
-      );
-      drawer.appendChild(head);
-      if (laterTasks.length === 0) {
-        drawer.appendChild(this.el("div", "sns-empty", "Nothing deferred."));
-        return drawer;
-      }
-      const list = this.el("div", "sns-later-list");
-      const needle = this.searchQuery.toLowerCase();
-      for (let i = 0; i < laterTasks.length; i++) {
-        const task = laterTasks[i];
-        const isSelected = i === this.laterSelectedIndex;
-        const isRenaming = this.renamingTaskId === task.id;
-        const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);
-        const rowClass = [
-          "sns-later-item",
-          isSelected ? "is-selected" : "",
-          isRenaming ? "is-editing" : "",
-          isMatch ? "is-search-match" : ""
-        ].filter(Boolean).join(" ");
-        const row = this.el("div", rowClass, void 0, {
-          "data-task-id": task.id,
-          "data-selected": String(isSelected)
-        });
-        this.laterItemEls.push(row);
-        row.addEventListener("click", () => {
-          if (!this.disposed && !isRenaming && this.laterSelectedIndex !== i) {
-            this.selectLaterAt(i, this.viewModel.getSnapshot());
-          }
-        });
-        if (isRenaming) {
-          const { form, input } = this.renderInlineRenameForm(task);
-          this.activeInlineInputEl = input;
-          focusTargets.set("rename", input);
-          row.appendChild(form);
-        } else {
-          const titleBtn = this.el("button", "sns-slot-title", task.title, {
-            "data-action": "open-task",
-            "data-task-id": task.id
-          });
-          titleBtn.type = "button";
-          titleBtn.addEventListener("click", (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            this.laterSelectedIndex = i;
-            if (this.onOpenTask) {
-              this.runAsync(async () => this.onOpenTask(task.id));
-            }
-          });
-          row.appendChild(titleBtn);
-        }
-        row.appendChild(this.el("span", "sns-slot-duration", `${task.duration}m`));
-        const actions = this.el("div", "sns-later-actions");
-        actions.appendChild(
-          this.button(
-            "\u2192 Now",
-            "sns-ghost-btn",
-            "promote",
-            () => {
-              this.pendingFocusTarget = "root";
-              this.runAsync(() => this.viewModel.promoteToNow(task.id));
-            },
-            { title: "Promote to Now (l / Enter)", extraAttrs: { "data-task-id": task.id } }
-          )
-        );
-        actions.appendChild(
-          this.button(
-            "\u2713",
-            "sns-icon-btn",
-            "done",
-            () => {
-              this.pendingFocusTarget = "root";
-              this.runAsync(() => this.viewModel.setTaskStatus(task.id, "done"));
-            },
-            { title: "Done (x)", extraAttrs: { "data-task-id": task.id } }
-          )
-        );
-        row.appendChild(actions);
-        list.appendChild(row);
-      }
-      drawer.appendChild(list);
-      return drawer;
-    }
-    getContextualHints(snapshot) {
-      if (this.laterDrawerOpen) {
-        return [
-          { key: "j/k", label: "nav" },
-          { key: "l", label: "now" },
-          { key: "r", label: "rename" },
-          { key: "x", label: "done" },
-          { key: "Esc", label: "close" }
-        ];
-      }
-      if (snapshot.phase === "dump") {
-        if (this.dumpNormalMode) {
-          return [
-            { key: "i", label: "type" },
-            { key: "2", label: "triage" },
-            { key: "3", label: "agenda" },
-            { key: "Tab", label: "next" },
-            { key: "?", label: "keys" }
-          ];
-        }
-        return [
-          { key: "Enter", label: "capture" },
-          { key: "Esc", label: "normal (2/3)" },
-          { key: "Tab", label: "phase" },
-          { key: "Alt+1-3", label: "jump" }
-        ];
-      }
-      if (snapshot.phase === "triage") {
-        return [
-          { key: "h", label: "later" },
-          { key: "l", label: "now" },
-          { key: "A", label: "all" },
-          { key: "r", label: "rename" },
-          { key: "a", label: "add" },
-          { key: "u", label: "undo" }
-        ];
-      }
-      const selected = snapshot.timeline[this.selectedIndex];
-      if (this.searchQuery) {
-        return [
-          { key: "n/N", label: "match" },
-          { key: "Esc", label: "clear" },
-          { key: "Enter", label: "open" }
-        ];
-      }
-      if (selected?.kind === "ghost") {
-        return [
-          { key: "Enter", label: "fill gap" },
-          { key: "j/k", label: "nav" },
-          { key: "/", label: "find" },
-          { key: "?", label: "keys" }
-        ];
-      }
-      if (selected?.kind === "task" && selected.anchored) {
-        return [
-          { key: "j/k", label: "nav" },
-          { key: "+/-", label: "dur" },
-          { key: "S", label: "time" },
-          { key: "s", label: "liquid" },
-          { key: "x", label: "done" },
-          { key: "?", label: "keys" }
-        ];
-      }
-      return [
-        { key: "j/k", label: "nav" },
-        { key: "J/K", label: "move" },
-        { key: "a", label: "add" },
-        { key: "+/-", label: "dur" },
-        { key: "s", label: "stone" },
-        { key: "x", label: "done" },
-        { key: "?", label: "keys" }
-      ];
-    }
-    renderFooter(snapshot) {
-      const footer = this.el("footer", "sns-footer");
-      const statusWrap = this.el("div", "sns-footer-status");
-      this.footerStatusEl = statusWrap;
-      if (snapshot.statusMessage) {
-        const toneClass = snapshot.statusTone === "error" ? "is-error" : "is-info";
-        statusWrap.appendChild(
-          this.el("span", `sns-status ${toneClass}`, snapshot.statusMessage, {
-            "data-role": "status"
-          })
-        );
-      }
-      footer.appendChild(statusWrap);
-      const hints = this.el("div", "sns-keyhints", void 0, { "data-role": "keyhints" });
-      this.keyhintsEl = hints;
-      this.refreshKeyhintsInPlace(snapshot);
-      footer.appendChild(hints);
-      return footer;
-    }
-    renderHelpOverlay(snapshot) {
-      const backdrop = this.el("div", "sns-help-backdrop", void 0, {
-        "data-role": "help-overlay"
-      });
-      backdrop.addEventListener("click", () => {
-        if (!this.disposed) {
-          this.helpOpen = false;
-          this.pendingFocusTarget = "root";
-          this.render(this.viewModel.getSnapshot());
-        }
-      });
-      const dialog = this.el("div", "sns-help-dialog");
-      dialog.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-      });
-      const head = this.el("div", "sns-help-header");
-      head.appendChild(this.el("span", "sns-help-title", "Keyboard shortcuts"));
-      head.appendChild(
-        this.button(
-          "\xD7",
-          "sns-ghost-icon",
-          "close-help",
-          () => {
-            this.helpOpen = false;
-            this.pendingFocusTarget = "root";
-            this.render(this.viewModel.getSnapshot());
-          },
-          { title: "Close (Esc / ?)" }
-        )
-      );
-      dialog.appendChild(head);
-      const groups = [
-        {
-          title: "Global",
-          rows: [
-            ["1 / 2 / 3", "Switch Dump / Triage / Agenda"],
-            ["Alt+1/2/3", "Jump directly (even while typing)"],
-            ["Tab / S-Tab", "Cycle phase forward / backward"],
-            ["a", "Quick-add here (below cursor / next in Triage)"],
-            ["L", "Toggle Later drawer"],
-            ["u / ^r", "Undo / Redo"],
-            ["R", "Sync from Vault"],
-            ["?", "Toggle this guide"]
-          ]
-        },
-        {
-          title: "Brain Dump & Triage",
-          rows: [
-            ["Enter", 'Capture thought (type "done" to finish)'],
-            ["Esc", "Exit input \u2192 Normal mode (then 2/3, i to type)"],
-            ["Esc Esc", "Finish Dump \u2192 Triage / Agenda"],
-            ["h / \u2190", "Triage \u2192 Later"],
-            ["l / \u2192", "Triage \u2192 Now"],
-            ["A / r / o", "Accept all / Rename / Open note"]
-          ]
-        },
-        {
-          title: "Agenda",
-          rows: [
-            ["j / k / g / G", "Move selection"],
-            ["/  n / N", "Find task / Next & prev"],
-            ["J / K", "Reorder liquid task"],
-            ["+ / -", "Step duration"],
-            ["s / S", "Toggle Stone at position / Set time"],
-            ["r", "Rename task"],
-            ["x / Space", "Mark done"],
-            ["d", "Defer to Later"],
-            ["Enter / o", "Open note / Materialize ghost"]
-          ]
-        }
-      ];
-      const grid = this.el("div", "sns-help-grid");
-      for (const group of groups) {
-        const col = this.el("div", "sns-help-group");
-        col.appendChild(this.el("div", "sns-section-label", group.title));
-        for (const [k, desc] of group.rows) {
-          const row = this.el("div", "sns-help-row");
-          row.appendChild(this.el("kbd", "sns-kbd", k));
-          row.appendChild(this.el("span", "sns-help-desc", desc));
-          col.appendChild(row);
-        }
-        grid.appendChild(col);
-      }
-      dialog.appendChild(grid);
-      backdrop.appendChild(dialog);
-      return backdrop;
     }
   };
 

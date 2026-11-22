@@ -884,6 +884,24 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     // 1. Mid-swipe drag defers background ticks so card DOM is never destroyed under the finger
     const triageCard = container.byRole('triage-card');
+
+    // Touch pointer starting inside the outer 24px edge deadzone must NOT hijack Obsidian mobile sidebar swipe
+    triageCard.dispatch('pointerdown', {
+      pointerId: 6,
+      clientX: 12,
+      clientY: 50,
+      button: 0,
+      pointerType: 'touch',
+    });
+    triageCard.dispatch('pointermove', {
+      pointerId: 6,
+      clientX: 140,
+      clientY: 50,
+      pointerType: 'touch',
+    });
+    expect(triageCard.style.transform).toBe('');
+    expect(triageCard.classList.contains('is-dragging')).toBe(false);
+
     triageCard.dispatch('pointerdown', { pointerId: 7, clientX: 100, clientY: 50, button: 0 });
     triageCard.dispatch('pointermove', { pointerId: 7, clientX: 190, clientY: 50 });
     expect(triageCard.style.transform).toContain('translate3d(90px, 0, 0)');
