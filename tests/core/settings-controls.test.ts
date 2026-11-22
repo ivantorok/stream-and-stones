@@ -320,6 +320,27 @@ describe('Custom UI/UX control & workspace settings (Core, TUI, Obsidian Desktop
     // Custom help key closes help overlay too
     await controller.handleKey({ sequence: 'H' });
     expect(controller.ui.showHelp).toBe(false);
+
+    // Live header & footer hints reflect custom keybindings (not hardcoded defaults)
+    const normalScreen = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        at(17, 23),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 24 },
+        controller.settings.keybindings,
+      ),
+    );
+    expect(normalScreen).toContain(']: next');
+    expect(normalScreen).toContain('H: keys');
+
+    // Explicit missing --config path throws a clear error instead of silently falling back
+    await expect(loadTuiSettings({ configPath: join(dir, 'missing-settings.json') })).rejects.toThrow(
+      /Settings file not found/,
+    );
   });
 
   it('supports custom modifier keybindings, enableHoverActions, Later mouse controls, and custom mobile swipe highlights in Obsidian renderer', async () => {
@@ -497,6 +518,46 @@ describe('Custom UI/UX control & workspace settings (Core, TUI, Obsidian Desktop
     laterTitleBtn.emit('click', { ...noopEv });
     await new Promise<void>((r) => setTimeout(r, 0));
     expect(controller.viewModel.getSnapshot().activeSubAgendaParentId).toBe(t2.id);
+
+    // 5. Updating keybindings live refreshes Obsidian header tabs, contextual footer keyhints, and Dump input phase cycling
+    await controller.updateSettings({
+      keybindings: mergeKeybindings({
+        'phase.dump': ['7'],
+        'phase.next': ['Ctrl+ArrowRight'],
+        'task.done': ['c'],
+      }),
+    });
+    const dumpTabKey = container.find(
+      (e) => e.getAttribute('data-action') === 'phase-dump',
+    )?.find((e) => e.classList.contains('sns-tab-key'));
+    expect(dumpTabKey?.textContent).toBe('7');
+
+    // Switch to Dump and confirm custom Ctrl+ArrowRight cycles phase while unbound Tab does not
+    await controller.viewModel.setPhase('dump');
+    const dumpInput = container.find((e) => e.getAttribute('data-role') === 'dump-input')!;
+    let tabPrevented = false;
+    dumpInput.emit('keydown', {
+      key: 'Tab',
+      preventDefault() {
+        tabPrevented = true;
+      },
+      stopPropagation() {},
+    });
+    expect(tabPrevented).toBe(false);
+    expect(controller.viewModel.getSnapshot().phase).toBe('dump');
+
+    let customNextPrevented = false;
+    dumpInput.emit('keydown', {
+      key: 'ArrowRight',
+      ctrlKey: true,
+      preventDefault() {
+        customNextPrevented = true;
+      },
+      stopPropagation() {},
+    });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(customNextPrevented).toBe(true);
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
 
     controller.unmountView(renderer);
     controller.unload();

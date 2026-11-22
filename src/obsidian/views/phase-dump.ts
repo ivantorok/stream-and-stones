@@ -1,8 +1,11 @@
+import { matchesControlAction } from '../../core/index.js';
 import type { DomElement, DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import {
   getAltPhaseShortcut,
   handleInlineInputEditShortcuts,
+  isPrintableDomKey,
+  normalizeDomKeyEvent,
   type RendererHost,
 } from './dom-utils.js';
 import { refreshKeyhintsInPlace, updateFooterStatusInPlace } from './overlays.js';
@@ -66,11 +69,20 @@ export function renderDumpPhase(
       host.switchToPhase(altPhase);
       return;
     }
-    if (ev.key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.cyclePhase('dump', ev.shiftKey ? -1 : 1);
-      return;
+    if (!isPrintableDomKey(ev)) {
+      const normalized = normalizeDomKeyEvent(ev);
+      if (matchesControlAction(normalized, host.keybindings, 'phase.prev')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.cyclePhase('dump', -1);
+        return;
+      }
+      if (matchesControlAction(normalized, host.keybindings, 'phase.next')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.cyclePhase('dump', 1);
+        return;
+      }
     }
     if (ev.key === 'Enter') {
       ev.preventDefault();

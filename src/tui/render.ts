@@ -1,6 +1,7 @@
 import {
   calculateRollupSummary,
   DEFAULT_KEYBINDINGS,
+  formatActionKeyLabel,
   formatDurationBadge,
   sliceVisibleInputWindow,
   toTaskMap,
@@ -66,36 +67,46 @@ function renderHeader(
   canUndo: boolean,
   canRedo: boolean,
   cols: number,
+  keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
 ): string[] {
   const activeNowCount = state.nowOrder.filter((id) => state.tasks[id]?.status === 'todo').length;
   const activeLaterCount = getActiveLaterTaskIds(state).length;
   const triageCount = state.triageQueue.length;
+
+  const k = (action: ControlActionId): string => formatActionKeyLabel(keybindings, action, 1);
 
   const tab = (num: string, label: string, active: boolean): string =>
     active
       ? `${ANSI.bold}${ANSI.cyan}[${num}] ${label}${ANSI.reset}`
       : `${ANSI.gray}[${num}] ${label}${ANSI.reset}`;
 
+  const dumpKey = k('phase.dump');
+  const triageKey = k('phase.triage');
+  const agendaKey = k('phase.agenda');
+  const laterKey = k('drawer.later');
+  const undoKey = k('history.undo');
+  const redoKey = k('history.redo');
+
   const dumpLabel = cols >= 92 ? 'Brain Dump' : 'Dump';
   const brand = cols >= 84 ? `${ANSI.bold}Stream & Stones${ANSI.reset}` : `${ANSI.bold}S&S${ANSI.reset}`;
 
   const tabs = [
-    tab('1', dumpLabel, state.phase === 'dump' && !ui.showLater),
-    tab('2', triageCount > 0 ? `Triage (${triageCount})` : 'Triage', state.phase === 'triage' && !ui.showLater),
-    tab('3', activeNowCount > 0 ? `Agenda (${activeNowCount})` : 'Agenda', state.phase === 'agenda' && !ui.showLater),
+    tab(dumpKey, dumpLabel, state.phase === 'dump' && !ui.showLater),
+    tab(triageKey, triageCount > 0 ? `Triage (${triageCount})` : 'Triage', state.phase === 'triage' && !ui.showLater),
+    tab(agendaKey, activeNowCount > 0 ? `Agenda (${activeNowCount})` : 'Agenda', state.phase === 'agenda' && !ui.showLater),
   ].join('  ');
 
   const left = `${brand}  ${tabs}`;
 
   const laterBadge = ui.showLater
-    ? `${ANSI.bold}${ANSI.magenta}[L] Later (${activeLaterCount})${ANSI.reset}`
+    ? `${ANSI.bold}${ANSI.magenta}[${laterKey}] Later (${activeLaterCount})${ANSI.reset}`
     : activeLaterCount > 0
       ? `${ANSI.gray}Later ${activeLaterCount}${ANSI.reset}`
       : '';
 
   const historyBadge =
     canUndo || canRedo
-      ? `${canUndo ? ANSI.white : ANSI.gray}u${ANSI.reset}/${canRedo ? ANSI.white : ANSI.gray}^r${ANSI.reset}`
+      ? `${canUndo ? ANSI.white : ANSI.gray}${undoKey}${ANSI.reset}/${canRedo ? ANSI.white : ANSI.gray}${redoKey}${ANSI.reset}`
       : '';
 
   const clock = `${ANSI.yellow}${formatHHMM(now)}${ANSI.reset}`;
@@ -109,9 +120,9 @@ function renderHeader(
   } else {
     // Tight terminal fallback: drop optional history/brand/later padding so header never wraps
     const compactTabs = [
-      tab('1', 'Dump', state.phase === 'dump' && !ui.showLater),
-      tab('2', triageCount > 0 ? `Tri(${triageCount})` : 'Tri', state.phase === 'triage' && !ui.showLater),
-      tab('3', activeNowCount > 0 ? `Ag(${activeNowCount})` : 'Ag', state.phase === 'agenda' && !ui.showLater),
+      tab(dumpKey, 'Dump', state.phase === 'dump' && !ui.showLater),
+      tab(triageKey, triageCount > 0 ? `Tri(${triageCount})` : 'Tri', state.phase === 'triage' && !ui.showLater),
+      tab(agendaKey, activeNowCount > 0 ? `Ag(${activeNowCount})` : 'Ag', state.phase === 'agenda' && !ui.showLater),
     ].join(' ');
     const compactRightWithLater = laterBadge ? `${laterBadge}  ${clock}` : clock;
     const fullTabsFitWithLater = visibleLength(tabs) + 1 + visibleLength(compactRightWithLater) <= cols;
@@ -151,6 +162,7 @@ function renderDumpPhase(
   ui: TuiUiState,
   cols: number,
   bodyBudget: number,
+  keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
 ): string[] {
   // Generous margins on all four sides — input stays continuously centered, zero accumulating list below
   const sideMargin = Math.max(4, Math.min(Math.floor(cols * 0.16), Math.floor((cols - 20) / 2)));
@@ -179,7 +191,9 @@ function renderDumpPhase(
 
   let quietLine: string;
   if (!ui.dumpEditing) {
-    quietLine = `${ANSI.gray}${truncate('i: write · 2: triage · 3: agenda', maxContentWidth)}${ANSI.reset}`;
+    const triageKey = formatActionKeyLabel(keybindings, 'phase.triage', 1);
+    const agendaKey = formatActionKeyLabel(keybindings, 'phase.agenda', 1);
+    quietLine = `${ANSI.gray}${truncate(`i: write · ${triageKey}: triage · ${agendaKey}: agenda`, maxContentWidth)}${ANSI.reset}`;
   } else if (state.triageQueue.length > 0) {
     quietLine = `${ANSI.gray}${state.triageQueue.length} queued${ANSI.reset}`;
   } else {
@@ -206,13 +220,17 @@ function renderTriagePhase(
   ui: TuiUiState,
   cols: number,
   bodyBudget: number,
+  keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
 ): string[] {
   const queue = state.triageQueue;
   const lines: string[] = ui.showInspector && bodyBudget < 13 ? [] : [''];
+  const k = (action: ControlActionId): string => formatActionKeyLabel(keybindings, action, 1);
 
   if (queue.length === 0) {
     lines.push(`${ANSI.green}${truncate('Queue clear.', cols)}${ANSI.reset}`);
-    lines.push(`${ANSI.gray}${truncate('[3] Agenda · [1] Dump · [a] Append', cols)}${ANSI.reset}`);
+    lines.push(
+      `${ANSI.gray}${truncate(`[${k('phase.agenda')}] Agenda · [${k('phase.dump')}] Dump · [${k('task.quickAdd')}] Append`, cols)}${ANSI.reset}`,
+    );
     return lines;
   }
 
@@ -237,10 +255,13 @@ function renderTriagePhase(
   lines.push(`│ ${ANSI.bold}${truncate(task?.title ?? topId, cardWidth - 4).padEnd(cardWidth - 4)}${ANSI.reset} │`);
   lines.push(`└${border}┘`);
   lines.push('');
+  const laterKey = k('triage.later');
+  const allKey = k('triage.acceptAll');
+  const nowKey = k('triage.now');
   const actionRow =
     cols >= 56
-      ? `  ${ANSI.magenta}[h] ← Later${ANSI.reset}      ${ANSI.cyan}[A] All (${queue.length})${ANSI.reset}      ${ANSI.green}Now → [l]${ANSI.reset}`
-      : `${ANSI.magenta}[h] Later${ANSI.reset}  ${ANSI.cyan}[A] All(${queue.length})${ANSI.reset}  ${ANSI.green}Now [l]${ANSI.reset}`;
+      ? `  ${ANSI.magenta}[${laterKey}] ← Later${ANSI.reset}      ${ANSI.cyan}[${allKey}] All (${queue.length})${ANSI.reset}      ${ANSI.green}Now → [${nowKey}]${ANSI.reset}`
+      : `${ANSI.magenta}[${laterKey}] Later${ANSI.reset}  ${ANSI.cyan}[${allKey}] All(${queue.length})${ANSI.reset}  ${ANSI.green}Now [${nowKey}]${ANSI.reset}`;
   lines.push(visibleLength(actionRow) <= cols ? actionRow : truncate(stripAnsi(actionRow), cols));
 
   const inspectorLines =
@@ -396,14 +417,18 @@ function renderAgendaPhase(
   slots: readonly TimelineSlot[],
   cols: number,
   bodyBudget: number,
+  keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
 ): string[] {
+  const k = (action: ControlActionId): string => formatActionKeyLabel(keybindings, action, 1);
+  const backKey = k('subAgenda.back');
   const lines: string[] = [];
   if (ui.subAgendaStack.length > 0) {
     const trail = ui.subAgendaStack
       .map((id) => state.tasks[id]?.title ?? id)
       .join(' › ');
+    const backHint = `(${backKey}: back)`;
     lines.push(
-      `${ANSI.cyan}${ANSI.bold}${truncate(`Agenda › ${trail}`, cols - 14)}${ANSI.reset}  ${ANSI.gray}(<: back)${ANSI.reset}`,
+      `${ANSI.cyan}${ANSI.bold}${truncate(`Agenda › ${trail}`, Math.max(10, cols - backHint.length - 3))}${ANSI.reset}  ${ANSI.gray}${backHint}${ANSI.reset}`,
     );
   } else if (!(ui.showInspector && bodyBudget < 10)) {
     lines.push('');
@@ -412,8 +437,8 @@ function renderAgendaPhase(
   if (slots.length === 0) {
     const emptyMsg =
       ui.subAgendaStack.length > 0
-        ? 'No linked subtasks yet. [a] Add subtask · [<] Back to parent'
-        : 'Stream is clear. [1] Dump · [a] Append · [L] Later';
+        ? `No linked subtasks yet. [${k('task.quickAdd')}] Add subtask · [${backKey}] Back to parent`
+        : `Stream is clear. [${k('phase.dump')}] Dump · [${k('task.quickAdd')}] Append · [${k('drawer.later')}] Later`;
     lines.push(`${ANSI.gray}${truncate(emptyMsg, cols)}${ANSI.reset}`);
     return lines;
   }
@@ -492,10 +517,10 @@ function renderLaterDrawer(
   bodyBudget: number,
 ): string[] {
   const laterIds = getActiveLaterTaskIds(state);
-  const lines: string[] = [
-    `${ANSI.bold}${ANSI.magenta}Later (${laterIds.length})${ANSI.reset}`,
-    '',
-  ];
+  const lines: string[] =
+    ui.showInspector && bodyBudget < 10
+      ? [`${ANSI.bold}${ANSI.magenta}Later (${laterIds.length})${ANSI.reset}`]
+      : [`${ANSI.bold}${ANSI.magenta}Later (${laterIds.length})${ANSI.reset}`, ''];
 
   if (laterIds.length === 0) {
     lines.push(`${ANSI.gray}Nothing deferred.${ANSI.reset}`);
@@ -579,26 +604,6 @@ function padVisibleRight(text: string, width: number): string {
   return `${text}${' '.repeat(width - len)}`;
 }
 
-function formatKeySpecCompact(spec: string): string {
-  return spec
-    .replace(/^Ctrl\+/i, '^')
-    .replace(/^Shift\+Tab$/i, 'S-Tab')
-    .replace(/ArrowRight/g, '→')
-    .replace(/ArrowLeft/g, '←')
-    .replace(/ArrowUp/g, '↑')
-    .replace(/ArrowDown/g, '↓')
-    .replace(/Backspace/g, 'BS');
-}
-
-function fmtActionKeys(
-  keybindings: KeybindingMap,
-  action: ControlActionId,
-  maxSpecs = 2,
-): string {
-  const specs = keybindings[action] ?? DEFAULT_KEYBINDINGS[action];
-  return specs.slice(0, maxSpecs).map(formatKeySpecCompact).join('/');
-}
-
 function renderHelpOverlay(
   cols: number,
   bodyBudget: number,
@@ -606,7 +611,7 @@ function renderHelpOverlay(
   keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
 ): string[] {
   const k = (action: ControlActionId, maxSpecs = 1): string =>
-    fmtActionKeys(keybindings, action, maxSpecs);
+    formatActionKeyLabel(keybindings, action, maxSpecs);
   let allLines: string[];
 
   if (cols >= 76 && bodyBudget < 28) {
@@ -710,7 +715,9 @@ function renderHelpOverlay(
   }
 
   // Scrollable viewport when Help exceeds terminal height (e.g. narrow or split panes)
-  const footerLine = `${ANSI.gray}${truncate('j/k: scroll · Esc/?/q: close help', cols)}${ANSI.reset}`;
+  const navScroll = `${k('nav.down')}/${k('nav.up')}`;
+  const closeKeys = `Esc/${k('overlay.help')}/${k('app.quit')}`;
+  const footerLine = `${ANSI.gray}${truncate(`${navScroll}: scroll · ${closeKeys}: close help`, cols)}${ANSI.reset}`;
   const contentBudget = Math.max(1, bodyBudget - 1);
   const maxOffset = Math.max(0, allLines.length - contentBudget);
   ui.helpScrollOffset = Math.max(0, Math.min(ui.helpScrollOffset, maxOffset));
@@ -720,7 +727,7 @@ function renderHelpOverlay(
   const moreAbove = start > 0;
   const moreBelow = start + contentBudget < allLines.length;
   const scrollHint = moreAbove && moreBelow ? '▲▼ ' : moreBelow ? '▼ ' : moreAbove ? '▲ ' : '';
-  const scrollFooter = `${ANSI.gray}${truncate(`${scrollHint}j/k: scroll · Esc/?/q: close help`, cols)}${ANSI.reset}`;
+  const scrollFooter = `${ANSI.gray}${truncate(`${scrollHint}${navScroll}: scroll · ${closeKeys}: close help`, cols)}${ANSI.reset}`;
   return [...visible, scrollHint ? scrollFooter : footerLine];
 }
 
@@ -843,8 +850,16 @@ function renderFooter(
   ui: TuiUiState,
   slots: readonly TimelineSlot[],
   cols: number,
+  keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
 ): string[] {
   const lines: string[] = [horizontalRule(cols)];
+  const k = (action: ControlActionId, maxSpecs = 1): string =>
+    formatActionKeyLabel(keybindings, action, maxSpecs);
+  const navPair = `${k('nav.down')}/${k('nav.up')}`;
+  const movePair = `${k('task.reorderDown')}/${k('task.reorderUp')}`;
+  const durPair = `${k('task.durationUp')}/${k('task.durationDown')}`;
+  const subOpenKey = k('task.openSubAgenda', 2).split('/').pop() ?? k('task.openSubAgenda');
+  const subBackKey = k('subAgenda.back');
 
   const prompt = renderPrompt(ui, slots, cols);
   if (prompt) {
@@ -861,28 +876,28 @@ function renderFooter(
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
   } else if (ui.showLater) {
     hints = ui.searchQuery
-      ? `/${ui.searchQuery} · n/N: next · l: now · +/-: dur · x: done · Esc: clear`
-      : 'j/k: nav · l: now · +/-: dur · x: done · r: rename · /: find · L/Esc: back';
+      ? `/${ui.searchQuery} · ${k('view.searchNext')}/${k('view.searchPrev')}: next · ${k('task.promote')}: now · ${durPair}: dur · ${k('task.done')}: done · Esc: clear`
+      : `${navPair}: nav · ${k('task.promote')}: now · ${durPair}: dur · ${k('task.done')}: done · ${k('task.rename')}: rename · ${k('view.search')}: find · ${k('drawer.later')}/Esc: back`;
   } else if (state.phase === 'dump') {
     hints = ui.dumpEditing
-      ? 'Enter: capture · Esc: normal (2/3) · Tab/S-Tab: phase · Alt+1-3: jump'
-      : 'i: type · 2: triage · 3: agenda · Tab: next · L: later · ?: keys · q: quit';
+      ? `Enter: capture · Esc: normal (${k('phase.triage')}/${k('phase.agenda')}) · ${k('phase.next')}/${k('phase.prev')}: phase · Alt+1-3: jump`
+      : `i: type · ${k('phase.triage')}: triage · ${k('phase.agenda')}: agenda · ${k('phase.next')}: next · ${k('drawer.later')}: later · ${k('overlay.help')}: keys · ${k('app.quit')}: quit`;
   } else if (state.phase === 'triage') {
-    hints = 'h: later · l: now · +/-: dur · x: done · A: all · a: add · r: rename · ?: keys';
+    hints = `${k('triage.later')}: later · ${k('triage.now')}: now · ${durPair}: dur · ${k('task.done')}: done · ${k('triage.acceptAll')}: all · ${k('task.quickAdd')}: add · ${k('task.rename')}: rename · ${k('overlay.help')}: keys`;
   } else {
     const selected = slots[ui.selectedIndex];
     if (ui.searchQuery) {
-      hints = `/${ui.searchQuery} · n/N: match · Esc: clear · Enter: open/fill · ?: keys`;
+      hints = `/${ui.searchQuery} · ${k('view.searchNext')}/${k('view.searchPrev')}: match · Esc: clear · Enter: open/fill · ${k('overlay.help')}: keys`;
     } else if (selected?.kind === 'ghost') {
-      hints = 'm/Enter: fill gap · j/k: nav · /: find · a: add · u: undo · ?: keys · q: quit';
+      hints = `${k('ghost.materialize', 2)}: fill gap · ${navPair}: nav · ${k('view.search')}: find · ${k('task.quickAdd')}: add · ${k('history.undo')}: undo · ${k('overlay.help')}: keys · ${k('app.quit')}: quit`;
     } else if (selected?.kind === 'task' && selected.anchored) {
       hints = ui.subAgendaStack.length > 0
-        ? 'j/k: nav · +/-: dur · S: time · >: sub · <: back · o: edit · x: done · ?: keys'
-        : 'j/k: nav · +/-: dur · S: time · s: liquid · >: sub · o: edit · x: done · ?: keys';
+        ? `${navPair}: nav · ${durPair}: dur · ${k('task.setStoneTime')}: time · ${subOpenKey}: sub · ${subBackKey}: back · ${k('task.openEdit')}: edit · ${k('task.done')}: done · ${k('overlay.help')}: keys`
+        : `${navPair}: nav · ${durPair}: dur · ${k('task.setStoneTime')}: time · ${k('task.toggleStone')}: liquid · ${subOpenKey}: sub · ${k('task.openEdit')}: edit · ${k('task.done')}: done · ${k('overlay.help')}: keys`;
     } else {
       hints = ui.subAgendaStack.length > 0
-        ? 'j/k: nav · J/K: move · a: sub · >: open sub · <: back · o: edit · x: done · ?: keys'
-        : 'j/k: nav · J/K: move · +/-: dur · s: stone · >: sub · o: edit · x: done · ?: keys';
+        ? `${navPair}: nav · ${movePair}: move · ${k('task.quickAdd')}: sub · ${subOpenKey}: open sub · ${subBackKey}: back · ${k('task.openEdit')}: edit · ${k('task.done')}: done · ${k('overlay.help')}: keys`
+        : `${navPair}: nav · ${movePair}: move · ${durPair}: dur · ${k('task.toggleStone')}: stone · ${subOpenKey}: sub · ${k('task.openEdit')}: edit · ${k('task.done')}: done · ${k('overlay.help')}: keys`;
     }
   }
 
@@ -906,8 +921,8 @@ export function renderTui(
   clampUiSelection(ui, state, slots);
   const cols = Math.max(40, viewport.cols);
 
-  const header = renderHeader(state, ui, now, canUndo, canRedo, cols);
-  const footer = renderFooter(state, ui, slots, cols);
+  const header = renderHeader(state, ui, now, canUndo, canRedo, cols, keybindings);
+  const footer = renderFooter(state, ui, slots, cols, keybindings);
   const bodyBudget = Math.max(1, viewport.rows - header.length - footer.length);
 
   let body: string[];
@@ -916,11 +931,11 @@ export function renderTui(
   } else if (ui.showLater) {
     body = renderLaterDrawer(state, ui, cols, bodyBudget);
   } else if (state.phase === 'dump') {
-    body = renderDumpPhase(state, ui, cols, bodyBudget);
+    body = renderDumpPhase(state, ui, cols, bodyBudget, keybindings);
   } else if (state.phase === 'triage') {
-    body = renderTriagePhase(state, ui, cols, bodyBudget);
+    body = renderTriagePhase(state, ui, cols, bodyBudget, keybindings);
   } else {
-    body = renderAgendaPhase(state, ui, slots, cols, bodyBudget);
+    body = renderAgendaPhase(state, ui, slots, cols, bodyBudget, keybindings);
   }
 
   const clippedBody = body.slice(0, bodyBudget);

@@ -291,9 +291,10 @@ export class TuiController {
     if (this.ui.subAgendaStack.length === 0) {
       return false;
     }
-    this.ui.subAgendaStack.pop();
+    const closedId = this.ui.subAgendaStack.pop()!;
     this.ui.searchQuery = '';
     this.ui.selectedIndex = 0;
+    this.followTaskInTimeline(closedId);
     const parentId = this.getActiveSubAgendaParentId();
     const targetTitle = parentId
       ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')

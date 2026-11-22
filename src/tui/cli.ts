@@ -164,17 +164,22 @@ async function main(): Promise<void> {
   }
 
   const envDir = process.env.STREAM_AND_STONES_DIR?.trim();
-  const loadedConfig = await loadTuiSettings({
+  const explicitWorkspace = dirArg ?? (envDir && envDir.length > 0 ? envDir : undefined);
+  let loadedConfig = await loadTuiSettings({
     configPath,
-    workspaceDir: dirArg ?? (envDir && envDir.length > 0 ? envDir : undefined),
+    workspaceDir: explicitWorkspace,
   });
-  const settings = loadedConfig.settings;
-  const configuredHome = settings.homeFolder.trim();
+  const configuredHome = loadedConfig.settings.homeFolder.trim();
   const workspaceDir = resolve(
-    dirArg ??
-      (envDir && envDir.length > 0 ? envDir : undefined) ??
-      (configuredHome.length > 0 ? configuredHome : './tasks'),
+    explicitWorkspace ?? (configuredHome.length > 0 ? configuredHome : './tasks'),
   );
+  if (!configPath && !explicitWorkspace) {
+    const workspaceConfig = await loadTuiSettings({ workspaceDir });
+    if (workspaceConfig.sourcePath !== null) {
+      loadedConfig = workspaceConfig;
+    }
+  }
+  const settings = loadedConfig.settings;
   const engineOptions = { defaultDurationMinutes: settings.defaultDurationMinutes };
 
   if (showSettings) {

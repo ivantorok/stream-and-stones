@@ -8,6 +8,7 @@ import {
   type KeybindingMap,
   type MobileGestureSettings,
   type MouseControlSettings,
+  type NormalizedKeyInput,
   type QuickAddPlacement,
   type TaskNode,
   type WorkflowPhase,
@@ -187,6 +188,7 @@ export interface RendererHost {
   openAppendEditor(snapshot?: ObsidianViewSnapshot): void;
   openSubAgenda(taskId: string): void;
   closeSubAgenda(): void;
+  jumpToSubAgendaDepth(depth: number): void;
   toggleLaterDrawer(snapshot?: ObsidianViewSnapshot): void;
   toggleHelpOverlay(snapshot?: ObsidianViewSnapshot): void;
   clearInlineEditors(): void;
@@ -308,6 +310,23 @@ export function handleInlineInputEditShortcuts(
     }
   }
   return true;
+}
+
+export function normalizeDomKeyEvent(ev: DomKeyboardEvent): NormalizedKeyInput {
+  return {
+    key: ev.key === ' ' ? 'Space' : ev.key,
+    ctrl: Boolean(ev.ctrlKey),
+    alt: Boolean(ev.altKey),
+    meta: Boolean(ev.metaKey),
+    shift: Boolean(ev.shiftKey),
+  };
+}
+
+export function isPrintableDomKey(ev: DomKeyboardEvent): boolean {
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+    return false;
+  }
+  return ev.key.length === 1;
 }
 
 export function getAltPhaseShortcut(ev: DomKeyboardEvent): WorkflowPhase | null {

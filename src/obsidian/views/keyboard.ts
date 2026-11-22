@@ -5,27 +5,17 @@ import {
   stepDurationDown,
   stepDurationUp,
   type ControlActionId,
-  type NormalizedKeyInput,
 } from '../../core/index.js';
 import type { DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import {
   getAltPhaseShortcut,
   isEditableTarget,
+  normalizeDomKeyEvent,
   type RendererHost,
 } from './dom-utils.js';
 
 const HALF_PAGE_STEP = 10;
-
-function normalizeDomKeyEvent(ev: DomKeyboardEvent): NormalizedKeyInput {
-  return {
-    key: ev.key === ' ' ? 'Space' : ev.key,
-    ctrl: Boolean(ev.ctrlKey),
-    alt: Boolean(ev.altKey),
-    meta: Boolean(ev.metaKey),
-    shift: Boolean(ev.shiftKey),
-  };
-}
 
 function matchesDomAction(
   host: RendererHost,
@@ -216,12 +206,7 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
-  if (
-    isCustomBound('agenda.export') &&
-    host.onExportAgenda &&
-    snapshot.phase === 'agenda' &&
-    !host.laterDrawerOpen
-  ) {
+  if (isCustomBound('agenda.export') && host.onExportAgenda) {
     ev.preventDefault();
     host.runAsync(async () => host.onExportAgenda!());
     return;

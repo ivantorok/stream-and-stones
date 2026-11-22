@@ -1,6 +1,6 @@
 import {
   calculateRollupSummary,
-  DEFAULT_KEYBINDINGS,
+  formatActionKeyLabel,
   formatDurationBadge,
   toTaskMap,
   type ControlActionId,
@@ -51,16 +51,18 @@ function renderPhaseTab(
 
 export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot): DomElement {
   const header = host.el('header', 'sns-header');
+  const k = (action: ControlActionId, maxSpecs = 1): string =>
+    formatActionKeyLabel(host.keybindings, action, maxSpecs);
 
   const tabs = host.el('nav', 'sns-tabs', undefined, { 'aria-label': 'Workflow phases' });
   tabs.appendChild(
-    renderPhaseTab(host, '1', 'Dump', snapshot.phase === 'dump', 'phase-dump', () => {
+    renderPhaseTab(host, k('phase.dump'), 'Dump', snapshot.phase === 'dump', 'phase-dump', () => {
       host.switchToPhase('dump');
     }).button,
   );
   const triageTab = renderPhaseTab(
     host,
-    '2',
+    k('phase.triage'),
     'Triage',
     snapshot.phase === 'triage',
     'phase-triage',
@@ -73,7 +75,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
   host.dom.triageCountBadgeEl = triageTab.countEl;
   tabs.appendChild(triageTab.button);
   tabs.appendChild(
-    renderPhaseTab(host, '3', 'Agenda', snapshot.phase === 'agenda', 'phase-agenda', () => {
+    renderPhaseTab(host, k('phase.agenda'), 'Agenda', snapshot.phase === 'agenda', 'phase-agenda', () => {
       host.switchToPhase('agenda');
     }).button,
   );
@@ -88,7 +90,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
     () => {
       host.toggleLaterDrawer(host.viewModel.getSnapshot());
     },
-    { title: 'Toggle Later drawer (L)' },
+    { title: `Toggle Later drawer (${k('drawer.later')})` },
   );
   host.dom.laterToggleBtnEl = laterBtn;
   toolbar.appendChild(laterBtn);
@@ -111,7 +113,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
           : 'root';
       host.runAsync(() => host.viewModel.undo());
     },
-    { disabled: !snapshot.canUndo, title: 'Undo (u)' },
+    { disabled: !snapshot.canUndo, title: `Undo (${k('history.undo')})` },
   );
   host.dom.undoBtnEl = undoBtn;
   toolbar.appendChild(undoBtn);
@@ -134,7 +136,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
           : 'root';
       host.runAsync(() => host.viewModel.redo());
     },
-    { disabled: !snapshot.canRedo, title: 'Redo (Ctrl+r)' },
+    { disabled: !snapshot.canRedo, title: `Redo (${k('history.redo')})` },
   );
   host.dom.redoBtnEl = redoBtn;
   toolbar.appendChild(redoBtn);
@@ -155,7 +157,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
             : 'root';
         host.runAsync(() => host.viewModel.reloadFromVault());
       },
-      { title: 'Sync from Vault (R)' },
+      { title: `Sync from Vault (${k('workspace.reload')})` },
     ),
   );
 
@@ -167,7 +169,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
       () => {
         host.toggleHelpOverlay(host.viewModel.getSnapshot());
       },
-      { title: 'Keyboard shortcuts (?)' },
+      { title: `Keyboard shortcuts (${k('overlay.help')})` },
     ),
   );
 
@@ -520,13 +522,21 @@ export function getContextualHints(
   host: RendererHost,
   snapshot: ObsidianViewSnapshot,
 ): readonly ShortcutHint[] {
+  const k = (action: ControlActionId, maxSpecs = 1): string =>
+    formatActionKeyLabel(host.keybindings, action, maxSpecs);
+  const navPair = `${k('nav.down')}/${k('nav.up')}`;
+  const movePair = `${k('task.reorderDown')}/${k('task.reorderUp')}`;
+  const durPair = `${k('task.durationUp')}/${k('task.durationDown')}`;
+  const subOpenKey = k('task.openSubAgenda', 2).split('/').pop() ?? k('task.openSubAgenda');
+  const subBackKey = k('subAgenda.back');
+
   if (host.laterDrawerOpen) {
     return [
-      { key: 'j/k', label: 'nav' },
-      { key: 'l', label: 'now' },
-      { key: '+/-', label: 'dur' },
-      { key: 'r', label: 'rename' },
-      { key: 'x', label: 'done' },
+      { key: navPair, label: 'nav' },
+      { key: k('task.promote'), label: 'now' },
+      { key: durPair, label: 'dur' },
+      { key: k('task.rename'), label: 'rename' },
+      { key: k('task.done'), label: 'done' },
       { key: 'Esc', label: 'close' },
     ];
   }
@@ -534,83 +544,83 @@ export function getContextualHints(
     if (host.dumpNormalMode) {
       return [
         { key: 'i', label: 'type' },
-        { key: '2', label: 'triage' },
-        { key: '3', label: 'agenda' },
-        { key: 'Tab', label: 'next' },
-        { key: '?', label: 'keys' },
+        { key: k('phase.triage'), label: 'triage' },
+        { key: k('phase.agenda'), label: 'agenda' },
+        { key: k('phase.next'), label: 'next' },
+        { key: k('overlay.help'), label: 'keys' },
       ];
     }
     return [
       { key: 'Enter', label: 'capture' },
-      { key: 'Esc', label: 'normal (2/3)' },
-      { key: 'Tab', label: 'phase' },
+      { key: 'Esc', label: `normal (${k('phase.triage')}/${k('phase.agenda')})` },
+      { key: k('phase.next'), label: 'phase' },
       { key: 'Alt+1-3', label: 'jump' },
     ];
   }
   if (snapshot.phase === 'triage') {
     return [
-      { key: 'h', label: 'later' },
-      { key: 'l', label: 'now' },
-      { key: '+/-', label: 'dur' },
-      { key: 'x', label: 'done' },
-      { key: 'A', label: 'all' },
-      { key: 'r', label: 'rename' },
-      { key: 'u', label: 'undo' },
+      { key: k('triage.later'), label: 'later' },
+      { key: k('triage.now'), label: 'now' },
+      { key: durPair, label: 'dur' },
+      { key: k('task.done'), label: 'done' },
+      { key: k('triage.acceptAll'), label: 'all' },
+      { key: k('task.rename'), label: 'rename' },
+      { key: k('history.undo'), label: 'undo' },
     ];
   }
   const selected = snapshot.timeline[host.selectedIndex];
   if (host.searchQuery) {
     return [
-      { key: 'n/N', label: 'match' },
+      { key: `${k('view.searchNext')}/${k('view.searchPrev')}`, label: 'match' },
       { key: 'Esc', label: 'clear' },
       { key: 'Enter', label: 'open' },
     ];
   }
   if (selected?.kind === 'ghost') {
     return [
-      { key: 'Enter', label: 'fill gap' },
-      { key: 'j/k', label: 'nav' },
-      { key: '/', label: 'find' },
-      { key: '?', label: 'keys' },
+      { key: k('ghost.materialize', 2).split('/').pop() ?? 'Enter', label: 'fill gap' },
+      { key: navPair, label: 'nav' },
+      { key: k('view.search'), label: 'find' },
+      { key: k('overlay.help'), label: 'keys' },
     ];
   }
   if (selected?.kind === 'task' && selected.anchored) {
     return snapshot.activeSubAgendaParentId
       ? [
-          { key: 'j/k', label: 'nav' },
-          { key: '+/-', label: 'dur' },
-          { key: 'S', label: 'time' },
-          { key: '<', label: 'back' },
-          { key: 'x', label: 'done' },
-          { key: '?', label: 'keys' },
+          { key: navPair, label: 'nav' },
+          { key: durPair, label: 'dur' },
+          { key: k('task.setStoneTime'), label: 'time' },
+          { key: subBackKey, label: 'back' },
+          { key: k('task.done'), label: 'done' },
+          { key: k('overlay.help'), label: 'keys' },
         ]
       : [
-          { key: 'j/k', label: 'nav' },
-          { key: '+/-', label: 'dur' },
-          { key: 'S', label: 'time' },
-          { key: 's', label: 'liquid' },
-          { key: 'x', label: 'done' },
-          { key: '?', label: 'keys' },
+          { key: navPair, label: 'nav' },
+          { key: durPair, label: 'dur' },
+          { key: k('task.setStoneTime'), label: 'time' },
+          { key: k('task.toggleStone'), label: 'liquid' },
+          { key: k('task.done'), label: 'done' },
+          { key: k('overlay.help'), label: 'keys' },
         ];
   }
   return snapshot.activeSubAgendaParentId
     ? [
-        { key: 'j/k', label: 'nav' },
-        { key: 'J/K', label: 'move' },
-        { key: 'a', label: 'sub' },
-        { key: '>', label: 'open sub' },
-        { key: '<', label: 'back' },
-        { key: 'x', label: 'done' },
-        { key: '?', label: 'keys' },
+        { key: navPair, label: 'nav' },
+        { key: movePair, label: 'move' },
+        { key: k('task.quickAdd'), label: 'sub' },
+        { key: subOpenKey, label: 'open sub' },
+        { key: subBackKey, label: 'back' },
+        { key: k('task.done'), label: 'done' },
+        { key: k('overlay.help'), label: 'keys' },
       ]
     : [
-        { key: 'j/k', label: 'nav' },
-        { key: 'J/K', label: 'move' },
-        { key: 'a', label: 'add' },
-        { key: '+/-', label: 'dur' },
-        { key: 's', label: 'stone' },
-        { key: 'x', label: 'done' },
-        { key: '?', label: 'keys' },
+        { key: navPair, label: 'nav' },
+        { key: movePair, label: 'move' },
+        { key: k('task.quickAdd'), label: 'add' },
+        { key: durPair, label: 'dur' },
+        { key: k('task.toggleStone'), label: 'stone' },
+        { key: k('task.done'), label: 'done' },
+        { key: k('overlay.help'), label: 'keys' },
       ];
 }
 
@@ -711,21 +721,8 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
   );
   dialog.appendChild(head);
 
-  const fmtKey = (spec: string): string =>
-    spec
-      .replace(/^Ctrl\+/i, '^')
-      .replace(/^Shift\+Tab$/i, 'S-Tab')
-      .replace(/ArrowRight/g, '→')
-      .replace(/ArrowLeft/g, '←')
-      .replace(/ArrowUp/g, '↑')
-      .replace(/ArrowDown/g, '↓')
-      .replace(/Backspace/g, 'BS');
-
   const k = (action: ControlActionId, maxSpecs = 1): string =>
-    (host.keybindings[action] ?? DEFAULT_KEYBINDINGS[action])
-      .slice(0, maxSpecs)
-      .map(fmtKey)
-      .join(' / ');
+    formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
 
   const groups: Array<{ title: string; rows: Array<[string, string]> }> = [
     {

@@ -204,4 +204,35 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
 
     controller.unload();
   });
+
+  it('restores selection back to the parent task when closing a sub-agenda in TUI and Obsidian renderer', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-sub-restore-'));
+    tempDirs.push(dir);
+
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    const first = await engine.captureThought('First Task', at(17, 23));
+    const second = await engine.captureThought('Second Project', at(17, 23));
+    const child = await engine.captureThought('Child Step', at(17, 23));
+    await engine.updateTaskBody(second.id, `# Second Project\n\n- [[${child.id}]]\n`);
+    await engine.finishDump();
+    await engine.triageNext('now'); // first -> index 0
+    await engine.triageNext('now'); // second -> index 1
+    await engine.triageNext('later'); // child
+
+    const controller = new TuiController(engine, dir, () => at(17, 23));
+    // Move to index 1 (Second Project), drill in, then close -> cursor restores to index 1!
+    await controller.handleKey({ sequence: 'j' });
+    expect(controller.ui.selectedIndex).toBe(1);
+    await controller.handleKey({ sequence: '>' });
+    expect(controller.getActiveSubAgendaParentId()).toBe(second.id);
+    expect(controller.ui.selectedIndex).toBe(0);
+    await controller.handleKey({ sequence: '<' });
+    expect(controller.getActiveSubAgendaParentId()).toBeNull();
+    expect(controller.ui.selectedIndex).toBe(1);
+    expect(first.id).toBe('first-task');
+  });
 });

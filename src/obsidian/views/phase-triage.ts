@@ -1,5 +1,6 @@
 import {
   calculateRollupSummary,
+  formatActionKeyLabel,
   formatDurationBadge,
   toTaskMap,
   type TaskNode,
@@ -56,7 +57,7 @@ export function renderTriagePhase(
         () => {
           host.switchToPhase('agenda');
         },
-        { title: 'Switch to Agenda (3 / Enter)' },
+        { title: `Switch to Agenda (${formatActionKeyLabel(host.keybindings, 'phase.agenda', 1)} / Enter)` },
       ),
     );
     section.appendChild(emptyWrap);
@@ -69,25 +70,43 @@ export function renderTriagePhase(
 
   const controls = host.el('div', 'sns-triage-actions');
   controls.appendChild(
-    host.renderKeyedAction('h', '← Later', 'sns-ghost-btn sns-btn-later', 'triage-later', () => {
-      host.clearInlineEditors();
-      host.pendingFocusTarget = 'root';
-      host.runAsync(() => host.viewModel.triageDecision('later'));
-    }),
+    host.renderKeyedAction(
+      formatActionKeyLabel(host.keybindings, 'triage.later', 1),
+      '← Later',
+      'sns-ghost-btn sns-btn-later',
+      'triage-later',
+      () => {
+        host.clearInlineEditors();
+        host.pendingFocusTarget = 'root';
+        host.runAsync(() => host.viewModel.triageDecision('later'));
+      },
+    ),
   );
   controls.appendChild(
-    host.renderKeyedAction('A', 'Accept all', 'sns-ghost-btn', 'triage-accept-all', () => {
-      host.clearInlineEditors();
-      host.pendingFocusTarget = 'root';
-      host.runAsync(() => host.viewModel.acceptAllTriage());
-    }),
+    host.renderKeyedAction(
+      formatActionKeyLabel(host.keybindings, 'triage.acceptAll', 1),
+      'Accept all',
+      'sns-ghost-btn',
+      'triage-accept-all',
+      () => {
+        host.clearInlineEditors();
+        host.pendingFocusTarget = 'root';
+        host.runAsync(() => host.viewModel.acceptAllTriage());
+      },
+    ),
   );
   controls.appendChild(
-    host.renderKeyedAction('l', 'Now →', 'sns-ghost-btn sns-btn-now', 'triage-now', () => {
-      host.clearInlineEditors();
-      host.pendingFocusTarget = 'root';
-      host.runAsync(() => host.viewModel.triageDecision('now'));
-    }),
+    host.renderKeyedAction(
+      formatActionKeyLabel(host.keybindings, 'triage.now', 1),
+      'Now →',
+      'sns-ghost-btn sns-btn-now',
+      'triage-now',
+      () => {
+        host.clearInlineEditors();
+        host.pendingFocusTarget = 'root';
+        host.runAsync(() => host.viewModel.triageDecision('now'));
+      },
+    ),
   );
   section.appendChild(controls);
 

@@ -367,6 +367,34 @@ export function matchesControlAction(
 }
 
 /**
+ * Formats a single key spec into a compact display label (e.g. `Ctrl+r` → `^r`, `Shift+Tab` → `S-Tab`, `ArrowRight` → `→`).
+ */
+export function formatKeySpecCompact(spec: string): string {
+  return spec
+    .replace(/^Ctrl\+/i, '^')
+    .replace(/^Shift\+Tab$/i, 'S-Tab')
+    .replace(/ArrowRight/g, '→')
+    .replace(/ArrowLeft/g, '←')
+    .replace(/ArrowUp/g, '↑')
+    .replace(/ArrowDown/g, '↓')
+    .replace(/Backspace/g, 'BS');
+}
+
+/**
+ * Formats the primary (or first `maxSpecs`) configured keybinding(s) for a control action
+ * for display in headers, buttons, contextual keyhints, and help overlays.
+ */
+export function formatActionKeyLabel(
+  keybindings: KeybindingMap,
+  action: ControlActionId,
+  maxSpecs = 1,
+  separator = '/',
+): string {
+  const specs = keybindings[action] ?? DEFAULT_KEYBINDINGS[action];
+  return specs.slice(0, maxSpecs).map(formatKeySpecCompact).join(separator);
+}
+
+/**
  * Formats a comma-separated list of key specs for display in settings inputs.
  */
 export function formatKeybindingList(specs: readonly string[]): string {

@@ -354,6 +354,7 @@ export class StreamAndStonesViewRenderer {
       openAppendEditor: (snap) => self.openAppendEditor(snap),
       openSubAgenda: (taskId) => self.openSubAgenda(taskId),
       closeSubAgenda: () => self.closeSubAgenda(),
+      jumpToSubAgendaDepth: (depth) => self.jumpToSubAgendaDepth(depth),
       toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
       toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
       clearInlineEditors: () => self.clearInlineEditors(),
@@ -362,6 +363,7 @@ export class StreamAndStonesViewRenderer {
   }
 
   updateOptions(options: Partial<StreamAndStonesRendererOptions>): void {
+    let keybindingsChanged = false;
     if (options.mobile !== undefined || options.swipeThresholdPx !== undefined) {
       this.mobile = sanitizeMobileGestures(
         { ...this.mobile, ...(options.mobile ?? {}) },
@@ -377,7 +379,20 @@ export class StreamAndStonesViewRenderer {
       this.swipeThresholdPx = this.mobile.swipeThresholdPx;
     }
     if (options.keybindings !== undefined) {
-      this.keybindings = mergeKeybindings(options.keybindings);
+      const nextKeybindings = mergeKeybindings(options.keybindings);
+      const prevKeybindings = this.keybindings;
+      for (const action of Object.keys(nextKeybindings) as Array<keyof KeybindingMap>) {
+        const prevList = prevKeybindings[action];
+        const nextList = nextKeybindings[action];
+        if (
+          prevList.length !== nextList.length ||
+          prevList.some((spec, idx) => spec !== nextList[idx])
+        ) {
+          keybindingsChanged = true;
+          break;
+        }
+      }
+      this.keybindings = nextKeybindings;
     }
     if (options.mouse !== undefined) {
       this.mouse = sanitizeMouseControls({ ...this.mouse, ...options.mouse }, this.mouse);
@@ -392,8 +407,11 @@ export class StreamAndStonesViewRenderer {
       this.dom.rootEl.classList.toggle('sns-no-hover-actions', !this.mouse.enableHoverActions);
       const snapshot = this.viewModel.getSnapshot();
       refreshKeyhintsInPlace(this.host, snapshot);
-      if (this.helpOpen) {
-        this.render(snapshot);
+      if (
+        this.helpOpen ||
+        (keybindingsChanged && !this.hasOpenInlineEditor() && !this.isDraggingCard)
+      ) {
+        this.render(snapshot, keybindingsChanged);
       }
     }
   }
@@ -738,12 +756,24 @@ export class StreamAndStonesViewRenderer {
   }
 
   private closeSubAgenda(): void {
+    const closedId = this.viewModel.activeSubAgendaParentId;
     this.searchQuery = '';
     this.clearInlineEditors();
     this.selectedIndex = 0;
-    this.selectedSlotKey = null;
+    this.selectedSlotKey = closedId ? `task:${closedId}` : null;
     this.pendingFocusTarget = 'root';
     this.viewModel.closeSubAgenda();
+  }
+
+  private jumpToSubAgendaDepth(depth: number): void {
+    const trail = this.viewModel.getSnapshot().subAgendaTrail;
+    const restoredId = trail[depth]?.id ?? null;
+    this.searchQuery = '';
+    this.clearInlineEditors();
+    this.selectedIndex = 0;
+    this.selectedSlotKey = restoredId ? `task:${restoredId}` : null;
+    this.pendingFocusTarget = 'root';
+    this.viewModel.jumpToSubAgendaDepth(depth);
   }
 
   private openAppendEditor(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
@@ -766,7 +796,7 @@ export class StreamAndStonesViewRenderer {
     this.render(snapshot);
   }
 
-  private render(snapshot: ObsidianViewSnapshot): void {
+  private render(snapshot: ObsidianViewSnapshot, forceRebuild = false): void {
     if (this.disposed) {
       return;
     }
@@ -783,6 +813,7 @@ export class StreamAndStonesViewRenderer {
 
     const engineState = this.viewModel.engine.state;
     const sameChrome =
+      !forceRebuild &&
       this.dom.rootEl !== null &&
       snapshot.phase === this.dom.lastRenderedPhase &&
       snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId &&

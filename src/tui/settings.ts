@@ -47,9 +47,12 @@ export async function loadTuiSettings(options: {
   if (options.configPath) {
     const resolved = resolve(options.configPath);
     const raw = await tryReadJsonFile(resolved);
+    if (raw === null) {
+      throw new Error(`Settings file not found: ${resolved}`);
+    }
     return {
       settings: sanitizeCoreSettings(raw, DEFAULT_CORE_SETTINGS),
-      sourcePath: raw !== null ? resolved : null,
+      sourcePath: resolved,
     };
   }
 
