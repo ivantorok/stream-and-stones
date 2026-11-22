@@ -738,6 +738,13 @@
   .sns-slot-card.is-selected .sns-slot-duration {
     opacity: 1;
   }
+
+  .sns-later-actions button.sns-ghost-btn,
+  .sns-later-actions button.sns-icon-btn,
+  .sns-triage-actions button.sns-ghost-btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
 }
 
 .sns-slot-card.is-search-match,
@@ -941,6 +948,10 @@
 
   .sns-tabs {
     gap: 10px;
+  }
+
+  .sns-root button.sns-tab {
+    margin-bottom: 0;
   }
 
   .sns-tab-key {

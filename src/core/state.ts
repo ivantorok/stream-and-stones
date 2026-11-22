@@ -772,6 +772,9 @@ export class CoreStateMachine {
       next.nowOrder = next.nowOrder.filter((id) => id !== taskId);
       next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
       next.triageQueue = next.triageQueue.filter((id) => id !== taskId);
+      if (next.phase === 'triage' && next.triageQueue.length === 0) {
+        next.phase = 'agenda';
+      }
     } else if (
       !next.nowOrder.includes(taskId) &&
       !next.laterOrder.includes(taskId) &&

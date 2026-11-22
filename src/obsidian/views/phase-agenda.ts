@@ -78,9 +78,13 @@ export function renderAgendaPhase(
   }
 
   const list = host.el('div', 'sns-timeline-list', undefined, { 'data-role': 'timeline-list' });
-  const liquidIds = snapshot.timeline
-    .filter((s): s is ObsidianTaskSlotView => s.kind === 'task' && !s.anchored)
-    .map((s) => s.task.id);
+  let totalLiquids = 0;
+  for (const slot of snapshot.timeline) {
+    if (slot.kind === 'task' && !slot.anchored) {
+      totalLiquids++;
+    }
+  }
+  let liquidIdx = 0;
 
   for (let i = 0; i < snapshot.timeline.length; i++) {
     const slot = snapshot.timeline[i]!;
@@ -89,7 +93,7 @@ export function renderAgendaPhase(
     if (slot.kind === 'ghost') {
       cardEl = renderGhostCard(host, slot, i, isSelected, focusTargets);
     } else {
-      const liquidPos = liquidIds.indexOf(slot.task.id);
+      const liquidPos = slot.anchored ? -1 : liquidIdx++;
       cardEl = renderTaskCard(
         host,
         slot,
@@ -97,7 +101,7 @@ export function renderAgendaPhase(
         isSelected,
         {
           canMoveUp: liquidPos > 0,
-          canMoveDown: liquidPos !== -1 && liquidPos < liquidIds.length - 1,
+          canMoveDown: liquidPos !== -1 && liquidPos < totalLiquids - 1,
         },
         focusTargets,
       );
@@ -433,10 +437,14 @@ export function renderInlineRenameForm(
   input.value = host.renameDraft;
 
   const commit = (): void => {
-    const value = input.value ?? '';
+    const value = (input.value ?? '').trim();
     host.renamingTaskId = null;
     host.renameDraft = '';
     host.pendingFocusTarget = 'root';
+    if (value.length === 0 || value === task.title) {
+      host.renderSnapshot(host.viewModel.getSnapshot());
+      return;
+    }
     host.runAsync(() => host.viewModel.renameTask(task.id, value));
   };
 
@@ -533,7 +541,19 @@ export function renderGhostCard(
         host.renderSnapshot(host.viewModel.getSnapshot());
         return;
       }
-      host.runAsync(() => host.viewModel.materializeGhost(slot.ghost, title));
+      host.runAsync(async () => {
+        const created = await host.viewModel.materializeGhost(slot.ghost, title);
+        if (!host.disposed) {
+          host.selectedSlotKey = `task:${created.id}`;
+          const fresh = host.viewModel.getSnapshot();
+          const idx = fresh.timeline.findIndex(
+            (s) => s.kind === 'task' && s.task.id === created.id,
+          );
+          if (idx !== -1) {
+            host.selectSlotAt(idx, fresh);
+          }
+        }
+      });
     };
 
     const cancel = (): void => {

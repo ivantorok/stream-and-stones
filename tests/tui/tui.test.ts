@@ -122,11 +122,15 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(renderedAgenda).toContain('17:53 - 18:00 [GHOST] Ghost gap (7m)');
     expect(renderedAgenda).toContain('18:00 - 18:30 [KŐ]   Megbeszélés (30m)');
 
-    // Cursor is at index 1 (now the Ghost slot!) -> press 'm' to materialize Ghost
+    // Cursor followed Megbeszélés to index 2 after Stone reschedule; move up ('k') to Ghost (index 1) and press 'm'
+    expect(controller.ui.selectedIndex).toBe(2);
+    await press(controller, { sequence: 'k' });
+    expect(controller.ui.selectedIndex).toBe(1);
     await press(controller, { sequence: 'm' });
     expect(controller.ui.inputMode.kind).toBe('materialize');
     await typeText(controller, 'Gyors email');
     await press(controller, { name: 'return' });
+    expect(controller.ui.selectedIndex).toBe(1);
 
     expect(formatTimeline(controller.getTimeline())).toBe(
       [
@@ -645,5 +649,42 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     for (const line of helpLines) {
       expect(line.length).toBeLessThanOrEqual(80);
     }
+  });
+
+  it('supports Triage duration stepping (+/-) and mark-done (x) with Undo, plus cursor-follow on S reschedule', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-tr${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    for (const title of ['Quick Errand', 'Already Done', 'Big Task']) {
+      await typeText(controller, title);
+      await press(controller, { name: 'return' });
+    }
+    await press(controller, { name: 'tab' });
+    expect(engine.state.phase).toBe('triage');
+
+    // Step duration of Quick Errand down twice (30 -> 25 -> 20) and up once (20 -> 25)
+    await press(controller, { sequence: '-' });
+    await press(controller, { sequence: '-' });
+    await press(controller, { sequence: '+' });
+    expect(engine.state.tasks['2026-11-19-1723-tr01-item']?.duration).toBe(25);
+    await press(controller, { sequence: 'l' }); // -> Now
+
+    // Mark 'Already Done' done right from Triage with 'x', then Undo and mark done again
+    await press(controller, { sequence: 'x' });
+    expect(engine.state.tasks['2026-11-19-1723-tr02-item']?.status).toBe('done');
+    expect(engine.state.triageQueue).toEqual(['2026-11-19-1723-tr03-item']);
+    await press(controller, { sequence: 'u' });
+    expect(engine.state.tasks['2026-11-19-1723-tr02-item']?.status).toBe('todo');
+    expect(engine.state.triageQueue[0]).toBe('2026-11-19-1723-tr02-item');
+    await press(controller, { sequence: 'x' });
+
+    // Mark last triage card ('Big Task') done -> auto-transitions to Agenda
+    await press(controller, { sequence: 'x' });
+    expect(engine.state.phase).toBe('agenda');
+    expect(engine.state.nowOrder).toEqual(['2026-11-19-1723-tr01-item']);
   });
 });

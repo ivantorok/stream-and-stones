@@ -60,7 +60,10 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       stdin.pause();
       stdout.write(EXIT_ALT_SCREEN);
 
-      spawnSync(bin, args, { stdio: 'inherit' });
+      const result = spawnSync(bin, args, { stdio: 'inherit' });
+      if (result.error) {
+        throw new Error(`Failed to launch editor "${bin}": ${result.error.message}`);
+      }
     } finally {
       stdout.write(ENTER_ALT_SCREEN);
       if (stdin.isTTY && typeof stdin.setRawMode === 'function') {

@@ -310,6 +310,8 @@ export class StreamAndStonesViewRenderer {
       openGhostEditor: (slot) => self.openGhostEditor(slot),
       openSearchEditor: () => self.openSearchEditor(),
       openAppendEditor: (snap) => self.openAppendEditor(snap),
+      toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
+      toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
       hasOpenInlineEditor: () => self.hasOpenInlineEditor(),
     };
   }
@@ -355,10 +357,26 @@ export class StreamAndStonesViewRenderer {
 
   private switchToPhase(phase: WorkflowPhase): void {
     this.laterDrawerOpen = false;
+    this.searchQuery = '';
     this.clearInlineEditors();
     this.dumpNormalMode = false;
     this.pendingFocusTarget = phase === 'dump' ? 'dump' : 'root';
     this.runAsync(() => this.viewModel.setPhase(phase));
+  }
+
+  private toggleLaterDrawer(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
+    this.clearInlineEditors();
+    this.searchQuery = '';
+    this.laterDrawerOpen = !this.laterDrawerOpen;
+    this.pendingFocusTarget = 'root';
+    this.render(snapshot);
+  }
+
+  private toggleHelpOverlay(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
+    this.clearInlineEditors();
+    this.helpOpen = !this.helpOpen;
+    this.pendingFocusTarget = 'root';
+    this.render(snapshot);
   }
 
   private cyclePhase(currentPhase: WorkflowPhase, direction: 1 | -1): void {

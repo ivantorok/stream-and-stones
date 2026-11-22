@@ -158,6 +158,8 @@ export interface RendererHost {
   openGhostEditor(slot: ObsidianGhostSlotView): void;
   openSearchEditor(): void;
   openAppendEditor(snapshot?: ObsidianViewSnapshot): void;
+  toggleLaterDrawer(snapshot?: ObsidianViewSnapshot): void;
+  toggleHelpOverlay(snapshot?: ObsidianViewSnapshot): void;
   hasOpenInlineEditor(): boolean;
 }
 

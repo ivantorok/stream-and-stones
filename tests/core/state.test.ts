@@ -423,4 +423,26 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     machine.updateTaskTitle(b.id, 'Renamed B');
     expect(machine.state.tasks[b.id]?.body).toBe('# Custom Heading\n\nKeep me\n');
   });
+
+  it('auto-transitions from Triage to Agenda when the last triage card is marked done (and restores on Undo)', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: () => `triage-done-${++seq}`,
+    });
+
+    const a = machine.captureThought('Already finished', at(17, 23));
+    machine.finishDump();
+    expect(machine.state.phase).toBe('triage');
+    expect(machine.state.triageQueue).toEqual([a.id]);
+
+    machine.setStatus(a.id, 'done');
+    expect(machine.state.phase).toBe('agenda');
+    expect(machine.state.triageQueue).toEqual([]);
+    expect(machine.state.tasks[a.id]?.status).toBe('done');
+
+    machine.undo();
+    expect(machine.state.phase).toBe('triage');
+    expect(machine.state.triageQueue).toEqual([a.id]);
+    expect(machine.state.tasks[a.id]?.status).toBe('todo');
+  });
 });

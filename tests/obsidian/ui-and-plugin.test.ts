@@ -1363,4 +1363,93 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     controller.unload();
   });
+
+  it('memoizes snapshots, handles Triage + / - / x, Ctrl+d/u scrolling, empty rename recovery, and clears inline editors on Later/Help toggle', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const currentTime = at(17, 23);
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => currentTime,
+      idGenerator: () => `2026-11-19-1723-pm${String(++seq).padStart(2, '0')}-item`,
+    });
+
+    await controller.load();
+    controller.mountView(container, doc);
+
+    // Snapshot memoization: repeated calls with unchanged state & minute return identical object reference
+    const snap1 = controller.viewModel.getSnapshot();
+    const snap2 = controller.viewModel.getSnapshot();
+    expect(snap2).toBe(snap1);
+
+    // Seed 14 tasks so we can test Triage +/-/x and Agenda Ctrl+d / Ctrl+u half-page jumps
+    for (let i = 1; i <= 14; i++) {
+      await controller.viewModel.submitDumpLine(`Task ${i}`);
+    }
+    await controller.viewModel.finishDump();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+
+    // Triage '+' steps duration 30 -> 45, '-' steps 45 -> 30, 'x' marks top card done
+    container.dispatch('keydown', { key: '+', target: container });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks['2026-11-19-1723-pm01-item']?.duration).toBe(45);
+    container.dispatch('keydown', { key: '-', target: container });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks['2026-11-19-1723-pm01-item']?.duration).toBe(30);
+    container.dispatch('keydown', { key: 'x', target: container });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks['2026-11-19-1723-pm01-item']?.status).toBe('done');
+    expect(controller.viewModel.getSnapshot().triageCount).toBe(13);
+
+    // Accept remaining 13 items into Agenda
+    container.dispatch('keydown', { key: 'A', target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+
+    // Ctrl+d jumps down by 10 items (0 -> 10), Ctrl+u jumps back up (10 -> 0)
+    container.dispatch('keydown', { key: 'd', ctrlKey: true, target: container });
+    const cardsAfterCtrlD = container.queryAll((el) => el.classList.contains('sns-slot-card'));
+    expect(cardsAfterCtrlD[10]?.getAttribute('data-selected')).toBe('true');
+    container.dispatch('keydown', { key: 'u', ctrlKey: true, target: container });
+    const cardsAfterCtrlU = container.queryAll((el) => el.classList.contains('sns-slot-card'));
+    expect(cardsAfterCtrlU[0]?.getAttribute('data-selected')).toBe('true');
+
+    // Empty rename input closes cleanly instead of hanging open in the DOM
+    container.dispatch('keydown', { key: 'r', target: container });
+    const renameInput = container.byRole('rename-input');
+    renameInput.value = '   ';
+    renameInput.dispatch('input');
+    renameInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'rename-form')).toHaveLength(0);
+    expect(controller.engine.state.tasks['2026-11-19-1723-pm02-item']?.title).toBe('Task 2');
+
+    // Opening Quick-Add in Agenda then clicking Later button clears the Agenda quick-add bar cleanly
+    container.dispatch('keydown', { key: 'a', target: container });
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(1);
+    container.byAction('toggle-later').dispatch('click');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
+    expect(container.byRole('later-drawer')).toBeTruthy();
+
+    // Opening Quick-Add in Later then clicking Help ('?') clears quick-add cleanly
+    container.dispatch('keydown', { key: 'a', target: container });
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(1);
+    container.byAction('toggle-help').dispatch('click');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
+    expect(container.byRole('help-overlay')).toBeTruthy();
+
+    // Direct viewModel.renameTask error surfaces cleanly via statusTone='error'
+    await expect(
+      controller.viewModel.renameTask('2026-11-19-1723-pm02-item', '   '),
+    ).rejects.toThrow(/empty/i);
+    expect(controller.viewModel.getSnapshot().statusTone).toBe('error');
+
+    controller.unload();
+  });
 });

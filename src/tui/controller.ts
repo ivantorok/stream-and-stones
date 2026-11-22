@@ -439,10 +439,12 @@ export class TuiController {
             return 'continue';
           }
           const task = await this.engine.materializeGhost(mode.ghost, value, this.nowFn());
+          this.followTaskInTimeline(task.id);
           this.setStatus(`Materialized Ghost (${task.duration}m) → "${task.title}".`);
         } else if (mode.kind === 'anchor') {
           const dueIso = parseDueInput(value, mode.referenceDate);
           await this.engine.setAnchored(mode.taskId, true, dueIso);
+          this.followTaskInTimeline(mode.taskId);
           this.setStatus(`Anchored "${mode.taskTitle}" as Stone at ${dueIso.slice(11, 16)}.`);
         } else if (mode.kind === 'rename') {
           if (value.length === 0) {
@@ -549,6 +551,33 @@ export class TuiController {
         const title = this.engine.state.tasks[topId]?.title ?? topId;
         await this.engine.triageNext('later');
         this.setStatus(`← Later: "${title}"`);
+      }
+      return 'continue';
+    }
+    if (seq === '+' || seq === '=' || seq === ']') {
+      const topId = this.engine.state.triageQueue[0];
+      if (topId) {
+        await this.engine.stepTaskDuration(topId, 'up');
+        const updated = this.engine.state.tasks[topId]!;
+        this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+      }
+      return 'continue';
+    }
+    if (seq === '-' || seq === '[') {
+      const topId = this.engine.state.triageQueue[0];
+      if (topId) {
+        await this.engine.stepTaskDuration(topId, 'down');
+        const updated = this.engine.state.tasks[topId]!;
+        this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+      }
+      return 'continue';
+    }
+    if (seq === 'x' || seq === ' ') {
+      const topId = this.engine.state.triageQueue[0];
+      if (topId) {
+        const title = this.engine.state.tasks[topId]?.title ?? topId;
+        await this.engine.setStatus(topId, 'done');
+        this.setStatus(`Marked "${title}" done.`);
       }
       return 'continue';
     }

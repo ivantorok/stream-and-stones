@@ -7,6 +7,8 @@ import {
   type RendererHost,
 } from './dom-utils.js';
 
+const HALF_PAGE_STEP = 10;
+
 export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent): void {
   if (host.disposed) {
     return;
@@ -53,6 +55,21 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
+  // Vim Ctrl+d / Ctrl+u half-page navigation in Agenda and Later drawer
+  if (ev.ctrlKey && !ev.metaKey && !ev.altKey && (host.laterDrawerOpen || snapshot.phase === 'agenda')) {
+    const lower = key.toLowerCase();
+    if (lower === 'd' || lower === 'u') {
+      ev.preventDefault();
+      const delta = lower === 'd' ? HALF_PAGE_STEP : -HALF_PAGE_STEP;
+      if (host.laterDrawerOpen) {
+        host.selectLaterAt(host.laterSelectedIndex + delta, snapshot);
+      } else {
+        host.selectSlotAt(host.selectedIndex + delta, snapshot);
+      }
+      return;
+    }
+  }
+
   // Global Alt+1/2/3 direct phase jump
   const altPhase = getAltPhaseShortcut(ev);
   if (altPhase && !host.helpOpen) {
@@ -76,9 +93,7 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
   // Toggle shortcuts overlay
   if (key === '?') {
     ev.preventDefault();
-    host.helpOpen = true;
-    host.pendingFocusTarget = 'root';
-    host.renderSnapshot(snapshot);
+    host.toggleHelpOverlay(snapshot);
     return;
   }
 
@@ -123,9 +138,7 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
   }
   if (key === 'L') {
     ev.preventDefault();
-    host.laterDrawerOpen = !host.laterDrawerOpen;
-    host.pendingFocusTarget = 'root';
-    host.renderSnapshot(snapshot);
+    host.toggleLaterDrawer(snapshot);
     return;
   }
 
@@ -297,6 +310,27 @@ function handleTriageKeyDown(
     ev.preventDefault();
     host.pendingFocusTarget = 'root';
     host.runAsync(() => host.viewModel.acceptAllTriage());
+    return;
+  }
+
+  if ((key === '+' || key === '=' || key === ']') && snapshot.triageCard) {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.stepDuration(snapshot.triageCard!.id, 'up'));
+    return;
+  }
+
+  if ((key === '-' || key === '[') && snapshot.triageCard) {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.stepDuration(snapshot.triageCard!.id, 'down'));
+    return;
+  }
+
+  if ((key === 'x' || key === ' ') && snapshot.triageCard) {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.setTaskStatus(snapshot.triageCard!.id, 'done'));
     return;
   }
 

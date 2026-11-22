@@ -90,6 +90,16 @@ export class ObsidianViewModel {
   private statusTone: 'info' | 'error' = 'info';
   private lastEmittedMinuteMs: number | null = null;
   private lastEmittedState: EngineState | null = null;
+  private cachedSnapshot: {
+    readonly state: EngineState;
+    readonly minuteMs: number;
+    readonly canUndo: boolean;
+    readonly canRedo: boolean;
+    readonly warnings: readonly string[];
+    readonly statusMessage: string | null;
+    readonly statusTone: 'info' | 'error';
+    readonly snapshot: ObsidianViewSnapshot;
+  } | null = null;
 
   constructor(
     public readonly engine: PersistentEngine,
@@ -138,8 +148,27 @@ export class ObsidianViewModel {
   getSnapshot(): ObsidianViewSnapshot {
     const state = this.engine.state;
     const now = this.getNow();
+    const minuteMs = now.getTime();
+    const canUndo = this.engine.canUndo;
+    const canRedo = this.engine.canRedo;
+
+    const cached = this.cachedSnapshot;
+    if (
+      cached !== null &&
+      cached.state === state &&
+      cached.minuteMs === minuteMs &&
+      cached.canUndo === canUndo &&
+      cached.canRedo === canRedo &&
+      cached.warnings === this.warnings &&
+      cached.statusMessage === this.statusMessage &&
+      cached.statusTone === this.statusTone
+    ) {
+      return cached.snapshot;
+    }
+
     const rawSlots = this.engine.getTimeline(now);
-    const taskMap = toTaskMap(Object.values(state.tasks));
+    const needsLinkLookup = rawSlots.some((slot) => slot.kind === 'task' && slot.task.links.length > 0);
+    const taskMap = needsLinkLookup ? toTaskMap(Object.values(state.tasks)) : null;
 
     const timeline: ObsidianTimelineSlotView[] = rawSlots.map((slot) => {
       if (slot.kind === 'ghost') {
@@ -154,7 +183,9 @@ export class ObsidianViewModel {
         };
       }
       const linkedTodoCount =
-        slot.task.links.length > 0 ? getReachableTodoDescendants(slot.task.id, taskMap).length : 0;
+        taskMap !== null && slot.task.links.length > 0
+          ? getReachableTodoDescendants(slot.task.id, taskMap).length
+          : 0;
       return {
         kind: 'task',
         task: slot.task,
@@ -187,7 +218,7 @@ export class ObsidianViewModel {
       }
     }
 
-    return {
+    const snapshot: ObsidianViewSnapshot = {
       phase: state.phase,
       now,
       nowFormatted: formatHHMM(now),
@@ -196,12 +227,25 @@ export class ObsidianViewModel {
       triageUpcoming,
       timeline,
       laterTasks,
-      canUndo: this.engine.canUndo,
-      canRedo: this.engine.canRedo,
+      canUndo,
+      canRedo,
       warnings: this.warnings,
       statusMessage: this.statusMessage,
       statusTone: this.statusTone,
     };
+
+    this.cachedSnapshot = {
+      state,
+      minuteMs,
+      canUndo,
+      canRedo,
+      warnings: this.warnings,
+      statusMessage: this.statusMessage,
+      statusTone: this.statusTone,
+      snapshot,
+    };
+
+    return snapshot;
   }
 
   /**
@@ -389,8 +433,20 @@ export class ObsidianViewModel {
   }
 
   async renameTask(taskId: string, rawTitle: string): Promise<void> {
-    await this.engine.updateTaskTitle(taskId, rawTitle);
-    this.setStatus(`Renamed task → "${rawTitle.trim()}".`);
+    try {
+      const trimmed = rawTitle.trim();
+      const existing = this.engine.state.tasks[taskId];
+      if (existing && existing.title === trimmed) {
+        this.emit();
+        return;
+      }
+      await this.engine.updateTaskTitle(taskId, rawTitle);
+      this.setStatus(`Renamed task → "${trimmed}".`);
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+      this.emit();
+      throw err;
+    }
     this.emit();
   }
 

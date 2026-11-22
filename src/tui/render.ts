@@ -2,6 +2,7 @@ import {
   getReachableTodoDescendants,
   toTaskMap,
   type EngineState,
+  type TaskNode,
   type TimelineSlot,
 } from '../core/index.js';
 import { clampUiSelection, getActiveLaterTaskIds, type TuiUiState } from './model.js';
@@ -247,7 +248,7 @@ function computeScrollWindow(total: number, selectedIndex: number, maxVisible: n
 }
 
 function renderInspector(
-  state: EngineState,
+  taskMap: ReadonlyMap<string, TaskNode>,
   slot: TimelineSlot | undefined,
   cols: number,
 ): string[] {
@@ -269,7 +270,6 @@ function renderInspector(
   }
 
   const task = slot.task;
-  const taskMap = toTaskMap(Object.values(state.tasks));
   const descendants = task.links.length > 0 ? getReachableTodoDescendants(task.id, taskMap) : [];
   const childSum = slot.durationMinutes - task.duration;
   const stoneInfo = task.anchored && task.due ? ` · Stone due: ${task.due}` : ' · Liquid';
@@ -313,12 +313,12 @@ function renderAgendaPhase(
     return lines;
   }
 
+  const taskMap = toTaskMap(Object.values(state.tasks));
   const inspectorLines = ui.showInspector
-    ? renderInspector(state, slots[ui.selectedIndex], cols)
+    ? renderInspector(taskMap, slots[ui.selectedIndex], cols)
     : [];
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
   const window = computeScrollWindow(slots.length, ui.selectedIndex, listBudget);
-  const taskMap = toTaskMap(Object.values(state.tasks));
   const needle = ui.searchQuery.trim().toLowerCase();
 
   if (window.hiddenAbove > 0) {
@@ -451,6 +451,7 @@ function renderHelpOverlay(cols: number, bodyBudget: number): string[] {
       'Enter       Capture ("done": end)',
       'Esc / ^d    Normal / Finish dump',
       'h/←   l/→   Later / Now',
+      '+/-/x       Duration / Mark done',
       'A/a/r/o     All/Add/Rename/Edit',
     ];
 
@@ -507,6 +508,7 @@ function renderHelpOverlay(cols: number, bodyBudget: number): string[] {
     '',
     `${ANSI.bold}Phase 2 — Triage:${ANSI.reset}`,
     '  l / →  h / ←   Swipe Right → Now  /  Swipe Left → Later',
+    '  + / -  x       Step duration / Mark done',
     '  A / a / r / o  Accept All / Add next / Rename / Open in $EDITOR',
     '',
     `${ANSI.bold}Phase 3 — Agenda ("Patak és Kövek") & Later:${ANSI.reset}`,
@@ -629,7 +631,7 @@ function renderFooter(
       ? 'Enter: capture · Esc: normal (2/3) · Tab/S-Tab: phase · Alt+1-3: jump'
       : 'i: type · 2: triage · 3: agenda · Tab: next · L: later · ?: keys · q: quit';
   } else if (state.phase === 'triage') {
-    hints = 'h: later · l: now · A: all · a: add · r: rename · o: edit · u: undo · ?: keys';
+    hints = 'h: later · l: now · +/-: dur · x: done · A: all · a: add · r: rename · ?: keys';
   } else {
     const selected = slots[ui.selectedIndex];
     if (ui.searchQuery) {

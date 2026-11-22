@@ -76,9 +76,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
     `sns-ghost-btn${host.laterDrawerOpen ? ' is-active' : ''}`,
     'toggle-later',
     () => {
-      host.laterDrawerOpen = !host.laterDrawerOpen;
-      host.pendingFocusTarget = 'root';
-      host.renderSnapshot(host.viewModel.getSnapshot());
+      host.toggleLaterDrawer(host.viewModel.getSnapshot());
     },
     { title: 'Toggle Later drawer (L)' },
   );
@@ -139,9 +137,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
       `sns-ghost-icon${host.helpOpen ? ' is-active' : ''}`,
       'toggle-help',
       () => {
-        host.helpOpen = !host.helpOpen;
-        host.pendingFocusTarget = 'root';
-        host.renderSnapshot(host.viewModel.getSnapshot());
+        host.toggleHelpOverlay(host.viewModel.getSnapshot());
       },
       { title: 'Keyboard shortcuts (?)' },
     ),
@@ -593,13 +589,14 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         ['Esc Esc', 'Finish Dump → Triage / Agenda'],
         ['h / ←', 'Triage → Later'],
         ['l / →', 'Triage → Now'],
+        ['+ / - / x', 'Step duration / Mark done'],
         ['A / r / o', 'Accept all / Rename / Open note'],
       ],
     },
     {
       title: 'Agenda',
       rows: [
-        ['j / k / g / G', 'Move selection'],
+        ['j/k  g/G ^d/^u', 'Move selection'],
         ['/  n / N', 'Find task / Next & prev'],
         ['J / K', 'Reorder liquid task'],
         ['+ / -', 'Step duration'],
