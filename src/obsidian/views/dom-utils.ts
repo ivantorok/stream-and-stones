@@ -110,6 +110,7 @@ export interface RendererHost {
   readonly disposed: boolean;
   readonly swipeThresholdPx: number;
   readonly onOpenTask?: (taskId: string) => void | Promise<void>;
+  readonly onExportAgenda?: () => void | Promise<unknown>;
   readonly dom: RendererDomRefs;
 
   selectedIndex: number;

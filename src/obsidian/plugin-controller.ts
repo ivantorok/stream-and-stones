@@ -1,4 +1,10 @@
-import type { TaskNode, WorkflowPhase } from '../core/index.js';
+import {
+  formatLocalIsoDate,
+  t,
+  type SingleLayerLinkResult,
+  type TaskNode,
+  type WorkflowPhase,
+} from '../core/index.js';
 import { PersistentEngine } from '../adapters/persistent-engine.js';
 import { StreamAndStonesViewRenderer } from './renderer.js';
 import {
@@ -198,6 +204,7 @@ export class StreamAndStonesPluginController {
     const renderer = new StreamAndStonesViewRenderer(container, doc, this.viewModel, {
       swipeThresholdPx: this._settings.swipeThresholdPx,
       onOpenTask: (taskId) => this.openTask(taskId),
+      onExportAgenda: () => this.exportAgendaToFile(),
     });
     this.mountedViews.add(renderer);
     return renderer;
@@ -229,6 +236,38 @@ export class StreamAndStonesPluginController {
 
   async reloadFromVault(): Promise<void> {
     await this.viewModel.reloadFromVault();
+  }
+
+  /**
+   * Exports the current Agenda timeline into a standalone Markdown file in the Vault
+   * so the user can return to it later and load it into Triage or Agenda.
+   */
+  async exportAgendaToFile(
+    vaultPath?: string,
+    title?: string,
+  ): Promise<{ readonly path: string; readonly count: number }> {
+    const now = this.viewModel.getNow();
+    const targetPath = vaultPath?.trim() || `agenda-${formatLocalIsoDate(now)}.md`;
+    const snapshot = this.viewModel.getSnapshot();
+    const count = snapshot.timeline.filter((s) => s.kind === 'task').length;
+    const markdown = this.viewModel.exportAgendaMarkdown(title);
+    const writtenPath = await this.repository.writeMarkdownFile(targetPath, markdown);
+    this.viewModel.setTransientStatus(
+      t('status.exportedAgenda', { count, path: writtenPath }),
+    );
+    return { path: writtenPath, count };
+  }
+
+  /**
+   * Loads single-layer wikilinks from a single Vault Markdown file into Triage or Agenda
+   * with zero file movement.
+   */
+  async loadInputFile(
+    vaultPath: string,
+    targetPhase: 'triage' | 'agenda',
+  ): Promise<SingleLayerLinkResult> {
+    const { vaultPath: resolvedPath, content } = await this.repository.readMarkdownFile(vaultPath);
+    return this.viewModel.loadFromLinkFile(content, targetPhase, resolvedPath);
   }
 
   unload(): void {

@@ -674,6 +674,7 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         ['x / Space', 'Mark done'],
         ['d', 'Defer to Later'],
         ['Enter / o', 'Open note / Materialize ghost'],
+        ['E', 'Export Agenda to standalone .md'],
       ],
     },
   ];

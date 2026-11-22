@@ -5,8 +5,11 @@ import {
   reconcileEngineState,
   type CoreStateMachineOptions,
   type EngineState,
+  type ExportAgendaOptions,
+  type ExtractSingleLayerOptions,
   type GhostSlot,
   type QuickAddPlacement,
+  type SingleLayerLinkResult,
   type TaskNode,
   type TaskRepository,
   type TimelineSlot,
@@ -254,6 +257,28 @@ export class PersistentEngine {
     timestamp: Date = new Date(),
   ): Promise<TaskNode> {
     return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp));
+  }
+
+  async loadTaskIdsIntoPhase(
+    taskIds: readonly string[],
+    targetPhase: 'triage' | 'agenda',
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase));
+  }
+
+  async loadFromLinkFile(
+    markdown: string,
+    targetPhase: 'triage' | 'agenda',
+    options?: ExtractSingleLayerOptions,
+  ): Promise<SingleLayerLinkResult> {
+    return this.run(() => this.machine.loadFromLinkFile(markdown, targetPhase, options));
+  }
+
+  exportAgendaMarkdown(
+    currentTime: Date,
+    options?: Omit<ExportAgendaOptions, 'slots' | 'exportedAt'>,
+  ): string {
+    return this.machine.exportAgendaMarkdown(currentTime, options);
   }
 
   async undo(): Promise<EngineState> {

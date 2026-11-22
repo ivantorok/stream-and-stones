@@ -20,10 +20,24 @@ export {
   calculateRollupDuration,
   calculateRollupSummary,
   getReachableTodoDescendants,
+  resolveLinkedTask,
   toTaskMap,
   type RollupSummary,
   type TaskCollection,
 } from './graph.js';
+
+export {
+  AGENDA_EXPORT_FRONTMATTER_TYPE,
+  exportAgendaMarkdown,
+  extractLinksFromMarkdown,
+  extractSingleLayerLinkedTaskIds,
+  getDirectLinkedTaskIds,
+  isAgendaExportMarkdown,
+  type ExportAgendaOptions,
+  type ExtractSingleLayerOptions,
+  type ParsedLinkFile,
+  type SingleLayerLinkResult,
+} from './list-file.js';
 
 export {
   calculateTimeline,

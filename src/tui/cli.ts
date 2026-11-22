@@ -14,10 +14,13 @@ function printHelp(): void {
       '  stream-and-stones [directory] [options]',
       '',
       'Options:',
-      '  --dump-timeline   Print the current calculated Agenda timeline and exit',
-      '  --json            Emit JSON output (with --dump-timeline)',
-      '  --add <thought>   Capture a thought immediately into a flat .md file and exit',
-      '  -h, --help        Show this help message',
+      '  --dump-timeline         Print the current calculated Agenda timeline and exit',
+      '  --json                  Emit JSON output (with --dump-timeline or --add)',
+      '  --add <thought>         Capture a thought immediately into a flat .md file and exit',
+      '  --input <file.md>       Load single-layer wikilinks from a .md file into Agenda or Triage',
+      '  --phase <triage|agenda> Target phase for --input (defaults to agenda)',
+      '  --export-agenda <file>  Export the current Agenda timeline to a standalone .md file and exit',
+      '  -h, --help              Show this help message',
       '',
       'Environment:',
       '  STREAM_AND_STONES_DIR   Default task directory (defaults to ./tasks)',
@@ -31,7 +34,21 @@ async function main(): Promise<void> {
   let dumpTimeline = false;
   let jsonOutput = false;
   let addThought: string | undefined;
+  let inputFile: string | undefined;
+  let inputPhase: 'triage' | 'agenda' = 'agenda';
+  let exportAgendaPath: string | undefined;
   let dirArg: string | undefined;
+
+  const knownFlags = new Set([
+    '-h',
+    '--help',
+    '--dump-timeline',
+    '--json',
+    '--add',
+    '--input',
+    '--phase',
+    '--export-agenda',
+  ]);
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -49,18 +66,45 @@ async function main(): Promise<void> {
     }
     if (arg === '--add') {
       const value = args[i + 1];
-      const isKnownFlag =
-        value === '-h' ||
-        value === '--help' ||
-        value === '--dump-timeline' ||
-        value === '--json' ||
-        value === '--add';
-      if (value === undefined || value.trim().length === 0 || isKnownFlag) {
+      if (value === undefined || value.trim().length === 0 || knownFlags.has(value)) {
         process.stderr.write('Option --add requires a thought title.\n');
         process.exitCode = 1;
         return;
       }
       addThought = value;
+      i++;
+      continue;
+    }
+    if (arg === '--input') {
+      const value = args[i + 1];
+      if (value === undefined || value.trim().length === 0 || knownFlags.has(value)) {
+        process.stderr.write('Option --input requires a Markdown file path.\n');
+        process.exitCode = 1;
+        return;
+      }
+      inputFile = value;
+      i++;
+      continue;
+    }
+    if (arg === '--phase') {
+      const value = args[i + 1];
+      if (value !== 'triage' && value !== 'agenda') {
+        process.stderr.write('Option --phase must be "triage" or "agenda".\n');
+        process.exitCode = 1;
+        return;
+      }
+      inputPhase = value;
+      i++;
+      continue;
+    }
+    if (arg === '--export-agenda') {
+      const value = args[i + 1];
+      if (value === undefined || value.trim().length === 0 || knownFlags.has(value)) {
+        process.stderr.write('Option --export-agenda requires an output file path.\n');
+        process.exitCode = 1;
+        return;
+      }
+      exportAgendaPath = value;
       i++;
       continue;
     }
@@ -86,11 +130,32 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (exportAgendaPath !== undefined) {
+    const repo = new FsTaskRepository(workspaceDir);
+    const { engine, warnings } = await PersistentEngine.open(repo);
+    for (const warning of warnings) {
+      process.stderr.write(`[warn] ${warning}\n`);
+    }
+    if (inputFile !== undefined) {
+      const { content } = await repo.readMarkdownFile(inputFile);
+      await engine.loadFromLinkFile(content, inputPhase);
+    }
+    const now = floorToMinute(new Date());
+    const markdown = engine.exportAgendaMarkdown(now);
+    const writtenPath = await repo.writeMarkdownFile(exportAgendaPath, markdown);
+    process.stdout.write(`Exported Agenda → ${writtenPath}\n`);
+    return;
+  }
+
   if (dumpTimeline) {
     const repo = new FsTaskRepository(workspaceDir);
     const { engine, warnings } = await PersistentEngine.open(repo);
     for (const warning of warnings) {
       process.stderr.write(`[warn] ${warning}\n`);
+    }
+    if (inputFile !== undefined) {
+      const { content } = await repo.readMarkdownFile(inputFile);
+      await engine.loadFromLinkFile(content, inputPhase);
     }
     const slots = engine.getTimeline(floorToMinute(new Date()));
     if (jsonOutput) {
@@ -101,6 +166,13 @@ async function main(): Promise<void> {
       process.stdout.write(formatTimeline(slots) + '\n');
     }
     return;
+  }
+
+  if (inputFile !== undefined) {
+    const repo = new FsTaskRepository(workspaceDir);
+    const { engine } = await PersistentEngine.open(repo);
+    const { content } = await repo.readMarkdownFile(inputFile);
+    await engine.loadFromLinkFile(content, inputPhase);
   }
 
   await runTuiApp({ workspaceDir });

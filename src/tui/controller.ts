@@ -10,6 +10,7 @@ import {
   deleteWordBeforeCursor,
   findLaterSearchMatches,
   findTimelineSearchMatches,
+  formatLocalIsoDate,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
   insertAtCursor,
@@ -17,6 +18,7 @@ import {
   moveCursorWordRight,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
+  t,
   type EngineState,
   type TaskSlot,
   type TextCursorState,
@@ -42,6 +44,8 @@ export interface KeyEvent {
 
 export interface TuiControllerOptions {
   readonly onOpenTaskFile?: (filePath: string) => void | Promise<void>;
+  readonly onReadMarkdownFile?: (filePath: string) => Promise<{ resolvedPath: string; content: string }>;
+  readonly onWriteMarkdownFile?: (filePath: string, content: string) => Promise<string>;
 }
 
 const HALF_PAGE_STEP = 10;
@@ -150,6 +154,10 @@ export class TuiController {
   public readonly ui: TuiUiState;
   private readonly nowFn: () => Date;
   private readonly onOpenTaskFile?: (filePath: string) => void | Promise<void>;
+  private readonly onReadMarkdownFile?: (
+    filePath: string,
+  ) => Promise<{ resolvedPath: string; content: string }>;
+  private readonly onWriteMarkdownFile?: (filePath: string, content: string) => Promise<string>;
   private cachedTimeline: {
     readonly state: EngineState;
     readonly minuteMs: number;
@@ -165,6 +173,8 @@ export class TuiController {
     this.ui = createInitialUiState(workspaceDir);
     this.nowFn = nowFn;
     this.onOpenTaskFile = options.onOpenTaskFile;
+    this.onReadMarkdownFile = options.onReadMarkdownFile;
+    this.onWriteMarkdownFile = options.onWriteMarkdownFile;
   }
 
   getNow(): Date {
@@ -201,6 +211,54 @@ export class TuiController {
       return repo.getTaskFilePath(taskId);
     }
     return join(this.ui.workspaceDir, `${taskId}.md`);
+  }
+
+  private async readMarkdownFile(
+    filePath: string,
+  ): Promise<{ readonly resolvedPath: string; readonly content: string }> {
+    if (this.onReadMarkdownFile) {
+      return this.onReadMarkdownFile(filePath);
+    }
+    const repo = this.engine.repository as {
+      readMarkdownFile?: (
+        path: string,
+      ) => Promise<{ readonly resolvedPath: string; readonly content: string }>;
+    };
+    if (typeof repo.readMarkdownFile === 'function') {
+      return repo.readMarkdownFile(filePath);
+    }
+    throw new Error('Reading external Markdown files is not supported by this repository.');
+  }
+
+  private async writeMarkdownFile(filePath: string, content: string): Promise<string> {
+    if (this.onWriteMarkdownFile) {
+      return this.onWriteMarkdownFile(filePath, content);
+    }
+    const repo = this.engine.repository as {
+      writeMarkdownFile?: (path: string, content: string) => Promise<string>;
+    };
+    if (typeof repo.writeMarkdownFile === 'function') {
+      return repo.writeMarkdownFile(filePath, content);
+    }
+    throw new Error('Exporting Markdown files is not supported by this repository.');
+  }
+
+  private openExportAgendaPrompt(): void {
+    const defaultName = `agenda-${formatLocalIsoDate(this.getNow())}.md`;
+    this.ui.inputMode = {
+      kind: 'export-agenda',
+      buffer: defaultName,
+      cursor: defaultName.length,
+    };
+  }
+
+  private openLoadFilePrompt(targetPhase: 'triage' | 'agenda'): void {
+    this.ui.inputMode = {
+      kind: 'load-file',
+      targetPhase,
+      buffer: '',
+      cursor: 0,
+    };
   }
 
   private async openTaskInEditor(taskId: string): Promise<void> {
@@ -613,6 +671,42 @@ export class TuiController {
           }
           await this.engine.updateTaskTitle(mode.taskId, value);
           this.setStatus(`Renamed task → "${value}".`);
+        } else if (mode.kind === 'export-agenda') {
+          if (value.length === 0) {
+            this.setStatus('Export path cannot be empty.', 'error');
+            return 'continue';
+          }
+          const targetPath = value.endsWith('.md') ? value : `${value}.md`;
+          const now = this.getNow();
+          const slots = this.getTimeline();
+          const taskCount = slots.filter((s) => s.kind === 'task').length;
+          const markdown = this.engine.exportAgendaMarkdown(now);
+          const writtenPath = await this.writeMarkdownFile(targetPath, markdown);
+          this.setStatus(
+            t('status.exportedAgenda', { count: taskCount, path: writtenPath }),
+          );
+        } else if (mode.kind === 'load-file') {
+          if (value.length === 0) {
+            this.setStatus('File path cannot be empty.', 'error');
+            return 'continue';
+          }
+          const { content } = await this.readMarkdownFile(value);
+          const result = await this.engine.loadFromLinkFile(content, mode.targetPhase);
+          this.ui.showLater = false;
+          this.ui.searchQuery = '';
+          this.ui.selectedIndex = 0;
+          const phaseLabel = mode.targetPhase === 'triage' ? 'Triage' : 'Agenda';
+          const unresolvedNote =
+            result.unresolvedLinks.length > 0
+              ? ` (${result.unresolvedLinks.length} unresolved link(s))`
+              : '';
+          this.setStatus(
+            `${t('status.loadedFile', {
+              count: result.taskIds.length,
+              source: result.sourceTitle ?? value,
+              phase: phaseLabel,
+            })}${unresolvedNote}`,
+          );
         }
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : String(err), 'error');
@@ -657,6 +751,18 @@ export class TuiController {
     }
     if (seq === 'a') {
       this.openAppendPrompt();
+      return 'continue';
+    }
+    if (seq === 'f') {
+      this.openLoadFilePrompt('agenda');
+      return 'continue';
+    }
+    if (seq === 'F') {
+      this.openLoadFilePrompt('triage');
+      return 'continue';
+    }
+    if (seq === 'E') {
+      this.openExportAgendaPrompt();
       return 'continue';
     }
     if (seq === 'r') {
@@ -795,6 +901,18 @@ export class TuiController {
       this.openAppendPrompt();
       return 'continue';
     }
+    if (seq === 'f') {
+      this.openLoadFilePrompt('agenda');
+      return 'continue';
+    }
+    if (seq === 'F') {
+      this.openLoadFilePrompt('triage');
+      return 'continue';
+    }
+    if (seq === 'E') {
+      this.openExportAgendaPrompt();
+      return 'continue';
+    }
     if (seq === 'R') {
       await this.reloadWorkspace();
       return 'continue';
@@ -847,6 +965,18 @@ export class TuiController {
     }
     if (seq === 'a') {
       this.openAppendPrompt();
+      return 'continue';
+    }
+    if (seq === 'f') {
+      this.openLoadFilePrompt('agenda');
+      return 'continue';
+    }
+    if (seq === 'F') {
+      this.openLoadFilePrompt('triage');
+      return 'continue';
+    }
+    if (seq === 'E') {
+      this.openExportAgendaPrompt();
       return 'continue';
     }
     if (seq === '/') {

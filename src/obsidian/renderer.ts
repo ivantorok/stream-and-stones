@@ -50,6 +50,7 @@ import { renderTriagePhase } from './views/phase-triage.js';
 export interface StreamAndStonesRendererOptions {
   readonly swipeThresholdPx?: number;
   readonly onOpenTask?: (taskId: string) => void | Promise<void>;
+  readonly onExportAgenda?: () => void | Promise<unknown>;
 }
 
 /**
@@ -65,6 +66,7 @@ export class StreamAndStonesViewRenderer {
   private unsubscribe: (() => void) | null = null;
   private swipeThresholdPx: number;
   private onOpenTask?: (taskId: string) => void | Promise<void>;
+  private onExportAgenda?: () => void | Promise<unknown>;
   private disposed = false;
   private hasRenderedOnce = false;
 
@@ -112,6 +114,7 @@ export class StreamAndStonesViewRenderer {
   ) {
     this.swipeThresholdPx = options.swipeThresholdPx ?? DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx;
     this.onOpenTask = options.onOpenTask;
+    this.onExportAgenda = options.onExportAgenda;
     this.host = this.createHostBridge();
     this.container.addEventListener('keydown', this.boundKeyDown);
     this.unsubscribe = this.viewModel.subscribe((snapshot) => {
@@ -136,6 +139,9 @@ export class StreamAndStonesViewRenderer {
       },
       get onOpenTask() {
         return self.onOpenTask;
+      },
+      get onExportAgenda() {
+        return self.onExportAgenda;
       },
       get dom() {
         return self.dom;
@@ -324,6 +330,9 @@ export class StreamAndStonesViewRenderer {
     }
     if ('onOpenTask' in options) {
       this.onOpenTask = options.onOpenTask;
+    }
+    if ('onExportAgenda' in options) {
+      this.onExportAgenda = options.onExportAgenda;
     }
   }
 

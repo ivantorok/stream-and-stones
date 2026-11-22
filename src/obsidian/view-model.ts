@@ -4,9 +4,11 @@ import {
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
   parseDueInput,
+  t,
   type EngineState,
   type GhostSlot,
   type QuickAddPlacement,
+  type SingleLayerLinkResult,
   type TaskNode,
   type TaskStatus,
   type WorkflowPhase,
@@ -525,6 +527,40 @@ export class ObsidianViewModel {
     await this.engine.redo();
     this.setStatus('Redid action.');
     this.emit();
+  }
+
+  /**
+   * Loads single-layer wikilinks from a single Markdown file into Triage or Agenda
+   * without moving any files.
+   */
+  async loadFromLinkFile(
+    markdown: string,
+    targetPhase: 'triage' | 'agenda',
+    sourceLabel?: string,
+  ): Promise<SingleLayerLinkResult> {
+    const result = await this.engine.loadFromLinkFile(markdown, targetPhase);
+    const phaseLabel = targetPhase === 'triage' ? 'Triage' : 'Agenda';
+    const unresolvedNote =
+      result.unresolvedLinks.length > 0
+        ? ` (${result.unresolvedLinks.length} unresolved link(s))`
+        : '';
+    this.setStatus(
+      `${t('status.loadedFile', {
+        count: result.taskIds.length,
+        source: result.sourceTitle ?? sourceLabel ?? 'file',
+        phase: phaseLabel,
+      })}${unresolvedNote}`,
+    );
+    this.emit();
+    return result;
+  }
+
+  /**
+   * Generates standalone Markdown for the current Agenda timeline so it can be saved
+   * and reloaded later into Triage or Agenda.
+   */
+  exportAgendaMarkdown(title?: string): string {
+    return this.engine.exportAgendaMarkdown(this.getNow(), title ? { title } : undefined);
   }
 
   async reloadFromVault(

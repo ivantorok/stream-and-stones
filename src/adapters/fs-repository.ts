@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
+  isAgendaExportMarkdown,
   parseTaskMarkdown,
   serializeTaskMarkdown,
   toFilename,
@@ -187,6 +188,10 @@ export class FsTaskRepository implements TaskRepository {
           const fullPath = join(this.rootDir, entry.name);
           try {
             const content = await readFile(fullPath, 'utf8');
+            if (isAgendaExportMarkdown(content)) {
+              this.parsedCache.delete(entry.name);
+              return { name: entry.name };
+            }
             const cached = this.parsedCache.get(entry.name);
             if (cached && cached.raw === content) {
               return { task: cached.task, name: entry.name };
@@ -287,5 +292,46 @@ export class FsTaskRepository implements TaskRepository {
       await this.writeFileAtomic(this.getMetaFilePath(), json);
     });
     this.lastMetaRaw = json;
+  }
+
+  /**
+   * Resolves a user-supplied Markdown file path (relative to `rootDir` or absolute)
+   * and reads its UTF-8 content for single-file Triage/Agenda input.
+   */
+  async readMarkdownFile(filePath: string): Promise<{ readonly resolvedPath: string; readonly content: string }> {
+    const resolvedPath = isAbsolute(filePath) ? filePath : resolve(this.rootDir, filePath);
+    const content = await readFile(resolvedPath, 'utf8');
+    return { resolvedPath, content };
+  }
+
+  /**
+   * Writes a standalone Markdown file (e.g. an exported Agenda) atomically, creating
+   * parent directories as needed and guarding against watcher echoes if written inside `rootDir`.
+   */
+  async writeMarkdownFile(filePath: string, content: string): Promise<string> {
+    const resolvedPath = isAbsolute(filePath) ? filePath : resolve(this.rootDir, filePath);
+    const parentDir = dirname(resolvedPath);
+    await mkdir(parentDir, { recursive: true });
+    const rel = relative(this.rootDir, resolvedPath);
+    const isDirectRootChild = !rel.startsWith('..') && !rel.includes('/') && !rel.includes('\\');
+
+    const doWrite = async (): Promise<void> => {
+      const tmpName = `.tmp-${process.pid}-${Date.now()}-${++this.writeCounter}`;
+      const tmpPath = join(parentDir, tmpName);
+      try {
+        await writeFile(tmpPath, content, 'utf8');
+        await rename(tmpPath, resolvedPath);
+      } catch (err) {
+        await unlink(tmpPath).catch(() => {});
+        throw err;
+      }
+    };
+
+    if (isDirectRootChild) {
+      await this.withSelfWriteGuard(rel, doWrite);
+    } else {
+      await doWrite();
+    }
+    return resolvedPath;
   }
 }

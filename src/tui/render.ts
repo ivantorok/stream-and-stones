@@ -599,7 +599,7 @@ function renderHelpOverlay(cols: number, bodyBudget: number, ui: TuiUiState): st
       'm / Enter   Fill Ghost / Open',
       'x / Space   Mark done',
       'd / l       Defer / Promote',
-      '',
+      'E / f / F   Export / Load file',
     ];
 
     const rowCount = Math.max(leftRows.length, rightRows.length);
@@ -651,6 +651,7 @@ function renderHelpOverlay(cols: number, bodyBudget: number, ui: TuiUiState): st
       '  r / i / o      Rename / Task inspector / Open .md in $EDITOR',
       '  m / Enter      Materialize Ghost (or open/inspect task)',
       '  x / Space / d  Mark done / Defer to Later (l: promote in Later)',
+      '  E / f / F      Export Agenda (.md) / Load file → Agenda or Triage',
       '',
       `${ANSI.gray}Press Esc, ?, or q to close help.${ANSI.reset}`,
     ].map((line) => (visibleLength(line) <= cols ? line : truncate(stripAnsi(line), cols)));
@@ -758,6 +759,25 @@ function renderPrompt(
       mode.buffer,
       mode.cursor,
       '(Enter: save · ^w/^u: edit · Esc: cancel)',
+      cols,
+    );
+  }
+  if (mode.kind === 'export-agenda') {
+    return formatBoundedInputPrompt(
+      `${ANSI.green}Export Agenda (.md):${ANSI.reset} `,
+      mode.buffer,
+      mode.cursor,
+      '(Enter: export · Esc: cancel)',
+      cols,
+    );
+  }
+  if (mode.kind === 'load-file') {
+    const targetLabel = mode.targetPhase === 'triage' ? 'Triage' : 'Agenda';
+    return formatBoundedInputPrompt(
+      `${ANSI.cyan}Load file → ${targetLabel}:${ANSI.reset} `,
+      mode.buffer,
+      mode.cursor,
+      '(Enter: load · Esc: cancel)',
       cols,
     );
   }

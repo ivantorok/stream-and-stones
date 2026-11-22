@@ -263,6 +263,45 @@ export default class StreamAndStonesPlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: 'export-agenda-markdown',
+      name: 'Export Agenda to standalone Markdown file',
+      callback: async () => {
+        const { path, count } = await this.controller.exportAgendaToFile();
+        new Notice(`Exported Agenda (${count} task(s)) to ${path}`);
+      },
+    });
+
+    this.addCommand({
+      id: 'load-active-file-triage',
+      name: 'Load active Markdown file into Triage',
+      callback: async () => {
+        const activeFile = this.app.workspace.getActiveFile?.();
+        if (!activeFile || activeFile.extension !== 'md') {
+          new Notice('Open a Markdown (.md) file first to load it into Triage.');
+          return;
+        }
+        const result = await this.controller.loadInputFile(activeFile.path, 'triage');
+        await this.activateView();
+        new Notice(`Loaded ${result.taskIds.length} task(s) from ${activeFile.name} into Triage.`);
+      },
+    });
+
+    this.addCommand({
+      id: 'load-active-file-agenda',
+      name: 'Load active Markdown file into Agenda',
+      callback: async () => {
+        const activeFile = this.app.workspace.getActiveFile?.();
+        if (!activeFile || activeFile.extension !== 'md') {
+          new Notice('Open a Markdown (.md) file first to load it into Agenda.');
+          return;
+        }
+        const result = await this.controller.loadInputFile(activeFile.path, 'agenda');
+        await this.activateView();
+        new Notice(`Loaded ${result.taskIds.length} task(s) from ${activeFile.name} into Agenda.`);
+      },
+    });
+
     this.addSettingTab(new StreamAndStonesSettingTab(this.app, this, this.controller));
   }
 

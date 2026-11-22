@@ -1,4 +1,5 @@
 import {
+  isAgendaExportMarkdown,
   parseTaskMarkdown,
   serializeTaskMarkdown,
   toFilename,
@@ -259,6 +260,10 @@ export class ObsidianVaultRepository implements TaskRepository {
               return { task: cached.task, path: file.path };
             }
             const content = await this.readFileFast(file);
+            if (isAgendaExportMarkdown(content)) {
+              this.parsedCache.delete(file.path);
+              return { path: file.path };
+            }
             if (cached && cached.raw === content) {
               if (file.stat && (cached.mtime !== file.stat.mtime || cached.size !== file.stat.size)) {
                 this.parsedCache.set(file.path, {
@@ -379,5 +384,78 @@ export class ObsidianVaultRepository implements TaskRepository {
     await this.withSelfWriteGuard(metaPath, async () => {
       await this.vault.adapter.write(metaPath, json);
     });
+  }
+
+  private async ensureParentFoldersForPath(vaultPath: string): Promise<void> {
+    const clean = vaultPath.replace(/^\/+/, '');
+    const slashIdx = clean.lastIndexOf('/');
+    if (slashIdx === -1) {
+      return;
+    }
+    const folder = clean.slice(0, slashIdx);
+    const segments = folder.split('/').filter((s) => s.length > 0);
+    let current = '';
+    for (const segment of segments) {
+      current = current.length > 0 ? `${current}/${segment}` : segment;
+      if (!this.vault.getAbstractFileByPath(current)) {
+        try {
+          await this.vault.createFolder(current);
+        } catch (err) {
+          if (!this.vault.getAbstractFileByPath(current)) {
+            throw err;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Reads any single Markdown file in the Vault (accepting either a full vault path or a path
+   * relative to `tasksFolder`, with or without `.md`).
+   */
+  async readMarkdownFile(rawPath: string): Promise<{ readonly vaultPath: string; readonly content: string }> {
+    const trimmed = rawPath.trim().replace(/^\/+/, '');
+    if (trimmed.length === 0) {
+      throw new Error('Markdown file path cannot be empty.');
+    }
+    const withExt = trimmed.endsWith('.md') ? trimmed : `${trimmed}.md`;
+    const candidates = [trimmed, withExt];
+    if (this.tasksFolder.length > 0 && !trimmed.startsWith(`${this.tasksFolder}/`)) {
+      candidates.push(joinVaultPath(this.tasksFolder, trimmed));
+      candidates.push(joinVaultPath(this.tasksFolder, withExt));
+    }
+    for (const candidate of candidates) {
+      const file = this.vault.getAbstractFileByPath(candidate);
+      if (isTFile(file)) {
+        const content = await this.vault.read(file);
+        return { vaultPath: file.path, content };
+      }
+    }
+    throw new Error(`Markdown file not found in Vault: "${rawPath}".`);
+  }
+
+  /**
+   * Writes a standalone Markdown file (such as an exported Agenda) into the Vault with self-write protection.
+   */
+  async writeMarkdownFile(rawPath: string, content: string): Promise<string> {
+    const trimmed = rawPath.trim().replace(/^\/+/, '');
+    if (trimmed.length === 0) {
+      throw new Error('Export file path cannot be empty.');
+    }
+    const normalized = trimmed.endsWith('.md') ? trimmed : `${trimmed}.md`;
+    const vaultPath =
+      normalized.includes('/') || this.tasksFolder.length === 0
+        ? normalized
+        : joinVaultPath(this.tasksFolder, normalized);
+    await this.ensureParentFoldersForPath(vaultPath);
+    await this.withSelfWriteGuard(vaultPath, async () => {
+      const existing = this.vault.getAbstractFileByPath(vaultPath);
+      if (isTFile(existing)) {
+        await this.vault.modify(existing, content);
+      } else {
+        await this.vault.create(vaultPath, content);
+      }
+    });
+    return vaultPath;
   }
 }

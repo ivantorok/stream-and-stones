@@ -19,7 +19,7 @@ export interface RollupSummary {
   readonly descendants: readonly string[];
 }
 
-function resolveLinkedTask(
+export function resolveLinkedTask(
   link: string,
   taskMap: ReadonlyMap<string, TaskNode>,
 ): TaskNode | undefined {

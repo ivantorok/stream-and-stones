@@ -30,6 +30,13 @@ export type InputMode =
       readonly cursor: number;
     }
   | { readonly kind: 'search'; readonly buffer: string; readonly cursor: number }
+  | { readonly kind: 'export-agenda'; readonly buffer: string; readonly cursor: number }
+  | {
+      readonly kind: 'load-file';
+      readonly targetPhase: 'triage' | 'agenda';
+      readonly buffer: string;
+      readonly cursor: number;
+    }
   | { readonly kind: 'confirm-quit' };
 
 export interface TuiUiState {

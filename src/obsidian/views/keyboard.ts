@@ -185,6 +185,12 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
+  if (key === 'E' && host.onExportAgenda && snapshot.phase === 'agenda' && !host.laterDrawerOpen) {
+    ev.preventDefault();
+    host.runAsync(async () => host.onExportAgenda!());
+    return;
+  }
+
   // Later drawer keyboard navigation takes priority when open
   if (host.laterDrawerOpen) {
     if (key === 'a') {

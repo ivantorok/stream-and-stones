@@ -48,6 +48,7 @@ declare module 'obsidian' {
 
   export interface Workspace {
     readonly activeLeaf?: WorkspaceLeaf | null;
+    getActiveFile?(): TFile | null;
     getLeavesOfType(viewType: string): WorkspaceLeaf[];
     getLeaf(newLeaf?: boolean | 'tab' | 'split' | 'window'): WorkspaceLeaf;
     getRightLeaf(split: boolean): WorkspaceLeaf | null;

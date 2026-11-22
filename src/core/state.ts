@@ -1,3 +1,10 @@
+import {
+  exportAgendaMarkdown as buildAgendaExportMarkdown,
+  extractSingleLayerLinkedTaskIds,
+  type ExportAgendaOptions,
+  type ExtractSingleLayerOptions,
+  type SingleLayerLinkResult,
+} from './list-file.js';
 import { extractWikilinks } from './parser.js';
 import {
   areTasksEqual,
@@ -853,6 +860,79 @@ export class CoreStateMachine {
 
     this.commit(next);
     return task;
+  }
+
+  /**
+   * Loads an explicit single-layer list of task IDs into either Triage or Agenda
+   * without moving or deleting any task files. Commits through Undo/Redo history.
+   */
+  loadTaskIdsIntoPhase(
+    taskIds: readonly string[],
+    targetPhase: 'triage' | 'agenda',
+  ): EngineState {
+    const validIds: string[] = [];
+    const seen = new Set<string>();
+    for (const id of taskIds) {
+      if (seen.has(id)) {
+        continue;
+      }
+      const task = this.current.tasks[id];
+      if (task && task.status === 'todo') {
+        seen.add(id);
+        validIds.push(id);
+      }
+    }
+
+    const next = cloneState(this.current);
+    next.phase = targetPhase;
+    if (targetPhase === 'triage') {
+      next.triageQueue = validIds;
+      next.nowOrder = [];
+      next.laterOrder = [];
+    } else {
+      next.nowOrder = validIds;
+      next.triageQueue = [];
+      next.laterOrder = [];
+    }
+
+    if (areStatesEqual(this.current, next)) {
+      return this.current;
+    }
+    return this.commit(next);
+  }
+
+  /**
+   * Parses a single Markdown file's single-layer wikilinks (no recursive traversal)
+   * and loads the resolved `todo` tasks into Triage or Agenda without moving files.
+   */
+  loadFromLinkFile(
+    markdown: string,
+    targetPhase: 'triage' | 'agenda',
+    options?: ExtractSingleLayerOptions,
+  ): SingleLayerLinkResult {
+    const extracted = extractSingleLayerLinkedTaskIds(
+      markdown,
+      Object.values(this.current.tasks),
+      options,
+    );
+    this.loadTaskIdsIntoPhase(extracted.taskIds, targetPhase);
+    return extracted;
+  }
+
+  /**
+   * Exports the current calculated Agenda timeline into a standalone Markdown file
+   * containing single-layer wikilinks that can later be loaded back into Triage or Agenda.
+   */
+  exportAgendaMarkdown(
+    currentTime: Date,
+    options?: Omit<ExportAgendaOptions, 'slots' | 'exportedAt'>,
+  ): string {
+    const slots = this.getTimeline(currentTime);
+    return buildAgendaExportMarkdown({
+      ...options,
+      slots,
+      exportedAt: currentTime,
+    });
   }
 
   /**
