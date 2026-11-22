@@ -18,6 +18,7 @@ import type {
   DomElement,
   DomEvent,
   DomKeyboardEvent,
+  DomPointerEvent,
 } from '../types.js';
 import type {
   ObsidianGhostSlotView,
@@ -158,7 +159,7 @@ export interface RendererHost {
     label: string,
     className: string,
     action: string,
-    onClick: () => void,
+    onClick: (ev: DomEvent) => void,
     options?: { disabled?: boolean; title?: string; extraAttrs?: Record<string, string> },
   ): DomElement;
   renderKeyedAction(
@@ -183,6 +184,7 @@ export interface RendererHost {
   openAnchorEditor(slot: ObsidianTaskSlotView): void;
   openRenameEditor(slot: ObsidianTaskSlotView): void;
   openRenameEditorForTask(task: TaskNode, selectAgendaSlot?: boolean): void;
+  openTaskMenu(slot: ObsidianTaskSlotView, pos?: { x: number; y: number }): void;
   openGhostEditor(slot: ObsidianGhostSlotView): void;
   openSearchEditor(): void;
   openAppendEditor(snapshot?: ObsidianViewSnapshot): void;
@@ -275,6 +277,30 @@ export function isCoarseTouchDevice(): boolean {
     }
   ).document;
   return Boolean(doc?.body?.classList?.contains?.('is-mobile'));
+}
+
+export function isClientXAtScreenEdge(clientX: number, edgeGuardPx: number): boolean {
+  if (edgeGuardPx <= 0) {
+    return false;
+  }
+  if (clientX <= edgeGuardPx) {
+    return true;
+  }
+  const viewportWidth =
+    typeof globalThis.innerWidth === 'number' && globalThis.innerWidth > 0
+      ? globalThis.innerWidth
+      : null;
+  if (viewportWidth !== null && clientX >= viewportWidth - edgeGuardPx) {
+    return true;
+  }
+  return false;
+}
+
+export function isTouchEdgeGesture(ev: DomPointerEvent, edgeGuardPx: number): boolean {
+  if (ev.pointerType !== 'touch') {
+    return false;
+  }
+  return isClientXAtScreenEdge(ev.clientX, edgeGuardPx);
 }
 
 /**
@@ -382,7 +408,7 @@ export function createDomButton(
   label: string,
   className: string,
   action: string,
-  onClick: () => void,
+  onClick: (ev: DomEvent) => void,
   options: { disabled?: boolean; title?: string; extraAttrs?: Record<string, string> } = {},
 ): DomElement {
   const btn = createDomElement(doc, 'button', className, label, {
@@ -400,7 +426,7 @@ export function createDomButton(
     ev.preventDefault();
     ev.stopPropagation();
     if (!btn.disabled && !isDisposed()) {
-      onClick();
+      onClick(ev);
     }
   });
   return btn;

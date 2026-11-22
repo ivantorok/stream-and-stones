@@ -7,7 +7,7 @@ import {
 } from '../../core/index.js';
 import type { DomElement, DomPointerEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
-import type { RendererHost } from './dom-utils.js';
+import { isClientXAtScreenEdge, isTouchEdgeGesture, type RendererHost } from './dom-utils.js';
 import { renderInlineRenameForm } from './phase-agenda.js';
 
 /**
@@ -21,30 +21,6 @@ export const TOUCH_EDGE_GUARD_PX = 24;
  * vs. native vertical scrolling on touchscreens.
  */
 export const DRAG_START_SLOP_PX = 6;
-
-function isClientXAtScreenEdge(clientX: number, edgeGuardPx: number): boolean {
-  if (edgeGuardPx <= 0) {
-    return false;
-  }
-  if (clientX <= edgeGuardPx) {
-    return true;
-  }
-  const viewportWidth =
-    typeof globalThis.innerWidth === 'number' && globalThis.innerWidth > 0
-      ? globalThis.innerWidth
-      : null;
-  if (viewportWidth !== null && clientX >= viewportWidth - edgeGuardPx) {
-    return true;
-  }
-  return false;
-}
-
-function isTouchEdgeGesture(ev: DomPointerEvent, edgeGuardPx: number): boolean {
-  if (ev.pointerType !== 'touch') {
-    return false;
-  }
-  return isClientXAtScreenEdge(ev.clientX, edgeGuardPx);
-}
 
 export function renderTriagePhase(
   host: RendererHost,

@@ -1,6 +1,7 @@
 import {
   FuzzySuggestModal,
   ItemView,
+  Menu,
   Notice,
   Plugin,
   PluginSettingTab,
@@ -13,6 +14,8 @@ import {
   formatKeybindingList,
   parseKeybindingListInput,
   type ControlActionId,
+  type MobileAgendaLongPressAction,
+  type MobileAgendaSwipeAction,
   type MobileSwipeAction,
   type MobileTapTitleAction,
   type MouseMiddleClickAction,
@@ -440,6 +443,74 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           }),
       );
 
+    new Setting(containerEl)
+      .setName('Agenda swipe right action')
+      .setDesc('Action triggered when swiping an Agenda task card to the right.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('done', 'Mark done / Reopen')
+          .addOption('remove', 'Remove from Agenda')
+          .addOption('defer', 'Defer to Later')
+          .addOption('toggle-stone', 'Anchor / Unanchor Stone')
+          .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('menu', 'Open Local Menu')
+          .addOption('none', 'Disabled')
+          .setValue(this.controller.settings.mobile.agendaSwipeRightAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mobile: {
+                ...this.controller.settings.mobile,
+                agendaSwipeRightAction: value as MobileAgendaSwipeAction,
+              },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Agenda swipe left action')
+      .setDesc('Action triggered when swiping an Agenda task card to the left.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('remove', 'Remove from Agenda')
+          .addOption('done', 'Mark done / Reopen')
+          .addOption('defer', 'Defer to Later')
+          .addOption('toggle-stone', 'Anchor / Unanchor Stone')
+          .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('menu', 'Open Local Menu')
+          .addOption('none', 'Disabled')
+          .setValue(this.controller.settings.mobile.agendaSwipeLeftAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mobile: {
+                ...this.controller.settings.mobile,
+                agendaSwipeLeftAction: value as MobileAgendaSwipeAction,
+              },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Agenda long-press action')
+      .setDesc('Action triggered when holding down an Agenda task card on mobile touchscreens.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('menu', 'Open Local Menu')
+          .addOption('done', 'Mark done / Reopen')
+          .addOption('toggle-stone', 'Anchor / Unanchor Stone')
+          .addOption('rename', 'Rename task')
+          .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('none', 'Disabled')
+          .setValue(this.controller.settings.mobile.agendaLongPressAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mobile: {
+                ...this.controller.settings.mobile,
+                agendaLongPressAction: value as MobileAgendaLongPressAction,
+              },
+            });
+          }),
+      );
+
     const keysHeading = containerEl.ownerDocument.createElement('h3');
     keysHeading.textContent = 'Keyboard Shortcuts (Desktop)';
     containerEl.appendChild(keysHeading);
@@ -529,6 +600,22 @@ export default class StreamAndStonesPlugin extends Plugin {
         this.app.workspace.onLayoutReady(callback);
       },
       isVisible: () => typeof document === 'undefined' || !document.hidden,
+      onShowTaskMenu: (_task, pos, actions) => {
+        const menu = new Menu();
+        for (const act of actions ?? []) {
+          menu.addItem((item) =>
+            item
+              .setTitle(act.label)
+              .setIcon(act.icon)
+              .onClick(() => act.action()),
+          );
+        }
+        if (pos) {
+          menu.showAtPosition(pos);
+        } else if (typeof window !== 'undefined') {
+          menu.showAtPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
+        }
+      },
     });
 
     await this.controller.load();

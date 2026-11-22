@@ -125,6 +125,7 @@ export interface DomPointerEvent extends DomEvent {
   readonly pointerId: number;
   readonly button?: number;
   readonly pointerType?: string;
+  readonly target?: unknown;
 }
 
 export interface DomKeyboardEvent extends DomEvent {

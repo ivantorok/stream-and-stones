@@ -125,6 +125,8 @@ export {
   type CoreSettings,
   type KeybindingMap,
   type KeybindingOverrides,
+  type MobileAgendaLongPressAction,
+  type MobileAgendaSwipeAction,
   type MobileGestureSettings,
   type MobileSwipeAction,
   type MobileTapTitleAction,

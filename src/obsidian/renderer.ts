@@ -58,6 +58,13 @@ import { renderAgendaPhase, updateAgendaClockInPlace } from './views/phase-agend
 import { renderDumpPhase, updateDumpPhaseInPlace } from './views/phase-dump.js';
 import { renderTriagePhase } from './views/phase-triage.js';
 
+export interface TaskMenuAction {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: string;
+  readonly action: () => void;
+}
+
 export interface StreamAndStonesRendererOptions {
   readonly swipeThresholdPx?: number;
   readonly keybindings?: KeybindingMap | KeybindingOverrides;
@@ -65,6 +72,11 @@ export interface StreamAndStonesRendererOptions {
   readonly mobile?: Partial<MobileGestureSettings>;
   readonly onOpenTask?: (taskId: string) => void | Promise<void>;
   readonly onExportAgenda?: () => void | Promise<unknown>;
+  readonly onShowTaskMenu?: (
+    task: TaskNode,
+    pos?: { x: number; y: number },
+    actions?: readonly TaskMenuAction[],
+  ) => void;
 }
 
 /**
@@ -84,6 +96,7 @@ export class StreamAndStonesViewRenderer {
   private mobile: MobileGestureSettings;
   private onOpenTask?: (taskId: string) => void | Promise<void>;
   private onExportAgenda?: () => void | Promise<unknown>;
+  private onShowTaskMenu?: StreamAndStonesRendererOptions['onShowTaskMenu'];
   private disposed = false;
   private hasRenderedOnce = false;
 
@@ -141,6 +154,7 @@ export class StreamAndStonesViewRenderer {
     this.mouse = sanitizeMouseControls(options.mouse, DEFAULT_MOUSE_CONTROLS);
     this.onOpenTask = options.onOpenTask;
     this.onExportAgenda = options.onExportAgenda;
+    this.onShowTaskMenu = options.onShowTaskMenu;
     this.host = this.createHostBridge();
     this.container.addEventListener('keydown', this.boundKeyDown);
     this.unsubscribe = this.viewModel.subscribe((snapshot) => {
@@ -349,6 +363,7 @@ export class StreamAndStonesViewRenderer {
       openRenameEditor: (slot) => self.openRenameEditor(slot),
       openRenameEditorForTask: (task, selectAgendaSlot) =>
         self.openRenameEditorForTask(task, selectAgendaSlot),
+      openTaskMenu: (slot, pos) => self.openTaskMenu(slot, pos),
       openGhostEditor: (slot) => self.openGhostEditor(slot),
       openSearchEditor: () => self.openSearchEditor(),
       openAppendEditor: (snap) => self.openAppendEditor(snap),
@@ -742,6 +757,103 @@ export class StreamAndStonesViewRenderer {
 
   private openRenameEditor(slot: ObsidianTaskSlotView): void {
     this.openRenameEditorForTask(slot.task, true);
+  }
+
+  private openTaskMenu(slot: ObsidianTaskSlotView, pos?: { x: number; y: number }): void {
+    const isDone = slot.task.status === 'done';
+    const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(slot.task.id);
+    const actions: TaskMenuAction[] = [
+      {
+        id: 'toggle-done',
+        label: isDone ? 'Reopen task' : 'Mark done',
+        icon: isDone ? 'rotate-ccw' : 'check',
+        action: () => {
+          this.clearInlineEditors();
+          this.selectedSlotKey = `task:${slot.task.id}`;
+          this.pendingFocusTarget = 'root';
+          this.runAsync(() => this.viewModel.setTaskStatus(slot.task.id, isDone ? 'todo' : 'done'));
+        },
+      },
+      {
+        id: 'toggle-stone',
+        label: slot.anchored ? 'Unanchor back to liquid' : 'Anchor as Stone',
+        icon: slot.anchored ? 'sun' : 'anchor',
+        action: () => {
+          this.clearInlineEditors();
+          this.selectedSlotKey = `task:${slot.task.id}`;
+          this.pendingFocusTarget = 'root';
+          if (slot.anchored) {
+            this.runAsync(() => this.viewModel.unanchorStone(slot.task.id));
+          } else {
+            this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
+          }
+        },
+      },
+      {
+        id: 'set-stone-time',
+        label: 'Set Stone time…',
+        icon: 'clock',
+        action: () => {
+          this.openAnchorEditor(slot);
+        },
+      },
+      {
+        id: 'open-sub-agenda',
+        label: 'Open sub-agenda',
+        icon: 'folder-tree',
+        action: () => {
+          this.openSubAgenda(slot.task.id);
+        },
+      },
+      {
+        id: 'rename',
+        label: 'Rename…',
+        icon: 'pencil',
+        action: () => {
+          this.openRenameEditor(slot);
+        },
+      },
+      ...(this.onOpenTask
+        ? [
+            {
+              id: 'open-note',
+              label: 'Open note',
+              icon: 'file-text',
+              action: () => {
+                this.runAsync(async () => this.onOpenTask!(slot.task.id));
+              },
+            },
+          ]
+        : []),
+      ...(inRootNowOrder
+        ? [
+            {
+              id: 'defer',
+              label: 'Defer to Later',
+              icon: 'clock-forward',
+              action: () => {
+                this.clearInlineEditors();
+                this.selectedSlotKey = null;
+                this.pendingFocusTarget = 'root';
+                this.runAsync(() => this.viewModel.deferToLater(slot.task.id));
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'remove',
+        label: 'Remove from Agenda',
+        icon: 'trash',
+        action: () => {
+          this.clearInlineEditors();
+          this.selectedSlotKey = null;
+          this.pendingFocusTarget = 'root';
+          this.runAsync(() => this.viewModel.removeFromAgenda(slot.task.id));
+        },
+      },
+    ];
+
+    this.onShowTaskMenu?.(slot.task, pos, actions);
   }
 
   private openGhostEditor(slot: ObsidianGhostSlotView): void {

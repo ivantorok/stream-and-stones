@@ -126,6 +126,23 @@ export const DEFAULT_MOUSE_CONTROLS: MouseControlSettings = {
 export type MobileSwipeAction = 'now' | 'later' | 'done' | 'none';
 export type MobileTapTitleAction = 'open-edit' | 'open-sub-agenda';
 
+export type MobileAgendaSwipeAction =
+  | 'done'
+  | 'remove'
+  | 'defer'
+  | 'toggle-stone'
+  | 'open-sub-agenda'
+  | 'menu'
+  | 'none';
+
+export type MobileAgendaLongPressAction =
+  | 'menu'
+  | 'done'
+  | 'toggle-stone'
+  | 'rename'
+  | 'open-sub-agenda'
+  | 'none';
+
 export interface MobileGestureSettings {
   readonly swipeThresholdPx: number;
   readonly swipeRightAction: MobileSwipeAction;
@@ -134,6 +151,9 @@ export interface MobileGestureSettings {
   readonly dragStartSlopPx: number;
   readonly twoTapTitleOpen: boolean;
   readonly tapTitleAction: MobileTapTitleAction;
+  readonly agendaSwipeRightAction: MobileAgendaSwipeAction;
+  readonly agendaSwipeLeftAction: MobileAgendaSwipeAction;
+  readonly agendaLongPressAction: MobileAgendaLongPressAction;
 }
 
 export const MIN_SWIPE_THRESHOLD_PX_SETTING = 24;
@@ -153,6 +173,9 @@ export const DEFAULT_MOBILE_GESTURES: MobileGestureSettings = {
   dragStartSlopPx: 6,
   twoTapTitleOpen: true,
   tapTitleAction: 'open-edit',
+  agendaSwipeRightAction: 'done',
+  agendaSwipeLeftAction: 'remove',
+  agendaLongPressAction: 'menu',
 };
 
 /**
@@ -563,6 +586,38 @@ export function sanitizeMobileGestures(
     tapTitleAction: isOneOf(r.tapTitleAction, ['open-edit', 'open-sub-agenda'])
       ? r.tapTitleAction
       : defaults.tapTitleAction,
+    agendaSwipeRightAction: isOneOf(r.agendaSwipeRightAction, [
+      'done',
+      'remove',
+      'defer',
+      'toggle-stone',
+      'open-sub-agenda',
+      'menu',
+      'none',
+    ])
+      ? r.agendaSwipeRightAction
+      : defaults.agendaSwipeRightAction,
+    agendaSwipeLeftAction: isOneOf(r.agendaSwipeLeftAction, [
+      'done',
+      'remove',
+      'defer',
+      'toggle-stone',
+      'open-sub-agenda',
+      'menu',
+      'none',
+    ])
+      ? r.agendaSwipeLeftAction
+      : defaults.agendaSwipeLeftAction,
+    agendaLongPressAction: isOneOf(r.agendaLongPressAction, [
+      'menu',
+      'done',
+      'toggle-stone',
+      'rename',
+      'open-sub-agenda',
+      'none',
+    ])
+      ? r.agendaLongPressAction
+      : defaults.agendaLongPressAction,
   };
 }
 

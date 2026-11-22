@@ -4,9 +4,11 @@ import {
   stepDurationDown,
   stepDurationUp,
   type ControlActionId,
+  type MobileAgendaLongPressAction,
+  type MobileAgendaSwipeAction,
   type TaskNode,
 } from '../../core/index.js';
-import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
+import type { DomElement, DomEvent, DomKeyboardEvent, DomPointerEvent } from '../types.js';
 import type {
   ObsidianGhostSlotView,
   ObsidianTaskSlotView,
@@ -16,7 +18,9 @@ import {
   getAltPhaseShortcut,
   ghostKey,
   handleInlineInputEditShortcuts,
+  isClientXAtScreenEdge,
   isCoarseTouchDevice,
+  isTouchEdgeGesture,
   slotKey,
   type RendererDomRefs,
   type RendererHost,
@@ -257,6 +261,69 @@ export function renderAgendaPhase(
   return section;
 }
 
+function executeAgendaGestureAction(
+  host: RendererHost,
+  slot: ObsidianTaskSlotView,
+  reorder: { inRootNowOrder?: boolean },
+  action: MobileAgendaSwipeAction | MobileAgendaLongPressAction,
+  pos?: { x: number; y: number },
+): void {
+  switch (action) {
+    case 'done': {
+      const nextStatus = slot.task.status === 'done' ? 'todo' : 'done';
+      host.clearInlineEditors();
+      host.selectedSlotKey = `task:${slot.task.id}`;
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, nextStatus));
+      break;
+    }
+    case 'remove': {
+      host.clearInlineEditors();
+      host.selectedSlotKey = null;
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.removeFromAgenda(slot.task.id));
+      break;
+    }
+    case 'defer': {
+      const inRootNowOrder =
+        reorder.inRootNowOrder ?? host.viewModel.engine.state.nowOrder.includes(slot.task.id);
+      if (inRootNowOrder) {
+        host.clearInlineEditors();
+        host.selectedSlotKey = null;
+        host.pendingFocusTarget = 'root';
+        host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
+      }
+      break;
+    }
+    case 'toggle-stone': {
+      host.clearInlineEditors();
+      host.selectedSlotKey = `task:${slot.task.id}`;
+      host.pendingFocusTarget = 'root';
+      if (slot.anchored) {
+        host.runAsync(() => host.viewModel.unanchorStone(slot.task.id));
+      } else {
+        host.runAsync(() => host.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
+      }
+      break;
+    }
+    case 'rename': {
+      host.openRenameEditor(slot);
+      break;
+    }
+    case 'open-sub-agenda': {
+      host.openSubAgenda(slot.task.id);
+      break;
+    }
+    case 'menu': {
+      host.openTaskMenu(slot, pos);
+      break;
+    }
+    case 'none':
+    default:
+      break;
+  }
+}
+
 export function renderTaskCard(
   host: RendererHost,
   slot: ObsidianTaskSlotView,
@@ -292,7 +359,30 @@ export function renderTaskCard(
     'data-selected': String(isSelected),
   });
 
-  card.addEventListener('click', () => {
+  let activePointerId: number | null = null;
+  let activeTouchAllowed = false;
+  let startX = 0;
+  let startY = 0;
+  let lastClientX = 0;
+  let lastClientY = 0;
+  let dragLock: 'pending' | 'horizontal' | 'vertical' = 'pending';
+  let longPressTriggered = false;
+  let horizontalDragCommitted = false;
+  let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearLongPress = (): void => {
+    if (longPressTimer !== null) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  };
+
+  card.addEventListener('click', (ev: DomEvent) => {
+    if (longPressTriggered || horizontalDragCommitted) {
+      ev.stopPropagation?.();
+      ev.preventDefault?.();
+      return;
+    }
     if (!host.disposed && !isEditing && (host.selectedIndex !== index || host.hasOpenInlineEditor())) {
       host.selectSlotAt(index, host.viewModel.getSnapshot());
     }
@@ -315,6 +405,9 @@ export function renderTaskCard(
   timeBtn.addEventListener('click', (ev: DomEvent) => {
     ev.preventDefault();
     ev.stopPropagation();
+    if (longPressTriggered || horizontalDragCommitted) {
+      return;
+    }
     if (host.disposed || host.mouse.timeClickAction === 'none') {
       return;
     }
@@ -359,6 +452,9 @@ export function renderTaskCard(
     titleBtn.addEventListener('click', (ev: DomEvent) => {
       ev.preventDefault();
       ev.stopPropagation();
+      if (longPressTriggered || horizontalDragCommitted) {
+        return;
+      }
       const wasSelected = !host.laterDrawerOpen && host.selectedIndex === index;
       host.selectSlotAt(index, host.viewModel.getSnapshot());
       if (isCoarseTouchDevice()) {
@@ -439,7 +535,102 @@ export function renderTaskCard(
     host.dom.activeInlineInputEl = input;
     focusTargets.set('anchor', input);
     actions.appendChild(form);
+  } else if (isCoarseTouchDevice()) {
+    // Touch/Mobile: minimal action bar with generous buttons (>= 44x38px, at most 5 buttons)
+    if (!slot.anchored) {
+      actions.appendChild(
+        host.button(
+          '↑',
+          'sns-icon-btn',
+          'move-up',
+          () => {
+            host.clearInlineEditors();
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = 'root';
+            host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, -1));
+          },
+          {
+            disabled: !reorder.canMoveUp,
+            title: 'Move up (K)',
+            extraAttrs: { 'data-task-id': slot.task.id },
+          },
+        ),
+      );
+      actions.appendChild(
+        host.button(
+          '↓',
+          'sns-icon-btn',
+          'move-down',
+          () => {
+            host.clearInlineEditors();
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = 'root';
+            host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, 1));
+          },
+          {
+            disabled: !reorder.canMoveDown,
+            title: 'Move down (J)',
+            extraAttrs: { 'data-task-id': slot.task.id },
+          },
+        ),
+      );
+    }
+
+    actions.appendChild(
+      host.button(
+        '−',
+        'sns-icon-btn',
+        'dur-down',
+        () => {
+          const hadEditor = host.hasOpenInlineEditor();
+          host.clearInlineEditors();
+          if (hadEditor || stepDurationDown(slot.task.duration) !== slot.task.duration) {
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = 'root';
+          }
+          host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'down'));
+        },
+        { title: 'Shorter (-)', extraAttrs: { 'data-task-id': slot.task.id } },
+      ),
+    );
+    actions.appendChild(
+      host.button(
+        '+',
+        'sns-icon-btn',
+        'dur-up',
+        () => {
+          const hadEditor = host.hasOpenInlineEditor();
+          host.clearInlineEditors();
+          if (hadEditor || stepDurationUp(slot.task.duration) !== slot.task.duration) {
+            host.selectedSlotKey = `task:${slot.task.id}`;
+            host.pendingFocusTarget = 'root';
+          }
+          host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'up'));
+        },
+        { title: 'Longer (+)', extraAttrs: { 'data-task-id': slot.task.id } },
+      ),
+    );
+    actions.appendChild(
+      host.button(
+        '···',
+        'sns-icon-btn',
+        'task-menu',
+        (ev) => {
+          const mouseEv = ev as { clientX?: number; clientY?: number };
+          const pos =
+            typeof mouseEv?.clientX === 'number' && typeof mouseEv?.clientY === 'number'
+              ? { x: mouseEv.clientX, y: mouseEv.clientY }
+              : undefined;
+          host.openTaskMenu(slot, pos);
+        },
+        {
+          title: 'Task actions menu (…)',
+          extraAttrs: { 'data-task-id': slot.task.id, 'data-action': 'task-menu' },
+        },
+      ),
+    );
   } else {
+    // Desktop: full compact icon strip with Local Menu button
     const nextStatus = isDone ? 'todo' : 'done';
     actions.appendChild(
       host.button(
@@ -611,9 +802,201 @@ export function renderTaskCard(
         },
       ),
     );
+    actions.appendChild(
+      host.button(
+        '···',
+        'sns-icon-btn',
+        'task-menu',
+        (ev) => {
+          const mouseEv = ev as { clientX?: number; clientY?: number };
+          const pos =
+            typeof mouseEv?.clientX === 'number' && typeof mouseEv?.clientY === 'number'
+              ? { x: mouseEv.clientX, y: mouseEv.clientY }
+              : undefined;
+          host.openTaskMenu(slot, pos);
+        },
+        {
+          title: 'Task actions menu (…)',
+          extraAttrs: { 'data-task-id': slot.task.id, 'data-action': 'task-menu' },
+        },
+      ),
+    );
   }
 
   card.appendChild(actions);
+
+  // Touch and pointer gestures: long-press and horizontal swipe with scroll protection
+  card.addEventListener(
+    'touchstart',
+    (ev: { touches?: ArrayLike<{ clientX: number }>; stopPropagation?: () => void }) => {
+      if (isEditing) {
+        activeTouchAllowed = false;
+        return;
+      }
+      const firstTouch = ev.touches && ev.touches.length > 0 ? ev.touches[0] : null;
+      if (firstTouch && isClientXAtScreenEdge(firstTouch.clientX, host.mobile.touchEdgeGuardPx)) {
+        activeTouchAllowed = false;
+        return;
+      }
+      activeTouchAllowed = true;
+    },
+  );
+
+  card.addEventListener(
+    'touchmove',
+    (ev: { stopPropagation?: () => void; preventDefault?: () => void }) => {
+      if (!activeTouchAllowed) {
+        return;
+      }
+      if (dragLock === 'horizontal') {
+        ev.stopPropagation?.();
+        ev.preventDefault?.();
+      }
+    },
+  );
+
+  card.addEventListener('touchend', () => {
+    activeTouchAllowed = false;
+  });
+
+  card.addEventListener('touchcancel', () => {
+    activeTouchAllowed = false;
+    clearLongPress();
+  });
+
+  card.addEventListener('pointerdown', (ev: DomPointerEvent) => {
+    if (isEditing || activePointerId !== null) {
+      return;
+    }
+    if (ev.button !== undefined && ev.button !== 0) {
+      return;
+    }
+    const target = ev.target as { closest?: (s: string) => unknown } | undefined;
+    if (
+      target &&
+      typeof target.closest === 'function' &&
+      (target.closest('.sns-slot-actions') || target.closest('input') || target.closest('form'))
+    ) {
+      return;
+    }
+    if (isTouchEdgeGesture(ev, host.mobile.touchEdgeGuardPx)) {
+      return;
+    }
+
+    activePointerId = ev.pointerId;
+    startX = ev.clientX;
+    startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
+    lastClientX = startX;
+    lastClientY = startY;
+    dragLock = 'pending';
+    longPressTriggered = false;
+    horizontalDragCommitted = false;
+
+    clearLongPress();
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      if (activePointerId !== null && dragLock === 'pending' && !host.disposed) {
+        longPressTriggered = true;
+        executeAgendaGestureAction(
+          host,
+          slot,
+          reorder,
+          host.mobile.agendaLongPressAction,
+          { x: lastClientX, y: lastClientY },
+        );
+      }
+    }, 400);
+  });
+
+  card.addEventListener('pointermove', (ev: DomPointerEvent) => {
+    if (activePointerId === null || ev.pointerId !== activePointerId) {
+      return;
+    }
+    lastClientX = ev.clientX;
+    lastClientY = typeof ev.clientY === 'number' ? ev.clientY : lastClientY;
+    const dx = ev.clientX - startX;
+    const dy = (typeof ev.clientY === 'number' ? ev.clientY : startY) - startY;
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+
+    if (absX > host.mobile.dragStartSlopPx || absY > host.mobile.dragStartSlopPx) {
+      clearLongPress();
+    }
+
+    if (dragLock === 'pending') {
+      const slop = host.mobile.dragStartSlopPx;
+      if (absX < slop && absY < slop) {
+        return;
+      }
+      if (absY >= absX) {
+        dragLock = 'vertical';
+        activePointerId = null;
+        return;
+      }
+      dragLock = 'horizontal';
+      card.classList.add('is-dragging');
+      card.setPointerCapture?.(ev.pointerId);
+    }
+
+    if (dragLock === 'horizontal') {
+      card.style.transform = `translate3d(${dx}px, 0, 0)`;
+      card.classList.toggle('swipe-right-active', dx >= host.swipeThresholdPx);
+      card.classList.toggle('swipe-left-active', dx <= -host.swipeThresholdPx);
+    }
+  });
+
+  const finishCardDrag = (ev: DomPointerEvent, cancelled: boolean): void => {
+    clearLongPress();
+    if (activePointerId === null || ev.pointerId !== activePointerId) {
+      return;
+    }
+    const wasHorizontal = dragLock === 'horizontal';
+    const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
+    const pointerId = activePointerId;
+    activePointerId = null;
+    dragLock = 'pending';
+
+    if (wasHorizontal) {
+      card.releasePointerCapture?.(pointerId);
+      card.classList.remove('is-dragging', 'swipe-right-active', 'swipe-left-active');
+      card.style.transform = '';
+
+      if (!cancelled) {
+        if (deltaX >= host.swipeThresholdPx && host.mobile.agendaSwipeRightAction !== 'none') {
+          horizontalDragCommitted = true;
+          executeAgendaGestureAction(
+            host,
+            slot,
+            reorder,
+            host.mobile.agendaSwipeRightAction,
+            { x: ev.clientX, y: ev.clientY },
+          );
+        } else if (
+          deltaX <= -host.swipeThresholdPx &&
+          host.mobile.agendaSwipeLeftAction !== 'none'
+        ) {
+          horizontalDragCommitted = true;
+          executeAgendaGestureAction(
+            host,
+            slot,
+            reorder,
+            host.mobile.agendaSwipeLeftAction,
+            { x: ev.clientX, y: ev.clientY },
+          );
+        }
+      }
+    }
+  };
+
+  card.addEventListener('pointerup', (ev: DomPointerEvent) => finishCardDrag(ev, false));
+  card.addEventListener('pointercancel', (ev: DomPointerEvent) => finishCardDrag(ev, true));
+  card.addEventListener('lostpointercapture', (ev: { target?: unknown } & DomPointerEvent) => {
+    if (ev.target && ev.target !== card) {
+      return;
+    }
+    finishCardDrag(ev, true);
+  });
+
   return card;
 }
 

@@ -7,7 +7,7 @@ import {
   type WorkflowPhase,
 } from '../core/index.js';
 import { PersistentEngine } from '../adapters/persistent-engine.js';
-import { StreamAndStonesViewRenderer } from './renderer.js';
+import { StreamAndStonesViewRenderer, type TaskMenuAction } from './renderer.js';
 import {
   formatMobileBenchmarkMarkdown,
   runMobileBenchmark,
@@ -44,6 +44,14 @@ export interface PluginControllerOptions {
    * skip idle clock ticks until resumed.
    */
   readonly isVisible?: () => boolean;
+  /**
+   * Optional local task context menu handler (e.g. Obsidian native Menu).
+   */
+  readonly onShowTaskMenu?: (
+    task: TaskNode,
+    pos?: { x: number; y: number },
+    actions?: readonly TaskMenuAction[],
+  ) => void;
 }
 
 /**
@@ -256,6 +264,7 @@ export class StreamAndStonesPluginController {
       mobile: this._settings.mobile,
       onOpenTask: (taskId) => this.openTask(taskId),
       onExportAgenda: () => this.exportAgendaToFile(),
+      onShowTaskMenu: this.options.onShowTaskMenu,
     });
     this.mountedViews.add(renderer);
     return renderer;

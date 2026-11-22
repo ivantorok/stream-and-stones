@@ -482,20 +482,31 @@ try {
     const subParentAfterTap1 = plugin.controller.viewModel.activeSubAgendaParentId;
 
     const actionButtons = [...(selectedCard?.querySelectorAll('.sns-slot-actions button.sns-icon-btn') ?? [])];
+    const actionButtonsCount = actionButtons.length;
+    const taskMenuBtn = selectedCard?.querySelector('[data-action="task-menu"]');
+    const hasTaskMenuBtn = Boolean(taskMenuBtn);
     const minBtnWidth = Math.min(...actionButtons.map((b) => Math.round(b.getBoundingClientRect().width)));
     const minBtnHeight = Math.min(...actionButtons.map((b) => Math.round(b.getBoundingClientRect().height)));
     const cardRect = selectedCard.getBoundingClientRect();
     const titleRect = selectedCard.querySelector('button.sns-slot-title').getBoundingClientRect();
     const actionsRect = selectedCard.querySelector('.sns-slot-actions').getBoundingClientRect();
     const actionsBelowTitle = actionsRect.top >= titleRect.bottom - 1;
-    const actionsSingleRow = Math.round(actionsRect.height) <= 44;
+    const actionsSingleRow = Math.round(actionsRect.height) <= 48;
     const overflows = actionButtons.filter((b) => {
       const r = b.getBoundingClientRect();
       return r.right > cardRect.right + 2 || r.left < cardRect.left - 2;
     }).length;
 
-    // Inline rename input must expand cleanly across the card width (>= 180px wide) on mobile
-    selectedCard.querySelector('[data-action="start-rename"]')?.click();
+    // Tapping task-menu (···) opens Obsidian native Local Menu with clear actions
+    taskMenuBtn?.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const menuEl = document.querySelector('.menu');
+    const menuItems = [...(menuEl?.querySelectorAll('.menu-item') ?? [])];
+    const renameItem = menuItems.find((el) => el.textContent?.includes('Rename'));
+    const hasLocalMenu = Boolean(menuEl && renameItem);
+
+    // Clicking Rename… in Local Menu opens the full-width inline rename editor
+    renameItem?.click();
     await new Promise((r) => setTimeout(r, 60));
     const renameInput = document.querySelector('.sns-root [data-role="rename-input"]');
     const renameInputWidth = Math.round(renameInput?.getBoundingClientRect().width ?? 0);
@@ -517,10 +528,18 @@ try {
     await new Promise((r) => setTimeout(r, 80));
     const restoredSelectedId = document.querySelector('.sns-root .sns-slot-card.is-selected')?.getAttribute('data-task-id');
 
+    const firstCard = document.querySelector('.sns-root .sns-slot-card');
+    const firstRect = firstCard?.getBoundingClientRect();
+    const firstTaskId = firstCard?.getAttribute('data-task-id');
+    const firstCardCy = firstRect ? Math.round(firstRect.top + firstRect.height / 2) : 0;
+
     return JSON.stringify({
       secondTaskId,
       selectedIdAfterTap1,
       subParentAfterTap1,
+      actionButtonsCount,
+      hasTaskMenuBtn,
+      hasLocalMenu,
       minBtnWidth,
       minBtnHeight,
       actionsBelowTitle,
@@ -530,13 +549,18 @@ try {
       subParentAfterTap2,
       subBarHeight,
       restoredSelectedId,
+      firstTaskId,
+      firstCardCy,
     });
   `);
   assert(
     agendaTouchAudit.selectedIdAfterTap1 === agendaTouchAudit.secondTaskId &&
       agendaTouchAudit.subParentAfterTap1 === null &&
-      agendaTouchAudit.minBtnWidth >= 33 &&
-      agendaTouchAudit.minBtnHeight >= 34 &&
+      agendaTouchAudit.actionButtonsCount <= 5 &&
+      agendaTouchAudit.hasTaskMenuBtn &&
+      agendaTouchAudit.hasLocalMenu &&
+      agendaTouchAudit.minBtnWidth >= 44 &&
+      agendaTouchAudit.minBtnHeight >= 38 &&
       agendaTouchAudit.actionsBelowTitle &&
       agendaTouchAudit.actionsSingleRow &&
       agendaTouchAudit.overflows === 0 &&
@@ -547,9 +571,26 @@ try {
       agendaTouchAudit.restoredSelectedId === agendaTouchAudit.secondTaskId,
     `Mobile Agenda two-tap & touch action strip audit failed: ${JSON.stringify(agendaTouchAudit)}`,
   );
+
+  // Test Agenda Card Touch Swipe Right (default: 'done')
+  await dispatchTouchSwipe(110, agendaTouchAudit.firstCardCy, 300, agendaTouchAudit.firstCardCy, 2);
+  const cardSwipeAudit = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const task = plugin.controller.engine.state.tasks[${JSON.stringify(agendaTouchAudit.firstTaskId)}];
+    const statusAfterSwipe = task?.status;
+    await plugin.controller.viewModel.undo();
+    await new Promise((r) => setTimeout(r, 60));
+    const statusAfterUndo = plugin.controller.engine.state.tasks[${JSON.stringify(agendaTouchAudit.firstTaskId)}]?.status;
+    return JSON.stringify({ statusAfterSwipe, statusAfterUndo });
+  `);
+  assert(
+    cardSwipeAudit.statusAfterSwipe === 'done' && cardSwipeAudit.statusAfterUndo === 'todo',
+    `Agenda card touch swipe right failed: ${JSON.stringify(cardSwipeAudit)}`,
+  );
+
   pass(
-    '6. Mobile Two-Tap Title Open, Single-Row Touch Action Strip, Full-Width Rename & Compact Sub-Agenda Bar',
-    `Tap 1 selects & reveals ${agendaTouchAudit.minBtnWidth}x${agendaTouchAudit.minBtnHeight}px single-row buttons; renameInput=${agendaTouchAudit.renameInputWidth}px; subBar=${agendaTouchAudit.subBarHeight}px`,
+    '6. Mobile Two-Tap Title Open, Minimal 5-Button Action Strip (>=44x38px), Local Menu & Card Swipe Gestures',
+    `5 buttons (min ${agendaTouchAudit.minBtnWidth}x${agendaTouchAudit.minBtnHeight}px); Local Menu & rename verified; swipe right (done) + undo OK`,
   );
 
   // 7. Overflowing 25-task Mobile Agenda scroll with pinned header/footer above .mobile-navbar

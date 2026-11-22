@@ -71,6 +71,20 @@ declare module 'obsidian' {
     constructor(message: string, timeout?: number);
   }
 
+  export interface MenuItem {
+    setTitle(title: string): this;
+    setIcon(icon: string): this;
+    onClick(callback: (evt: MouseEvent | KeyboardEvent) => void): this;
+    setDisabled?(disabled: boolean): this;
+  }
+
+  export class Menu {
+    constructor();
+    addItem(cb: (item: MenuItem) => void): this;
+    showAtMouseEvent(evt: MouseEvent): this;
+    showAtPosition(pos: { x: number; y: number }): this;
+  }
+
   export abstract class FuzzySuggestModal<T> {
     app: App;
     inputEl: HTMLInputElement;
