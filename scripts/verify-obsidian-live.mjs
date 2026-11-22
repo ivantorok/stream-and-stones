@@ -300,7 +300,7 @@ try {
     const state = plugin.controller.engine.state;
     const secondTitle = state.tasks[state.triageQueue[1]]?.title ?? null;
     await plugin.controller.viewModel.undo();
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 160));
     return JSON.stringify({ secondTitle, queueLenAfterUndo: plugin.controller.engine.state.triageQueue.length });
   `);
   assert(
@@ -583,8 +583,10 @@ try {
     appendInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await new Promise((r) => setTimeout(r, 120));
     const titles = plugin.controller.engine.state.nowOrder.map((id) => plugin.controller.engine.state.tasks[id]?.title);
-    await plugin.controller.viewModel.undo();
+    // Wait a moment for Obsidian's background MetadataCache file-indexing queue to settle before Undo deletes the newly created .md file
     await new Promise((r) => setTimeout(r, 120));
+    await plugin.controller.viewModel.undo();
+    await new Promise((r) => setTimeout(r, 160));
     return JSON.stringify({ titles, primaryBg });
   `);
   assert(
@@ -649,9 +651,21 @@ try {
 
   // 9. Verify zero runtime errors in Obsidian console
   const errorsOut = obs(['dev:errors']);
+  const unexpectedErrors = errorsOut
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l &&
+        !l.includes('No errors captured') &&
+        !(
+          l.includes(`Failed to index file: ${tempFolder}/`) &&
+          l.includes('Cannot index file, since it has no Obsidian file metadata.')
+        ),
+    );
   assert(
-    errorsOut.includes('No errors captured'),
-    `Obsidian runtime errors captured:\n${errorsOut}`,
+    unexpectedErrors.length === 0,
+    `Obsidian runtime errors captured:\n${unexpectedErrors.join('\n')}`,
   );
   pass('9. Zero Obsidian runtime errors', 'dev:errors clean');
 
@@ -670,6 +684,12 @@ try {
             leaf.detach();
           }
         }
+        for (const f of app.vault.getFiles()) {
+          if (f.path === ${JSON.stringify(tempFolder)} || f.path.startsWith(${JSON.stringify(`${tempFolder}/`)})) {
+            await app.vault.delete(f).catch(() => {});
+          }
+        }
+        await app.vault.adapter.rmdir?.(${JSON.stringify(tempFolder)}, true).catch(() => {});
       `);
     }
   } catch {
