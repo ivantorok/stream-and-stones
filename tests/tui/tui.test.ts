@@ -687,4 +687,74 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(engine.state.phase).toBe('agenda');
     expect(engine.state.nowOrder).toEqual(['2026-11-19-1723-tr01-item']);
   });
+
+  it('supports mid-line cursor editing (Left/Right/Home/End/Ctrl+a/e/k/Delete) and Later duration stepping (+/-)', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-cur${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    // Mid-line editing in Brain Dump: type "Ship v2 now", move left 6 -> "Ship |v2 now", delete 'v', insert 'v1 ' -> "Ship v1 2 now", then Delete '2 ' -> "Ship v1 now"
+    await typeText(controller, 'Ship v2 now');
+    await press(controller, { name: 'a', ctrl: true }); // cursor = 0
+    expect(controller.ui.dumpCursor).toBe(0);
+    await press(controller, { name: 'e', ctrl: true }); // cursor = 11
+    expect(controller.ui.dumpCursor).toBe(11);
+    for (let i = 0; i < 4; i++) {
+      await press(controller, { name: 'left' });
+    }
+    // Cursor is right after "Ship v2" (index 7); Backspace '2', type '1'
+    await press(controller, { name: 'backspace' });
+    await typeText(controller, '1');
+    // Move to end, add junk, then Ctrl+k from middle trims tail
+    await press(controller, { name: 'end' });
+    await typeText(controller, ' trailing');
+    for (let i = 0; i < 9; i++) {
+      await press(controller, { name: 'left' });
+    }
+    await press(controller, { name: 'k', ctrl: true });
+    expect(controller.ui.dumpBuffer).toBe('Ship v1 now');
+
+    // Render Brain Dump with cursor in the middle and verify 80x24 bounds
+    await press(controller, { name: 'home' });
+    await press(controller, { name: 'right' });
+    const dumpFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(dumpFrame).toContain('Ship v1 now');
+    for (const line of dumpFrame.split('\n')) {
+      expect(line.length).toBeLessThanOrEqual(80);
+    }
+
+    await press(controller, { name: 'return' }); // captures "Ship v1 now"
+    await press(controller, { name: 'tab' }); // -> Triage
+    await press(controller, { sequence: 'h' }); // -> Later (and Agenda)
+    expect(engine.state.laterOrder).toHaveLength(1);
+
+    // Open Later drawer and step duration +/- directly inside Later
+    await press(controller, { sequence: 'L' });
+    await press(controller, { sequence: '+' });
+    expect(engine.state.tasks['2026-11-19-1723-cur01-item']?.duration).toBe(45);
+    await press(controller, { sequence: '-' });
+    await press(controller, { sequence: '-' });
+    expect(engine.state.tasks['2026-11-19-1723-cur01-item']?.duration).toBe(25);
+
+    // Mid-line rename in Later: Home -> Delete 'S' -> insert 'P' ("Phip v1 now" -> undo to verify)
+    await press(controller, { sequence: 'r' });
+    await press(controller, { name: 'home' });
+    await press(controller, { name: 'delete' });
+    await typeText(controller, 'C');
+    await press(controller, { name: 'return' });
+    expect(engine.state.tasks['2026-11-19-1723-cur01-item']?.title).toBe('Chip v1 now');
+  });
 });

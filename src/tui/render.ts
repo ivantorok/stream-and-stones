@@ -1,5 +1,6 @@
 import {
   getReachableTodoDescendants,
+  sliceVisibleInputWindow,
   toTaskMap,
   type EngineState,
   type TaskNode,
@@ -118,6 +119,14 @@ function centerLine(text: string, cols: number): string {
   return `${' '.repeat(padLeft)}${text}`;
 }
 
+function renderTextWithCursor(text: string, cursor: number, maxWidth: number): string {
+  const { visible, cursorOffset } = sliceVisibleInputWindow(text, cursor, maxWidth);
+  const before = visible.slice(0, cursorOffset);
+  const atCursor = cursorOffset < visible.length ? visible[cursorOffset]! : ' ';
+  const after = cursorOffset < visible.length ? visible.slice(cursorOffset + 1) : '';
+  return `${before}${ANSI.inverse}${atCursor}${ANSI.reset}${after}`;
+}
+
 function renderDumpPhase(
   state: EngineState,
   ui: TuiUiState,
@@ -129,18 +138,17 @@ function renderDumpPhase(
   const maxContentWidth = Math.max(16, cols - sideMargin * 2);
   const maxDraftWidth = Math.max(10, maxContentWidth - 4);
 
-  const visibleDraft =
-    ui.dumpBuffer.length > maxDraftWidth
-      ? `…${ui.dumpBuffer.slice(-(maxDraftWidth - 1))}`
-      : ui.dumpBuffer;
-
   let promptContent: string;
   if (ui.dumpEditing) {
     promptContent =
-      visibleDraft.length > 0
-        ? `${visibleDraft}${ANSI.inverse} ${ANSI.reset}`
+      ui.dumpBuffer.length > 0
+        ? renderTextWithCursor(ui.dumpBuffer, ui.dumpCursor, maxDraftWidth)
         : `${ANSI.gray}Write a thought…${ANSI.reset}${ANSI.inverse} ${ANSI.reset}`;
   } else {
+    const visibleDraft =
+      ui.dumpBuffer.length > maxDraftWidth
+        ? `…${ui.dumpBuffer.slice(-(maxDraftWidth - 1))}`
+        : ui.dumpBuffer;
     const shown =
       visibleDraft.length > 0 ? visibleDraft : `${ANSI.gray}(press i to write)${ANSI.reset}`;
     promptContent = `${shown}  ${ANSI.yellow}[NORMAL]${ANSI.reset}`;
@@ -529,6 +537,7 @@ function renderHelpOverlay(cols: number, bodyBudget: number): string[] {
 function formatBoundedInputPrompt(
   prefixAnsi: string,
   buffer: string,
+  cursor: number,
   hintText: string,
   cols: number,
 ): string {
@@ -536,15 +545,15 @@ function formatBoundedInputPrompt(
   const fullHint = `  ${ANSI.gray}${hintText}${ANSI.reset}`;
   const fullHintLen = 2 + hintText.length;
 
-  // Keep cursor visible on the right; drop optional hint when space gets tight
-  const includeHint = prefixLen + buffer.length + 1 + fullHintLen <= cols;
+  // Keep cursor visible at its exact offset; drop optional hint when space gets tight
+  const renderedBufWidth = buffer.length + (cursor >= buffer.length ? 1 : 0);
+  const includeHint = prefixLen + renderedBufWidth + fullHintLen <= cols;
   const suffix = includeHint ? fullHint : '';
   const suffixLen = includeHint ? fullHintLen : 0;
-  const maxBuf = Math.max(4, cols - prefixLen - 1 - suffixLen);
-  const visibleBuf =
-    buffer.length > maxBuf ? `…${buffer.slice(-(maxBuf - 1))}` : buffer;
+  const maxWidth = Math.max(4, cols - prefixLen - suffixLen);
+  const renderedInput = renderTextWithCursor(buffer, cursor, maxWidth);
 
-  const composed = `${prefixAnsi}${visibleBuf}${ANSI.inverse} ${ANSI.reset}${suffix}`;
+  const composed = `${prefixAnsi}${renderedInput}${suffix}`;
   return visibleLength(composed) <= cols ? composed : truncate(stripAnsi(composed), cols);
 }
 
@@ -564,6 +573,7 @@ function renderPrompt(ui: TuiUiState, cols: number): string | null {
     return formatBoundedInputPrompt(
       `${ANSI.yellow}/${ANSI.reset}`,
       mode.buffer,
+      mode.cursor,
       '(Enter: jump · Esc: cancel)',
       cols,
     );
@@ -572,6 +582,7 @@ function renderPrompt(ui: TuiUiState, cols: number): string | null {
     return formatBoundedInputPrompt(
       `${ANSI.cyan}${mode.promptLabel}:${ANSI.reset} `,
       mode.buffer,
+      mode.cursor,
       '(Enter: save · ^w/^u: edit · Esc: cancel)',
       cols,
     );
@@ -580,6 +591,7 @@ function renderPrompt(ui: TuiUiState, cols: number): string | null {
     return formatBoundedInputPrompt(
       `${ANSI.yellow}Fill ${mode.ghost.durationMinutes}m gap:${ANSI.reset} `,
       mode.buffer,
+      mode.cursor,
       '(Enter: create · Esc: cancel)',
       cols,
     );
@@ -588,6 +600,7 @@ function renderPrompt(ui: TuiUiState, cols: number): string | null {
     return formatBoundedInputPrompt(
       `${ANSI.cyan}Rename:${ANSI.reset} `,
       mode.buffer,
+      mode.cursor,
       '(Enter: save · ^w/^u: edit · Esc: cancel)',
       cols,
     );
@@ -596,6 +609,7 @@ function renderPrompt(ui: TuiUiState, cols: number): string | null {
   return formatBoundedInputPrompt(
     `${ANSI.magenta}Stone time (HH:MM) for "${clippedTitle}":${ANSI.reset} `,
     mode.buffer,
+    mode.cursor,
     '(Enter: set · Esc: cancel)',
     cols,
   );
@@ -624,8 +638,8 @@ function renderFooter(
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
   } else if (ui.showLater) {
     hints = ui.searchQuery
-      ? `/${ui.searchQuery} · n/N: next · l: now · x: done · o: edit · Esc: clear`
-      : 'j/k: nav · l: now · x: done · r: rename · o: edit · /: find · L/Esc: back';
+      ? `/${ui.searchQuery} · n/N: next · l: now · +/-: dur · x: done · Esc: clear`
+      : 'j/k: nav · l: now · +/-: dur · x: done · r: rename · /: find · L/Esc: back';
   } else if (state.phase === 'dump') {
     hints = ui.dumpEditing
       ? 'Enter: capture · Esc: normal (2/3) · Tab/S-Tab: phase · Alt+1-3: jump'

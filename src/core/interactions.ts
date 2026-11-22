@@ -20,6 +20,119 @@ export function deleteLastWord(text: string): string {
   return text.replace(/\s*\S+\s*$/, '');
 }
 
+export interface TextCursorState {
+  readonly text: string;
+  readonly cursor: number;
+}
+
+export function clampCursor(text: string, cursor: number): number {
+  if (!Number.isFinite(cursor)) {
+    return text.length;
+  }
+  return Math.max(0, Math.min(text.length, Math.floor(cursor)));
+}
+
+export function insertAtCursor(text: string, cursor: number, chunk: string): TextCursorState {
+  const pos = clampCursor(text, cursor);
+  return {
+    text: text.slice(0, pos) + chunk + text.slice(pos),
+    cursor: pos + chunk.length,
+  };
+}
+
+export function backspaceAtCursor(text: string, cursor: number): TextCursorState {
+  const pos = clampCursor(text, cursor);
+  if (pos === 0) {
+    return { text, cursor: 0 };
+  }
+  return {
+    text: text.slice(0, pos - 1) + text.slice(pos),
+    cursor: pos - 1,
+  };
+}
+
+export function deleteAtCursor(text: string, cursor: number): TextCursorState {
+  const pos = clampCursor(text, cursor);
+  if (pos >= text.length) {
+    return { text, cursor: pos };
+  }
+  return {
+    text: text.slice(0, pos) + text.slice(pos + 1),
+    cursor: pos,
+  };
+}
+
+export function deleteWordBeforeCursor(text: string, cursor: number): TextCursorState {
+  const pos = clampCursor(text, cursor);
+  const before = deleteLastWord(text.slice(0, pos));
+  return {
+    text: before + text.slice(pos),
+    cursor: before.length,
+  };
+}
+
+export function deleteToLineStart(text: string, cursor: number): TextCursorState {
+  const pos = clampCursor(text, cursor);
+  return {
+    text: text.slice(pos),
+    cursor: 0,
+  };
+}
+
+export function deleteToLineEnd(text: string, cursor: number): TextCursorState {
+  const pos = clampCursor(text, cursor);
+  return {
+    text: text.slice(0, pos),
+    cursor: pos,
+  };
+}
+
+export interface VisibleInputWindow {
+  readonly visible: string;
+  readonly cursorOffset: number;
+}
+
+/**
+ * Slices a single-line input buffer around `cursor` so rendering `visible` with a 1-cell
+ * block cursor at `cursorOffset` always fits within `maxWidth` terminal columns.
+ */
+export function sliceVisibleInputWindow(
+  text: string,
+  cursor: number,
+  maxWidth: number,
+): VisibleInputWindow {
+  const width = Math.max(3, Math.floor(maxWidth));
+  const pos = clampCursor(text, cursor);
+  const renderedWidth = text.length + (pos === text.length ? 1 : 0);
+
+  if (renderedWidth <= width) {
+    return { visible: text, cursorOffset: pos };
+  }
+
+  if (pos < width - 1) {
+    return {
+      visible: `${text.slice(0, width - 1)}…`,
+      cursorOffset: pos,
+    };
+  }
+
+  if (text.length - pos <= width - 2) {
+    const sliceLen = pos === text.length ? Math.max(1, width - 2) : Math.max(1, width - 1);
+    const start = Math.max(0, text.length - sliceLen);
+    return {
+      visible: `…${text.slice(start)}`,
+      cursorOffset: 1 + (pos - start),
+    };
+  }
+
+  const midLen = Math.max(1, width - 2);
+  const start = Math.max(0, Math.min(text.length - midLen, pos - Math.floor(midLen / 2)));
+  return {
+    visible: `…${text.slice(start, start + midLen)}…`,
+    cursorOffset: 1 + (pos - start),
+  };
+}
+
 export interface SearchableTimelineSlot {
   readonly kind: 'task' | 'ghost';
   readonly task?: { readonly title: string };

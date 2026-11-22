@@ -94,16 +94,10 @@ export class StreamAndStonesPluginController {
         }
         this.layoutReady = true;
         this._syncController?.start();
-        if (this._engine && this._viewModel) {
-          const engine = this._engine;
+        if (this._viewModel) {
           const vm = this._viewModel;
-          void engine
-            .reload()
-            .then(() => {
-              if (!this.unloaded && this._viewModel === vm) {
-                vm.tick();
-              }
-            })
+          void vm
+            .reloadFromVault({ silentIfUnchanged: true, silentStatusOnSuccess: true })
             .catch(() => {
               // Silent background startup catch-up.
             });

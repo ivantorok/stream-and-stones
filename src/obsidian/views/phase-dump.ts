@@ -2,10 +2,10 @@ import { deleteLastWord } from '../../core/index.js';
 import type { DomElement, DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import {
-  clearElement,
   getAltPhaseShortcut,
   type RendererHost,
 } from './dom-utils.js';
+import { updateFooterStatusInPlace } from './overlays.js';
 
 export function renderDumpPhase(
   host: RendererHost,
@@ -164,17 +164,7 @@ export function updateDumpPhaseInPlace(
     dom.dumpCountEl.textContent =
       snapshot.triageCount === 0 ? '' : `${snapshot.triageCount} queued`;
   }
-  if (dom.footerStatusEl) {
-    clearElement(dom.footerStatusEl);
-    if (snapshot.statusMessage) {
-      const toneClass = snapshot.statusTone === 'error' ? 'is-error' : 'is-info';
-      dom.footerStatusEl.appendChild(
-        host.el('span', `sns-status ${toneClass}`, snapshot.statusMessage, {
-          'data-role': 'status',
-        }),
-      );
-    }
-  }
+  updateFooterStatusInPlace(host, snapshot);
   const target = host.pendingFocusTarget;
   host.pendingFocusTarget = null;
   const dumpIsActivelyFocused =

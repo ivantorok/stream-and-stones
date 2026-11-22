@@ -5,27 +5,36 @@ export type InputMode =
   | {
       readonly kind: 'append';
       readonly buffer: string;
+      readonly cursor: number;
       readonly placement: QuickAddPlacement;
       readonly promptLabel: string;
     }
-  | { readonly kind: 'materialize'; readonly ghost: GhostSlot; readonly buffer: string }
+  | {
+      readonly kind: 'materialize';
+      readonly ghost: GhostSlot;
+      readonly buffer: string;
+      readonly cursor: number;
+    }
   | {
       readonly kind: 'anchor';
       readonly taskId: string;
       readonly taskTitle: string;
       readonly buffer: string;
+      readonly cursor: number;
       readonly referenceDate: Date;
     }
   | {
       readonly kind: 'rename';
       readonly taskId: string;
       readonly buffer: string;
+      readonly cursor: number;
     }
-  | { readonly kind: 'search'; readonly buffer: string }
+  | { readonly kind: 'search'; readonly buffer: string; readonly cursor: number }
   | { readonly kind: 'confirm-quit' };
 
 export interface TuiUiState {
   dumpBuffer: string;
+  dumpCursor: number;
   dumpEditing: boolean;
   capturedThisSession: string[];
   selectedIndex: number;
@@ -43,6 +52,7 @@ export interface TuiUiState {
 export function createInitialUiState(workspaceDir: string): TuiUiState {
   return {
     dumpBuffer: '',
+    dumpCursor: 0,
     dumpEditing: true,
     capturedThisSession: [],
     selectedIndex: 0,

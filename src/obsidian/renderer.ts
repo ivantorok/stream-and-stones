@@ -41,6 +41,7 @@ import {
   renderLaterDrawer,
   renderQuickAppendBar,
   renderSearchBar,
+  updateFooterStatusInPlace,
 } from './views/overlays.js';
 import { renderAgendaPhase, updateAgendaClockInPlace } from './views/phase-agenda.js';
 import { renderDumpPhase, updateDumpPhaseInPlace } from './views/phase-dump.js';
@@ -673,7 +674,7 @@ export class StreamAndStonesViewRenderer {
       return;
     }
 
-    // Fast path 1: Clock-only tick when not displaying a live Agenda
+    // Fast path 1: Clock/status-only tick when not displaying a live Agenda
     if (
       sameChrome &&
       this.dom.clockEl !== null &&
@@ -682,11 +683,12 @@ export class StreamAndStonesViewRenderer {
       this.pendingFocusTarget === null
     ) {
       this.dom.clockEl.textContent = snapshot.nowFormatted;
+      updateFooterStatusInPlace(this.host, snapshot);
       return;
     }
 
     // Fast path 1b: Routine Agenda minute tick where slot order & durations are unchanged —
-    // patch only clock + slot timestamps in-place (zero DOM teardown / zero mobile scroll reset!)
+    // patch only clock, slot timestamps, and footer status in-place (zero DOM teardown / zero mobile scroll reset!)
     if (
       sameChrome &&
       this.dom.clockEl !== null &&
@@ -696,6 +698,7 @@ export class StreamAndStonesViewRenderer {
       this.pendingFocusTarget === null &&
       updateAgendaClockInPlace(this.dom, snapshot)
     ) {
+      updateFooterStatusInPlace(this.host, snapshot);
       return;
     }
 
@@ -761,6 +764,7 @@ export class StreamAndStonesViewRenderer {
       }
     }
 
+    const wasLaterOpen = this.dom.lastRenderedLaterOpen;
     this.resetDomRefs();
     this.deferredSnapshot = null;
 
@@ -827,6 +831,12 @@ export class StreamAndStonesViewRenderer {
     this.dom.lastRenderedState = engineState;
     this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
     this.dom.lastRenderedHelpOpen = this.helpOpen;
+    this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
+    this.dom.lastRenderedStatusTone = snapshot.statusTone;
+
+    if (this.laterDrawerOpen && !wasLaterOpen) {
+      this.dom.laterDrawerEl?.scrollIntoView?.({ block: 'nearest' });
+    }
 
     // Restore focus cleanly without stealing focus from other Obsidian panes during background ticks
     const target = this.pendingFocusTarget;

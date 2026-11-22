@@ -10,6 +10,12 @@ import { renderInlineRenameForm } from './phase-agenda.js';
  */
 export const TOUCH_EDGE_GUARD_PX = 24;
 
+/**
+ * Small pointer-move deadzone (px) before locking a Triage gesture as horizontal swipe
+ * vs. native vertical scrolling on touchscreens.
+ */
+export const DRAG_START_SLOP_PX = 6;
+
 function isTouchEdgeGesture(ev: DomPointerEvent): boolean {
   if (ev.pointerType !== 'touch') {
     return false;
@@ -121,6 +127,8 @@ export function renderSwipeCard(
 
   let activePointerId: number | null = null;
   let startX = 0;
+  let startY = 0;
+  let dragLock: 'pending' | 'horizontal' | 'vertical' = 'pending';
   let pendingDeltaX = 0;
   let swipeZone: -1 | 0 | 1 = 0;
 
@@ -159,23 +167,46 @@ export function renderSwipeCard(
     }
     activePointerId = ev.pointerId;
     startX = ev.clientX;
+    startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
+    dragLock = 'pending';
     pendingDeltaX = 0;
     swipeZone = 0;
-    host.isDraggingCard = true;
-    card.classList.add('is-dragging');
-    card.setPointerCapture?.(ev.pointerId);
   });
 
   card.addEventListener('pointermove', (ev: DomPointerEvent) => {
     if (activePointerId === null || ev.pointerId !== activePointerId) {
       return;
     }
-    pendingDeltaX = ev.clientX - startX;
+    const dx = ev.clientX - startX;
+    const dy = (typeof ev.clientY === 'number' ? ev.clientY : startY) - startY;
+
+    if (dragLock === 'pending') {
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      if (absX < DRAG_START_SLOP_PX && absY < DRAG_START_SLOP_PX) {
+        return;
+      }
+      if (absY > absX) {
+        dragLock = 'vertical';
+        activePointerId = null;
+        return;
+      }
+      dragLock = 'horizontal';
+      host.isDraggingCard = true;
+      card.classList.add('is-dragging');
+      card.setPointerCapture?.(ev.pointerId);
+    }
+
+    if (dragLock !== 'horizontal') {
+      return;
+    }
+
+    pendingDeltaX = dx;
     if (typeof globalThis.requestAnimationFrame === 'function') {
       if (host.swipeRafId === null) {
         host.swipeRafId = globalThis.requestAnimationFrame(() => {
           host.swipeRafId = null;
-          if (!host.disposed && activePointerId !== null) {
+          if (!host.disposed && activePointerId !== null && dragLock === 'horizontal') {
             applyDragFrame(pendingDeltaX);
           }
         });
@@ -189,18 +220,23 @@ export function renderSwipeCard(
     if (activePointerId === null || ev.pointerId !== activePointerId) {
       return;
     }
-    const deltaX = cancelled ? 0 : ev.clientX - startX;
+    const wasHorizontal = dragLock === 'horizontal';
+    const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
     const pointerId = activePointerId;
     activePointerId = null;
-    host.isDraggingCard = false;
-    card.releasePointerCapture?.(pointerId);
-    resetVisual();
+    dragLock = 'pending';
+
+    if (wasHorizontal) {
+      host.isDraggingCard = false;
+      card.releasePointerCapture?.(pointerId);
+      resetVisual();
+    }
 
     const pending = host.deferredSnapshot;
     host.deferredSnapshot = null;
 
-    const committed = !cancelled && Math.abs(deltaX) >= host.swipeThresholdPx;
-    if (!cancelled && deltaX !== 0) {
+    const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
+    if (!cancelled && wasHorizontal && deltaX !== 0) {
       if (committed) {
         host.pendingFocusTarget = 'root';
       }

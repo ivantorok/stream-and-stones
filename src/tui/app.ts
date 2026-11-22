@@ -41,6 +41,8 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
 
   let closed = false;
   let lastFrame = '';
+  let lastDrawnMinuteMs: number | null = null;
+  let lastDrawnState: typeof engine.state | null = null;
   let lastSelfActionAt = 0;
   let watcher: FSWatcher | null = null;
   let watchDebounce: ReturnType<typeof setTimeout> | null = null;
@@ -90,11 +92,13 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       return;
     }
     const now = controller.getNow();
+    const minuteMs = now.getTime();
+    const state = engine.state;
     const slots = controller.getTimeline();
     const cols = stdout.columns || 100;
     const rows = stdout.rows || 30;
     const frame = renderTui(
-      engine.state,
+      state,
       controller.ui,
       slots,
       now,
@@ -102,6 +106,8 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       engine.canRedo,
       { cols, rows },
     );
+    lastDrawnMinuteMs = minuteMs;
+    lastDrawnState = state;
     if (!force && frame === lastFrame) {
       return;
     }
@@ -178,9 +184,14 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
     };
 
     const timer = setInterval(() => {
-      if (!closed) {
-        draw();
+      if (closed || externalEditActive) {
+        return;
       }
+      const minuteMs = controller.getNow().getTime();
+      if (minuteMs === lastDrawnMinuteMs && engine.state === lastDrawnState) {
+        return;
+      }
+      draw();
     }, tickMs);
 
     try {

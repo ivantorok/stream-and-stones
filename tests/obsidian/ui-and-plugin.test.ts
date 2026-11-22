@@ -1452,4 +1452,97 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     controller.unload();
   });
+
+  it('supports Later +/- duration stepping, Later close-button cleanup, title-click selection sync, fast-path warning updates, and mobile vertical-scroll swipe yield', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const currentTime = at(17, 23);
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000, swipeThresholdPx: 60 }),
+      saveSettings: async () => {},
+      nowFn: () => currentTime,
+      idGenerator: () => `2026-11-19-1723-ux${String(++seq).padStart(2, '0')}-item`,
+    });
+
+    await controller.load();
+    controller.mountView(container, doc);
+
+    await controller.viewModel.submitDumpLine('First Task');
+    await controller.viewModel.submitDumpLine('Second Task');
+    await controller.viewModel.submitDumpLine('Deferred Task');
+    await controller.viewModel.finishDump();
+
+    // Mobile Triage directional swipe lock: vertical touch scroll (dy=28, dx=4) yields cleanly without tilting or committing
+    const triageCard = container.byRole('triage-card');
+    triageCard.dispatch('pointerdown', {
+      pointerId: 7,
+      pointerType: 'touch',
+      clientX: 160,
+      clientY: 200,
+      button: 0,
+    });
+    triageCard.dispatch('pointermove', {
+      pointerId: 7,
+      pointerType: 'touch',
+      clientX: 164,
+      clientY: 228,
+    });
+    expect(triageCard.classList.contains('is-dragging')).toBe(false);
+    expect(triageCard.style.transform).toBe('');
+    triageCard.dispatch('pointerup', {
+      pointerId: 7,
+      pointerType: 'touch',
+      clientX: 164,
+      clientY: 228,
+    });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().triageCount).toBe(3);
+
+    // Move tasks to Agenda (2 Now, 1 Later)
+    await controller.viewModel.triageDecision('now');
+    await controller.viewModel.triageDecision('now');
+    await controller.viewModel.triageDecision('later');
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+
+    // Clicking second task's title updates visual selection (data-selected='true') cleanly
+    const secondId = '2026-11-19-1723-ux02-item';
+    container.byAction('open-task', secondId).dispatch('click');
+    const agendaCards = container.queryAll((el) => el.classList.contains('sns-slot-card'));
+    expect(agendaCards[0]?.getAttribute('data-selected')).toBe('false');
+    expect(agendaCards[1]?.getAttribute('data-selected')).toBe('true');
+
+    // Fast-path Agenda status update: a warning-only Vault reload (unchanged engineState) updates footer status in-place without rebuilding DOM
+    const firstCardBeforeWarning = agendaCards[0];
+    await vault.create('Tasks/corrupt-note.md', '# No frontmatter at all\n');
+    await controller.viewModel.reloadFromVault();
+    expect(container.queryAll((el) => el.classList.contains('sns-slot-card'))[0]).toBe(
+      firstCardBeforeWarning,
+    );
+    const statusEl = container.byRole('status');
+    expect(statusEl.classList.contains('is-error')).toBe(true);
+    expect(statusEl.textContent).toContain('skipped file');
+
+    // Open Later drawer, step duration +/- via keyboard, open quick-add, then click '×' close-later -> clears inline editor cleanly
+    container.dispatch('keydown', { key: 'L', target: container });
+    const laterId = '2026-11-19-1723-ux03-item';
+    container.dispatch('keydown', { key: '+', target: container });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks[laterId]?.duration).toBe(45);
+    container.dispatch('keydown', { key: '-', target: container });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks[laterId]?.duration).toBe(30);
+
+    container.dispatch('keydown', { key: 'a', target: container });
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(1);
+    container.byAction('close-later').dispatch('click');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'later-drawer')).toHaveLength(0);
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
+
+    controller.unload();
+  });
 });

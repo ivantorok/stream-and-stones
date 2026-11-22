@@ -311,6 +311,7 @@ export function renderLaterDrawer(
   const drawer = host.el('section', 'sns-later-drawer', undefined, {
     'data-role': 'later-drawer',
   });
+  host.dom.laterDrawerEl = drawer;
 
   const head = host.el('div', 'sns-later-header');
   head.appendChild(host.el('span', 'sns-section-label', `Later · ${laterTasks.length}`));
@@ -320,9 +321,7 @@ export function renderLaterDrawer(
       'sns-ghost-icon',
       'close-later',
       () => {
-        host.laterDrawerOpen = false;
-        host.pendingFocusTarget = 'root';
-        host.renderSnapshot(host.viewModel.getSnapshot());
+        host.toggleLaterDrawer(host.viewModel.getSnapshot());
       },
       { title: 'Close Later (L / Esc)' },
     ),
@@ -375,7 +374,7 @@ export function renderLaterDrawer(
       titleBtn.addEventListener('click', (ev: DomEvent) => {
         ev.preventDefault();
         ev.stopPropagation();
-        host.laterSelectedIndex = i;
+        host.selectLaterAt(i, host.viewModel.getSnapshot());
         if (host.onOpenTask) {
           host.runAsync(async () => host.onOpenTask!(task.id));
         }
@@ -425,6 +424,7 @@ export function getContextualHints(
     return [
       { key: 'j/k', label: 'nav' },
       { key: 'l', label: 'now' },
+      { key: '+/-', label: 'dur' },
       { key: 'r', label: 'rename' },
       { key: 'x', label: 'done' },
       { key: 'Esc', label: 'close' },
@@ -451,9 +451,10 @@ export function getContextualHints(
     return [
       { key: 'h', label: 'later' },
       { key: 'l', label: 'now' },
+      { key: '+/-', label: 'dur' },
+      { key: 'x', label: 'done' },
       { key: 'A', label: 'all' },
       { key: 'r', label: 'rename' },
-      { key: 'a', label: 'add' },
       { key: 'u', label: 'undo' },
     ];
   }
@@ -508,6 +509,33 @@ export function refreshKeyhintsInPlace(
     pair.appendChild(host.el('span', undefined, item.label));
     host.dom.keyhintsEl.appendChild(pair);
   }
+}
+
+export function updateFooterStatusInPlace(
+  host: RendererHost,
+  snapshot: ObsidianViewSnapshot,
+): void {
+  const dom = host.dom;
+  if (!dom.footerStatusEl) {
+    return;
+  }
+  if (
+    dom.lastRenderedStatusMessage === snapshot.statusMessage &&
+    dom.lastRenderedStatusTone === snapshot.statusTone
+  ) {
+    return;
+  }
+  clearElement(dom.footerStatusEl);
+  if (snapshot.statusMessage) {
+    const toneClass = snapshot.statusTone === 'error' ? 'is-error' : 'is-info';
+    dom.footerStatusEl.appendChild(
+      host.el('span', `sns-status ${toneClass}`, snapshot.statusMessage, {
+        'data-role': 'status',
+      }),
+    );
+  }
+  dom.lastRenderedStatusMessage = snapshot.statusMessage;
+  dom.lastRenderedStatusTone = snapshot.statusTone;
 }
 
 export function renderFooter(host: RendererHost, snapshot: ObsidianViewSnapshot): DomElement {

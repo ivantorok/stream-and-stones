@@ -227,4 +227,36 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     expect(diskLocal).toContain('project: "Core"');
     expect(await readdir(tempDir)).toContain('2026-11-22-0101-sync-external.md');
   });
+
+  it('handles batched concurrent reloads with cached unchanged files, edits, invalid files, and deletions', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => `2026-11-22-0400-cc01-${title.toLowerCase().replace(/\s+/g, '-')}`,
+    });
+
+    // Create 20 tasks (> READ_CONCURRENCY=16) so batching runs across multiple chunks
+    for (let i = 1; i <= 20; i++) {
+      await engine.captureThought(`Task ${String(i).padStart(2, '0')}`, at(17, 23));
+    }
+
+    // Unchanged reload hits parsed cache cleanly
+    const firstReload = await engine.reload();
+    expect(firstReload.changed).toBe(false);
+    expect(firstReload.warnings).toEqual([]);
+    expect(Object.keys(engine.state.tasks)).toHaveLength(20);
+
+    // Externally edit one file, corrupt another, and delete a third
+    const targetId = '2026-11-22-0400-cc01-task-05';
+    const rawTarget = await readFile(join(tempDir, `${targetId}.md`), 'utf8');
+    await writeFile(join(tempDir, `${targetId}.md`), rawTarget.replace('duration: 30', 'duration: 45'), 'utf8');
+    await writeFile(join(tempDir, 'broken.md'), '# Missing frontmatter\n', 'utf8');
+    await rm(join(tempDir, '2026-11-22-0400-cc01-task-20.md'));
+
+    const secondReload = await engine.reload();
+    expect(secondReload.changed).toBe(true);
+    expect(secondReload.warnings).toHaveLength(1);
+    expect(engine.state.tasks[targetId]?.duration).toBe(45);
+    expect(engine.state.tasks['2026-11-22-0400-cc01-task-20']).toBeUndefined();
+    expect(Object.keys(engine.state.tasks)).toHaveLength(19);
+  });
 });

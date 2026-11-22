@@ -473,7 +473,9 @@ export class ObsidianViewModel {
     this.emit();
   }
 
-  async reloadFromVault(options: { silentIfUnchanged?: boolean } = {}): Promise<void> {
+  async reloadFromVault(
+    options: { silentIfUnchanged?: boolean; silentStatusOnSuccess?: boolean } = {},
+  ): Promise<void> {
     const prevWarnings = this.warnings;
     const { warnings, changed } = await this.engine.reload();
     this.warnings = warnings;
@@ -485,7 +487,7 @@ export class ObsidianViewModel {
     }
     if (warnings.length > 0) {
       this.setStatus(`Synced from Vault (${warnings.length} skipped file(s)).`, 'error');
-    } else {
+    } else if (!options.silentStatusOnSuccess) {
       this.setStatus('Synced with Obsidian Vault.');
     }
     this.emit();

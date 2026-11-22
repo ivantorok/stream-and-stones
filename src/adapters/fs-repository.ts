@@ -56,8 +56,16 @@ function parseWorkspaceMeta(raw: string): WorkspaceMeta | null {
  * - Workspace ordering & triage state are persisted in `.stream-and-stones.json`
  *   so every `.md` file keeps strict Checkpoint v1 YAML frontmatter.
  */
+const READ_CONCURRENCY = 16;
+
+interface ParsedFileCacheEntry {
+  readonly raw: string;
+  readonly task: TaskNode;
+}
+
 export class FsTaskRepository implements TaskRepository {
   private readonly idToFilename = new Map<string, string>();
+  private readonly parsedCache = new Map<string, ParsedFileCacheEntry>();
   private writeCounter = 0;
 
   constructor(public readonly rootDir: string) {}
@@ -94,16 +102,42 @@ export class FsTaskRepository implements TaskRepository {
       .filter((entry) => entry.isFile() && entry.name.endsWith('.md') && !entry.name.startsWith('.'))
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    for (const entry of mdEntries) {
-      const fullPath = join(this.rootDir, entry.name);
-      try {
-        const content = await readFile(fullPath, 'utf8');
-        const task = parseTaskMarkdown(content);
-        this.idToFilename.set(task.id, entry.name);
-        tasks.push(task);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        warnings.push(`Skipped "${entry.name}": ${message}`);
+    const liveNames = new Set<string>(mdEntries.map((entry) => entry.name));
+    for (const cachedName of this.parsedCache.keys()) {
+      if (!liveNames.has(cachedName)) {
+        this.parsedCache.delete(cachedName);
+      }
+    }
+
+    for (let offset = 0; offset < mdEntries.length; offset += READ_CONCURRENCY) {
+      const batch = mdEntries.slice(offset, offset + READ_CONCURRENCY);
+      const batchResults = await Promise.all(
+        batch.map(async (entry): Promise<{ task?: TaskNode; warning?: string; name: string }> => {
+          const fullPath = join(this.rootDir, entry.name);
+          try {
+            const content = await readFile(fullPath, 'utf8');
+            const cached = this.parsedCache.get(entry.name);
+            if (cached && cached.raw === content) {
+              return { task: cached.task, name: entry.name };
+            }
+            const task = parseTaskMarkdown(content);
+            this.parsedCache.set(entry.name, { raw: content, task });
+            return { task, name: entry.name };
+          } catch (err) {
+            this.parsedCache.delete(entry.name);
+            const message = err instanceof Error ? err.message : String(err);
+            return { warning: `Skipped "${entry.name}": ${message}`, name: entry.name };
+          }
+        }),
+      );
+
+      for (const result of batchResults) {
+        if (result.task) {
+          this.idToFilename.set(result.task.id, result.name);
+          tasks.push(result.task);
+        } else if (result.warning) {
+          warnings.push(result.warning);
+        }
       }
     }
 
@@ -116,11 +150,14 @@ export class FsTaskRepository implements TaskRepository {
     const fullPath = join(this.rootDir, filename);
     const markdown = serializeTaskMarkdown(task);
     await this.writeFileAtomic(fullPath, markdown);
+    this.parsedCache.set(filename, { raw: markdown, task });
   }
 
   async deleteTask(taskId: string): Promise<void> {
-    const fullPath = this.getTaskFilePath(taskId);
+    const filename = this.idToFilename.get(taskId) ?? toFilename(taskId);
+    const fullPath = join(this.rootDir, filename);
     this.idToFilename.delete(taskId);
+    this.parsedCache.delete(filename);
     try {
       await unlink(fullPath);
     } catch (err) {

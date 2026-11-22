@@ -198,8 +198,7 @@ export function renderTaskCard(
     titleBtn.addEventListener('click', (ev: DomEvent) => {
       ev.preventDefault();
       ev.stopPropagation();
-      host.selectedIndex = index;
-      host.selectedSlotKey = `task:${slot.task.id}`;
+      host.selectSlotAt(index, host.viewModel.getSnapshot());
       if (host.onOpenTask) {
         host.runAsync(async () => host.onOpenTask!(slot.task.id));
       }
@@ -408,6 +407,11 @@ export function renderInlineAnchorForm(
       ev.stopPropagation();
       host.anchorDraft = '';
       input.value = '';
+    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.anchorDraft = deleteLastWord(input.value ?? '');
+      input.value = host.anchorDraft;
     }
   });
 

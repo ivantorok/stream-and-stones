@@ -52,11 +52,14 @@ export interface RendererDomRefs {
   renderedSlotKeys: string[];
   renderedSlotDurations: number[];
   laterItemEls: DomElement[];
+  laterDrawerEl: DomElement | null;
   keyhintsEl: DomElement | null;
   lastRenderedPhase: WorkflowPhase | null;
   lastRenderedState: EngineState | null;
   lastRenderedLaterOpen: boolean;
   lastRenderedHelpOpen: boolean;
+  lastRenderedStatusMessage: string | null;
+  lastRenderedStatusTone: 'info' | 'error';
 }
 
 export function createEmptyDomRefs(): RendererDomRefs {
@@ -78,11 +81,14 @@ export function createEmptyDomRefs(): RendererDomRefs {
     renderedSlotKeys: [],
     renderedSlotDurations: [],
     laterItemEls: [],
+    laterDrawerEl: null,
     keyhintsEl: null,
     lastRenderedPhase: null,
     lastRenderedState: null,
     lastRenderedLaterOpen: false,
     lastRenderedHelpOpen: false,
+    lastRenderedStatusMessage: null,
+    lastRenderedStatusTone: 'info',
   };
 }
 

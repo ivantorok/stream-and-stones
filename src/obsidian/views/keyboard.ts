@@ -269,6 +269,20 @@ function handleLaterKeyDown(
     return;
   }
 
+  if (key === '+' || key === '=' || key === ']') {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.stepDuration(selected.id, 'up'));
+    return;
+  }
+
+  if (key === '-' || key === '[') {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.stepDuration(selected.id, 'down'));
+    return;
+  }
+
   if (key === 'r') {
     ev.preventDefault();
     host.openRenameEditorForTask(selected, false);

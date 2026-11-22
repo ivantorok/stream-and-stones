@@ -2225,7 +2225,7 @@
       }
       if (warnings.length > 0) {
         this.setStatus(`Synced from Vault (${warnings.length} skipped file(s)).`, "error");
-      } else {
+      } else if (!options.silentStatusOnSuccess) {
         this.setStatus("Synced with Obsidian Vault.");
       }
       this.emit();
@@ -2324,11 +2324,14 @@
       renderedSlotKeys: [],
       renderedSlotDurations: [],
       laterItemEls: [],
+      laterDrawerEl: null,
       keyhintsEl: null,
       lastRenderedPhase: null,
       lastRenderedState: null,
       lastRenderedLaterOpen: false,
-      lastRenderedHelpOpen: false
+      lastRenderedHelpOpen: false,
+      lastRenderedStatusMessage: null,
+      lastRenderedStatusTone: "info"
     };
   }
   function clearElement(el) {
@@ -2627,6 +2630,18 @@
       ev.preventDefault();
       host.pendingFocusTarget = "root";
       host.runAsync(() => host.viewModel.setTaskStatus(selected.id, "done"));
+      return;
+    }
+    if (key === "+" || key === "=" || key === "]") {
+      ev.preventDefault();
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.stepDuration(selected.id, "up"));
+      return;
+    }
+    if (key === "-" || key === "[") {
+      ev.preventDefault();
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.stepDuration(selected.id, "down"));
       return;
     }
     if (key === "r") {
@@ -2974,8 +2989,7 @@
       titleBtn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        host.selectedIndex = index;
-        host.selectedSlotKey = `task:${slot.task.id}`;
+        host.selectSlotAt(index, host.viewModel.getSnapshot());
         if (host.onOpenTask) {
           host.runAsync(async () => host.onOpenTask(slot.task.id));
         }
@@ -3169,6 +3183,11 @@
         ev.stopPropagation();
         host.anchorDraft = "";
         input.value = "";
+      } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.anchorDraft = deleteLastWord(input.value ?? "");
+        input.value = host.anchorDraft;
       }
     });
     form.appendChild(input);
@@ -3613,6 +3632,7 @@
     const drawer = host.el("section", "sns-later-drawer", void 0, {
       "data-role": "later-drawer"
     });
+    host.dom.laterDrawerEl = drawer;
     const head = host.el("div", "sns-later-header");
     head.appendChild(host.el("span", "sns-section-label", `Later \xB7 ${laterTasks.length}`));
     head.appendChild(
@@ -3621,9 +3641,7 @@
         "sns-ghost-icon",
         "close-later",
         () => {
-          host.laterDrawerOpen = false;
-          host.pendingFocusTarget = "root";
-          host.renderSnapshot(host.viewModel.getSnapshot());
+          host.toggleLaterDrawer(host.viewModel.getSnapshot());
         },
         { title: "Close Later (L / Esc)" }
       )
@@ -3670,7 +3688,7 @@
         titleBtn.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          host.laterSelectedIndex = i;
+          host.selectLaterAt(i, host.viewModel.getSnapshot());
           if (host.onOpenTask) {
             host.runAsync(async () => host.onOpenTask(task.id));
           }
@@ -3714,6 +3732,7 @@
       return [
         { key: "j/k", label: "nav" },
         { key: "l", label: "now" },
+        { key: "+/-", label: "dur" },
         { key: "r", label: "rename" },
         { key: "x", label: "done" },
         { key: "Esc", label: "close" }
@@ -3740,9 +3759,10 @@
       return [
         { key: "h", label: "later" },
         { key: "l", label: "now" },
+        { key: "+/-", label: "dur" },
+        { key: "x", label: "done" },
         { key: "A", label: "all" },
         { key: "r", label: "rename" },
-        { key: "a", label: "add" },
         { key: "u", label: "undo" }
       ];
     }
@@ -3793,6 +3813,26 @@
       pair.appendChild(host.el("span", void 0, item.label));
       host.dom.keyhintsEl.appendChild(pair);
     }
+  }
+  function updateFooterStatusInPlace(host, snapshot) {
+    const dom = host.dom;
+    if (!dom.footerStatusEl) {
+      return;
+    }
+    if (dom.lastRenderedStatusMessage === snapshot.statusMessage && dom.lastRenderedStatusTone === snapshot.statusTone) {
+      return;
+    }
+    clearElement(dom.footerStatusEl);
+    if (snapshot.statusMessage) {
+      const toneClass = snapshot.statusTone === "error" ? "is-error" : "is-info";
+      dom.footerStatusEl.appendChild(
+        host.el("span", `sns-status ${toneClass}`, snapshot.statusMessage, {
+          "data-role": "status"
+        })
+      );
+    }
+    dom.lastRenderedStatusMessage = snapshot.statusMessage;
+    dom.lastRenderedStatusTone = snapshot.statusTone;
   }
   function renderFooter(host, snapshot) {
     const footer = host.el("footer", "sns-footer");
@@ -4043,17 +4083,7 @@
     if (dom.dumpCountEl) {
       dom.dumpCountEl.textContent = snapshot.triageCount === 0 ? "" : `${snapshot.triageCount} queued`;
     }
-    if (dom.footerStatusEl) {
-      clearElement(dom.footerStatusEl);
-      if (snapshot.statusMessage) {
-        const toneClass = snapshot.statusTone === "error" ? "is-error" : "is-info";
-        dom.footerStatusEl.appendChild(
-          host.el("span", `sns-status ${toneClass}`, snapshot.statusMessage, {
-            "data-role": "status"
-          })
-        );
-      }
-    }
+    updateFooterStatusInPlace(host, snapshot);
     const target = host.pendingFocusTarget;
     host.pendingFocusTarget = null;
     const dumpIsActivelyFocused = dom.dumpInputEl !== null && host.doc.activeElement === dom.dumpInputEl && !host.dumpNormalMode;
@@ -4066,6 +4096,7 @@
 
   // src/obsidian/views/phase-triage.ts
   var TOUCH_EDGE_GUARD_PX = 24;
+  var DRAG_START_SLOP_PX = 6;
   function isTouchEdgeGesture(ev) {
     if (ev.pointerType !== "touch") {
       return false;
@@ -4154,6 +4185,8 @@
     );
     let activePointerId = null;
     let startX = 0;
+    let startY = 0;
+    let dragLock = "pending";
     let pendingDeltaX = 0;
     let swipeZone = 0;
     const applyDragFrame = (deltaX) => {
@@ -4187,22 +4220,42 @@
       }
       activePointerId = ev.pointerId;
       startX = ev.clientX;
+      startY = typeof ev.clientY === "number" ? ev.clientY : 0;
+      dragLock = "pending";
       pendingDeltaX = 0;
       swipeZone = 0;
-      host.isDraggingCard = true;
-      card.classList.add("is-dragging");
-      card.setPointerCapture?.(ev.pointerId);
     });
     card.addEventListener("pointermove", (ev) => {
       if (activePointerId === null || ev.pointerId !== activePointerId) {
         return;
       }
-      pendingDeltaX = ev.clientX - startX;
+      const dx = ev.clientX - startX;
+      const dy = (typeof ev.clientY === "number" ? ev.clientY : startY) - startY;
+      if (dragLock === "pending") {
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+        if (absX < DRAG_START_SLOP_PX && absY < DRAG_START_SLOP_PX) {
+          return;
+        }
+        if (absY > absX) {
+          dragLock = "vertical";
+          activePointerId = null;
+          return;
+        }
+        dragLock = "horizontal";
+        host.isDraggingCard = true;
+        card.classList.add("is-dragging");
+        card.setPointerCapture?.(ev.pointerId);
+      }
+      if (dragLock !== "horizontal") {
+        return;
+      }
+      pendingDeltaX = dx;
       if (typeof globalThis.requestAnimationFrame === "function") {
         if (host.swipeRafId === null) {
           host.swipeRafId = globalThis.requestAnimationFrame(() => {
             host.swipeRafId = null;
-            if (!host.disposed && activePointerId !== null) {
+            if (!host.disposed && activePointerId !== null && dragLock === "horizontal") {
               applyDragFrame(pendingDeltaX);
             }
           });
@@ -4215,16 +4268,20 @@
       if (activePointerId === null || ev.pointerId !== activePointerId) {
         return;
       }
-      const deltaX = cancelled ? 0 : ev.clientX - startX;
+      const wasHorizontal = dragLock === "horizontal";
+      const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
       const pointerId = activePointerId;
       activePointerId = null;
-      host.isDraggingCard = false;
-      card.releasePointerCapture?.(pointerId);
-      resetVisual();
+      dragLock = "pending";
+      if (wasHorizontal) {
+        host.isDraggingCard = false;
+        card.releasePointerCapture?.(pointerId);
+        resetVisual();
+      }
       const pending = host.deferredSnapshot;
       host.deferredSnapshot = null;
-      const committed = !cancelled && Math.abs(deltaX) >= host.swipeThresholdPx;
-      if (!cancelled && deltaX !== 0) {
+      const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
+      if (!cancelled && wasHorizontal && deltaX !== 0) {
         if (committed) {
           host.pendingFocusTarget = "root";
         }
@@ -4776,9 +4833,11 @@
       }
       if (sameChrome && this.dom.clockEl !== null && engineState === this.dom.lastRenderedState && snapshot.phase !== "agenda" && this.pendingFocusTarget === null) {
         this.dom.clockEl.textContent = snapshot.nowFormatted;
+        updateFooterStatusInPlace(this.host, snapshot);
         return;
       }
       if (sameChrome && this.dom.clockEl !== null && engineState === this.dom.lastRenderedState && snapshot.phase === "agenda" && !this.hasOpenInlineEditor() && this.pendingFocusTarget === null && updateAgendaClockInPlace(this.dom, snapshot)) {
+        updateFooterStatusInPlace(this.host, snapshot);
         return;
       }
       if (sameChrome && snapshot.phase === "dump" && !this.laterDrawerOpen && !this.helpOpen && this.dom.dumpInputEl !== null && this.dom.dumpInputEl.isConnected !== false) {
@@ -4827,6 +4886,7 @@
           this.ghostDraft = "";
         }
       }
+      const wasLaterOpen = this.dom.lastRenderedLaterOpen;
       this.resetDomRefs();
       this.deferredSnapshot = null;
       const focusTargets = /* @__PURE__ */ new Map();
@@ -4879,6 +4939,11 @@
       this.dom.lastRenderedState = engineState;
       this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
       this.dom.lastRenderedHelpOpen = this.helpOpen;
+      this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
+      this.dom.lastRenderedStatusTone = snapshot.statusTone;
+      if (this.laterDrawerOpen && !wasLaterOpen) {
+        this.dom.laterDrawerEl?.scrollIntoView?.({ block: "nearest" });
+      }
       const target = this.pendingFocusTarget;
       this.pendingFocusTarget = null;
       let resolvedFocusKey = null;

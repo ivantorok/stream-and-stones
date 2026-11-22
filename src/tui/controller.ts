@@ -1,15 +1,22 @@
 import { join } from 'node:path';
 import {
+  backspaceAtCursor,
+  clampCursor,
   cycleWorkflowPhase,
-  deleteLastWord,
+  deleteAtCursor,
+  deleteToLineEnd,
+  deleteToLineStart,
+  deleteWordBeforeCursor,
   findLaterSearchMatches,
   findTimelineSearchMatches,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
+  insertAtCursor,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
   type EngineState,
   type TaskSlot,
+  type TextCursorState,
   type TimelineSlot,
   type WorkflowPhase,
 } from '../core/index.js';
@@ -68,6 +75,46 @@ function getAltPhaseShortcut(key: KeyEvent): WorkflowPhase | null {
 
 function isShiftTab(key: KeyEvent): boolean {
   return (key.name === 'tab' && Boolean(key.shift)) || key.sequence === '\x1b[Z';
+}
+
+function applyTextEditKey(
+  text: string,
+  cursor: number,
+  key: KeyEvent,
+): TextCursorState | null {
+  const pos = clampCursor(text, cursor);
+
+  if (key.name === 'left' && !key.ctrl && !key.meta) {
+    return { text, cursor: Math.max(0, pos - 1) };
+  }
+  if (key.name === 'right' && !key.ctrl && !key.meta) {
+    return { text, cursor: Math.min(text.length, pos + 1) };
+  }
+  if (key.name === 'home' || (key.ctrl && key.name === 'a')) {
+    return { text, cursor: 0 };
+  }
+  if (key.name === 'end' || (key.ctrl && key.name === 'e')) {
+    return { text, cursor: text.length };
+  }
+  if (key.ctrl && key.name === 'u') {
+    return deleteToLineStart(text, pos);
+  }
+  if (key.ctrl && key.name === 'k') {
+    return deleteToLineEnd(text, pos);
+  }
+  if (key.ctrl && key.name === 'w') {
+    return deleteWordBeforeCursor(text, pos);
+  }
+  if (key.name === 'backspace') {
+    return backspaceAtCursor(text, pos);
+  }
+  if (key.name === 'delete') {
+    return deleteAtCursor(text, pos);
+  }
+  if (isPrintableChar(key)) {
+    return insertAtCursor(text, pos, key.sequence!);
+  }
+  return null;
 }
 
 export class TuiController {
@@ -168,6 +215,7 @@ export class TuiController {
     this.ui.inputMode = {
       kind: 'append',
       buffer: '',
+      cursor: 0,
       placement: resolved.placement,
       promptLabel: resolved.promptLabel,
     };
@@ -251,6 +299,7 @@ export class TuiController {
 
     if (key.ctrl && key.name === 'd') {
       this.ui.dumpBuffer = '';
+      this.ui.dumpCursor = 0;
       await this.engine.finishDump();
       this.setStatus(
         this.engine.state.phase === 'triage'
@@ -260,24 +309,10 @@ export class TuiController {
       return 'continue';
     }
 
-    if (key.ctrl && key.name === 'u') {
-      this.ui.dumpBuffer = '';
-      return 'continue';
-    }
-
-    if (key.ctrl && key.name === 'w') {
-      this.ui.dumpBuffer = deleteLastWord(this.ui.dumpBuffer);
-      return 'continue';
-    }
-
-    if (key.name === 'backspace') {
-      this.ui.dumpBuffer = this.ui.dumpBuffer.slice(0, -1);
-      return 'continue';
-    }
-
     if (key.name === 'return' || key.name === 'enter') {
       const trimmed = this.ui.dumpBuffer.trim();
       this.ui.dumpBuffer = '';
+      this.ui.dumpCursor = 0;
 
       if (trimmed.length === 0) {
         return 'continue';
@@ -299,8 +334,10 @@ export class TuiController {
       return 'continue';
     }
 
-    if (isPrintableChar(key)) {
-      this.ui.dumpBuffer += key.sequence!;
+    const edited = applyTextEditKey(this.ui.dumpBuffer, this.ui.dumpCursor, key);
+    if (edited) {
+      this.ui.dumpBuffer = edited.text;
+      this.ui.dumpCursor = edited.cursor;
     }
 
     return 'continue';
@@ -384,21 +421,6 @@ export class TuiController {
       return 'continue';
     }
 
-    if (key.ctrl && key.name === 'u') {
-      this.ui.inputMode = { ...mode, buffer: '' };
-      return 'continue';
-    }
-
-    if (key.ctrl && key.name === 'w') {
-      this.ui.inputMode = { ...mode, buffer: deleteLastWord(mode.buffer) };
-      return 'continue';
-    }
-
-    if (key.name === 'backspace') {
-      this.ui.inputMode = { ...mode, buffer: mode.buffer.slice(0, -1) };
-      return 'continue';
-    }
-
     if (key.name === 'return' || key.name === 'enter') {
       const value = mode.buffer.trim();
       this.ui.inputMode = { kind: 'none' };
@@ -460,8 +482,9 @@ export class TuiController {
       return 'continue';
     }
 
-    if (isPrintableChar(key)) {
-      this.ui.inputMode = { ...mode, buffer: mode.buffer + key.sequence! };
+    const edited = applyTextEditKey(mode.buffer, mode.cursor, key);
+    if (edited) {
+      this.ui.inputMode = { ...mode, buffer: edited.text, cursor: edited.cursor };
     }
     return 'continue';
   }
@@ -497,7 +520,12 @@ export class TuiController {
       const topId = this.engine.state.triageQueue[0];
       const topTask = topId ? this.engine.state.tasks[topId] : undefined;
       if (topTask) {
-        this.ui.inputMode = { kind: 'rename', taskId: topTask.id, buffer: topTask.title };
+        this.ui.inputMode = {
+          kind: 'rename',
+          taskId: topTask.id,
+          buffer: topTask.title,
+          cursor: topTask.title.length,
+        };
       }
       return 'continue';
     }
@@ -673,7 +701,7 @@ export class TuiController {
       return 'continue';
     }
     if (seq === '/') {
-      this.ui.inputMode = { kind: 'search', buffer: '' };
+      this.ui.inputMode = { kind: 'search', buffer: '', cursor: 0 };
       return 'continue';
     }
     if (seq === 'n' && this.ui.searchQuery.length > 0) {
@@ -743,7 +771,7 @@ export class TuiController {
     // Ghost slot actions
     if (selected.kind === 'ghost') {
       if (seq === 'm' || key.name === 'return' || key.name === 'enter') {
-        this.ui.inputMode = { kind: 'materialize', ghost: selected, buffer: '' };
+        this.ui.inputMode = { kind: 'materialize', ghost: selected, buffer: '', cursor: 0 };
       } else if (seq === 'J' || seq === 'K' || seq === '+' || seq === '-' || seq === 's' || seq === 'x') {
         this.setStatus('Ghost slot is ephemeral — press m or Enter to materialize it.');
       }
@@ -798,11 +826,13 @@ export class TuiController {
     }
 
     if (seq === 'S') {
+      const initial = formatHHMM(selected.start);
       this.ui.inputMode = {
         kind: 'anchor',
         taskId: task.id,
         taskTitle: task.title,
-        buffer: formatHHMM(selected.start),
+        buffer: initial,
+        cursor: initial.length,
         referenceDate: selected.start,
       };
       return 'continue';
@@ -826,6 +856,7 @@ export class TuiController {
         kind: 'rename',
         taskId: task.id,
         buffer: task.title,
+        cursor: task.title.length,
       };
       return 'continue';
     }
@@ -893,7 +924,7 @@ export class TuiController {
     }
 
     if (seq === '/') {
-      this.ui.inputMode = { kind: 'search', buffer: '' };
+      this.ui.inputMode = { kind: 'search', buffer: '', cursor: 0 };
       return 'continue';
     }
     if (seq === 'n' && this.ui.searchQuery.length > 0) {
@@ -965,9 +996,28 @@ export class TuiController {
       return 'continue';
     }
 
+    if (seq === '+' || seq === '=' || seq === ']') {
+      await this.engine.stepTaskDuration(selectedId, 'up');
+      const updated = this.engine.state.tasks[selectedId]!;
+      this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+      return 'continue';
+    }
+
+    if (seq === '-' || seq === '[') {
+      await this.engine.stepTaskDuration(selectedId, 'down');
+      const updated = this.engine.state.tasks[selectedId]!;
+      this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+      return 'continue';
+    }
+
     if (seq === 'r') {
       const title = this.engine.state.tasks[selectedId]?.title ?? '';
-      this.ui.inputMode = { kind: 'rename', taskId: selectedId, buffer: title };
+      this.ui.inputMode = {
+        kind: 'rename',
+        taskId: selectedId,
+        buffer: title,
+        cursor: title.length,
+      };
       return 'continue';
     }
 

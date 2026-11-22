@@ -1,16 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
+  backspaceAtCursor,
   canReorderLiquidTask,
   CoreStateMachine,
   cycleWorkflowPhase,
+  deleteAtCursor,
   deleteLastWord,
+  deleteToLineEnd,
+  deleteToLineStart,
+  deleteWordBeforeCursor,
   findLaterSearchMatches,
   findTimelineSearchMatches,
   formatDurationBadge,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
+  insertAtCursor,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
+  sliceVisibleInputWindow,
 } from '../../src/core/index.js';
 
 describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () => {
@@ -125,5 +132,42 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
 
     expect(formatDurationBadge(30, 30, 0)).toBe('30m');
     expect(formatDurationBadge(20, 50, 2)).toBe('50m (20m + 2)');
+  });
+
+  it('supports mid-line text cursor editing and width-bounded horizontal windowing', () => {
+    expect(insertAtCursor('hello world', 5, ' calm')).toEqual({
+      text: 'hello calm world',
+      cursor: 10,
+    });
+    expect(backspaceAtCursor('hello world', 5)).toEqual({
+      text: 'hell world',
+      cursor: 4,
+    });
+    expect(deleteAtCursor('hello world', 5)).toEqual({
+      text: 'helloworld',
+      cursor: 5,
+    });
+    expect(deleteWordBeforeCursor('draft release notes', 13)).toEqual({
+      text: 'draft notes',
+      cursor: 5,
+    });
+    expect(deleteToLineStart('prefix keep', 7)).toEqual({
+      text: 'keep',
+      cursor: 0,
+    });
+    expect(deleteToLineEnd('keep suffix', 4)).toEqual({
+      text: 'keep',
+      cursor: 4,
+    });
+
+    // Bounded window keeps rendered width (including trailing cursor cell) <= maxWidth for every cursor position
+    const longText = '0123456789abcdefghijklmnopqrstuvwxyz';
+    for (let pos = 0; pos <= longText.length; pos++) {
+      const win = sliceVisibleInputWindow(longText, pos, 12);
+      const renderedCols = win.visible.length + (win.cursorOffset === win.visible.length ? 1 : 0);
+      expect(renderedCols).toBeLessThanOrEqual(12);
+      expect(win.cursorOffset).toBeGreaterThanOrEqual(0);
+      expect(win.cursorOffset).toBeLessThanOrEqual(win.visible.length);
+    }
   });
 });
