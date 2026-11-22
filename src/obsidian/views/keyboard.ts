@@ -671,9 +671,10 @@ function handleAgendaKeyDown(
 
   if (matchesDomAction(host, ev, 'task.done')) {
     ev.preventDefault();
-    host.selectedSlotKey = null;
+    const nextStatus = task.status === 'done' ? 'todo' : 'done';
+    host.selectedSlotKey = `task:${task.id}`;
     host.pendingFocusTarget = 'root';
-    host.runAsync(() => host.viewModel.setTaskStatus(task.id, 'done'));
+    host.runAsync(() => host.viewModel.setTaskStatus(task.id, nextStatus));
     return;
   }
 

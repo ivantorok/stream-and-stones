@@ -20,6 +20,7 @@ export const EN_MESSAGES = {
   'phase.agenda': 'Agenda',
   'phase.later': 'Later',
   'timeline.taskTag': '[TASK]',
+  'timeline.doneTag': '[DONE]',
   'timeline.stoneTag': '[STONE]',
   'timeline.ghostTag': '[GHOST]',
   'timeline.ghostLabel': 'Ghost',

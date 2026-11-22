@@ -1305,8 +1305,12 @@ export class TuiController {
     }
 
     if (this.matchesAction(key, 'task.done')) {
-      await this.engine.setStatus(task.id, 'done');
-      this.setStatus(`Marked "${task.title}" done.`);
+      const nextStatus = task.status === 'done' ? 'todo' : 'done';
+      await this.engine.setStatus(task.id, nextStatus);
+      this.followTaskInTimeline(task.id);
+      this.setStatus(
+        nextStatus === 'done' ? `Marked "${task.title}" done.` : `Reopened "${task.title}".`,
+      );
       return 'continue';
     }
 
@@ -1393,7 +1397,7 @@ export class TuiController {
     const mode = this.ui.inputMode;
     if (mode.kind === 'rename' || mode.kind === 'anchor') {
       const task = this.engine.state.tasks[mode.taskId];
-      if (!task || task.status !== 'todo') {
+      if (!task) {
         this.ui.inputMode = { kind: 'none' };
       }
     }

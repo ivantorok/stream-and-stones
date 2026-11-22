@@ -268,7 +268,7 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     );
   });
 
-  it('excludes status: done tasks and uses graph rollup duration for scheduling', () => {
+  it('keeps status: done tasks visible in the Agenda timeline with 0m effective duration while excluding done subtasks from parent rollup', () => {
     const subtaskTodo = makeTask({ id: 'sub-todo', title: 'Subtask Todo', duration: 20 });
     const subtaskDone = makeTask({
       id: 'sub-done',
@@ -290,7 +290,8 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
       duration: 30,
     });
 
-    // Parent rollup = 20 + 20 = 40m (sub-done excluded). Gap before stone is 37m -> jumps!
+    // Parent rollup = 20 + 20 = 40m (sub-done excluded from rollup). Gap before stone is 37m -> jumps!
+    // And sub-done itself in the Agenda list stays visible at 19:10 - 19:10 with 0m timeline duration!
     const slots = calculateTimeline(
       [parent, stone, subtaskDone],
       at(17, 23),
@@ -302,8 +303,10 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
         '17:23 - 18:00 [GHOST] Ghost (37m)',
         '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
         '18:30 - 19:10 [TASK] Project Task (40m)',
+        '19:10 - 19:10 [DONE] Subtask Done (0m)',
       ].join('\n'),
     );
+    expect(subtaskDone.duration).toBe(50);
   });
 
   it('throws on anchored tasks missing a valid due timestamp', () => {

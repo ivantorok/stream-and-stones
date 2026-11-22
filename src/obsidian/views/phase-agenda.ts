@@ -52,6 +52,12 @@ export function updateAgendaClockInPlace(
     if (slot.kind === 'task' && slot.rollupDurationMinutes !== dom.renderedSlotDurations[i]) {
       return false;
     }
+    if (
+      slot.kind === 'task' &&
+      dom.slotCardEls[i]?.classList.contains('is-done') !== (slot.task.status === 'done')
+    ) {
+      return false;
+    }
   }
 
   if (dom.clockEl && dom.clockEl.textContent !== snapshot.nowFormatted) {
@@ -222,6 +228,7 @@ export function renderTaskCard(
 ): DomElement {
   const k = (action: ControlActionId, maxSpecs = 1): string =>
     formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
+  const isDone = slot.task.status === 'done';
   const isEditing =
     host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id;
   const isSearchMatch =
@@ -230,6 +237,7 @@ export function renderTaskCard(
   const classes = [
     'sns-slot-card',
     slot.anchored ? 'is-stone' : 'is-liquid',
+    isDone ? 'is-done' : '',
     isSelected ? 'is-selected' : '',
     isEditing ? 'is-editing' : '',
     isSearchMatch ? 'is-search-match' : '',
@@ -240,6 +248,7 @@ export function renderTaskCard(
   const card = host.el('div', classes, undefined, {
     'data-slot-kind': 'task',
     'data-task-id': slot.task.id,
+    'data-status': slot.task.status,
     'data-anchored': String(slot.anchored),
     'data-selected': String(isSelected),
   });
@@ -291,6 +300,9 @@ export function renderTaskCard(
 
   if (slot.anchored) {
     main.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: 'Anchored Stone' }));
+  }
+  if (isDone) {
+    main.appendChild(host.el('span', 'sns-badge-done', '✓', { title: 'Completed (0m in Agenda)' }));
   }
 
   if (host.renamingTaskId === slot.task.id) {
@@ -354,10 +366,11 @@ export function renderTaskCard(
       } else if (action === 'open-edit' && host.onOpenTask) {
         host.runAsync(async () => host.onOpenTask!(slot.task.id));
       } else if (action === 'done') {
+        const nextStatus = slot.task.status === 'done' ? 'todo' : 'done';
         host.clearInlineEditors();
-        host.selectedSlotKey = null;
+        host.selectedSlotKey = `task:${slot.task.id}`;
         host.pendingFocusTarget = 'root';
-        host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, 'done'));
+        host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, nextStatus));
       }
     });
     main.appendChild(titleBtn);
@@ -366,11 +379,13 @@ export function renderTaskCard(
   const durationEl = host.el(
     'span',
     'sns-slot-duration',
-    formatDurationBadge(
-      slot.ownDurationMinutes,
-      slot.rollupDurationMinutes,
-      slot.linkedTodoCount,
-    ),
+    isDone
+      ? '0m'
+      : formatDurationBadge(
+          slot.ownDurationMinutes,
+          slot.rollupDurationMinutes,
+          slot.linkedTodoCount,
+        ),
     { 'data-role': 'slot-duration' },
   );
   host.dom.slotDurationEls.push(durationEl);
@@ -386,18 +401,22 @@ export function renderTaskCard(
     focusTargets.set('anchor', input);
     actions.appendChild(form);
   } else {
+    const nextStatus = isDone ? 'todo' : 'done';
     actions.appendChild(
       host.button(
         '✓',
-        'sns-icon-btn',
+        `sns-icon-btn${isDone ? ' is-active' : ''}`,
         'done',
         () => {
           host.clearInlineEditors();
-          host.selectedSlotKey = null;
+          host.selectedSlotKey = `task:${slot.task.id}`;
           host.pendingFocusTarget = 'root';
-          host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, 'done'));
+          host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, nextStatus));
         },
-        { title: 'Done (x)', extraAttrs: { 'data-task-id': slot.task.id } },
+        {
+          title: isDone ? `Reopen task (${k('task.done')})` : `Done (${k('task.done')})`,
+          extraAttrs: { 'data-task-id': slot.task.id },
+        },
       ),
     );
 

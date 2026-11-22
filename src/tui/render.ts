@@ -23,6 +23,8 @@ const ANSI = {
   reset: '\x1b[0m',
   bold: '\x1b[1m',
   dim: '\x1b[2m',
+  italic: '\x1b[3m',
+  strikethrough: '\x1b[9m',
   inverse: '\x1b[7m',
   cyan: '\x1b[36m',
   green: '\x1b[32m',
@@ -361,16 +363,19 @@ function renderTaskInspector(
   precomputedDescendants?: readonly string[],
 ): string[] {
   const lines: string[] = [horizontalRule(cols)];
-  const descendants =
-    precomputedDescendants ??
-    (task.links.length > 0 ? calculateRollupSummary(task.id, taskMap).descendants : []);
-  const childSum = rollupDuration - task.duration;
+  const summary =
+    task.links.length > 0 ? calculateRollupSummary(task.id, taskMap) : null;
+  const descendants = precomputedDescendants ?? (summary ? summary.descendants : []);
+  const savedRollup = summary ? summary.rollupMinutes : task.duration;
+  const childSum = savedRollup - task.duration;
   const stoneInfo = task.anchored && task.due ? ` · Stone due: ${task.due}` : ' · Liquid';
+  const doneInfo =
+    task.status === 'done' ? ` · Done (0m in Agenda; saved ${savedRollup}m)` : '';
 
   lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(`Inspector — ${task.title}`, cols)}${ANSI.reset}`);
   lines.push(`${ANSI.gray}${truncate(`File: ${task.id}.md`, cols)}${ANSI.reset}`);
   lines.push(
-    `${ANSI.gray}${truncate(`Duration: own ${task.duration}m + ${childSum}m children = ${rollupDuration}m rollup${stoneInfo}`, cols)}${ANSI.reset}`,
+    `${ANSI.gray}${truncate(`Duration: own ${task.duration}m + ${childSum}m children = ${savedRollup}m rollup${stoneInfo}${doneInfo}`, cols)}${ANSI.reset}`,
   );
   if (descendants.length > 0) {
     const childTitles = descendants
@@ -473,21 +478,34 @@ function renderAgendaPhase(
       continue;
     }
 
+    const isDone = slot.task.status === 'done';
     const linkedCount = slot.linkedTodoCount ?? 0;
     const extraRollup =
-      slot.durationMinutes > slot.task.duration && linkedCount > 0
+      !isDone && slot.durationMinutes > slot.task.duration && linkedCount > 0
         ? ` · +${slot.durationMinutes - slot.task.duration}m (${linkedCount} links)`
         : '';
-    const tag = slot.anchored ? '[STONE]' : '[TASK] ';
+    const tag = isDone ? '[DONE] ' : slot.anchored ? '[STONE]' : '[TASK] ';
     const rawLine = `${range} ${tag} ${slot.task.title} (${slot.durationMinutes}m${extraRollup})`;
     const clipped = truncate(rawLine, cols - 4);
     const isMatch = needle.length > 0 && slot.task.title.toLowerCase().includes(needle);
 
     if (isSelected) {
-      const color = slot.anchored ? ANSI.magenta : ANSI.cyan;
-      lines.push(`${pointer} ${ANSI.inverse}${color}${clipped}${ANSI.reset}`);
+      if (isDone) {
+        lines.push(
+          `${pointer} ${ANSI.inverse}${ANSI.dim}${ANSI.italic}${ANSI.strikethrough}${clipped}${ANSI.reset}`,
+        );
+      } else {
+        const color = slot.anchored ? ANSI.magenta : ANSI.cyan;
+        lines.push(`${pointer} ${ANSI.inverse}${color}${clipped}${ANSI.reset}`);
+      }
     } else if (isMatch) {
-      lines.push(`${pointer} ${ANSI.yellow}${clipped}${ANSI.reset}`);
+      lines.push(
+        `${pointer} ${ANSI.yellow}${isDone ? `${ANSI.italic}${ANSI.strikethrough}` : ''}${clipped}${ANSI.reset}`,
+      );
+    } else if (isDone) {
+      lines.push(
+        `${pointer} ${ANSI.dim}${ANSI.gray}${ANSI.italic}${ANSI.strikethrough}${clipped}${ANSI.reset}`,
+      );
     } else if (slot.anchored) {
       lines.push(`${pointer} ${ANSI.magenta}${ANSI.bold}${clipped}${ANSI.reset}`);
     } else {
@@ -886,18 +904,19 @@ function renderFooter(
     hints = `${k('triage.later')}: later · ${k('triage.now')}: now · ${durPair}: dur · ${k('task.done')}: done · ${k('triage.acceptAll')}: all · ${k('task.quickAdd')}: add · ${k('task.rename')}: rename · ${k('overlay.help')}: keys`;
   } else {
     const selected = slots[ui.selectedIndex];
+    const doneLabel = selected?.kind === 'task' && selected.task.status === 'done' ? 'todo' : 'done';
     if (ui.searchQuery) {
       hints = `/${ui.searchQuery} · ${k('view.searchNext')}/${k('view.searchPrev')}: match · Esc: clear · Enter: open/fill · ${k('overlay.help')}: keys`;
     } else if (selected?.kind === 'ghost') {
       hints = `${k('ghost.materialize', 2)}: fill gap · ${navPair}: nav · ${k('view.search')}: find · ${k('task.quickAdd')}: add · ${k('history.undo')}: undo · ${k('overlay.help')}: keys · ${k('app.quit')}: quit`;
     } else if (selected?.kind === 'task' && selected.anchored) {
       hints = ui.subAgendaStack.length > 0
-        ? `${navPair}: nav · ${durPair}: dur · ${k('task.setStoneTime')}: time · ${subOpenKey}: sub · ${subBackKey}: back · ${k('task.openEdit')}: edit · ${k('task.done')}: done · ${k('overlay.help')}: keys`
-        : `${navPair}: nav · ${durPair}: dur · ${k('task.setStoneTime')}: time · ${k('task.toggleStone')}: liquid · ${subOpenKey}: sub · ${k('task.openEdit')}: edit · ${k('task.done')}: done · ${k('overlay.help')}: keys`;
+        ? `${navPair}: nav · ${durPair}: dur · ${k('task.setStoneTime')}: time · ${subOpenKey}: sub · ${subBackKey}: back · ${k('task.openEdit')}: edit · ${k('task.done')}: ${doneLabel} · ${k('overlay.help')}: keys`
+        : `${navPair}: nav · ${durPair}: dur · ${k('task.setStoneTime')}: time · ${k('task.toggleStone')}: liquid · ${subOpenKey}: sub · ${k('task.openEdit')}: edit · ${k('task.done')}: ${doneLabel} · ${k('overlay.help')}: keys`;
     } else {
       hints = ui.subAgendaStack.length > 0
-        ? `${navPair}: nav · ${movePair}: move · ${k('task.quickAdd')}: sub · ${subOpenKey}: open sub · ${subBackKey}: back · ${k('task.openEdit')}: edit · ${k('task.done')}: done · ${k('overlay.help')}: keys`
-        : `${navPair}: nav · ${movePair}: move · ${durPair}: dur · ${k('task.toggleStone')}: stone · ${subOpenKey}: sub · ${k('task.openEdit')}: edit · ${k('task.done')}: done · ${k('overlay.help')}: keys`;
+        ? `${navPair}: nav · ${movePair}: move · ${k('task.quickAdd')}: sub · ${subOpenKey}: open sub · ${subBackKey}: back · ${k('task.openEdit')}: edit · ${k('task.done')}: ${doneLabel} · ${k('overlay.help')}: keys`
+        : `${navPair}: nav · ${movePair}: move · ${durPair}: dur · ${k('task.toggleStone')}: stone · ${subOpenKey}: sub · ${k('task.openEdit')}: edit · ${k('task.done')}: ${doneLabel} · ${k('overlay.help')}: keys`;
     }
   }
 

@@ -343,7 +343,7 @@ export function formatQuickAddStatus(
 
 /**
  * Computes the target index in `state.nowOrder` when moving a liquid task up (-1) or down (+1)
- * relative to other active liquid tasks (skipping Stones and completed tasks).
+ * relative to other liquid tasks in the Agenda (skipping Stones).
  * Returns `null` if the move is not possible (boundary, Stone, or task not found).
  */
 export function getLiquidReorderTargetIndex(
@@ -352,7 +352,7 @@ export function getLiquidReorderTargetIndex(
   delta: -1 | 1,
 ): number | null {
   const target = state.tasks[taskId];
-  if (!target || target.anchored || target.status !== 'todo') {
+  if (!target || target.anchored) {
     return null;
   }
 
@@ -360,7 +360,7 @@ export function getLiquidReorderTargetIndex(
   for (let i = 0; i < state.nowOrder.length; i++) {
     const id = state.nowOrder[i]!;
     const task = state.tasks[id];
-    if (task && task.status === 'todo' && !task.anchored) {
+    if (task && !task.anchored) {
       liquidIndices.push(i);
     }
   }
@@ -400,13 +400,15 @@ export function canReorderSubAgendaLiquidTask(
 ): boolean {
   const parent = state.tasks[parentTaskId];
   const target = state.tasks[taskId];
-  if (!parent || !target || target.anchored || target.status !== 'todo') {
+  if (!parent || !target || target.anchored) {
     return false;
   }
-  const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks));
+  const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+    includeDone: true,
+  });
   const liquidIds = directIds.filter((id) => {
     const task = state.tasks[id];
-    return task !== undefined && task.status === 'todo' && !task.anchored;
+    return task !== undefined && !task.anchored;
   });
   const currentPos = liquidIds.indexOf(taskId);
   if (currentPos === -1) {

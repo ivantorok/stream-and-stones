@@ -10,6 +10,7 @@
     "phase.agenda": "Agenda",
     "phase.later": "Later",
     "timeline.taskTag": "[TASK]",
+    "timeline.doneTag": "[DONE]",
     "timeline.stoneTag": "[STONE]",
     "timeline.ghostTag": "[GHOST]",
     "timeline.ghostLabel": "Ghost",
@@ -880,18 +881,18 @@
       throw new Error("Invalid currentTime provided to calculateTimeline.");
     }
     const lookupMap = toTaskMap(taskLookup ?? tasks);
-    const activeTasks = tasks.filter((task) => task.status === "todo");
     const rawStones = [];
     const liquidTasks = [];
-    for (let i = 0; i < activeTasks.length; i++) {
-      const task = activeTasks[i];
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i];
+      const isDone = task.status === "done";
       if (task.anchored) {
         rawStones.push({ task, dueMs: parseStoneDueMs(task), index: i });
       } else {
         const summary = calculateRollupSummary(task.id, lookupMap);
         liquidTasks.push({
           task,
-          durationMinutes: summary.rollupMinutes,
+          durationMinutes: isDone ? 0 : summary.rollupMinutes,
           linkedTodoCount: summary.linkedTodoCount
         });
       }
@@ -900,8 +901,9 @@
     const resolvedStones = [];
     let stoneCursorMs = nowMs;
     for (const entry of rawStones) {
+      const isDone = entry.task.status === "done";
       const summary = calculateRollupSummary(entry.task.id, lookupMap);
-      const durationMinutes = summary.rollupMinutes;
+      const durationMinutes = isDone ? 0 : summary.rollupMinutes;
       const startMs = Math.max(entry.dueMs, stoneCursorMs);
       const endMs = startMs + durationMinutes * MS_PER_MINUTE;
       resolvedStones.push({
@@ -1003,7 +1005,7 @@
     if (meta) {
       for (const id of meta.nowOrder) {
         const task = taskRecord[id];
-        if (task && task.status === "todo" && !assigned.has(id)) {
+        if (task && !assigned.has(id)) {
           nowOrder.push(id);
           assigned.add(id);
         }
@@ -1214,8 +1216,9 @@
       const task = tasks[id];
       return Boolean(task && task.status === "todo");
     };
+    const keepExists = (id) => Boolean(tasks[id]);
     const triageQueue = snapshot.triageQueue.filter(keepActive);
-    const nowOrder = snapshot.nowOrder.filter(keepActive);
+    const nowOrder = snapshot.nowOrder.filter(keepExists);
     const laterOrder = snapshot.laterOrder.filter(keepActive);
     const presentInAnyBucket = /* @__PURE__ */ new Set([...triageQueue, ...nowOrder, ...laterOrder]);
     for (const id of externallyActivatedIds) {
@@ -1781,8 +1784,9 @@
     }
     /**
      * Marks a task as 'done' or 'todo'.
-     * Completed tasks are pruned from active ordering buckets (`nowOrder`, `laterOrder`, `triageQueue`)
-     * so workspace metadata stays lean over time; Undo restores the exact previous bucket & position.
+     * Completed tasks remain in `nowOrder` (so they stay visible in the Agenda view with 0m timeline
+     * duration and completed styling), while completed tasks in `laterOrder` or `triageQueue` are
+     * pruned from those queues.
      */
     setStatus(taskId, status) {
       const existing = this.current.tasks[taskId];
@@ -1798,7 +1802,6 @@
         status
       };
       if (status === "done") {
-        next.nowOrder = next.nowOrder.filter((id) => id !== taskId);
         next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
         next.triageQueue = next.triageQueue.filter((id) => id !== taskId);
         if (next.phase === "triage" && next.triageQueue.length === 0) {
@@ -1905,8 +1908,9 @@
       });
     }
     /**
-     * Computes a single-layer sub-agenda timeline for `parentTaskId` using its direct linked `todo`
-     * subtasks while preserving full-workspace rollup lookups for each subtask.
+     * Computes a single-layer sub-agenda timeline for `parentTaskId` using its direct linked
+     * subtasks (including completed `done` subtasks, which collapse to 0m timeline duration)
+     * while preserving full-workspace rollup lookups for each subtask.
      */
     getSubAgendaTimeline(parentTaskId, currentTime) {
       const parent = this.current.tasks[parentTaskId];
@@ -1914,7 +1918,7 @@
         return [];
       }
       const allTasks = Object.values(this.current.tasks);
-      const directIds = getDirectLinkedTaskIds(parent, allTasks);
+      const directIds = getDirectLinkedTaskIds(parent, allTasks, { includeDone: true });
       const directTasks = [];
       for (const id of directIds) {
         const child = this.current.tasks[id];
@@ -2014,15 +2018,15 @@
         throw new Error(`Parent task "${parentTaskId}" not found.`);
       }
       const target = this.current.tasks[taskId];
-      if (!target || target.anchored || target.status !== "todo") {
+      if (!target || target.anchored) {
         return this.current;
       }
       const allTasks = Object.values(this.current.tasks);
       const allTasksMap = toTaskMap(allTasks);
-      const directIds = getDirectLinkedTaskIds(parent, allTasks);
+      const directIds = getDirectLinkedTaskIds(parent, allTasks, { includeDone: true });
       const liquidIds = directIds.filter((id) => {
         const t2 = this.current.tasks[id];
-        return t2 !== void 0 && t2.status === "todo" && !t2.anchored;
+        return t2 !== void 0 && !t2.anchored;
       });
       const currentPos = liquidIds.indexOf(taskId);
       if (currentPos === -1) {
@@ -2543,14 +2547,14 @@
   }
   function getLiquidReorderTargetIndex(state, taskId, delta) {
     const target = state.tasks[taskId];
-    if (!target || target.anchored || target.status !== "todo") {
+    if (!target || target.anchored) {
       return null;
     }
     const liquidIndices = [];
     for (let i = 0; i < state.nowOrder.length; i++) {
       const id = state.nowOrder[i];
       const task = state.tasks[id];
-      if (task && task.status === "todo" && !task.anchored) {
+      if (task && !task.anchored) {
         liquidIndices.push(i);
       }
     }
@@ -2570,13 +2574,15 @@
   function canReorderSubAgendaLiquidTask(state, parentTaskId, taskId, delta) {
     const parent = state.tasks[parentTaskId];
     const target = state.tasks[taskId];
-    if (!parent || !target || target.anchored || target.status !== "todo") {
+    if (!parent || !target || target.anchored) {
       return false;
     }
-    const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks));
+    const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+      includeDone: true
+    });
     const liquidIds = directIds.filter((id) => {
       const task = state.tasks[id];
-      return task !== void 0 && task.status === "todo" && !task.anchored;
+      return task !== void 0 && !task.anchored;
     });
     const currentPos = liquidIds.indexOf(taskId);
     if (currentPos === -1) {
@@ -4799,9 +4805,10 @@
     }
     if (matchesDomAction(host, ev, "task.done")) {
       ev.preventDefault();
-      host.selectedSlotKey = null;
+      const nextStatus = task.status === "done" ? "todo" : "done";
+      host.selectedSlotKey = `task:${task.id}`;
       host.pendingFocusTarget = "root";
-      host.runAsync(() => host.viewModel.setTaskStatus(task.id, "done"));
+      host.runAsync(() => host.viewModel.setTaskStatus(task.id, nextStatus));
       return;
     }
     if (matchesDomAction(host, ev, "task.defer")) {
@@ -4843,6 +4850,9 @@
         return false;
       }
       if (slot.kind === "task" && slot.rollupDurationMinutes !== dom.renderedSlotDurations[i]) {
+        return false;
+      }
+      if (slot.kind === "task" && dom.slotCardEls[i]?.classList.contains("is-done") !== (slot.task.status === "done")) {
         return false;
       }
     }
@@ -4993,11 +5003,13 @@
   }
   function renderTaskCard(host, slot, index, isSelected, reorder, focusTargets) {
     const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
+    const isDone = slot.task.status === "done";
     const isEditing = host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id;
     const isSearchMatch = host.searchQuery.length > 0 && slot.task.title.toLowerCase().includes(host.searchQuery.toLowerCase());
     const classes = [
       "sns-slot-card",
       slot.anchored ? "is-stone" : "is-liquid",
+      isDone ? "is-done" : "",
       isSelected ? "is-selected" : "",
       isEditing ? "is-editing" : "",
       isSearchMatch ? "is-search-match" : ""
@@ -5005,6 +5017,7 @@
     const card = host.el("div", classes, void 0, {
       "data-slot-kind": "task",
       "data-task-id": slot.task.id,
+      "data-status": slot.task.status,
       "data-anchored": String(slot.anchored),
       "data-selected": String(isSelected)
     });
@@ -5053,6 +5066,9 @@
     main.appendChild(timeBtn);
     if (slot.anchored) {
       main.appendChild(host.el("span", "sns-badge-stone", "\u25C6", { title: "Anchored Stone" }));
+    }
+    if (isDone) {
+      main.appendChild(host.el("span", "sns-badge-done", "\u2713", { title: "Completed (0m in Agenda)" }));
     }
     if (host.renamingTaskId === slot.task.id) {
       const { form, input } = renderInlineRenameForm(host, slot.task);
@@ -5115,10 +5131,11 @@
         } else if (action === "open-edit" && host.onOpenTask) {
           host.runAsync(async () => host.onOpenTask(slot.task.id));
         } else if (action === "done") {
+          const nextStatus = slot.task.status === "done" ? "todo" : "done";
           host.clearInlineEditors();
-          host.selectedSlotKey = null;
+          host.selectedSlotKey = `task:${slot.task.id}`;
           host.pendingFocusTarget = "root";
-          host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, "done"));
+          host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, nextStatus));
         }
       });
       main.appendChild(titleBtn);
@@ -5126,7 +5143,7 @@
     const durationEl = host.el(
       "span",
       "sns-slot-duration",
-      formatDurationBadge(
+      isDone ? "0m" : formatDurationBadge(
         slot.ownDurationMinutes,
         slot.rollupDurationMinutes,
         slot.linkedTodoCount
@@ -5144,18 +5161,22 @@
       focusTargets.set("anchor", input);
       actions.appendChild(form);
     } else {
+      const nextStatus = isDone ? "todo" : "done";
       actions.appendChild(
         host.button(
           "\u2713",
-          "sns-icon-btn",
+          `sns-icon-btn${isDone ? " is-active" : ""}`,
           "done",
           () => {
             host.clearInlineEditors();
-            host.selectedSlotKey = null;
+            host.selectedSlotKey = `task:${slot.task.id}`;
             host.pendingFocusTarget = "root";
-            host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, "done"));
+            host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, nextStatus));
           },
-          { title: "Done (x)", extraAttrs: { "data-task-id": slot.task.id } }
+          {
+            title: isDone ? `Reopen task (${k("task.done")})` : `Done (${k("task.done")})`,
+            extraAttrs: { "data-task-id": slot.task.id }
+          }
         )
       );
       if (!slot.anchored) {
@@ -6031,20 +6052,21 @@
         { key: k("overlay.help"), label: "keys" }
       ];
     }
+    const doneHintLabel = selected?.kind === "task" && selected.task.status === "done" ? "todo" : "done";
     if (selected?.kind === "task" && selected.anchored) {
       return snapshot.activeSubAgendaParentId ? [
         { key: navPair, label: "nav" },
         { key: durPair, label: "dur" },
         { key: k("task.setStoneTime"), label: "time" },
         { key: subBackKey, label: "back" },
-        { key: k("task.done"), label: "done" },
+        { key: k("task.done"), label: doneHintLabel },
         { key: k("overlay.help"), label: "keys" }
       ] : [
         { key: navPair, label: "nav" },
         { key: durPair, label: "dur" },
         { key: k("task.setStoneTime"), label: "time" },
         { key: k("task.toggleStone"), label: "liquid" },
-        { key: k("task.done"), label: "done" },
+        { key: k("task.done"), label: doneHintLabel },
         { key: k("overlay.help"), label: "keys" }
       ];
     }
@@ -6054,7 +6076,7 @@
       { key: k("task.quickAdd"), label: "sub" },
       { key: subOpenKey, label: "open sub" },
       { key: subBackKey, label: "back" },
-      { key: k("task.done"), label: "done" },
+      { key: k("task.done"), label: doneHintLabel },
       { key: k("overlay.help"), label: "keys" }
     ] : [
       { key: navPair, label: "nav" },
@@ -6062,7 +6084,7 @@
       { key: k("task.quickAdd"), label: "add" },
       { key: durPair, label: "dur" },
       { key: k("task.toggleStone"), label: "stone" },
-      { key: k("task.done"), label: "done" },
+      { key: k("task.done"), label: doneHintLabel },
       { key: k("overlay.help"), label: "keys" }
     ];
   }

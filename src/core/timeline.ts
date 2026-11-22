@@ -89,21 +89,23 @@ export function calculateTimeline(
   }
 
   const lookupMap = toTaskMap(taskLookup ?? tasks);
-  const activeTasks = tasks.filter((task) => task.status === 'todo');
 
-  // 1. Collect stones and sort chronologically (preserving input order on ties)
+  // 1. Collect stones and sort chronologically (preserving input order on ties).
+  //    Completed tasks (status === 'done') remain visible in the Agenda timeline but their
+  //    effective timeline duration collapses to 0 minutes (preserving their saved & rollup durations).
   const rawStones: Array<{ task: TaskNode; dueMs: number; index: number }> = [];
   const liquidTasks: LiquidEntry[] = [];
 
-  for (let i = 0; i < activeTasks.length; i++) {
-    const task = activeTasks[i]!;
+  for (let i = 0; i < tasks.length; i++) {
+    const task = tasks[i]!;
+    const isDone = task.status === 'done';
     if (task.anchored) {
       rawStones.push({ task, dueMs: parseStoneDueMs(task), index: i });
     } else {
       const summary = calculateRollupSummary(task.id, lookupMap);
       liquidTasks.push({
         task,
-        durationMinutes: summary.rollupMinutes,
+        durationMinutes: isDone ? 0 : summary.rollupMinutes,
         linkedTodoCount: summary.linkedTodoCount,
       });
     }
@@ -116,8 +118,9 @@ export function calculateTimeline(
   let stoneCursorMs = nowMs;
 
   for (const entry of rawStones) {
+    const isDone = entry.task.status === 'done';
     const summary = calculateRollupSummary(entry.task.id, lookupMap);
-    const durationMinutes = summary.rollupMinutes;
+    const durationMinutes = isDone ? 0 : summary.rollupMinutes;
     const startMs = Math.max(entry.dueMs, stoneCursorMs);
     const endMs = startMs + durationMinutes * MS_PER_MINUTE;
     resolvedStones.push({
@@ -226,6 +229,7 @@ export function formatTimeline(
 ): string {
   const translate = options?.translate ?? t;
   const taskTag = translate('timeline.taskTag');
+  const doneTag = translate('timeline.doneTag');
   const stoneLabel = translate('timeline.stoneTag');
   const ghostTag = translate('timeline.ghostTag');
   const ghostLabel = translate('timeline.ghostLabel');
@@ -236,8 +240,9 @@ export function formatTimeline(
       if (slot.kind === 'ghost') {
         return `${range} ${ghostTag} ${ghostLabel} (${slot.durationMinutes}m)`;
       }
+      const primaryTag = slot.task.status === 'done' ? doneTag : taskTag;
       const stoneTag = slot.anchored ? ` ${stoneLabel}` : '';
-      return `${range} ${taskTag}${stoneTag} ${slot.task.title} (${slot.durationMinutes}m)`;
+      return `${range} ${primaryTag}${stoneTag} ${slot.task.title} (${slot.durationMinutes}m)`;
     })
     .join('\n');
 }

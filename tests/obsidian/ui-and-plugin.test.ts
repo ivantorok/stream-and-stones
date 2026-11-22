@@ -1748,25 +1748,32 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     const taskThreeId = '2026-11-19-1723-fx03-item';
     await controller.viewModel.anchorStone(stoneId, '18:00');
 
-    // 3. Clicking row Done or header Undo while Quick-Add bar is open MUST close the bar & update DOM immediately (not freeze via Fast Path 0!)
+    // 3. Clicking row Done or header Undo while Quick-Add bar is open MUST close the bar & update DOM immediately (not freeze via Fast Path 0!),
+    //    keeping the completed task visible in Agenda with .is-done styling and 0m effective duration!
     container.dispatch('keydown', { key: 'a', target: container });
     expect(container.byRole('append-bar')).toBeTruthy();
     container.byAction('done', taskThreeId).dispatch('click');
     await flushMicrotasks();
     expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
-    expect(
-      container.queryAll((el) => el.getAttribute('data-task-id') === taskThreeId && el.classList.contains('sns-slot-card')),
-    ).toHaveLength(0);
+    const doneCards = container.queryAll(
+      (el) => el.getAttribute('data-task-id') === taskThreeId && el.classList.contains('sns-slot-card'),
+    );
+    expect(doneCards).toHaveLength(1);
+    expect(doneCards[0]!.classList.contains('is-done')).toBe(true);
+    expect(doneCards[0]!.byRole('slot-duration').textContent).toBe('0m');
 
-    // Re-open Quick-Add bar and click Undo -> Task Three reappears immediately!
+    // Re-open Quick-Add bar and click Undo -> Task Three returns to todo (30m) immediately!
     container.dispatch('keydown', { key: 'a', target: container });
     expect(container.byRole('append-bar')).toBeTruthy();
     container.byAction('undo').dispatch('click');
     await flushMicrotasks();
     expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
-    expect(
-      container.queryAll((el) => el.getAttribute('data-task-id') === taskThreeId && el.classList.contains('sns-slot-card')),
-    ).toHaveLength(1);
+    const reopenedCards = container.queryAll(
+      (el) => el.getAttribute('data-task-id') === taskThreeId && el.classList.contains('sns-slot-card'),
+    );
+    expect(reopenedCards).toHaveLength(1);
+    expect(reopenedCards[0]!.classList.contains('is-done')).toBe(false);
+    expect(reopenedCards[0]!.byRole('slot-duration').textContent).toBe('30m');
 
     // 4. Materializing a Ghost after the clock ticks while typing updates the live placeholder in-place
     //    (without losing focus!) and uses the live remaining gap (5m, not stale 7m)

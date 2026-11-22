@@ -98,10 +98,15 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
       ].join('\n'),
     );
 
-    // Completing Task A removes it from the timeline
+    // Completing Task A keeps it visible in the Agenda timeline with 0m duration (while preserving saved 30m duration)
     machine.setStatus(a.id, 'done');
     const afterDone = machine.getTimeline(at(17, 23));
-    expect(afterDone.some((s) => s.kind === 'task' && s.task.id === a.id)).toBe(false);
+    const doneSlot = afterDone.find((s) => s.kind === 'task' && s.task.id === a.id);
+    expect(doneSlot?.kind).toBe('task');
+    if (doneSlot?.kind === 'task') {
+      expect(doneSlot.durationMinutes).toBe(0);
+      expect(doneSlot.task.duration).toBe(30);
+    }
   });
 
   it('supports Later <-> Now transitions, title/body editing with wikilinks, and storage reconciliation', () => {
@@ -257,7 +262,7 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     expect(machine.state.laterOrder).toEqual([c.id, laterBelow.id]);
   });
 
-  it('prunes completed (done) tasks from active ordering lists and restores them cleanly on Undo or Reopen', () => {
+  it('keeps completed (done) Agenda tasks visible in nowOrder with 0m timeline duration while pruning done tasks from Later/Triage', () => {
     let seq = 0;
     const machine = new CoreStateMachine({
       idGenerator: () => `prune-${++seq}`,
@@ -270,29 +275,37 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     machine.acceptAllTriage();
     machine.deferNowToLater(c.id);
 
-    // Mark 'Second' done -> removed from nowOrder, retained in tasks map as done
+    // Mark 'Second' done in Agenda -> stays in nowOrder at its exact position, with status='done' and 0m timeline duration!
     machine.setStatus(b.id, 'done');
-    expect(machine.state.nowOrder).toEqual([a.id]);
+    expect(machine.state.nowOrder).toEqual([a.id, b.id]);
     expect(machine.state.tasks[b.id]?.status).toBe('done');
+    expect(machine.state.tasks[b.id]?.duration).toBe(30);
+    expect(formatTimeline(machine.getTimeline(at(17, 23)))).toBe(
+      [
+        '17:23 - 17:53 [TASK] First (30m)',
+        '17:53 - 17:53 [DONE] Second (0m)',
+      ].join('\n'),
+    );
 
     // Mark 'Third' done from Later -> removed from laterOrder
     machine.setStatus(c.id, 'done');
     expect(machine.state.laterOrder).toEqual([]);
     expect(machine.state.tasks[c.id]?.status).toBe('done');
 
-    // Undo restores 'Third' back to laterOrder and 'Second' back to nowOrder at exact index 1
+    // Undo restores 'Third' back to laterOrder and 'Second' back to todo
     machine.undo();
     expect(machine.state.laterOrder).toEqual([c.id]);
     machine.undo();
     expect(machine.state.nowOrder).toEqual([a.id, b.id]);
+    expect(machine.state.tasks[b.id]?.status).toBe('todo');
 
-    // Reopening a done task re-adds it to nowOrder
+    // Reopening a done task in Agenda keeps it in place and restores its full 30m timeline duration
     machine.setStatus(b.id, 'done');
-    expect(machine.state.nowOrder).toEqual([a.id]);
+    expect(machine.state.nowOrder).toEqual([a.id, b.id]);
     machine.setStatus(b.id, 'todo');
     expect(machine.state.nowOrder).toEqual([a.id, b.id]);
 
-    // Reconciling persisted meta that still references a done ID automatically strips it
+    // Reconciling persisted meta keeps done tasks in nowOrder while stripping done tasks from laterOrder/triageQueue
     const staleMeta = {
       version: 1 as const,
       phase: 'agenda' as const,
@@ -308,7 +321,7 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
       ],
       staleMeta,
     );
-    expect(reconciled.state.nowOrder).toEqual([a.id]);
+    expect(reconciled.state.nowOrder).toEqual([a.id, b.id]);
     expect(reconciled.state.laterOrder).toEqual([]);
     expect(reconciled.state.tasks[b.id]?.status).toBe('done');
   });
@@ -482,8 +495,9 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     const a = machine.captureThought('Alpha', at(17, 23));
     const b = machine.captureThought('Beta', at(17, 23));
     machine.finishDump();
-    machine.acceptAllTriage();
-    machine.setStatus(b.id, 'done');
+    machine.triageNext('now'); // Alpha -> Now
+    machine.triageNext('later'); // Beta -> Later
+    machine.setStatus(b.id, 'done'); // Beta marked done from Later -> removed from laterOrder
     machine.stepTaskDuration(a.id, 'up'); // 30 -> 45
 
     // External sync reopens Beta (done -> todo) into triageQueue

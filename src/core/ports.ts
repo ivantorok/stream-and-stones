@@ -62,7 +62,7 @@ export function reconcileEngineState(
   if (meta) {
     for (const id of meta.nowOrder) {
       const task = taskRecord[id];
-      if (task && task.status === 'todo' && !assigned.has(id)) {
+      if (task && !assigned.has(id)) {
         nowOrder.push(id);
         assigned.add(id);
       }

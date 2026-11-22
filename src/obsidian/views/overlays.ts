@@ -584,6 +584,8 @@ export function getContextualHints(
       { key: k('overlay.help'), label: 'keys' },
     ];
   }
+  const doneHintLabel =
+    selected?.kind === 'task' && selected.task.status === 'done' ? 'todo' : 'done';
   if (selected?.kind === 'task' && selected.anchored) {
     return snapshot.activeSubAgendaParentId
       ? [
@@ -591,7 +593,7 @@ export function getContextualHints(
           { key: durPair, label: 'dur' },
           { key: k('task.setStoneTime'), label: 'time' },
           { key: subBackKey, label: 'back' },
-          { key: k('task.done'), label: 'done' },
+          { key: k('task.done'), label: doneHintLabel },
           { key: k('overlay.help'), label: 'keys' },
         ]
       : [
@@ -599,7 +601,7 @@ export function getContextualHints(
           { key: durPair, label: 'dur' },
           { key: k('task.setStoneTime'), label: 'time' },
           { key: k('task.toggleStone'), label: 'liquid' },
-          { key: k('task.done'), label: 'done' },
+          { key: k('task.done'), label: doneHintLabel },
           { key: k('overlay.help'), label: 'keys' },
         ];
   }
@@ -610,7 +612,7 @@ export function getContextualHints(
         { key: k('task.quickAdd'), label: 'sub' },
         { key: subOpenKey, label: 'open sub' },
         { key: subBackKey, label: 'back' },
-        { key: k('task.done'), label: 'done' },
+        { key: k('task.done'), label: doneHintLabel },
         { key: k('overlay.help'), label: 'keys' },
       ]
     : [
@@ -619,7 +621,7 @@ export function getContextualHints(
         { key: k('task.quickAdd'), label: 'add' },
         { key: durPair, label: 'dur' },
         { key: k('task.toggleStone'), label: 'stone' },
-        { key: k('task.done'), label: 'done' },
+        { key: k('task.done'), label: doneHintLabel },
         { key: k('overlay.help'), label: 'keys' },
       ];
 }

@@ -1322,5 +1322,31 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { sequence: 'L' });
     await press(controller, { sequence: 'S' });
     expect(controller.ui.statusMessage).toContain('Promote to Now');
+
+    // 7. Marking a task done ('x') in Agenda keeps it visible in Agenda with [DONE], 0m timeline duration,
+    //    dimmed/italic/strikethrough ANSI styling, and intact saved duration; pressing 'x' again reopens it!
+    await press(controller, { sequence: 'l' }); // promote back to Now
+    await press(controller, { sequence: 'L' }); // close Later
+    await press(controller, { sequence: 'x' }); // mark done
+    expect(engine.state.tasks[triageId]?.status).toBe('done');
+    expect(engine.state.tasks[triageId]?.duration).toBe(30); // saved duration intact!
+    const doneSlots = controller.getTimeline();
+    expect(doneSlots).toHaveLength(1);
+    expect(doneSlots[0]?.durationMinutes).toBe(0);
+    const doneRaw = renderTui(
+      engine.state,
+      controller.ui,
+      doneSlots,
+      controller.getNow(),
+      engine.canUndo,
+      engine.canRedo,
+      { cols: 80, rows: 20 },
+    );
+    expect(stripAnsi(doneRaw)).toContain('[DONE]  Short pane thought (0m)');
+    expect(doneRaw).toContain('\x1b[9m'); // ANSI strikethrough
+    expect(doneRaw).toContain('\x1b[3m'); // ANSI italic
+    await press(controller, { sequence: 'x' }); // toggle back to todo
+    expect(engine.state.tasks[triageId]?.status).toBe('todo');
+    expect(controller.getTimeline()[0]?.durationMinutes).toBe(30);
   });
 });

@@ -234,9 +234,10 @@ function rebaseSnapshotAgainstExternal(
     const task = tasks[id];
     return Boolean(task && task.status === 'todo');
   };
+  const keepExists = (id: string): boolean => Boolean(tasks[id]);
 
   const triageQueue = snapshot.triageQueue.filter(keepActive);
-  const nowOrder = snapshot.nowOrder.filter(keepActive);
+  const nowOrder = snapshot.nowOrder.filter(keepExists);
   const laterOrder = snapshot.laterOrder.filter(keepActive);
 
   const presentInAnyBucket = new Set<string>([...triageQueue, ...nowOrder, ...laterOrder]);
@@ -911,8 +912,9 @@ export class CoreStateMachine {
 
   /**
    * Marks a task as 'done' or 'todo'.
-   * Completed tasks are pruned from active ordering buckets (`nowOrder`, `laterOrder`, `triageQueue`)
-   * so workspace metadata stays lean over time; Undo restores the exact previous bucket & position.
+   * Completed tasks remain in `nowOrder` (so they stay visible in the Agenda view with 0m timeline
+   * duration and completed styling), while completed tasks in `laterOrder` or `triageQueue` are
+   * pruned from those queues.
    */
   setStatus(taskId: string, status: 'todo' | 'done'): EngineState {
     const existing = this.current.tasks[taskId];
@@ -930,7 +932,6 @@ export class CoreStateMachine {
     };
 
     if (status === 'done') {
-      next.nowOrder = next.nowOrder.filter((id) => id !== taskId);
       next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
       next.triageQueue = next.triageQueue.filter((id) => id !== taskId);
       if (next.phase === 'triage' && next.triageQueue.length === 0) {
@@ -1066,8 +1067,9 @@ export class CoreStateMachine {
   }
 
   /**
-   * Computes a single-layer sub-agenda timeline for `parentTaskId` using its direct linked `todo`
-   * subtasks while preserving full-workspace rollup lookups for each subtask.
+   * Computes a single-layer sub-agenda timeline for `parentTaskId` using its direct linked
+   * subtasks (including completed `done` subtasks, which collapse to 0m timeline duration)
+   * while preserving full-workspace rollup lookups for each subtask.
    */
   getSubAgendaTimeline(parentTaskId: string, currentTime: Date): TimelineSlot[] {
     const parent = this.current.tasks[parentTaskId];
@@ -1075,7 +1077,7 @@ export class CoreStateMachine {
       return [];
     }
     const allTasks = Object.values(this.current.tasks);
-    const directIds = getDirectLinkedTaskIds(parent, allTasks);
+    const directIds = getDirectLinkedTaskIds(parent, allTasks, { includeDone: true });
     const directTasks: TaskNode[] = [];
     for (const id of directIds) {
       const child = this.current.tasks[id];
@@ -1206,16 +1208,16 @@ export class CoreStateMachine {
       throw new Error(`Parent task "${parentTaskId}" not found.`);
     }
     const target = this.current.tasks[taskId];
-    if (!target || target.anchored || target.status !== 'todo') {
+    if (!target || target.anchored) {
       return this.current;
     }
 
     const allTasks = Object.values(this.current.tasks);
     const allTasksMap = toTaskMap(allTasks);
-    const directIds = getDirectLinkedTaskIds(parent, allTasks);
+    const directIds = getDirectLinkedTaskIds(parent, allTasks, { includeDone: true });
     const liquidIds = directIds.filter((id) => {
       const t = this.current.tasks[id];
-      return t !== undefined && t.status === 'todo' && !t.anchored;
+      return t !== undefined && !t.anchored;
     });
     const currentPos = liquidIds.indexOf(taskId);
     if (currentPos === -1) {

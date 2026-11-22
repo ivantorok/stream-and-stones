@@ -597,6 +597,25 @@
   background: color-mix(in srgb, var(--color-purple) 13%, transparent);
 }
 
+.sns-slot-card.is-done {
+  opacity: 0.58;
+}
+
+.sns-slot-card.is-done .sns-slot-main button.sns-slot-title,
+.sns-slot-card.is-done .sns-slot-time,
+.sns-slot-card.is-done .sns-slot-duration {
+  text-decoration: line-through;
+  font-style: italic;
+  color: var(--text-muted);
+}
+
+.sns-badge-done {
+  font-size: 0.76em;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  line-height: 1;
+}
+
 .sns-slot-card.is-ghost {
   border: 1px dashed var(--background-modifier-border);
   background: transparent;
