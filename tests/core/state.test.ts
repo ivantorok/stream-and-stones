@@ -402,4 +402,25 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     expect(machine.state.tasks[a.id]?.extraFrontmatter).toEqual(['tags: [mobile-sync]']);
     expect(machine.state.tasks[gamma.id]).toBeDefined();
   });
+
+  it('keeps matching default H1 heading in sync on updateTaskTitle while preserving note body and custom headings', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: () => `rename-${++seq}`,
+    });
+
+    const a = machine.captureThought('Old Title', at(17, 23));
+    machine.updateTaskBody(a.id, '# Old Title\n\nDetails and [[sub-1]]\n');
+    machine.updateTaskTitle(a.id, 'New Title');
+
+    expect(machine.state.tasks[a.id]?.title).toBe('New Title');
+    expect(machine.state.tasks[a.id]?.body).toBe('# New Title\n\nDetails and [[sub-1]]\n');
+    expect(machine.state.tasks[a.id]?.links).toEqual(['sub-1']);
+
+    // Custom H1 that does not match the old title is left untouched
+    const b = machine.captureThought('Task B', at(17, 23));
+    machine.updateTaskBody(b.id, '# Custom Heading\n\nKeep me\n');
+    machine.updateTaskTitle(b.id, 'Renamed B');
+    expect(machine.state.tasks[b.id]?.body).toBe('# Custom Heading\n\nKeep me\n');
+  });
 });

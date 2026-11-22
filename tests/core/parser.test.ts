@@ -155,6 +155,33 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     expect(parseTaskMarkdown(serialized)).toEqual(updated);
   });
 
+  it('preserves 0-indented YAML block sequences for extra properties and parses quoted duration/anchored scalars', () => {
+    const md = [
+      '---',
+      'id: "2026-11-22-0300-y001-zero-indent"',
+      'title: "Zero-indent tags task"',
+      'status: todo',
+      'anchored: "false"',
+      'duration: "45"',
+      'links: []',
+      'tags:',
+      '- work',
+      '- urgent',
+      '---',
+      '',
+      '# Zero-indent tags task',
+      '',
+    ].join('\n');
+
+    const parsed = parseTaskMarkdown(md);
+    expect(parsed.anchored).toBe(false);
+    expect(parsed.duration).toBe(45);
+    expect(parsed.extraFrontmatter).toEqual(['tags:', '- work', '- urgent']);
+
+    const roundTrip = parseTaskMarkdown(serializeTaskMarkdown(parsed));
+    expect(roundTrip).toEqual(parsed);
+  });
+
   it('follows the exact Checkpoint v1 UX duration stepping scale', () => {
     expect([...DURATION_STEPS_MINUTES]).toEqual([
       1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,

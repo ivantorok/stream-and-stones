@@ -130,6 +130,7 @@ function parseYamlBlock(yamlText: string): ParsedYamlBlock {
   const extraLines: string[] = [];
   let currentKey: string | null = null;
   let currentListKey: string | null = null;
+  let currentExtraList = false;
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i]!;
@@ -155,6 +156,7 @@ function parseYamlBlock(yamlText: string): ParsedYamlBlock {
       }
       currentKey = null;
       currentListKey = null;
+      currentExtraList = false;
       continue;
     }
 
@@ -181,16 +183,23 @@ function parseYamlBlock(yamlText: string): ParsedYamlBlock {
       throw new Error(`Invalid YAML frontmatter line: "${rawLine}"`);
     }
 
-    if (currentListKey !== null && /^\s*-\s+/.test(rawLine)) {
-      const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ''));
-      const list = fields[currentListKey];
-      if (Array.isArray(list)) {
-        list.push(unquoteYamlString(itemText));
+    if (/^\s*-\s+/.test(rawLine)) {
+      if (currentListKey !== null) {
+        const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ''));
+        const list = fields[currentListKey];
+        if (Array.isArray(list)) {
+          list.push(unquoteYamlString(itemText));
+        }
+        continue;
       }
-      continue;
+      if (currentExtraList) {
+        extraLines.push(rawLine);
+        continue;
+      }
     }
 
     currentListKey = null;
+    currentExtraList = false;
     const colonIdx = rawLine.indexOf(':');
     if (colonIdx === -1) {
       throw new Error(`Invalid YAML frontmatter line: "${rawLine}"`);
@@ -201,6 +210,7 @@ function parseYamlBlock(yamlText: string): ParsedYamlBlock {
 
     if (!CORE_FRONTMATTER_KEYS.has(key)) {
       extraLines.push(rawLine);
+      currentExtraList = stripInlineComment(rawLine.slice(colonIdx + 1)) === '';
       continue;
     }
 
@@ -223,13 +233,14 @@ function parseBoolean(value: string | string[] | undefined, field: string): bool
   if (typeof value !== 'string') {
     throw new Error(`Frontmatter field "${field}" must be a boolean.`);
   }
-  if (value === 'true') {
+  const unquoted = unquoteYamlString(value);
+  if (unquoted === 'true') {
     return true;
   }
-  if (value === 'false') {
+  if (unquoted === 'false') {
     return false;
   }
-  throw new Error(`Frontmatter field "${field}" must be "true" or "false", got "${value}".`);
+  throw new Error(`Frontmatter field "${field}" must be "true" or "false", got "${unquoted}".`);
 }
 
 function parseStatus(value: string | string[] | undefined): TaskStatus {
@@ -282,8 +293,9 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
 
   let duration = DEFAULT_DURATION_MINUTES;
   if (typeof fields.duration === 'string' && fields.duration.length > 0) {
-    const parsedDuration = Number(fields.duration);
-    if (!Number.isFinite(parsedDuration) || parsedDuration < 0) {
+    const rawDuration = unquoteYamlString(fields.duration);
+    const parsedDuration = Number(rawDuration);
+    if (rawDuration.length === 0 || !Number.isFinite(parsedDuration) || parsedDuration < 0) {
       throw new Error(`Frontmatter field "duration" must be a non-negative number, got "${fields.duration}".`);
     }
     duration = parsedDuration;

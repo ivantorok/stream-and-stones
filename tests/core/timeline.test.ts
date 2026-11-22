@@ -318,4 +318,22 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     });
     expect(() => calculateTimeline([invalidDateStone], at(17, 0))).toThrow(/invalid "due"/i);
   });
+
+  it('does not emit bogus 0m Ghost slots for sub-minute gaps before a Stone', () => {
+    const tasks: TaskNode[] = [
+      makeTask({ id: 'a', title: 'Feladat A', duration: 30 }),
+      makeTask({
+        id: 'stone',
+        title: 'Megbeszélés',
+        anchored: true,
+        due: isoLocal(18, 0),
+        duration: 30,
+      }),
+    ];
+
+    // 17:59:45 is 15 seconds before the 18:00 Stone (rounds to 0m) -> no 0m Ghost!
+    const slots = calculateTimeline(tasks, new Date(2026, 10, 19, 17, 59, 45, 0));
+    expect(slots.some((s) => s.kind === 'ghost')).toBe(false);
+    expect(slots.map((s) => (s.kind === 'task' ? s.task.id : 'ghost'))).toEqual(['stone', 'a']);
+  });
 });

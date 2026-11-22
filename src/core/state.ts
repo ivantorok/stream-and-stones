@@ -633,7 +633,8 @@ export class CoreStateMachine {
   }
 
   /**
-   * Updates a task's title cleanly.
+   * Updates a task's title cleanly and keeps a matching default H1 heading (`# <old title>`)
+   * in sync without touching custom headings or note content.
    */
   updateTaskTitle(taskId: string, rawTitle: string): EngineState {
     const existing = this.current.tasks[taskId];
@@ -648,11 +649,26 @@ export class CoreStateMachine {
       return this.current;
     }
 
+    const updated = cloneTaskNode(existing);
+    updated.title = title;
+    if (updated.body !== undefined) {
+      const firstNewline = updated.body.indexOf('\n');
+      const firstLine = firstNewline === -1 ? updated.body : updated.body.slice(0, firstNewline);
+      const cleanFirstLine = firstLine.replace(/\r$/, '');
+      if (cleanFirstLine === `# ${existing.title}`) {
+        const prevBodyLinks = extractWikilinks(updated.body);
+        const lineEnding = firstLine.endsWith('\r') ? '\r' : '';
+        const rest = firstNewline === -1 ? '' : updated.body.slice(firstNewline);
+        updated.body = `# ${title}${lineEnding}${rest}`;
+        const nextBodyLinks = extractWikilinks(updated.body);
+        if (nextBodyLinks.length > 0 || prevBodyLinks.length > 0) {
+          updated.links = nextBodyLinks;
+        }
+      }
+    }
+
     const next = cloneState(this.current);
-    next.tasks[taskId] = {
-      ...cloneTaskNode(existing),
-      title,
-    };
+    next.tasks[taskId] = updated;
     return this.commit(next);
   }
 

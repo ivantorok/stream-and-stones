@@ -141,8 +141,10 @@ export function calculateTimeline(
         break;
       }
 
-      // Liquid task does not fit in the gap: emit Ghost, then emit Stone, and jump past it
-      slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id, liquid.task.id));
+      // Liquid task does not fit in the gap: emit Ghost (if >= 1 rounded minute), then emit Stone, and jump past it
+      if (Math.round(gapMs / MS_PER_MINUTE) > 0) {
+        slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id, liquid.task.id));
+      }
       slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
       cursorMs = stone.endMs;
       stoneIdx++;
@@ -156,7 +158,7 @@ export function calculateTimeline(
   // 4. Close any remaining stones and preceding gaps
   while (stoneIdx < resolvedStones.length) {
     const stone = resolvedStones[stoneIdx]!;
-    if (cursorMs < stone.startMs) {
+    if (cursorMs < stone.startMs && Math.round((stone.startMs - cursorMs) / MS_PER_MINUTE) > 0) {
       slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id));
     }
     slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
