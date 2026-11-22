@@ -1,4 +1,5 @@
 import {
+  FuzzySuggestModal,
   ItemView,
   Notice,
   Plugin,
@@ -18,6 +19,7 @@ import {
   type MouseTimeClickAction,
   type MouseTitleClickAction,
   type MouseTitleDoubleClickAction,
+  type TaskNode,
 } from '../core/index.js';
 import { StreamAndStonesPluginController } from './plugin-controller.js';
 import type { StreamAndStonesViewRenderer } from './renderer.js';
@@ -27,6 +29,31 @@ import {
   type DomDocument,
   type DomElement,
 } from './types.js';
+
+class TaskReaddSuggestModal extends FuzzySuggestModal<TaskNode> {
+  constructor(
+    app: App,
+    private readonly tasks: TaskNode[],
+    private readonly onChoose: (task: TaskNode) => void,
+    placeholder = 'Select task to re-add…',
+  ) {
+    super(app);
+    this.setPlaceholder?.(placeholder);
+  }
+
+  getItems(): TaskNode[] {
+    return this.tasks;
+  }
+
+  getItemText(task: TaskNode): string {
+    const statusMark = task.status === 'done' ? '[✓] ' : '[○] ';
+    return `${statusMark}${task.title}`;
+  }
+
+  onChooseItem(task: TaskNode, _evt: MouseEvent | KeyboardEvent): void {
+    this.onChoose(task);
+  }
+}
 
 class StreamAndStonesItemView extends ItemView {
   private renderer: StreamAndStonesViewRenderer | null = null;
@@ -652,6 +679,50 @@ export default class StreamAndStonesPlugin extends Plugin {
         const result = await this.controller.loadInputFile(activeFile.path, 'agenda');
         await this.activateView();
         new Notice(`Loaded ${result.taskIds.length} task(s) from ${activeFile.name} into Agenda.`);
+      },
+    });
+
+    this.addCommand({
+      id: 're-add-task-agenda',
+      name: 'Re-add existing task into Agenda',
+      callback: () => {
+        const tasks = Object.values(this.controller.viewModel.engine.state.tasks);
+        if (tasks.length === 0) {
+          new Notice('No tasks found in vault.');
+          return;
+        }
+        new TaskReaddSuggestModal(
+          this.app,
+          tasks,
+          async (task) => {
+            await this.controller.viewModel.readdExistingTask(task.id, { target: 'now-after' });
+            await this.activateView();
+            new Notice(`Re-added "${task.title}" to Agenda.`);
+          },
+          'Select task to re-add to Agenda…',
+        ).open();
+      },
+    });
+
+    this.addCommand({
+      id: 're-add-task-triage',
+      name: 'Re-add existing task into Triage',
+      callback: () => {
+        const tasks = Object.values(this.controller.viewModel.engine.state.tasks);
+        if (tasks.length === 0) {
+          new Notice('No tasks found in vault.');
+          return;
+        }
+        new TaskReaddSuggestModal(
+          this.app,
+          tasks,
+          async (task) => {
+            await this.controller.viewModel.readdExistingTask(task.id, { target: 'triage-next' });
+            await this.activateView();
+            new Notice(`Re-added "${task.title}" to Triage.`);
+          },
+          'Select task to re-add to Triage…',
+        ).open();
       },
     });
 

@@ -14,6 +14,7 @@ import {
   findLaterSearchMatches,
   findTimelineSearchMatches,
   formatQuickAddStatus,
+  fuzzySearchTasks,
   getLiquidReorderTargetIndex,
   insertAtCursor,
   matchesControlAction,
@@ -846,6 +847,29 @@ export class TuiController {
       return 'continue';
     }
 
+    if (mode.kind === 'append') {
+      if (key.name === 'down' || (key.ctrl && (key.name === 'n' || key.sequence === '\x0e'))) {
+        const q = mode.buffer.trim();
+        const allTasks = Object.values(this.engine.state.tasks);
+        const matches = q.length > 0 ? fuzzySearchTasks(allTasks, q, this.engine.state, { limit: 5 }) : [];
+        const maxIdx = matches.length;
+        const currentIdx = mode.selectedMatchIndex ?? 0;
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.min(maxIdx, currentIdx + 1),
+        };
+        return 'continue';
+      }
+      if (key.name === 'up' || (key.ctrl && (key.name === 'p' || key.sequence === '\x10'))) {
+        const currentIdx = mode.selectedMatchIndex ?? 0;
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.max(0, currentIdx - 1),
+        };
+        return 'continue';
+      }
+    }
+
     if (key.name === 'return' || key.name === 'enter') {
       const value = mode.buffer.trim();
       this.ui.inputMode = { kind: 'none' };
@@ -859,13 +883,61 @@ export class TuiController {
             this.jumpToSearchMatch(1, true);
           }
         } else if (mode.kind === 'append') {
-          if (value.length === 0) {
+          const selectedIdx = mode.selectedMatchIndex ?? 0;
+          const allTasks = Object.values(this.engine.state.tasks);
+          const matches =
+            value.length > 0
+              ? fuzzySearchTasks(allTasks, value, this.engine.state, { limit: 5 })
+              : [];
+          const targetMatch = selectedIdx > 0 ? matches[selectedIdx - 1] : undefined;
+
+          if (value.length === 0 && !targetMatch) {
             this.setStatus('Empty thought ignored.');
             return 'continue';
           }
+
           const subParentId =
             mode.placement.target === 'now-after' ? this.getActiveSubAgendaParentId() : null;
-          if (subParentId) {
+
+          if (targetMatch) {
+            if (subParentId) {
+              const placement = mode.placement as {
+                readonly target: 'now-after';
+                readonly afterTaskId?: string | null;
+                readonly beforeTaskId?: string | null;
+              };
+              await this.engine.addExistingSubtaskToParent(subParentId, targetMatch.task.id, {
+                afterTaskId: placement.afterTaskId,
+                beforeTaskId: placement.beforeTaskId,
+              });
+              this.followTaskInTimeline(targetMatch.task.id);
+              this.setStatus(`Re-added "${targetMatch.task.title}" to sub-agenda.`);
+            } else {
+              await this.engine.readdExistingTask(targetMatch.task.id, mode.placement);
+              if (mode.placement.target === 'now-after') {
+                const nextSlots = this.getTimeline();
+                const insertedIdx = nextSlots.findIndex(
+                  (s) => s.kind === 'task' && s.task.id === targetMatch.task.id,
+                );
+                if (insertedIdx !== -1) {
+                  this.ui.selectedIndex = insertedIdx;
+                }
+              } else if (mode.placement.target === 'later-after') {
+                const laterIds = getActiveLaterTaskIds(this.engine.state);
+                const insertedIdx = laterIds.indexOf(targetMatch.task.id);
+                if (insertedIdx !== -1) {
+                  this.ui.laterSelectedIndex = insertedIdx;
+                }
+              }
+              const targetLabel =
+                mode.placement.target === 'now-after'
+                  ? 'Agenda'
+                  : mode.placement.target === 'later-after'
+                    ? 'Later'
+                    : 'Triage';
+              this.setStatus(`Re-added "${targetMatch.task.title}" to ${targetLabel}.`);
+            }
+          } else if (subParentId) {
             const placement = mode.placement as {
               readonly target: 'now-after';
               readonly afterTaskId?: string | null;
@@ -992,7 +1064,20 @@ export class TuiController {
 
     const edited = applyTextEditKey(mode.buffer, mode.cursor, key);
     if (edited) {
-      this.ui.inputMode = { ...mode, buffer: edited.text, cursor: edited.cursor };
+      if (mode.kind === 'append') {
+        this.ui.inputMode = {
+          ...mode,
+          buffer: edited.text,
+          cursor: edited.cursor,
+          selectedMatchIndex: 0,
+        };
+      } else {
+        this.ui.inputMode = {
+          ...mode,
+          buffer: edited.text,
+          cursor: edited.cursor,
+        };
+      }
     }
     return 'continue';
   }

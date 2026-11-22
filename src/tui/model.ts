@@ -8,6 +8,7 @@ export type InputMode =
       readonly cursor: number;
       readonly placement: QuickAddPlacement;
       readonly promptLabel: string;
+      readonly selectedMatchIndex?: number;
     }
   | {
       readonly kind: 'materialize';

@@ -680,6 +680,128 @@ export class CoreStateMachine {
   }
 
   /**
+   * Re-adds an existing task into Triage or Agenda at the specified placement position
+   * without creating a duplicate task note. Optionally reopens completed tasks.
+   */
+  readdExistingTask(
+    taskId: string,
+    placement: QuickAddPlacement = { target: 'triage-next' },
+    options?: { readonly reopen?: boolean },
+  ): EngineState {
+    const existing = this.current.tasks[taskId];
+    if (!existing) {
+      throw new Error(`Task "${taskId}" not found.`);
+    }
+
+    const next = cloneState(this.current);
+    const reopen = options?.reopen ?? true;
+    if (reopen && existing.status === 'done') {
+      next.tasks[taskId] = {
+        ...cloneTaskNode(existing),
+        status: 'todo',
+      };
+    }
+
+    // Remove from existing queues to prevent duplicates
+    next.triageQueue = next.triageQueue.filter((id) => id !== taskId);
+    next.nowOrder = next.nowOrder.filter((id) => id !== taskId);
+    next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
+
+    if (placement.target === 'triage-next') {
+      if (next.triageQueue.length === 0) {
+        next.triageQueue.push(taskId);
+      } else {
+        next.triageQueue.splice(1, 0, taskId);
+      }
+    } else if (placement.target === 'triage-end') {
+      next.triageQueue.push(taskId);
+    } else if (placement.target === 'now-after') {
+      if (placement.afterTaskId) {
+        const idx = next.nowOrder.indexOf(placement.afterTaskId);
+        if (idx !== -1) {
+          next.nowOrder.splice(idx + 1, 0, taskId);
+        } else {
+          next.nowOrder.push(taskId);
+        }
+      } else if (placement.beforeTaskId) {
+        const idx = next.nowOrder.indexOf(placement.beforeTaskId);
+        if (idx !== -1) {
+          next.nowOrder.splice(idx, 0, taskId);
+        } else {
+          next.nowOrder.push(taskId);
+        }
+      } else {
+        next.nowOrder.push(taskId);
+      }
+    } else {
+      if (placement.afterTaskId) {
+        const idx = next.laterOrder.indexOf(placement.afterTaskId);
+        if (idx !== -1) {
+          next.laterOrder.splice(idx + 1, 0, taskId);
+        } else {
+          next.laterOrder.push(taskId);
+        }
+      } else {
+        next.laterOrder.push(taskId);
+      }
+    }
+
+    return this.commit(next);
+  }
+
+  /**
+   * Links an existing task into a parent task's sub-agenda body & links.
+   * Optionally reopens completed tasks.
+   */
+  addExistingSubtaskToParent(
+    parentTaskId: string,
+    childTaskId: string,
+    options?: {
+      readonly afterTaskId?: string | null;
+      readonly beforeTaskId?: string | null;
+      readonly reopen?: boolean;
+    },
+  ): EngineState {
+    const parent = this.current.tasks[parentTaskId];
+    if (!parent) {
+      throw new Error(`Parent task "${parentTaskId}" not found.`);
+    }
+    const child = this.current.tasks[childTaskId];
+    if (!child) {
+      throw new Error(`Child task "${childTaskId}" not found.`);
+    }
+
+    const next = cloneState(this.current);
+    const reopen = options?.reopen ?? true;
+    if (reopen && child.status === 'done') {
+      next.tasks[childTaskId] = {
+        ...cloneTaskNode(child),
+        status: 'todo',
+      };
+    }
+
+    const allTasksMap = toTaskMap(Object.values(next.tasks));
+    const updatedParent = cloneTaskNode(parent);
+    const updatedBody = insertWikilinkLineIntoBody(
+      updatedParent.body,
+      updatedParent.title,
+      childTaskId,
+      child.title,
+      allTasksMap,
+      {
+        afterTaskId: options?.afterTaskId,
+        beforeTaskId: options?.beforeTaskId,
+      },
+    );
+    updatedParent.body = updatedBody;
+    const extractedLinks = extractWikilinks(updatedBody);
+    updatedParent.links = extractedLinks.length > 0 ? extractedLinks : [childTaskId];
+    next.tasks[parentTaskId] = updatedParent;
+
+    return this.commit(next);
+  }
+
+  /**
    * Phase 2 (Triage): Swipe right -> Now, swipe left -> Later.
    */
   triageNext(decision: 'now' | 'later'): EngineState {

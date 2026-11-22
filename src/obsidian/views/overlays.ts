@@ -2,8 +2,10 @@ import {
   calculateRollupSummary,
   formatActionKeyLabel,
   formatDurationBadge,
+  fuzzySearchTasks,
   toTaskMap,
   type ControlActionId,
+  type FuzzyTaskMatch,
   type TaskNode,
 } from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
@@ -193,12 +195,111 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
   input.placeholder = host.appendPlaceholder;
   input.value = host.appendDraft;
 
+  const suggester = host.el('div', 'sns-fuzzy-suggester', undefined, {
+    'data-role': 'fuzzy-suggester',
+  });
+  suggester.style.display = 'none';
+
+  let matches: FuzzyTaskMatch[] = [];
+  let itemEls: DomElement[] = [];
+  let selectedIdx = 0; // 0 = Create new, 1..k = matches
+
+  const updateSelection = (newIdx: number): void => {
+    const total = 1 + matches.length;
+    selectedIdx = Math.max(0, Math.min(total - 1, newIdx));
+    for (let i = 0; i < itemEls.length; i++) {
+      const it = itemEls[i]!;
+      if (i === selectedIdx) {
+        it.classList?.add('is-selected');
+      } else {
+        it.classList?.remove('is-selected');
+      }
+    }
+  };
+
+  const renderSuggester = (): void => {
+    clearElement(suggester);
+    itemEls = [];
+    const q = (input.value ?? '').trim();
+    if (!q) {
+      matches = [];
+      suggester.style.display = 'none';
+      return;
+    }
+    const allTasks = Object.values(host.viewModel.engine.state.tasks);
+    matches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, { limit: 5 });
+
+    suggester.style.display = 'flex';
+
+    // Option 0: Create new
+    const createItem = host.el(
+      'div',
+      `sns-fuzzy-item${selectedIdx === 0 ? ' is-selected' : ''}`,
+      undefined,
+      { 'data-index': '0', 'data-action': 'create-new' },
+    );
+    createItem.appendChild(host.el('span', 'sns-fuzzy-status', '+'));
+    createItem.appendChild(host.el('span', 'sns-fuzzy-title', `Create new: "${q}"`));
+    createItem.appendChild(host.el('span', 'sns-fuzzy-badge', 'New'));
+    createItem.addEventListener('click', (ev: DomEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      selectedIdx = 0;
+      commit();
+    });
+    itemEls.push(createItem);
+    suggester.appendChild(createItem);
+
+    // Option 1..k: Fuzzy matched tasks
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i]!;
+      const idx = i + 1;
+      const isSelected = selectedIdx === idx;
+      const item = host.el(
+        'div',
+        `sns-fuzzy-item${isSelected ? ' is-selected' : ''}`,
+        undefined,
+        { 'data-index': String(idx), 'data-task-id': m.task.id },
+      );
+
+      const statusIcon = m.task.status === 'done' ? '✓' : '○';
+      const statusClass = `sns-fuzzy-status${m.task.status === 'done' ? ' is-done' : ''}`;
+      item.appendChild(host.el('span', statusClass, `[${statusIcon}]`));
+
+      const titleClass = `sns-fuzzy-title${m.task.status === 'done' ? ' is-done' : ''}`;
+      item.appendChild(host.el('span', titleClass, m.task.title));
+
+      let queueLabel = 'Vault';
+      let badgeClass = 'sns-fuzzy-badge';
+      if (m.inAgenda) {
+        queueLabel = 'Agenda';
+        badgeClass += ' is-agenda';
+      } else if (m.inTriage) {
+        queueLabel = 'Triage';
+      } else if (m.inLater) {
+        queueLabel = 'Later';
+      }
+      item.appendChild(host.el('span', badgeClass, queueLabel));
+
+      item.addEventListener('click', (ev: DomEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        selectedIdx = idx;
+        commit();
+      });
+      itemEls.push(item);
+      suggester.appendChild(item);
+    }
+  };
+
   const commit = (): void => {
     const value = input.value ?? '';
     const placement = host.appendPlacement;
+    const targetMatch = selectedIdx > 0 ? matches[selectedIdx - 1] : undefined;
     host.appendDraft = '';
     input.value = '';
-    if (value.trim().length === 0) {
+
+    if (value.trim().length === 0 && !targetMatch) {
       host.appendOpen = false;
       host.pendingFocusTarget = 'root';
       host.renderSnapshot(host.viewModel.getSnapshot());
@@ -206,26 +307,50 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     }
     host.appendOpen = false;
     host.pendingFocusTarget = 'root';
-    host.runAsync(async () => {
-      const created = await host.viewModel.appendThought(value, placement);
-      if (!created || host.disposed) {
-        return;
-      }
-      const fresh = host.viewModel.getSnapshot();
-      if (placement.target === 'now-after') {
-        const insertedIdx = fresh.timeline.findIndex(
-          (slot) => slot.kind === 'task' && slot.task.id === created.id,
-        );
-        if (insertedIdx !== -1) {
-          host.selectSlotAt(insertedIdx, fresh);
+
+    if (targetMatch) {
+      host.runAsync(async () => {
+        const readded = await host.viewModel.readdExistingTask(targetMatch.task.id, placement);
+        if (!readded || host.disposed) {
+          return;
         }
-      } else if (placement.target === 'later-after') {
-        const insertedIdx = fresh.laterTasks.findIndex((t) => t.id === created.id);
-        if (insertedIdx !== -1) {
-          host.selectLaterAt(insertedIdx, fresh);
+        const fresh = host.viewModel.getSnapshot();
+        if (placement.target === 'now-after') {
+          const insertedIdx = fresh.timeline.findIndex(
+            (slot) => slot.kind === 'task' && slot.task.id === readded.id,
+          );
+          if (insertedIdx !== -1) {
+            host.selectSlotAt(insertedIdx, fresh);
+          }
+        } else if (placement.target === 'later-after') {
+          const insertedIdx = fresh.laterTasks.findIndex((t) => t.id === readded.id);
+          if (insertedIdx !== -1) {
+            host.selectLaterAt(insertedIdx, fresh);
+          }
         }
-      }
-    });
+      });
+    } else {
+      host.runAsync(async () => {
+        const created = await host.viewModel.appendThought(value, placement);
+        if (!created || host.disposed) {
+          return;
+        }
+        const fresh = host.viewModel.getSnapshot();
+        if (placement.target === 'now-after') {
+          const insertedIdx = fresh.timeline.findIndex(
+            (slot) => slot.kind === 'task' && slot.task.id === created.id,
+          );
+          if (insertedIdx !== -1) {
+            host.selectSlotAt(insertedIdx, fresh);
+          }
+        } else if (placement.target === 'later-after') {
+          const insertedIdx = fresh.laterTasks.findIndex((t) => t.id === created.id);
+          if (insertedIdx !== -1) {
+            host.selectLaterAt(insertedIdx, fresh);
+          }
+        }
+      });
+    }
   };
 
   const cancel = (): void => {
@@ -237,13 +362,28 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
 
   input.addEventListener('input', () => {
     host.appendDraft = input.value ?? '';
+    selectedIdx = 0;
+    renderSuggester();
   });
+
   input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
     const altPhase = getAltPhaseShortcut(ev);
     if (altPhase) {
       ev.preventDefault();
       ev.stopPropagation();
       host.switchToPhase(altPhase);
+      return;
+    }
+    if (ev.key === 'ArrowDown' || (ev.ctrlKey && ev.key === 'n')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      updateSelection(selectedIdx + 1);
+      return;
+    }
+    if (ev.key === 'ArrowUp' || (ev.ctrlKey && ev.key === 'p')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      updateSelection(selectedIdx - 1);
       return;
     }
     if (ev.key === 'Enter') {
@@ -257,6 +397,8 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     } else {
       handleInlineInputEditShortcuts(ev, input, (value) => {
         host.appendDraft = value;
+        selectedIdx = 0;
+        renderSuggester();
       });
     }
   });
@@ -266,6 +408,12 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     host.button('Add', 'sns-btn-primary sns-btn-compact', 'triage-append', commit),
   );
   bar.appendChild(host.button('×', 'sns-ghost-icon', 'append-cancel', cancel));
+
+  bar.appendChild(suggester);
+
+  if (host.appendDraft) {
+    renderSuggester();
+  }
 
   return { bar, input };
 }

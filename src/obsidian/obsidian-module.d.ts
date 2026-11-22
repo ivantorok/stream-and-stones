@@ -71,6 +71,19 @@ declare module 'obsidian' {
     constructor(message: string, timeout?: number);
   }
 
+  export abstract class FuzzySuggestModal<T> {
+    app: App;
+    inputEl: HTMLInputElement;
+    resultContainerEl: HTMLElement;
+    constructor(app: App);
+    open(): void;
+    close(): void;
+    setPlaceholder?(placeholder: string): void;
+    abstract getItems(): T[];
+    abstract getItemText(item: T): string;
+    abstract onChooseItem(item: T, evt: MouseEvent | KeyboardEvent): void;
+  }
+
   export interface Command {
     id: string;
     name: string;

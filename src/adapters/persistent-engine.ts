@@ -345,6 +345,31 @@ export class PersistentEngine {
     return this.run(() => this.machine.appendThought(rawTitle, timestamp, placement), onMutated);
   }
 
+  async readdExistingTask(
+    taskId: string,
+    placement: QuickAddPlacement = { target: 'triage-next' },
+    options?: { readonly reopen?: boolean },
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.readdExistingTask(taskId, placement, options), onMutated);
+  }
+
+  async addExistingSubtaskToParent(
+    parentTaskId: string,
+    childTaskId: string,
+    options?: {
+      readonly afterTaskId?: string | null;
+      readonly beforeTaskId?: string | null;
+      readonly reopen?: boolean;
+    },
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(
+      () => this.machine.addExistingSubtaskToParent(parentTaskId, childTaskId, options),
+      onMutated,
+    );
+  }
+
   async finishDump(onMutated?: (state: EngineState) => void): Promise<EngineState> {
     return this.run(() => this.machine.finishDump(), onMutated);
   }

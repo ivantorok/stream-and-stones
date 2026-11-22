@@ -639,6 +639,64 @@ export class ObsidianViewModel {
     return task;
   }
 
+  async readdExistingTask(
+    taskId: string,
+    placement: QuickAddPlacement = { target: 'triage-next' },
+    options?: { readonly reopen?: boolean },
+  ): Promise<TaskNode | null> {
+    const task = this.engine.state.tasks[taskId];
+    if (!task) {
+      return null;
+    }
+    const subParentId = placement.target === 'now-after' ? this.activeSubAgendaParentId : null;
+    if (subParentId && placement.target === 'now-after') {
+      let emitted = false;
+      await this.engine.addExistingSubtaskToParent(
+        subParentId,
+        taskId,
+        {
+          afterTaskId: placement.afterTaskId,
+          beforeTaskId: placement.beforeTaskId,
+          reopen: options?.reopen,
+        },
+        () => {
+          emitted = true;
+          this.setStatus(`Re-added "${task.title}" to sub-agenda.`);
+          this.emit();
+        },
+      );
+      if (!emitted) {
+        this.setStatus(`Re-added "${task.title}" to sub-agenda.`);
+        this.emit();
+      }
+      return this.engine.state.tasks[taskId] ?? task;
+    }
+
+    let emitted = false;
+    await this.engine.readdExistingTask(taskId, placement, options, () => {
+      emitted = true;
+      const targetLabel =
+        placement.target === 'now-after'
+          ? 'Agenda'
+          : placement.target === 'later-after'
+            ? 'Later'
+            : 'Triage';
+      this.setStatus(`Re-added "${task.title}" to ${targetLabel}.`);
+      this.emit();
+    });
+    if (!emitted) {
+      const targetLabel =
+        placement.target === 'now-after'
+          ? 'Agenda'
+          : placement.target === 'later-after'
+            ? 'Later'
+            : 'Triage';
+      this.setStatus(`Re-added "${task.title}" to ${targetLabel}.`);
+      this.emit();
+    }
+    return this.engine.state.tasks[taskId] ?? task;
+  }
+
   async reorderLiquid(taskId: string, delta: -1 | 1): Promise<void> {
     const state = this.engine.state;
     const target = state.tasks[taskId];

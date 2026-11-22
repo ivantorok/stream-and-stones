@@ -48,6 +48,13 @@ export {
 } from './timeline.js';
 
 export {
+  fuzzyScore,
+  fuzzySearchTasks,
+  type FuzzyScoreResult,
+  type FuzzyTaskMatch,
+} from './fuzzy.js';
+
+export {
   extractWikilinks,
   parseTaskMarkdown,
   serializeTaskMarkdown,

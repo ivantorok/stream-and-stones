@@ -111,6 +111,7 @@ export interface DomClassList {
 export interface DomStyle {
   transform: string;
   opacity: string;
+  display?: string;
 }
 
 export interface DomEvent {

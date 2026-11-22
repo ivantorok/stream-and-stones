@@ -3,6 +3,7 @@ import {
   DEFAULT_KEYBINDINGS,
   formatActionKeyLabel,
   formatDurationBadge,
+  fuzzySearchTasks,
   sliceVisibleInputWindow,
   toTaskMap,
   type ControlActionId,
@@ -773,6 +774,7 @@ function formatBoundedInputPrompt(
 }
 
 function renderPrompt(
+  state: EngineState,
   ui: TuiUiState,
   slots: readonly TimelineSlot[],
   cols: number,
@@ -798,11 +800,32 @@ function renderPrompt(
     );
   }
   if (mode.kind === 'append') {
+    const selectedIdx = mode.selectedMatchIndex ?? 0;
+    const q = mode.buffer.trim();
+    const allTasks = Object.values(state.tasks);
+    const matches = q.length > 0 ? fuzzySearchTasks(allTasks, q, state, { limit: 5 }) : [];
+    let suffix = '(Enter: save · ^w/^u: edit · Esc: cancel)';
+    if (q.length > 0) {
+      if (selectedIdx > 0 && matches[selectedIdx - 1]) {
+        const chosen = matches[selectedIdx - 1]!;
+        const statusMark = chosen.task.status === 'done' ? '[✓]' : '[○]';
+        const qLabel = chosen.inAgenda
+          ? 'Agenda'
+          : chosen.inTriage
+            ? 'Triage'
+            : chosen.inLater
+              ? 'Later'
+              : 'Vault';
+        suffix = `(Re-add: "${truncate(chosen.task.title, 20)}" ${statusMark} <${qLabel}> · Enter: re-add · ↓/↑: choose)`;
+      } else if (matches.length > 0) {
+        suffix = `(Create new · ${matches.length} match(es) · ↓/↑: choose match · Enter: save)`;
+      }
+    }
     return formatBoundedInputPrompt(
       `${ANSI.cyan}${mode.promptLabel}:${ANSI.reset} `,
       mode.buffer,
       mode.cursor,
-      '(Enter: save · ^w/^u: edit · Esc: cancel)',
+      suffix,
       cols,
     );
   }
@@ -884,7 +907,7 @@ function renderFooter(
   const subOpenKey = k('task.openSubAgenda', 2).split('/').pop() ?? k('task.openSubAgenda');
   const subBackKey = k('subAgenda.back');
 
-  const prompt = renderPrompt(ui, slots, cols);
+  const prompt = renderPrompt(state, ui, slots, cols);
   if (prompt) {
     lines.push(prompt);
   } else if (ui.statusMessage) {
@@ -899,6 +922,21 @@ function renderFooter(
     hints = 'r: replace (archive snapshot) · a/Enter: append · u: undo triage';
   } else if (ui.inputMode.kind === 'confirm-quit') {
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
+  } else if (ui.inputMode.kind === 'append') {
+    const selectedIdx = ui.inputMode.selectedMatchIndex ?? 0;
+    const q = ui.inputMode.buffer.trim();
+    const allTasks = Object.values(state.tasks);
+    const matches = q.length > 0 ? fuzzySearchTasks(allTasks, q, state, { limit: 5 }) : [];
+    const totalChoices = 1 + matches.length;
+    if (matches.length > 0) {
+      const choiceLabel =
+        selectedIdx === 0
+          ? `Create new: "${truncate(q, 20)}"`
+          : `Re-add: "${truncate(matches[selectedIdx - 1]!.task.title, 20)}" (${matches[selectedIdx - 1]!.task.status})`;
+      hints = `[${selectedIdx + 1}/${totalChoices}] ${choiceLabel} · ↓/↑ or ^n/^p: choose · Enter: confirm · Esc: cancel`;
+    } else {
+      hints = 'Enter: create · ^w/^u: edit · Esc: cancel';
+    }
   } else if (ui.showLater) {
     hints = ui.searchQuery
       ? `/${ui.searchQuery} · ${k('view.searchNext')}/${k('view.searchPrev')}: next · ${k('task.promote')}: now · ${durPair}: dur · ${k('task.done')}: done · Esc: clear`
