@@ -105,16 +105,22 @@ function renderHeader(
     titleLine = `${left}${' '.repeat(gap)}${right}`;
   } else {
     // Tight terminal fallback: drop optional history/brand/later padding so header never wraps
-    const compactLeft = tabs;
+    const compactTabs = [
+      tab('1', 'Dump', state.phase === 'dump' && !ui.showLater),
+      tab('2', triageCount > 0 ? `Tri(${triageCount})` : 'Tri', state.phase === 'triage' && !ui.showLater),
+      tab('3', activeNowCount > 0 ? `Ag(${activeNowCount})` : 'Ag', state.phase === 'agenda' && !ui.showLater),
+    ].join(' ');
     const compactRightWithLater = laterBadge ? `${laterBadge}  ${clock}` : clock;
-    const rightFits = visibleLength(compactLeft) + 1 + visibleLength(compactRightWithLater) <= cols;
-    const compactRight = rightFits ? compactRightWithLater : clock;
+    const fullTabsFitWithLater = visibleLength(tabs) + 1 + visibleLength(compactRightWithLater) <= cols;
+    const fullTabsFit = visibleLength(tabs) + 1 + visibleLength(clock) <= cols;
+    const chosenLeft = fullTabsFit ? tabs : compactTabs;
+    const compactRight = fullTabsFitWithLater ? compactRightWithLater : clock;
     const remaining = cols - visibleLength(compactRight) - 1;
-    if (visibleLength(compactLeft) <= remaining) {
-      const compactGap = Math.max(1, cols - visibleLength(compactLeft) - visibleLength(compactRight));
-      titleLine = `${compactLeft}${' '.repeat(compactGap)}${compactRight}`;
+    if (visibleLength(chosenLeft) <= remaining) {
+      const compactGap = Math.max(1, cols - visibleLength(chosenLeft) - visibleLength(compactRight));
+      titleLine = `${chosenLeft}${' '.repeat(compactGap)}${compactRight}`;
     } else {
-      const clippedLeft = truncate(stripAnsi(compactLeft), Math.max(1, remaining));
+      const clippedLeft = truncate(stripAnsi(chosenLeft), Math.max(1, remaining));
       const compactGap = Math.max(1, cols - clippedLeft.length - visibleLength(compactRight));
       titleLine = `${clippedLeft}${' '.repeat(compactGap)}${compactRight}`;
     }
@@ -183,7 +189,7 @@ function renderDumpPhase(
     quietLine.length > 0 ? centerLine(quietLine, cols) : '',
   ];
 
-  const topPad = Math.max(1, Math.floor((bodyBudget - block.length) / 2));
+  const topPad = Math.max(0, Math.floor((bodyBudget - block.length) / 2));
   const lines: string[] = [];
   for (let i = 0; i < topPad; i++) {
     lines.push('');
@@ -199,7 +205,7 @@ function renderTriagePhase(
   bodyBudget: number,
 ): string[] {
   const queue = state.triageQueue;
-  const lines: string[] = [''];
+  const lines: string[] = ui.showInspector && bodyBudget < 13 ? [] : [''];
 
   if (queue.length === 0) {
     lines.push(`${ANSI.green}${truncate('Queue clear.', cols)}${ANSI.reset}`);
@@ -388,15 +394,15 @@ function renderAgendaPhase(
   cols: number,
   bodyBudget: number,
 ): string[] {
-  const lines: string[] = [''];
+  const lines: string[] = ui.showInspector && bodyBudget < 10 ? [] : [''];
 
   if (slots.length === 0) {
     lines.push(`${ANSI.gray}${truncate('Stream is clear. [1] Dump · [a] Append · [L] Later', cols)}${ANSI.reset}`);
     return lines;
   }
 
-  const taskMap = toTaskMap(Object.values(state.tasks));
-  const inspectorLines = ui.showInspector
+  const taskMap = ui.showInspector ? toTaskMap(Object.values(state.tasks)) : null;
+  const inspectorLines = ui.showInspector && taskMap
     ? renderInspector(taskMap, slots[ui.selectedIndex], cols)
     : [];
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
@@ -425,9 +431,10 @@ function renderAgendaPhase(
       continue;
     }
 
+    const linkedCount = slot.linkedTodoCount ?? 0;
     const extraRollup =
-      slot.durationMinutes > slot.task.duration
-        ? ` · +${slot.durationMinutes - slot.task.duration}m (${calculateRollupSummary(slot.task.id, taskMap).linkedTodoCount} links)`
+      slot.durationMinutes > slot.task.duration && linkedCount > 0
+        ? ` · +${slot.durationMinutes - slot.task.duration}m (${linkedCount} links)`
         : '';
     const tag = slot.anchored ? '[KŐ]  ' : '[TASK]';
     const rawLine = `${range} ${tag} ${slot.task.title} (${slot.durationMinutes}m${extraRollup})`;

@@ -3,7 +3,9 @@ import {
   DURATION_STEPS_MINUTES,
   extractWikilinks,
   generateTaskId,
+  parseDueInput,
   parseTaskMarkdown,
+  reconcileEngineState,
   sanitizeSlug,
   serializeTaskMarkdown,
   stepDurationDown,
@@ -335,6 +337,45 @@ describe('Parser, serializer, IDs & duration stepping', () => {
 
     const doneParsed = parseTaskMarkdown(md.replace('status: TODO', 'status: Done'));
     expect(doneParsed.status).toBe('done');
+  });
+
+  it('keeps unquoted bracketed scalar titles as strings, enforces strict parseDueInput, and deduplicates tasks in reconcileEngineState', () => {
+    const bracketTitleMd = [
+      '---',
+      'id: "2026-11-22-0730-br01-wip"',
+      'title: [WIP]',
+      'status: todo',
+      'anchored:',
+      'due:',
+      'duration:',
+      'links: []',
+      '---',
+      '',
+      '# [WIP]',
+      '',
+    ].join('\n');
+
+    const parsed = parseTaskMarkdown(bracketTitleMd);
+    expect(parsed.title).toBe('[WIP]');
+    expect(parsed.anchored).toBe(false);
+    expect(parsed.due).toBeUndefined();
+    expect(parsed.duration).toBe(30);
+
+    // parseDueInput rejects V8 Date.parse quirks like bare numbers ("9", "12") or date-only strings
+    const ref = new Date(2026, 10, 22, 17, 23, 0, 0);
+    expect(parseDueInput('9:05', ref)).toBe('2026-11-22T09:05:00');
+    expect(parseDueInput('2026-11-22T18:30:00', ref)).toBe('2026-11-22T18:30:00');
+    expect(parseDueInput('2026-11-22 18:30', ref)).toBe('2026-11-22 18:30');
+    expect(() => parseDueInput('9', ref)).toThrow(/invalid due/i);
+    expect(() => parseDueInput('12', ref)).toThrow(/invalid due/i);
+    expect(() => parseDueInput('2026-11-22', ref)).toThrow(/invalid due/i);
+
+    // reconcileEngineState never enqueues duplicate task IDs twice
+    const dupA: TaskNode = { ...parsed, title: 'Canonical Copy' };
+    const dupB: TaskNode = { ...parsed, title: 'Conflict Copy' };
+    const reconciled = reconcileEngineState([dupA, dupB], null);
+    expect(reconciled.triageQueue).toEqual([parsed.id]);
+    expect(reconciled.tasks[parsed.id]?.title).toBe('Canonical Copy');
   });
 
   it('follows the exact Checkpoint v1 UX duration stepping scale', () => {

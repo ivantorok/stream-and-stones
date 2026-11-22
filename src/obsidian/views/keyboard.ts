@@ -84,6 +84,22 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
+  // Ctrl+d finishes Brain Dump from Normal mode as well (parity with Insert mode & TUI)
+  if (
+    ev.ctrlKey &&
+    !ev.metaKey &&
+    !ev.altKey &&
+    key.toLowerCase() === 'd' &&
+    snapshot.phase === 'dump' &&
+    !host.laterDrawerOpen
+  ) {
+    ev.preventDefault();
+    host.dumpNormalMode = false;
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.finishDump());
+    return;
+  }
+
   // Vim Ctrl+d / Ctrl+u half-page navigation in Agenda and Later drawer
   if (ev.ctrlKey && !ev.metaKey && !ev.altKey && (host.laterDrawerOpen || snapshot.phase === 'agenda')) {
     const lower = key.toLowerCase();
@@ -192,11 +208,19 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
       host.dumpNormalMode = false;
       host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.finishDump());
-    } else if (key === 'i' || key === 'a' || key === 'Enter') {
+    } else if (key === 'i' || key === 'a' || key === 'I' || key === 'A' || key === 'Enter') {
       ev.preventDefault();
       host.setDumpNormalMode(false, snapshot);
       if (host.dom.dumpInputEl && host.dom.dumpInputEl.isConnected !== false) {
         host.dom.dumpInputEl.focus?.();
+        if ((key === 'I' || key === 'A') && typeof host.dom.dumpInputEl.setSelectionRange === 'function') {
+          const pos = key === 'I' ? 0 : (host.dom.dumpInputEl.value ?? '').length;
+          try {
+            host.dom.dumpInputEl.setSelectionRange(pos, pos);
+          } catch {
+            // Ignore inputs that disallow selection ranges
+          }
+        }
       } else {
         host.pendingFocusTarget = 'dump';
         host.renderSnapshot(snapshot);
@@ -308,14 +332,18 @@ function handleLaterKeyDown(
 
   if (key === '+' || key === '=' || key === ']') {
     ev.preventDefault();
-    host.pendingFocusTarget = 'root';
+    if (stepDurationUp(selected.duration) !== selected.duration) {
+      host.pendingFocusTarget = 'root';
+    }
     host.runAsync(() => host.viewModel.stepDuration(selected.id, 'up'));
     return;
   }
 
   if (key === '-' || key === '[') {
     ev.preventDefault();
-    host.pendingFocusTarget = 'root';
+    if (stepDurationDown(selected.duration) !== selected.duration) {
+      host.pendingFocusTarget = 'root';
+    }
     host.runAsync(() => host.viewModel.stepDuration(selected.id, 'down'));
     return;
   }
@@ -377,15 +405,30 @@ function handleTriageKeyDown(
 
   if ((key === '+' || key === '=' || key === ']') && snapshot.triageCard) {
     ev.preventDefault();
-    host.pendingFocusTarget = 'root';
+    if (stepDurationUp(snapshot.triageCard.duration) !== snapshot.triageCard.duration) {
+      host.pendingFocusTarget = 'root';
+    }
     host.runAsync(() => host.viewModel.stepDuration(snapshot.triageCard!.id, 'up'));
     return;
   }
 
   if ((key === '-' || key === '[') && snapshot.triageCard) {
     ev.preventDefault();
-    host.pendingFocusTarget = 'root';
+    if (stepDurationDown(snapshot.triageCard.duration) !== snapshot.triageCard.duration) {
+      host.pendingFocusTarget = 'root';
+    }
     host.runAsync(() => host.viewModel.stepDuration(snapshot.triageCard!.id, 'down'));
+    return;
+  }
+
+  if (key === 's' && snapshot.triageCard) {
+    ev.preventDefault();
+    if (snapshot.triageCard.anchored) {
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.unanchorStone(snapshot.triageCard!.id));
+    } else {
+      host.viewModel.setTransientStatus('Send to Now (l) to anchor as a Stone on the timeline.');
+    }
     return;
   }
 

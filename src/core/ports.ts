@@ -49,7 +49,9 @@ export function reconcileEngineState(
 ): EngineState {
   const taskRecord: Record<string, TaskNode> = {};
   for (const task of tasks) {
-    taskRecord[task.id] = cloneTaskNode(task);
+    if (!(task.id in taskRecord)) {
+      taskRecord[task.id] = cloneTaskNode(task);
+    }
   }
 
   const assigned = new Set<string>();
@@ -82,7 +84,7 @@ export function reconcileEngineState(
   }
 
   // Deterministically order any unindexed tasks by ID (which begins with YYYY-MM-DD-HHmm)
-  const unindexed = tasks
+  const unindexed = Object.values(taskRecord)
     .filter((t) => !assigned.has(t.id) && t.status === 'todo')
     .sort((a, b) => a.id.localeCompare(b.id));
 

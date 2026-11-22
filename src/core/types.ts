@@ -36,6 +36,7 @@ export interface TaskSlot {
   end: Date;
   durationMinutes: number;
   anchored: boolean;
+  linkedTodoCount?: number;
 }
 
 export interface GhostSlot {

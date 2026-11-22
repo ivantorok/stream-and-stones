@@ -1,11 +1,9 @@
 import {
-  calculateRollupSummary,
   floorToMinute,
   formatHHMM,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
   parseDueInput,
-  toTaskMap,
   type EngineState,
   type GhostSlot,
   type QuickAddPlacement,
@@ -192,8 +190,6 @@ export class ObsidianViewModel {
     let derived = this.cachedDerived;
     if (derived === null || derived.state !== state || derived.minuteMs !== minuteMs) {
       const rawSlots = this.engine.getTimeline(now);
-      const needsLinkLookup = rawSlots.some((slot) => slot.kind === 'task' && slot.task.links.length > 0);
-      const taskMap = needsLinkLookup ? toTaskMap(Object.values(state.tasks)) : null;
 
       const timeline: ObsidianTimelineSlotView[] = rawSlots.map((slot) => {
         if (slot.kind === 'ghost') {
@@ -207,10 +203,6 @@ export class ObsidianViewModel {
             durationMinutes: slot.durationMinutes,
           };
         }
-        const linkedTodoCount =
-          taskMap !== null && slot.task.links.length > 0
-            ? calculateRollupSummary(slot.task.id, taskMap).linkedTodoCount
-            : 0;
         return {
           kind: 'task',
           task: slot.task,
@@ -220,7 +212,7 @@ export class ObsidianViewModel {
           endFormatted: formatHHMM(slot.end),
           ownDurationMinutes: slot.task.duration,
           rollupDurationMinutes: slot.durationMinutes,
-          linkedTodoCount,
+          linkedTodoCount: slot.linkedTodoCount ?? 0,
           anchored: slot.anchored,
         };
       });

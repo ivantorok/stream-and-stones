@@ -167,6 +167,7 @@ export class FsTaskRepository implements TaskRepository {
     const tasks: TaskNode[] = [];
     const warnings: string[] = [];
     const nextIdToFilename = new Map<string, string>();
+    const nextIdToTaskIndex = new Map<string, number>();
 
     const mdEntries = entries
       .filter((entry) => entry.isFile() && entry.name.endsWith('.md') && !entry.name.startsWith('.'))
@@ -203,7 +204,25 @@ export class FsTaskRepository implements TaskRepository {
 
       for (const result of batchResults) {
         if (result.task) {
+          const existingName = nextIdToFilename.get(result.task.id);
+          if (existingName !== undefined) {
+            const canonicalName = toFilename(result.task.id);
+            if (result.name === canonicalName && existingName !== canonicalName) {
+              const existingIdx = nextIdToTaskIndex.get(result.task.id)!;
+              tasks[existingIdx] = result.task;
+              nextIdToFilename.set(result.task.id, result.name);
+              warnings.push(
+                `Skipped "${existingName}": duplicate task id "${result.task.id}" (preferring canonical "${result.name}").`,
+              );
+            } else {
+              warnings.push(
+                `Skipped "${result.name}": duplicate task id "${result.task.id}" (already loaded from "${existingName}").`,
+              );
+            }
+            continue;
+          }
           nextIdToFilename.set(result.task.id, result.name);
+          nextIdToTaskIndex.set(result.task.id, tasks.length);
           tasks.push(result.task);
         } else if (result.warning) {
           warnings.push(result.warning);

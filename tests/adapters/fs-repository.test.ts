@@ -354,4 +354,27 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     expect(repo.consumeRecentSelfDelete(filename)).toBe(true);
     expect(repo.consumeRecentSelfDelete(filename)).toBe(false);
   });
+
+  it('warns and skips duplicate task IDs across conflict-copy Markdown files without duplicating triage entries', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => '2026-11-22-0730-dup1-task',
+    });
+
+    const created = await engine.captureThought('Original Task', at(17, 23));
+    const originalRaw = await readFile(join(tempDir, `${created.id}.md`), 'utf8');
+    // Simulate a cloud sync conflict copy with the same YAML id
+    await writeFile(
+      join(tempDir, `${created.id} (conflict).md`),
+      originalRaw.replace('Original Task', 'Conflict Copy'),
+      'utf8',
+    );
+
+    const reopened = await PersistentEngine.open(new FsTaskRepository(tempDir));
+    expect(reopened.warnings).toHaveLength(1);
+    expect(reopened.warnings[0]).toContain('duplicate task id');
+    expect(reopened.warnings[0]).toContain('(conflict).md');
+    expect(reopened.engine.state.triageQueue).toEqual([created.id]);
+    expect(reopened.engine.state.tasks[created.id]?.title).toBe('Original Task');
+  });
 });

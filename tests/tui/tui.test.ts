@@ -1246,4 +1246,81 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     controller.reconcileUiAfterReload();
     expect(controller.ui.inputMode.kind).toBe('none');
   });
+
+  it('memoizes getTimeline() per state/minute, supports Dump Normal Ctrl+d, Triage Stone unanchor (s), Later S hint, 7-row Dump prompt, and compact colored 40-col header', async () => {
+    let seq = 0;
+    let currentTime = at(17, 23);
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-p42${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => currentTime);
+
+    // 1. Ultra-short 7-row Brain Dump pane still displays the input prompt (topPad=0, never clipped off!)
+    await typeText(controller, 'Short pane thought');
+    const shortDump = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 60, rows: 7 },
+      ),
+    );
+    expect(shortDump.split('\n')).toHaveLength(7);
+    expect(shortDump).toContain('Short pane thought');
+
+    // 2. Capture, enter Normal mode, and finish Dump via Ctrl+d (parity with Insert mode)
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'escape' });
+    expect(controller.ui.dumpEditing).toBe(false);
+    await press(controller, { name: 'd', ctrl: true });
+    expect(engine.state.phase).toBe('triage');
+    expect(controller.ui.dumpEditing).toBe(true);
+
+    // 3. Triage 's' unanchors an anchored Stone card back to Liquid (and shows hint on Liquid)
+    const triageId = engine.state.triageQueue[0]!;
+    await engine.setAnchored(triageId, true, '2026-11-19T18:00:00');
+    await press(controller, { sequence: 's' });
+    expect(engine.state.tasks[triageId]?.anchored).toBe(false);
+    expect(controller.ui.statusMessage).toContain('Unanchored');
+    await press(controller, { sequence: 's' });
+    expect(controller.ui.statusMessage).toContain('Send to Now');
+
+    // 4. Move to Agenda and verify getTimeline() returns the exact memoized array reference within the same state+minute
+    await press(controller, { sequence: 'l' });
+    expect(engine.state.phase).toBe('agenda');
+    const t1 = controller.getTimeline();
+    const t2 = controller.getTimeline();
+    expect(t2).toBe(t1);
+    currentTime = at(17, 24);
+    const t3 = controller.getTimeline();
+    expect(t3).not.toBe(t1);
+
+    // 5. Compact 40-col header preserves ANSI active-tab highlighting & all 3 tabs without stripping colors
+    const raw40 = renderTui(
+      engine.state,
+      controller.ui,
+      controller.getTimeline(),
+      controller.getNow(),
+      engine.canUndo,
+      engine.canRedo,
+      { cols: 40, rows: 20 },
+    );
+    const headerLineRaw = raw40.split('\n')[0]!;
+    const headerLinePlain = stripAnsi(headerLineRaw);
+    expect(headerLinePlain.length).toBeLessThanOrEqual(40);
+    expect(headerLinePlain).toContain('[1]');
+    expect(headerLinePlain).toContain('[2]');
+    expect(headerLinePlain).toContain('[3]');
+    expect(headerLineRaw).toContain('\x1b[36m'); // cyan active tab highlight preserved!
+
+    // 6. Later 'S' shows helpful Stone hint
+    await press(controller, { sequence: 'd' });
+    await press(controller, { sequence: 'L' });
+    await press(controller, { sequence: 'S' });
+    expect(controller.ui.statusMessage).toContain('Promote to Now');
+  });
 });

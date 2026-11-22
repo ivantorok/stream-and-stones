@@ -1,4 +1,4 @@
-import { calculateRollupDuration, toTaskMap, type TaskCollection } from './graph.js';
+import { calculateRollupSummary, toTaskMap, type TaskCollection } from './graph.js';
 import type { GhostSlot, TaskNode, TaskSlot, TimelineSlot } from './types.js';
 
 const MS_PER_MINUTE = 60_000;
@@ -8,11 +8,13 @@ interface ResolvedStone {
   startMs: number;
   endMs: number;
   durationMinutes: number;
+  linkedTodoCount: number;
 }
 
 interface LiquidEntry {
   task: TaskNode;
   durationMinutes: number;
+  linkedTodoCount: number;
 }
 
 function parseStoneDueMs(task: TaskNode): number {
@@ -31,6 +33,7 @@ function createTaskSlot(
   startMs: number,
   endMs: number,
   durationMinutes: number,
+  linkedTodoCount: number,
 ): TaskSlot {
   return {
     kind: 'task',
@@ -39,6 +42,7 @@ function createTaskSlot(
     end: new Date(endMs),
     durationMinutes,
     anchored: task.anchored,
+    linkedTodoCount,
   };
 }
 
@@ -94,8 +98,12 @@ export function calculateTimeline(
     if (task.anchored) {
       rawStones.push({ task, dueMs: parseStoneDueMs(task), index: i });
     } else {
-      const durationMinutes = calculateRollupDuration(task.id, lookupMap);
-      liquidTasks.push({ task, durationMinutes });
+      const summary = calculateRollupSummary(task.id, lookupMap);
+      liquidTasks.push({
+        task,
+        durationMinutes: summary.rollupMinutes,
+        linkedTodoCount: summary.linkedTodoCount,
+      });
     }
   }
 
@@ -106,7 +114,8 @@ export function calculateTimeline(
   let stoneCursorMs = nowMs;
 
   for (const entry of rawStones) {
-    const durationMinutes = calculateRollupDuration(entry.task.id, lookupMap);
+    const summary = calculateRollupSummary(entry.task.id, lookupMap);
+    const durationMinutes = summary.rollupMinutes;
     const startMs = Math.max(entry.dueMs, stoneCursorMs);
     const endMs = startMs + durationMinutes * MS_PER_MINUTE;
     resolvedStones.push({
@@ -114,6 +123,7 @@ export function calculateTimeline(
       startMs,
       endMs,
       durationMinutes,
+      linkedTodoCount: summary.linkedTodoCount,
     });
     stoneCursorMs = endMs;
   }
@@ -130,7 +140,15 @@ export function calculateTimeline(
       const stone = resolvedStones[stoneIdx]!;
 
       if (cursorMs >= stone.startMs) {
-        slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
+        slots.push(
+          createTaskSlot(
+            stone.task,
+            stone.startMs,
+            stone.endMs,
+            stone.durationMinutes,
+            stone.linkedTodoCount,
+          ),
+        );
         cursorMs = stone.endMs;
         stoneIdx++;
         continue;
@@ -145,13 +163,29 @@ export function calculateTimeline(
       if (Math.round(gapMs / MS_PER_MINUTE) > 0) {
         slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id, liquid.task.id));
       }
-      slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
+      slots.push(
+        createTaskSlot(
+          stone.task,
+          stone.startMs,
+          stone.endMs,
+          stone.durationMinutes,
+          stone.linkedTodoCount,
+        ),
+      );
       cursorMs = stone.endMs;
       stoneIdx++;
     }
 
     const endMs = cursorMs + liquidDurationMs;
-    slots.push(createTaskSlot(liquid.task, cursorMs, endMs, liquid.durationMinutes));
+    slots.push(
+      createTaskSlot(
+        liquid.task,
+        cursorMs,
+        endMs,
+        liquid.durationMinutes,
+        liquid.linkedTodoCount,
+      ),
+    );
     cursorMs = endMs;
   }
 
@@ -161,7 +195,15 @@ export function calculateTimeline(
     if (cursorMs < stone.startMs && Math.round((stone.startMs - cursorMs) / MS_PER_MINUTE) > 0) {
       slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id));
     }
-    slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
+    slots.push(
+      createTaskSlot(
+        stone.task,
+        stone.startMs,
+        stone.endMs,
+        stone.durationMinutes,
+        stone.linkedTodoCount,
+      ),
+    );
     cursorMs = stone.endMs;
     stoneIdx++;
   }

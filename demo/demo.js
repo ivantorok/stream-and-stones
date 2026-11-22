@@ -148,9 +148,6 @@
       descendants
     };
   }
-  function calculateRollupDuration(rootId, tasks) {
-    return calculateRollupSummary(rootId, tasks).rollupMinutes;
-  }
 
   // src/core/timeline.ts
   var MS_PER_MINUTE = 6e4;
@@ -164,14 +161,15 @@
     }
     return parsed;
   }
-  function createTaskSlot(task, startMs, endMs, durationMinutes) {
+  function createTaskSlot(task, startMs, endMs, durationMinutes, linkedTodoCount) {
     return {
       kind: "task",
       task,
       start: new Date(startMs),
       end: new Date(endMs),
       durationMinutes,
-      anchored: task.anchored
+      anchored: task.anchored,
+      linkedTodoCount
     };
   }
   function createGhostSlot(startMs, endMs, beforeStoneTaskId, beforeLiquidTaskId) {
@@ -202,22 +200,28 @@
       if (task.anchored) {
         rawStones.push({ task, dueMs: parseStoneDueMs(task), index: i });
       } else {
-        const durationMinutes = calculateRollupDuration(task.id, lookupMap);
-        liquidTasks.push({ task, durationMinutes });
+        const summary = calculateRollupSummary(task.id, lookupMap);
+        liquidTasks.push({
+          task,
+          durationMinutes: summary.rollupMinutes,
+          linkedTodoCount: summary.linkedTodoCount
+        });
       }
     }
     rawStones.sort((a, b) => a.dueMs !== b.dueMs ? a.dueMs - b.dueMs : a.index - b.index);
     const resolvedStones = [];
     let stoneCursorMs = nowMs;
     for (const entry of rawStones) {
-      const durationMinutes = calculateRollupDuration(entry.task.id, lookupMap);
+      const summary = calculateRollupSummary(entry.task.id, lookupMap);
+      const durationMinutes = summary.rollupMinutes;
       const startMs = Math.max(entry.dueMs, stoneCursorMs);
       const endMs = startMs + durationMinutes * MS_PER_MINUTE;
       resolvedStones.push({
         task: entry.task,
         startMs,
         endMs,
-        durationMinutes
+        durationMinutes,
+        linkedTodoCount: summary.linkedTodoCount
       });
       stoneCursorMs = endMs;
     }
@@ -229,7 +233,15 @@
       while (stoneIdx < resolvedStones.length) {
         const stone = resolvedStones[stoneIdx];
         if (cursorMs >= stone.startMs) {
-          slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
+          slots.push(
+            createTaskSlot(
+              stone.task,
+              stone.startMs,
+              stone.endMs,
+              stone.durationMinutes,
+              stone.linkedTodoCount
+            )
+          );
           cursorMs = stone.endMs;
           stoneIdx++;
           continue;
@@ -241,12 +253,28 @@
         if (Math.round(gapMs / MS_PER_MINUTE) > 0) {
           slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id, liquid.task.id));
         }
-        slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
+        slots.push(
+          createTaskSlot(
+            stone.task,
+            stone.startMs,
+            stone.endMs,
+            stone.durationMinutes,
+            stone.linkedTodoCount
+          )
+        );
         cursorMs = stone.endMs;
         stoneIdx++;
       }
       const endMs = cursorMs + liquidDurationMs;
-      slots.push(createTaskSlot(liquid.task, cursorMs, endMs, liquid.durationMinutes));
+      slots.push(
+        createTaskSlot(
+          liquid.task,
+          cursorMs,
+          endMs,
+          liquid.durationMinutes,
+          liquid.linkedTodoCount
+        )
+      );
       cursorMs = endMs;
     }
     while (stoneIdx < resolvedStones.length) {
@@ -254,7 +282,15 @@
       if (cursorMs < stone.startMs && Math.round((stone.startMs - cursorMs) / MS_PER_MINUTE) > 0) {
         slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id));
       }
-      slots.push(createTaskSlot(stone.task, stone.startMs, stone.endMs, stone.durationMinutes));
+      slots.push(
+        createTaskSlot(
+          stone.task,
+          stone.startMs,
+          stone.endMs,
+          stone.durationMinutes,
+          stone.linkedTodoCount
+        )
+      );
       cursorMs = stone.endMs;
       stoneIdx++;
     }
@@ -464,11 +500,15 @@
         continue;
       }
       const rawValue = stripInlineComment(rawLine.slice(colonIdx + 1));
-      if (rawValue === "") {
-        fields[key] = [];
-        currentListKey = key;
-      } else if (rawValue.startsWith("[") && rawValue.endsWith("]")) {
-        fields[key] = parseInlineArray(rawValue);
+      if (key === "links") {
+        if (rawValue === "") {
+          fields[key] = [];
+          currentListKey = key;
+        } else if (rawValue.startsWith("[") && rawValue.endsWith("]")) {
+          fields[key] = parseInlineArray(rawValue);
+        } else {
+          fields[key] = rawValue;
+        }
       } else {
         fields[key] = rawValue;
       }
@@ -616,7 +656,9 @@
   function reconcileEngineState(tasks, meta) {
     const taskRecord = {};
     for (const task of tasks) {
-      taskRecord[task.id] = cloneTaskNode(task);
+      if (!(task.id in taskRecord)) {
+        taskRecord[task.id] = cloneTaskNode(task);
+      }
     }
     const assigned = /* @__PURE__ */ new Set();
     const nowOrder = [];
@@ -645,7 +687,7 @@
         }
       }
     }
-    const unindexed = tasks.filter((t) => !assigned.has(t.id) && t.status === "todo").sort((a, b) => a.id.localeCompare(b.id));
+    const unindexed = Object.values(taskRecord).filter((t) => !assigned.has(t.id) && t.status === "todo").sort((a, b) => a.id.localeCompare(b.id));
     for (const task of unindexed) {
       triageQueue.push(task.id);
       assigned.add(task.id);
@@ -749,14 +791,25 @@
     }
     const hhmmMatch = trimmed.match(/^(\d{1,2}):(\d{2})$/);
     if (hhmmMatch) {
-      const hours = Number(hhmmMatch[1]);
-      const minutes = Number(hhmmMatch[2]);
-      if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+      const hours2 = Number(hhmmMatch[1]);
+      const minutes2 = Number(hhmmMatch[2]);
+      if (hours2 < 0 || hours2 > 23 || minutes2 < 0 || minutes2 > 59) {
         throw new Error(`Invalid time "${trimmed}". Hours must be 00-23 and minutes 00-59.`);
       }
-      return `${formatLocalIsoDate(referenceDate)}T${pad22(hours)}:${pad22(minutes)}:00`;
+      return `${formatLocalIsoDate(referenceDate)}T${pad22(hours2)}:${pad22(minutes2)}:00`;
     }
-    if (Number.isNaN(Date.parse(trimmed))) {
+    const isoDateTimeMatch = trimmed.match(
+      /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/
+    );
+    if (!isoDateTimeMatch || Number.isNaN(Date.parse(trimmed))) {
+      throw new Error(`Invalid due timestamp "${trimmed}". Use HH:MM (e.g. 18:00) or ISO format.`);
+    }
+    const month = Number(isoDateTimeMatch[2]);
+    const day = Number(isoDateTimeMatch[3]);
+    const hours = Number(isoDateTimeMatch[4]);
+    const minutes = Number(isoDateTimeMatch[5]);
+    const seconds = isoDateTimeMatch[6] !== void 0 ? Number(isoDateTimeMatch[6]) : 0;
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
       throw new Error(`Invalid due timestamp "${trimmed}". Use HH:MM (e.g. 18:00) or ISO format.`);
     }
     return trimmed;
@@ -1966,6 +2019,7 @@
       const tasks = [];
       const warnings = [];
       const nextIdToPath = /* @__PURE__ */ new Map();
+      const nextIdToTaskIndex = /* @__PURE__ */ new Map();
       const files = this.vault.getMarkdownFiles().filter((file) => this.isManagedMarkdownPath(file.path)).sort((a, b) => a.path.localeCompare(b.path));
       const livePaths = /* @__PURE__ */ new Set();
       for (const file of files) {
@@ -2014,7 +2068,25 @@
         );
         for (const result of batchResults) {
           if (result.task) {
+            const existingPath = nextIdToPath.get(result.task.id);
+            if (existingPath !== void 0) {
+              const canonicalPath = joinVaultPath(this.tasksFolder, toFilename(result.task.id));
+              if (result.path === canonicalPath && existingPath !== canonicalPath) {
+                const existingIdx = nextIdToTaskIndex.get(result.task.id);
+                tasks[existingIdx] = result.task;
+                nextIdToPath.set(result.task.id, result.path);
+                warnings.push(
+                  `Skipped "${existingPath}": duplicate task id "${result.task.id}" (preferring canonical "${result.path}").`
+                );
+              } else {
+                warnings.push(
+                  `Skipped "${result.path}": duplicate task id "${result.task.id}" (already loaded from "${existingPath}").`
+                );
+              }
+              continue;
+            }
             nextIdToPath.set(result.task.id, result.path);
+            nextIdToTaskIndex.set(result.task.id, tasks.length);
             tasks.push(result.task);
           } else if (result.warning) {
             warnings.push(result.warning);
@@ -2162,8 +2234,6 @@
       let derived = this.cachedDerived;
       if (derived === null || derived.state !== state || derived.minuteMs !== minuteMs) {
         const rawSlots = this.engine.getTimeline(now);
-        const needsLinkLookup = rawSlots.some((slot) => slot.kind === "task" && slot.task.links.length > 0);
-        const taskMap = needsLinkLookup ? toTaskMap(Object.values(state.tasks)) : null;
         const timeline = rawSlots.map((slot) => {
           if (slot.kind === "ghost") {
             return {
@@ -2176,7 +2246,6 @@
               durationMinutes: slot.durationMinutes
             };
           }
-          const linkedTodoCount = taskMap !== null && slot.task.links.length > 0 ? calculateRollupSummary(slot.task.id, taskMap).linkedTodoCount : 0;
           return {
             kind: "task",
             task: slot.task,
@@ -2186,7 +2255,7 @@
             endFormatted: formatHHMM(slot.end),
             ownDurationMinutes: slot.task.duration,
             rollupDurationMinutes: slot.durationMinutes,
-            linkedTodoCount,
+            linkedTodoCount: slot.linkedTodoCount ?? 0,
             anchored: slot.anchored
           };
         });
@@ -2811,6 +2880,13 @@
       host.runAsync(() => host.viewModel.redo());
       return;
     }
+    if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "d" && snapshot.phase === "dump" && !host.laterDrawerOpen) {
+      ev.preventDefault();
+      host.dumpNormalMode = false;
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.finishDump());
+      return;
+    }
     if (ev.ctrlKey && !ev.metaKey && !ev.altKey && (host.laterDrawerOpen || snapshot.phase === "agenda")) {
       const lower = key.toLowerCase();
       if (lower === "d" || lower === "u") {
@@ -2902,11 +2978,18 @@
         host.dumpNormalMode = false;
         host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.finishDump());
-      } else if (key === "i" || key === "a" || key === "Enter") {
+      } else if (key === "i" || key === "a" || key === "I" || key === "A" || key === "Enter") {
         ev.preventDefault();
         host.setDumpNormalMode(false, snapshot);
         if (host.dom.dumpInputEl && host.dom.dumpInputEl.isConnected !== false) {
           host.dom.dumpInputEl.focus?.();
+          if ((key === "I" || key === "A") && typeof host.dom.dumpInputEl.setSelectionRange === "function") {
+            const pos = key === "I" ? 0 : (host.dom.dumpInputEl.value ?? "").length;
+            try {
+              host.dom.dumpInputEl.setSelectionRange(pos, pos);
+            } catch {
+            }
+          }
         } else {
           host.pendingFocusTarget = "dump";
           host.renderSnapshot(snapshot);
@@ -2997,13 +3080,17 @@
     }
     if (key === "+" || key === "=" || key === "]") {
       ev.preventDefault();
-      host.pendingFocusTarget = "root";
+      if (stepDurationUp(selected.duration) !== selected.duration) {
+        host.pendingFocusTarget = "root";
+      }
       host.runAsync(() => host.viewModel.stepDuration(selected.id, "up"));
       return;
     }
     if (key === "-" || key === "[") {
       ev.preventDefault();
-      host.pendingFocusTarget = "root";
+      if (stepDurationDown(selected.duration) !== selected.duration) {
+        host.pendingFocusTarget = "root";
+      }
       host.runAsync(() => host.viewModel.stepDuration(selected.id, "down"));
       return;
     }
@@ -3053,14 +3140,28 @@
     }
     if ((key === "+" || key === "=" || key === "]") && snapshot.triageCard) {
       ev.preventDefault();
-      host.pendingFocusTarget = "root";
+      if (stepDurationUp(snapshot.triageCard.duration) !== snapshot.triageCard.duration) {
+        host.pendingFocusTarget = "root";
+      }
       host.runAsync(() => host.viewModel.stepDuration(snapshot.triageCard.id, "up"));
       return;
     }
     if ((key === "-" || key === "[") && snapshot.triageCard) {
       ev.preventDefault();
-      host.pendingFocusTarget = "root";
+      if (stepDurationDown(snapshot.triageCard.duration) !== snapshot.triageCard.duration) {
+        host.pendingFocusTarget = "root";
+      }
       host.runAsync(() => host.viewModel.stepDuration(snapshot.triageCard.id, "down"));
+      return;
+    }
+    if (key === "s" && snapshot.triageCard) {
+      ev.preventDefault();
+      if (snapshot.triageCard.anchored) {
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.unanchorStone(snapshot.triageCard.id));
+      } else {
+        host.viewModel.setTransientStatus("Send to Now (l) to anchor as a Stone on the timeline.");
+      }
       return;
     }
     if ((key === "x" || key === " ") && snapshot.triageCard) {
@@ -4743,19 +4844,36 @@
       const pointerId = activePointerId;
       activePointerId = null;
       dragLock = "pending";
+      const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
       if (wasHorizontal) {
         host.isDraggingCard = false;
         card.releasePointerCapture?.(pointerId);
-        resetVisual();
+        if (committed) {
+          cancelSwipeRaf();
+          card.classList.remove("is-dragging");
+          const exitDir = deltaX >= 0 ? 1 : -1;
+          card.style.transform = `translate3d(${exitDir * 120}%, 0, 0) rotate(${exitDir * 10}deg)`;
+          card.style.opacity = "0";
+        } else {
+          resetVisual();
+        }
       }
       const pending = host.deferredSnapshot;
       host.deferredSnapshot = null;
-      const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
       if (committed) {
         swipeSubmitted = true;
         host.clearInlineEditors();
         host.pendingFocusTarget = "root";
-        host.runAsync(() => host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx));
+        host.runAsync(async () => {
+          try {
+            await host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx);
+          } catch (err) {
+            swipeSubmitted = false;
+            card.style.opacity = "";
+            resetVisual();
+            throw err;
+          }
+        });
       } else if (pending) {
         host.renderSnapshot(pending);
       }
@@ -5323,7 +5441,12 @@
       }
       const engineState = this.viewModel.engine.state;
       const sameChrome = this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen && this.helpOpen === this.dom.lastRenderedHelpOpen;
-      if (sameChrome && this.hasOpenInlineEditor() && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && this.pendingFocusTarget === null) {
+      const inlineEditorTargetMissing = this.anchoringTaskId !== null && !snapshot.timeline.some(
+        (slot) => slot.kind === "task" && slot.task.id === this.anchoringTaskId
+      ) || this.renamingTaskId !== null && !snapshot.timeline.some(
+        (slot) => slot.kind === "task" && slot.task.id === this.renamingTaskId
+      ) && snapshot.triageCard?.id !== this.renamingTaskId && !(this.laterDrawerOpen && snapshot.laterTasks.some((task) => task.id === this.renamingTaskId));
+      if (sameChrome && this.hasOpenInlineEditor() && !inlineEditorTargetMissing && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && this.pendingFocusTarget === null) {
         if (snapshot.phase === "agenda") {
           updateAgendaClockInPlace(this.dom, snapshot);
         }

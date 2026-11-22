@@ -240,11 +240,15 @@ function parseYamlBlock(yamlText: string): ParsedYamlBlock {
 
     const rawValue = stripInlineComment(rawLine.slice(colonIdx + 1));
 
-    if (rawValue === '') {
-      fields[key] = [];
-      currentListKey = key;
-    } else if (rawValue.startsWith('[') && rawValue.endsWith(']')) {
-      fields[key] = parseInlineArray(rawValue);
+    if (key === 'links') {
+      if (rawValue === '') {
+        fields[key] = [];
+        currentListKey = key;
+      } else if (rawValue.startsWith('[') && rawValue.endsWith(']')) {
+        fields[key] = parseInlineArray(rawValue);
+      } else {
+        fields[key] = rawValue;
+      }
     } else {
       fields[key] = rawValue;
     }

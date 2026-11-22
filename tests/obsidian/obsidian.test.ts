@@ -192,6 +192,17 @@ describe('ObsidianVaultRepository — flat Vault persistence', () => {
 
     await engine.redo();
     expect(vault.files.has(expectedPath)).toBe(true);
+
+    // Duplicate task ID (e.g. Obsidian "Make a copy" / Sync conflict) warns and skips duplicate cleanly
+    const origContent = vault.files.get(expectedPath)!;
+    await vault.create(
+      `StreamAndStones/${created.id} 1.md`,
+      origContent.replace('Obsidian Thought', 'Duplicate Copy'),
+    );
+    const dupOpen = await PersistentEngine.open(new ObsidianVaultRepository(vault, 'StreamAndStones'));
+    expect(dupOpen.warnings.some((w) => w.includes('duplicate task id'))).toBe(true);
+    expect(dupOpen.engine.state.triageQueue).toEqual([created.id]);
+    expect(dupOpen.engine.state.tasks[created.id]?.title).toBe('Obsidian Thought');
   });
 });
 

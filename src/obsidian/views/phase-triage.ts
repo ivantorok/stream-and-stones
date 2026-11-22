@@ -244,21 +244,41 @@ export function renderSwipeCard(
     activePointerId = null;
     dragLock = 'pending';
 
+    const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
+
     if (wasHorizontal) {
       host.isDraggingCard = false;
       card.releasePointerCapture?.(pointerId);
-      resetVisual();
+      if (committed) {
+        // Keep the committed card gliding off-axis until Vault write + re-render swaps to the next card
+        // (avoids a snap-back flicker on slower mobile flash storage)
+        cancelSwipeRaf();
+        card.classList.remove('is-dragging');
+        const exitDir = deltaX >= 0 ? 1 : -1;
+        card.style.transform = `translate3d(${exitDir * 120}%, 0, 0) rotate(${exitDir * 10}deg)`;
+        card.style.opacity = '0';
+      } else {
+        resetVisual();
+      }
     }
 
     const pending = host.deferredSnapshot;
     host.deferredSnapshot = null;
 
-    const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
     if (committed) {
       swipeSubmitted = true;
       host.clearInlineEditors();
       host.pendingFocusTarget = 'root';
-      host.runAsync(() => host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx));
+      host.runAsync(async () => {
+        try {
+          await host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx);
+        } catch (err) {
+          swipeSubmitted = false;
+          card.style.opacity = '';
+          resetVisual();
+          throw err;
+        }
+      });
     } else if (pending) {
       host.renderSnapshot(pending);
     }

@@ -150,6 +150,11 @@ export class TuiController {
   public readonly ui: TuiUiState;
   private readonly nowFn: () => Date;
   private readonly onOpenTaskFile?: (filePath: string) => void | Promise<void>;
+  private cachedTimeline: {
+    readonly state: EngineState;
+    readonly minuteMs: number;
+    readonly slots: TimelineSlot[];
+  } | null = null;
 
   constructor(
     public readonly engine: PersistentEngine,
@@ -167,8 +172,21 @@ export class TuiController {
   }
 
   getTimeline(): TimelineSlot[] {
-    const slots = this.engine.getTimeline(this.getNow());
-    clampUiSelection(this.ui, this.engine.state, slots);
+    const state = this.engine.state;
+    const now = this.getNow();
+    const minuteMs = now.getTime();
+    let slots: TimelineSlot[];
+    if (
+      this.cachedTimeline !== null &&
+      this.cachedTimeline.state === state &&
+      this.cachedTimeline.minuteMs === minuteMs
+    ) {
+      slots = this.cachedTimeline.slots;
+    } else {
+      slots = this.engine.getTimeline(now);
+      this.cachedTimeline = { state, minuteMs, slots };
+    }
+    clampUiSelection(this.ui, state, slots);
     return slots;
   }
 
@@ -469,7 +487,7 @@ export class TuiController {
       await this.switchToPhase('agenda');
       return 'continue';
     }
-    if (key.name === 'escape') {
+    if (key.name === 'escape' || (key.ctrl && key.name === 'd')) {
       this.ui.dumpEditing = true;
       await this.engine.finishDump();
       this.setStatus(
@@ -725,6 +743,17 @@ export class TuiController {
         const title = this.engine.state.tasks[topId]?.title ?? topId;
         await this.engine.setStatus(topId, 'done');
         this.setStatus(`Marked "${title}" done.`);
+      }
+      return 'continue';
+    }
+    if (seq === 's') {
+      const topId = this.engine.state.triageQueue[0];
+      const topTask = topId ? this.engine.state.tasks[topId] : undefined;
+      if (topTask?.anchored) {
+        await this.engine.setAnchored(topTask.id, false);
+        this.setStatus(`Unanchored "${topTask.title}" back to Liquid.`);
+      } else if (topTask) {
+        this.setStatus('Send to Now (l) to anchor as a Stone on the timeline.');
       }
       return 'continue';
     }
@@ -1165,6 +1194,11 @@ export class TuiController {
       } else {
         this.setStatus('Promote to Now (l) to anchor as a Stone on the timeline.');
       }
+      return 'continue';
+    }
+
+    if (seq === 'S') {
+      this.setStatus('Promote to Now (l) to schedule as a Stone on the timeline.');
       return 'continue';
     }
 

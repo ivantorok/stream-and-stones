@@ -2139,4 +2139,95 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('supports Dump Normal I/A/Ctrl+d, Triage Stone unanchor (s) & zero-rebuild duration bounds, Fast Path 0 orphaned-editor dismissal, and flicker-free committed mobile swipe', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000, swipeThresholdPx: 60 }),
+      saveSettings: async () => {},
+      nowFn: () => at(17, 23),
+      idGenerator: () => `2026-11-19-1723-p43${String(++seq).padStart(2, '0')}-item`,
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // 1. Dump Normal mode supports I (start), A (end), and Ctrl+d (finish dump)
+    const dumpInput = container.byRole('dump-input');
+    dumpInput.value = 'Draft thought';
+    dumpInput.dispatch('input');
+    dumpInput.dispatch('keydown', { key: 'Escape' });
+    expect(container.byRole('dump-prompt').getAttribute('data-dump-mode')).toBe('normal');
+
+    container.dispatch('keydown', { key: 'I', target: container });
+    expect(doc.activeElement).toBe(dumpInput);
+    expect(dumpInput.selectionStart).toBe(0);
+
+    dumpInput.dispatch('keydown', { key: 'Escape' });
+    container.dispatch('keydown', { key: 'A', target: container });
+    expect(doc.activeElement).toBe(dumpInput);
+    expect(dumpInput.selectionStart).toBe('Draft thought'.length);
+
+    dumpInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+    await controller.viewModel.submitDumpLine('Second Card');
+
+    // Finish Dump from Normal mode via Ctrl+d
+    dumpInput.dispatch('keydown', { key: 'Escape' });
+    container.dispatch('keydown', { key: 'd', ctrlKey: true, target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+
+    // 2. Triage 's' unanchors an anchored Stone card; min duration bound ('-' at 1m) uses Fast Path 1 (0 DOM rebuild)
+    const firstId = controller.engine.state.triageQueue[0]!;
+    await controller.engine.setAnchored(firstId, true, '2026-11-19T18:00:00');
+    controller.viewModel.tick();
+    container.dispatch('keydown', { key: 's', target: container });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks[firstId]?.anchored).toBe(false);
+
+    // Step duration down to 1m, then press '-' again at boundary -> root DOM node must NOT rebuild
+    for (let i = 0; i < 8; i++) {
+      await controller.viewModel.stepDuration(firstId, 'down');
+    }
+    expect(controller.engine.state.tasks[firstId]?.duration).toBe(1);
+    const triageRootAtMin = container.children[0];
+    container.dispatch('keydown', { key: '-', target: container });
+    await flushMicrotasks();
+    expect(container.children[0]).toBe(triageRootAtMin);
+    expect(container.byRole('status').textContent).toContain('Already at minimum duration (1m)');
+
+    // 3. Committed mobile swipe glides card off-axis (no snap-back to transform='' before re-render!)
+    const swipeCard = container.byRole('triage-card');
+    swipeCard.dispatch('pointerdown', { pointerId: 1, clientX: 100, clientY: 100, button: 0 });
+    swipeCard.dispatch('pointermove', { pointerId: 1, clientX: 190, clientY: 100 });
+    swipeCard.dispatch('pointerup', { pointerId: 1, clientX: 190, clientY: 100 });
+    expect(swipeCard.style.transform).toContain('translate3d(120%, 0, 0)');
+    expect(swipeCard.style.opacity).toBe('0');
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().triageCount).toBe(1);
+
+    // 4. Move remaining item to Agenda, open inline Rename on it, then externally delete it via VaultSync:
+    //    Fast Path 0 MUST detect the missing target and dismiss the orphaned rename form cleanly!
+    await controller.viewModel.acceptAllTriage();
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+    container.dispatch('keydown', { key: 'r', target: container });
+    expect(container.byRole('rename-input')).toBeTruthy();
+
+    const targetPath = controller.getTaskFilePath(firstId);
+    const targetFile = vault.getAbstractFileByPath(targetPath);
+    expect(targetFile).toBeTruthy();
+    await vault.delete(targetFile!);
+    await controller.viewModel.reloadFromVault({ silentIfUnchanged: true });
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'rename-input')).toHaveLength(0);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

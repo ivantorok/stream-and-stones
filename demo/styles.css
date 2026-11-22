@@ -38,6 +38,7 @@
   justify-content: space-between;
   gap: 8px 16px;
   min-height: 38px;
+  flex-shrink: 0;
   border-bottom: 1px solid var(--background-modifier-border);
   padding-bottom: 8px;
   box-sizing: border-box;
@@ -442,7 +443,7 @@
   touch-action: pan-y;
   user-select: none;
   cursor: grab;
-  transition: transform 120ms ease-out, border-color 120ms ease-out;
+  transition: transform 120ms ease-out, border-color 120ms ease-out, opacity 120ms ease-out;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -838,6 +839,11 @@
   flex-shrink: 0;
 }
 
+.sns-later-item.is-editing .sns-slot-duration,
+.sns-later-item.is-editing .sns-later-actions {
+  display: none;
+}
+
 /* Quiet Bottom Footer (Status + Contextual Keyhints) */
 .sns-footer {
   margin-top: auto;
@@ -849,6 +855,7 @@
   justify-content: space-between;
   gap: 6px 14px;
   min-height: 32px;
+  flex-shrink: 0;
   box-sizing: border-box;
 }
 

@@ -225,6 +225,7 @@ export class ObsidianVaultRepository implements TaskRepository {
     const tasks: TaskNode[] = [];
     const warnings: string[] = [];
     const nextIdToPath = new Map<string, string>();
+    const nextIdToTaskIndex = new Map<string, number>();
 
     const files = this.vault
       .getMarkdownFiles()
@@ -287,7 +288,25 @@ export class ObsidianVaultRepository implements TaskRepository {
 
       for (const result of batchResults) {
         if (result.task) {
+          const existingPath = nextIdToPath.get(result.task.id);
+          if (existingPath !== undefined) {
+            const canonicalPath = joinVaultPath(this.tasksFolder, toFilename(result.task.id));
+            if (result.path === canonicalPath && existingPath !== canonicalPath) {
+              const existingIdx = nextIdToTaskIndex.get(result.task.id)!;
+              tasks[existingIdx] = result.task;
+              nextIdToPath.set(result.task.id, result.path);
+              warnings.push(
+                `Skipped "${existingPath}": duplicate task id "${result.task.id}" (preferring canonical "${result.path}").`,
+              );
+            } else {
+              warnings.push(
+                `Skipped "${result.path}": duplicate task id "${result.task.id}" (already loaded from "${existingPath}").`,
+              );
+            }
+            continue;
+          }
           nextIdToPath.set(result.task.id, result.path);
+          nextIdToTaskIndex.set(result.task.id, tasks.length);
           tasks.push(result.task);
         } else if (result.warning) {
           warnings.push(result.warning);

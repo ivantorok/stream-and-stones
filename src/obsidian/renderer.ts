@@ -698,9 +698,27 @@ export class StreamAndStonesViewRenderer {
     // Fast path 0: Never tear down an open inline input (quick-add, rename, stone time, ghost, search)
     // due to background clock ticks or VaultSync updates while the user is actively typing.
     // Explicit user actions (Undo, Done, Move, etc.) set pendingFocusTarget !== null and must always re-render.
+    // If an external VaultSync reload deleted/completed the specific task being renamed or anchored,
+    // bail out so the orphaned editor is dismissed cleanly instead of letting Enter fail on a missing task.
+    const inlineEditorTargetMissing =
+      (this.anchoringTaskId !== null &&
+        !snapshot.timeline.some(
+          (slot) => slot.kind === 'task' && slot.task.id === this.anchoringTaskId,
+        )) ||
+      (this.renamingTaskId !== null &&
+        !snapshot.timeline.some(
+          (slot) => slot.kind === 'task' && slot.task.id === this.renamingTaskId,
+        ) &&
+        snapshot.triageCard?.id !== this.renamingTaskId &&
+        !(
+          this.laterDrawerOpen &&
+          snapshot.laterTasks.some((task) => task.id === this.renamingTaskId)
+        ));
+
     if (
       sameChrome &&
       this.hasOpenInlineEditor() &&
+      !inlineEditorTargetMissing &&
       this.dom.activeInlineInputEl !== null &&
       this.dom.activeInlineInputEl.isConnected !== false &&
       this.pendingFocusTarget === null
