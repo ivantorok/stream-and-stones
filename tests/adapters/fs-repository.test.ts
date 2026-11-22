@@ -350,6 +350,14 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     // Reload refreshes cache; Undo deletes the file and marks a one-shot recent self-delete
     await engine.reload();
     expect(await repo.hasUnchangedCachedFiles([filename])).toBe(true);
+
+    // Exported Agenda files written inside rootDir are also cached for zero-echo fs.watch reloads
+    const exportFilename = 'agenda-2026-11-22.md';
+    await repo.writeMarkdownFile(exportFilename, engine.exportAgendaMarkdown(at(17, 23)));
+    expect(await repo.hasUnchangedCachedFiles([exportFilename])).toBe(true);
+    const exportReload = await engine.reload();
+    expect(exportReload.warnings).toEqual([]);
+
     await engine.undo();
     expect(repo.consumeRecentSelfDelete(filename)).toBe(true);
     expect(repo.consumeRecentSelfDelete(filename)).toBe(false);

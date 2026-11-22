@@ -62,7 +62,8 @@ const SELF_DELETE_ECHO_WINDOW_MS = 2_000;
 
 interface ParsedFileCacheEntry {
   readonly raw: string;
-  readonly task: TaskNode;
+  /** `null` marks a known non-task file (e.g. standalone exported Agenda) cached to skip redundant reloads. */
+  readonly task: TaskNode | null;
 }
 
 export class FsTaskRepository implements TaskRepository {
@@ -188,13 +189,13 @@ export class FsTaskRepository implements TaskRepository {
           const fullPath = join(this.rootDir, entry.name);
           try {
             const content = await readFile(fullPath, 'utf8');
-            if (isAgendaExportMarkdown(content)) {
-              this.parsedCache.delete(entry.name);
-              return { name: entry.name };
-            }
             const cached = this.parsedCache.get(entry.name);
             if (cached && cached.raw === content) {
-              return { task: cached.task, name: entry.name };
+              return cached.task ? { task: cached.task, name: entry.name } : { name: entry.name };
+            }
+            if (isAgendaExportMarkdown(content)) {
+              this.parsedCache.set(entry.name, { raw: content, task: null });
+              return { name: entry.name };
             }
             const task = parseTaskMarkdown(content);
             this.parsedCache.set(entry.name, { raw: content, task });
@@ -329,6 +330,9 @@ export class FsTaskRepository implements TaskRepository {
 
     if (isDirectRootChild) {
       await this.withSelfWriteGuard(rel, doWrite);
+      if (isAgendaExportMarkdown(content)) {
+        this.parsedCache.set(rel, { raw: content, task: null });
+      }
     } else {
       await doWrite();
     }

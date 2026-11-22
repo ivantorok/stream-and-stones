@@ -20,14 +20,14 @@ function normalizePath(path: string): string {
   return path.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
 }
 
-function makeTFile(path: string): ObsidianTFile {
+function makeTFile(path: string, stat?: { readonly mtime: number; readonly size: number }): ObsidianTFile {
   const clean = normalizePath(path);
   const slashIdx = clean.lastIndexOf('/');
   const name = slashIdx === -1 ? clean : clean.slice(slashIdx + 1);
   const dotIdx = name.lastIndexOf('.');
   const extension = dotIdx === -1 ? '' : name.slice(dotIdx + 1);
   const basename = dotIdx === -1 ? name : name.slice(0, dotIdx);
-  return { path: clean, name, extension, basename };
+  return stat ? { path: clean, name, extension, basename, stat } : { path: clean, name, extension, basename };
 }
 
 /**
@@ -37,6 +37,7 @@ function makeTFile(path: string): ObsidianTFile {
  */
 export class BrowserMemoryVault implements ObsidianVault {
   private readonly files = new Map<string, string>();
+  private readonly stats = new Map<string, { readonly mtime: number; readonly size: number }>();
   private readonly folders = new Set<string>();
   private readonly eventListeners = new Map<
     ObsidianVaultEventName,
@@ -44,6 +45,7 @@ export class BrowserMemoryVault implements ObsidianVault {
   >();
   private readonly changeListeners = new Set<() => void>();
   private nextEventId = 1;
+  private nextMtime = 1;
 
   public readonly adapter: ObsidianDataAdapter;
 
@@ -63,7 +65,7 @@ export class BrowserMemoryVault implements ObsidianVault {
       write: async (normalizedPath: string, data: string): Promise<void> => {
         const clean = normalizePath(normalizedPath);
         this.ensureParentFolders(clean);
-        this.files.set(clean, data);
+        this.setFileContent(clean, data);
         this.notifyChange();
       },
     };
@@ -101,8 +103,16 @@ export class BrowserMemoryVault implements ObsidianVault {
     }
   }
 
+  private setFileContent(cleanPath: string, data: string): ObsidianTFile {
+    this.files.set(cleanPath, data);
+    const stat = { mtime: this.nextMtime++, size: data.length };
+    this.stats.set(cleanPath, stat);
+    return makeTFile(cleanPath, stat);
+  }
+
   clear(): void {
     this.files.clear();
+    this.stats.clear();
     this.folders.clear();
     this.notifyChange();
   }
@@ -134,8 +144,7 @@ export class BrowserMemoryVault implements ObsidianVault {
     const clean = normalizePath(path);
     const existed = this.files.has(clean);
     this.ensureParentFolders(clean);
-    this.files.set(clean, data);
-    const file = makeTFile(clean);
+    const file = this.setFileContent(clean, data);
     this.emit(existed ? 'modify' : 'create', file);
     this.notifyChange();
     return file;
@@ -145,7 +154,7 @@ export class BrowserMemoryVault implements ObsidianVault {
     const result: ObsidianTFile[] = [];
     for (const path of this.files.keys()) {
       if (path.endsWith('.md')) {
-        result.push(makeTFile(path));
+        result.push(makeTFile(path, this.stats.get(path)));
       }
     }
     return result;
@@ -154,7 +163,7 @@ export class BrowserMemoryVault implements ObsidianVault {
   getAbstractFileByPath(path: string): ObsidianTAbstractFile | null {
     const clean = normalizePath(path);
     if (this.files.has(clean)) {
-      return makeTFile(clean);
+      return makeTFile(clean, this.stats.get(clean));
     }
     if (this.folders.has(clean)) {
       const slashIdx = clean.lastIndexOf('/');
@@ -176,8 +185,7 @@ export class BrowserMemoryVault implements ObsidianVault {
   async create(path: string, data: string): Promise<ObsidianTFile> {
     const clean = normalizePath(path);
     this.ensureParentFolders(clean);
-    this.files.set(clean, data);
-    const file = makeTFile(clean);
+    const file = this.setFileContent(clean, data);
     this.emit('create', file);
     this.notifyChange();
     return file;
@@ -185,14 +193,15 @@ export class BrowserMemoryVault implements ObsidianVault {
 
   async modify(file: ObsidianTFile, data: string): Promise<void> {
     const clean = normalizePath(file.path);
-    this.files.set(clean, data);
-    this.emit('modify', file);
+    const updated = this.setFileContent(clean, data);
+    this.emit('modify', updated);
     this.notifyChange();
   }
 
   async delete(file: ObsidianTAbstractFile): Promise<void> {
     const clean = normalizePath(file.path);
     this.files.delete(clean);
+    this.stats.delete(clean);
     this.emit('delete', file);
     this.notifyChange();
   }

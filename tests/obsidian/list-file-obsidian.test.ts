@@ -46,9 +46,22 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
     const rawExport = await vault.read(exportedFile as any);
     expect(isAgendaExportMarkdown(rawExport)).toBe(true);
 
-    // Reloading vault skips the exported agenda cleanly with zero warnings
+    // Exported Agenda file is cached in parsedCache so delayed VaultSync echoes skip redundant reloads
+    expect(await controller.repository.hasUnchangedCachedFiles([path])).toBe(true);
+
+    // Reloading vault skips the exported agenda cleanly with zero warnings and zero redundant reads
+    const origRead = vault.read.bind(vault);
+    let exportedReadCount = 0;
+    vault.read = async (file) => {
+      if (file.path === path) {
+        exportedReadCount++;
+      }
+      return origRead(file);
+    };
     await controller.reloadFromVault();
     expect(controller.viewModel.getSnapshot().warnings).toEqual([]);
+    expect(exportedReadCount).toBe(0);
+    vault.read = origRead;
 
     // Create a standalone note outside the tasks folder linking only b and a (single layer: sub is not listed)
     await vault.create('Sprint.md', `# Sprint Focus\n\n- [[${b.id}]]\n- [[${a.id}]]\n`);

@@ -90,7 +90,8 @@ const SELF_DELETE_ECHO_WINDOW_MS = 2_000;
 
 interface ParsedFileCacheEntry {
   readonly raw: string;
-  readonly task: TaskNode;
+  /** `null` marks a known non-task file (e.g. standalone exported Agenda) cached to skip redundant reloads. */
+  readonly task: TaskNode | null;
   readonly mtime?: number;
   readonly size?: number;
 }
@@ -257,13 +258,9 @@ export class ObsidianVaultRepository implements TaskRepository {
               cached.mtime === file.stat.mtime &&
               cached.size === file.stat.size
             ) {
-              return { task: cached.task, path: file.path };
+              return cached.task ? { task: cached.task, path: file.path } : { path: file.path };
             }
             const content = await this.readFileFast(file);
-            if (isAgendaExportMarkdown(content)) {
-              this.parsedCache.delete(file.path);
-              return { path: file.path };
-            }
             if (cached && cached.raw === content) {
               if (file.stat && (cached.mtime !== file.stat.mtime || cached.size !== file.stat.size)) {
                 this.parsedCache.set(file.path, {
@@ -273,7 +270,16 @@ export class ObsidianVaultRepository implements TaskRepository {
                   size: file.stat.size,
                 });
               }
-              return { task: cached.task, path: file.path };
+              return cached.task ? { task: cached.task, path: file.path } : { path: file.path };
+            }
+            if (isAgendaExportMarkdown(content)) {
+              this.parsedCache.set(file.path, {
+                raw: content,
+                task: null,
+                mtime: file.stat?.mtime,
+                size: file.stat?.size,
+              });
+              return { path: file.path };
             }
             const task = parseTaskMarkdown(content);
             this.parsedCache.set(file.path, {
@@ -456,6 +462,16 @@ export class ObsidianVaultRepository implements TaskRepository {
         await this.vault.create(vaultPath, content);
       }
     });
+    if (this.isManagedMarkdownPath(vaultPath) && isAgendaExportMarkdown(content)) {
+      const saved = this.vault.getAbstractFileByPath(vaultPath);
+      const stat = isTFile(saved) ? saved.stat : undefined;
+      this.parsedCache.set(vaultPath, {
+        raw: content,
+        task: null,
+        mtime: stat?.mtime,
+        size: stat?.size,
+      });
+    }
     return vaultPath;
   }
 }

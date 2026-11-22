@@ -1,7 +1,9 @@
 import {
+  formatActionKeyLabel,
   formatDurationBadge,
   stepDurationDown,
   stepDurationUp,
+  type ControlActionId,
   type TaskNode,
 } from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
@@ -82,6 +84,9 @@ export function renderAgendaPhase(
 ): DomElement {
   const section = host.el('div', 'sns-agenda-section', undefined, { 'data-role': 'agenda-view' });
 
+  const k = (action: ControlActionId, maxSpecs = 1): string =>
+    formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
+
   if (snapshot.subAgendaTrail.length > 0) {
     const bar = host.el('div', 'sns-sub-agenda-bar', undefined, { 'data-role': 'sub-agenda-bar' });
     bar.appendChild(
@@ -92,7 +97,7 @@ export function renderAgendaPhase(
         () => {
           host.closeSubAgenda();
         },
-        { title: 'Return to parent agenda (< / Backspace)' },
+        { title: `Return to parent agenda (${k('subAgenda.back', 2)})` },
       ),
     );
     const trail = host.el('div', 'sns-sub-agenda-trail');
@@ -102,11 +107,7 @@ export function renderAgendaPhase(
         'sns-breadcrumb-btn',
         'sub-agenda-root',
         () => {
-          host.clearInlineEditors();
-          host.selectedIndex = 0;
-          host.selectedSlotKey = null;
-          host.pendingFocusTarget = 'root';
-          host.viewModel.jumpToSubAgendaDepth(0);
+          host.jumpToSubAgendaDepth(0);
         },
         { title: 'Return to root Agenda' },
       ),
@@ -124,11 +125,7 @@ export function renderAgendaPhase(
             'sns-breadcrumb-btn',
             'sub-agenda-jump',
             () => {
-              host.clearInlineEditors();
-              host.selectedIndex = 0;
-              host.selectedSlotKey = null;
-              host.pendingFocusTarget = 'root';
-              host.viewModel.jumpToSubAgendaDepth(depth);
+              host.jumpToSubAgendaDepth(depth);
             },
             { extraAttrs: { 'data-depth': String(depth) } },
           ),
@@ -151,7 +148,7 @@ export function renderAgendaPhase(
           () => {
             host.openAppendEditor(host.viewModel.getSnapshot());
           },
-          { title: 'Add linked subtask (a)' },
+          { title: `Add linked subtask (${k('task.quickAdd')})` },
         ),
       );
     } else {
@@ -164,7 +161,7 @@ export function renderAgendaPhase(
           () => {
             host.switchToPhase('dump');
           },
-          { title: 'Switch to Brain Dump (1)' },
+          { title: `Switch to Brain Dump (${k('phase.dump')})` },
         ),
       );
     }
@@ -173,6 +170,7 @@ export function renderAgendaPhase(
   }
 
   const list = host.el('div', 'sns-timeline-list', undefined, { 'data-role': 'timeline-list' });
+  const nowOrderSet = new Set(host.viewModel.engine.state.nowOrder);
   let totalLiquids = 0;
   for (const slot of snapshot.timeline) {
     if (slot.kind === 'task' && !slot.anchored) {
@@ -197,6 +195,7 @@ export function renderAgendaPhase(
         {
           canMoveUp: liquidPos > 0,
           canMoveDown: liquidPos !== -1 && liquidPos < totalLiquids - 1,
+          inRootNowOrder: nowOrderSet.has(slot.task.id),
         },
         focusTargets,
       );
@@ -218,9 +217,11 @@ export function renderTaskCard(
   slot: ObsidianTaskSlotView,
   index: number,
   isSelected: boolean,
-  reorder: { canMoveUp: boolean; canMoveDown: boolean },
+  reorder: { canMoveUp: boolean; canMoveDown: boolean; inRootNowOrder?: boolean },
   focusTargets: Map<string, DomElement>,
 ): DomElement {
+  const k = (action: ControlActionId, maxSpecs = 1): string =>
+    formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
   const isEditing =
     host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id;
   const isSearchMatch =
@@ -517,7 +518,9 @@ export function renderTaskCard(
         { title: 'Rename (r)', extraAttrs: { 'data-task-id': slot.task.id } },
       ),
     );
-    if (host.viewModel.engine.state.nowOrder.includes(slot.task.id)) {
+    const inRootNowOrder =
+      reorder.inRootNowOrder ?? host.viewModel.engine.state.nowOrder.includes(slot.task.id);
+    if (inRootNowOrder) {
       actions.appendChild(
         host.button(
           '→',
@@ -529,7 +532,7 @@ export function renderTaskCard(
             host.pendingFocusTarget = 'root';
             host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
           },
-          { title: 'Defer to Later (d)', extraAttrs: { 'data-task-id': slot.task.id } },
+          { title: `Defer to Later (${k('task.defer')})`, extraAttrs: { 'data-task-id': slot.task.id } },
         ),
       );
     }
