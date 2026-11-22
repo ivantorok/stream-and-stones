@@ -40,6 +40,7 @@ export interface ShortcutHint {
 
 export interface RendererDomRefs {
   rootEl: DomElement | null;
+  bodyEl: DomElement | null;
   clockEl: DomElement | null;
   dumpPromptEl: DomElement | null;
   dumpInputEl: DomElement | null;
@@ -72,6 +73,7 @@ export interface RendererDomRefs {
 export function createEmptyDomRefs(): RendererDomRefs {
   return {
     rootEl: null,
+    bodyEl: null,
     clockEl: null,
     dumpPromptEl: null,
     dumpInputEl: null,

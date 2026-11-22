@@ -5,7 +5,7 @@ import {
   handleInlineInputEditShortcuts,
   type RendererHost,
 } from './dom-utils.js';
-import { updateFooterStatusInPlace } from './overlays.js';
+import { refreshKeyhintsInPlace, updateFooterStatusInPlace } from './overlays.js';
 
 export function renderDumpPhase(
   host: RendererHost,
@@ -127,6 +127,15 @@ export function updateDumpPhaseInPlace(
 ): void {
   const dom = host.dom;
   dom.lastRenderedState = host.viewModel.engine.state;
+  if (dom.dumpPromptEl) {
+    const prevMode = dom.dumpPromptEl.getAttribute('data-dump-mode');
+    const nextMode = host.dumpNormalMode ? 'normal' : 'insert';
+    if (prevMode !== nextMode) {
+      dom.dumpPromptEl.classList.toggle('is-normal', host.dumpNormalMode);
+      dom.dumpPromptEl.setAttribute('data-dump-mode', nextMode);
+      refreshKeyhintsInPlace(host, snapshot);
+    }
+  }
   if (dom.clockEl) {
     dom.clockEl.textContent = snapshot.nowFormatted;
   }

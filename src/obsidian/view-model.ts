@@ -1,9 +1,9 @@
 import {
+  calculateRollupSummary,
   floorToMinute,
   formatHHMM,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
-  getReachableTodoDescendants,
   parseDueInput,
   toTaskMap,
   type EngineState,
@@ -209,7 +209,7 @@ export class ObsidianViewModel {
         }
         const linkedTodoCount =
           taskMap !== null && slot.task.links.length > 0
-            ? getReachableTodoDescendants(slot.task.id, taskMap).length
+            ? calculateRollupSummary(slot.task.id, taskMap).linkedTodoCount
             : 0;
         return {
           kind: 'task',

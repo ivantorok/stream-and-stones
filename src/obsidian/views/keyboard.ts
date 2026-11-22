@@ -64,12 +64,13 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
   }
 
   // Mod+Z / Ctrl+R Undo & Redo
+  const isDumpInsertVisible =
+    snapshot.phase === 'dump' && !host.dumpNormalMode && !host.laterDrawerOpen && !host.helpOpen;
   if (mod && key.toLowerCase() === 'z') {
     ev.preventDefault();
     const canRun = ev.shiftKey ? snapshot.canRedo : snapshot.canUndo;
     if (canRun) {
-      host.pendingFocusTarget =
-        snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+      host.pendingFocusTarget = isDumpInsertVisible ? 'dump' : 'root';
     }
     host.runAsync(() => (ev.shiftKey ? host.viewModel.redo() : host.viewModel.undo()));
     return;
@@ -77,8 +78,7 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
   if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === 'r') {
     ev.preventDefault();
     if (snapshot.canRedo) {
-      host.pendingFocusTarget =
-        snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+      host.pendingFocusTarget = isDumpInsertVisible ? 'dump' : 'root';
     }
     host.runAsync(() => host.viewModel.redo());
     return;
@@ -152,16 +152,14 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
   if (key === 'u') {
     ev.preventDefault();
     if (snapshot.canUndo) {
-      host.pendingFocusTarget =
-        snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+      host.pendingFocusTarget = isDumpInsertVisible ? 'dump' : 'root';
     }
     host.runAsync(() => host.viewModel.undo());
     return;
   }
   if (key === 'R') {
     ev.preventDefault();
-    host.pendingFocusTarget =
-      snapshot.phase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+    host.pendingFocusTarget = isDumpInsertVisible ? 'dump' : 'root';
     host.runAsync(() => host.viewModel.reloadFromVault());
     return;
   }
@@ -319,6 +317,17 @@ function handleLaterKeyDown(
     ev.preventDefault();
     host.pendingFocusTarget = 'root';
     host.runAsync(() => host.viewModel.stepDuration(selected.id, 'down'));
+    return;
+  }
+
+  if (key === 's') {
+    ev.preventDefault();
+    if (selected.anchored) {
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.unanchorStone(selected.id));
+    } else {
+      host.viewModel.setTransientStatus('Promote to Now (l) to anchor as a Stone on the timeline.');
+    }
     return;
   }
 

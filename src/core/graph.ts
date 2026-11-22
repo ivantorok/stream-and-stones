@@ -13,6 +13,81 @@ export function toTaskMap(tasks: TaskCollection): ReadonlyMap<string, TaskNode> 
   return map;
 }
 
+export interface RollupSummary {
+  readonly rollupMinutes: number;
+  readonly linkedTodoCount: number;
+  readonly descendants: readonly string[];
+}
+
+function resolveLinkedTask(
+  link: string,
+  taskMap: ReadonlyMap<string, TaskNode>,
+): TaskNode | undefined {
+  const direct = taskMap.get(link);
+  if (direct) {
+    return direct;
+  }
+  let candidate = link.trim();
+  const slashIdx = candidate.lastIndexOf('/');
+  if (slashIdx !== -1) {
+    candidate = candidate.slice(slashIdx + 1);
+  }
+  if (candidate.toLowerCase().endsWith('.md')) {
+    candidate = candidate.slice(0, -3);
+  }
+  return candidate.length > 0 && candidate !== link ? taskMap.get(candidate) : undefined;
+}
+
+/**
+ * Single-pass queue-based BFS rollup calculator returning total rollup duration,
+ * reachable `todo` descendant IDs, and linked subtask count with full cycle protection.
+ */
+export function calculateRollupSummary(
+  rootId: string,
+  tasks: TaskCollection,
+): RollupSummary {
+  const taskMap = toTaskMap(tasks);
+  const root = taskMap.get(rootId);
+  if (!root) {
+    return { rollupMinutes: 0, linkedTodoCount: 0, descendants: [] };
+  }
+
+  let total = normalizeDuration(root.duration);
+  const visited = new Set<string>([root.id]);
+  const descendants: string[] = [];
+  const queue: string[] = [...root.links];
+
+  let head = 0;
+  while (head < queue.length) {
+    const rawLink = queue[head++]!;
+    const node = resolveLinkedTask(rawLink, taskMap);
+    if (!node) {
+      continue;
+    }
+    if (visited.has(node.id)) {
+      continue;
+    }
+    visited.add(node.id);
+
+    if (node.status !== 'todo') {
+      continue;
+    }
+
+    total += normalizeDuration(node.duration);
+    descendants.push(node.id);
+
+    for (const nextLink of node.links) {
+      queue.push(nextLink);
+    }
+  }
+
+  return {
+    rollupMinutes: total,
+    linkedTodoCount: descendants.length,
+    descendants,
+  };
+}
+
 /**
  * Queue-based BFS rollup duration calculator.
  *
@@ -25,49 +100,7 @@ export function calculateRollupDuration(
   rootId: string,
   tasks: TaskCollection,
 ): number {
-  const taskMap = toTaskMap(tasks);
-  const root = taskMap.get(rootId);
-  if (!root) {
-    return 0;
-  }
-
-  let total = normalizeDuration(root.duration);
-  const visited = new Set<string>([root.id]);
-  const queue: string[] = [];
-
-  for (const link of root.links) {
-    if (!visited.has(link)) {
-      queue.push(link);
-    }
-  }
-
-  let head = 0;
-  while (head < queue.length) {
-    const currentId = queue[head++]!;
-    if (visited.has(currentId)) {
-      continue;
-    }
-    visited.add(currentId);
-
-    const node = taskMap.get(currentId);
-    if (!node) {
-      continue;
-    }
-
-    if (node.status !== 'todo') {
-      continue;
-    }
-
-    total += normalizeDuration(node.duration);
-
-    for (const nextLink of node.links) {
-      if (!visited.has(nextLink)) {
-        queue.push(nextLink);
-      }
-    }
-  }
-
-  return total;
+  return calculateRollupSummary(rootId, tasks).rollupMinutes;
 }
 
 /**
@@ -77,36 +110,5 @@ export function getReachableTodoDescendants(
   rootId: string,
   tasks: TaskCollection,
 ): string[] {
-  const taskMap = toTaskMap(tasks);
-  const root = taskMap.get(rootId);
-  if (!root) {
-    return [];
-  }
-
-  const visited = new Set<string>([root.id]);
-  const descendants: string[] = [];
-  const queue: string[] = [...root.links];
-
-  let head = 0;
-  while (head < queue.length) {
-    const currentId = queue[head++]!;
-    if (visited.has(currentId)) {
-      continue;
-    }
-    visited.add(currentId);
-
-    const node = taskMap.get(currentId);
-    if (!node || node.status !== 'todo') {
-      continue;
-    }
-
-    descendants.push(node.id);
-    for (const nextLink of node.links) {
-      if (!visited.has(nextLink)) {
-        queue.push(nextLink);
-      }
-    }
-  }
-
-  return descendants;
+  return [...calculateRollupSummary(rootId, tasks).descendants];
 }

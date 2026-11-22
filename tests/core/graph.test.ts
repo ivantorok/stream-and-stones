@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   calculateRollupDuration,
+  calculateRollupSummary,
   getReachableTodoDescendants,
   type TaskNode,
 } from '../../src/core/index.js';
@@ -91,5 +92,35 @@ describe('calculateRollupDuration — BFS graph walker & cycle protection', () =
     ]);
 
     expect(calculateRollupDuration('root', map)).toBe(35);
+  });
+
+  it('resolves vault-path and .md-suffixed Obsidian wikilinks cleanly in single-pass calculateRollupSummary', () => {
+    const tasks = [
+      makeTask({
+        id: 'root',
+        duration: 15,
+        links: ['StreamAndStones/child-a', 'child-b.md', 'StreamAndStones/child-a.md'],
+      }),
+      makeTask({
+        id: 'child-a',
+        duration: 20,
+        links: ['Nested/grandchild.md', 'StreamAndStones/root'],
+      }),
+      makeTask({ id: 'child-b', duration: 10, links: [] }),
+      makeTask({ id: 'grandchild', duration: 5, links: [] }),
+    ];
+
+    const summary = calculateRollupSummary('root', tasks);
+    expect(summary).toEqual({
+      rollupMinutes: 50,
+      linkedTodoCount: 3,
+      descendants: ['child-a', 'child-b', 'grandchild'],
+    });
+    expect(calculateRollupDuration('root', tasks)).toBe(50);
+    expect(getReachableTodoDescendants('root', tasks)).toEqual([
+      'child-a',
+      'child-b',
+      'grandchild',
+    ]);
   });
 });

@@ -2048,4 +2048,95 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('preserves body scrollTop across full re-renders, pins Quick Append/Search above body, guards multi-touch Triage freeze, keeps Dump+Later focus on Undo, and supports Later Stone unanchor (s)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000, swipeThresholdPx: 60 }),
+      saveSettings: async () => {},
+      nowFn: () => at(17, 23),
+      idGenerator: () => `2026-11-19-1723-p40${String(++seq).padStart(2, '0')}-item`,
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // 1. Clicking [1] Dump tab from Dump Normal mode cleanly exits Normal visual state in-place
+    container.byRole('dump-input').dispatch('keydown', { key: 'Escape' });
+    expect(container.byRole('dump-prompt').getAttribute('data-dump-mode')).toBe('normal');
+    container.byAction('phase-dump').dispatch('click');
+    await flushMicrotasks();
+    expect(container.byRole('dump-prompt').getAttribute('data-dump-mode')).toBe('insert');
+    expect(container.byRole('dump-prompt').classList.contains('is-normal')).toBe(false);
+
+    // 2. Seed two tasks, enter Triage, and verify second-finger pointerdown mid-drag never freezes rendering!
+    await controller.viewModel.submitDumpLine('Swipe Alpha');
+    await controller.viewModel.submitDumpLine('Swipe Beta');
+    await controller.viewModel.finishDump();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+
+    const card = container.byRole('triage-card');
+    card.dispatch('pointerdown', { pointerId: 1, clientX: 200, clientY: 100, button: 0 });
+    card.dispatch('pointermove', { pointerId: 1, clientX: 230, clientY: 100 }); // locks horizontal (isDraggingCard=true)
+    // Accidental second finger touches & lifts without dragging
+    card.dispatch('pointerdown', { pointerId: 2, clientX: 150, clientY: 100, button: 0 });
+    card.dispatch('pointerup', { pointerId: 2, clientX: 150, clientY: 100 });
+    // Finger 1 finishes swipe past threshold -> MUST commit cleanly and NOT deadlock rendering!
+    card.dispatch('pointerup', { pointerId: 1, clientX: 290, clientY: 100 });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().triageCount).toBe(1);
+    expect(container.byRole('triage-title').textContent).toBe('Swipe Beta');
+
+    // Accept remaining triage item -> Agenda
+    await controller.viewModel.acceptAllTriage();
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+
+    // 3. Body scrollTop is preserved across full re-renders (e.g. '+' duration step)
+    const bodyEl = container.queryOne((el) => el.classList.contains('sns-body'));
+    bodyEl.scrollTop = 240;
+    container.dispatch('keydown', { key: '+', target: container });
+    await flushMicrotasks();
+    const bodyElAfter = container.queryOne((el) => el.classList.contains('sns-body'));
+    expect(bodyElAfter.scrollTop).toBe(240);
+
+    // 4. Quick Append ('a') and Search ('/') bars mount pinned under .sns-shell (NOT inside scrolling .sns-body)
+    container.dispatch('keydown', { key: 'a', target: container });
+    const appendBar = container.byRole('append-bar');
+    expect(appendBar.parent?.classList.contains('sns-shell')).toBe(true);
+    container.byRole('append-input').dispatch('keydown', { key: 'Escape' });
+
+    container.dispatch('keydown', { key: '/', target: container });
+    const searchBar = container.byRole('search-bar');
+    expect(searchBar.parent?.classList.contains('sns-shell')).toBe(true);
+    container.byRole('search-input').dispatch('keydown', { key: 'Escape' });
+
+    // 5. Later drawer supports 's' to unanchor a deferred Stone back to Liquid
+    const firstId = controller.engine.state.nowOrder[0]!;
+    await controller.viewModel.anchorStoneAtCurrentPosition(firstId);
+    await controller.viewModel.deferToLater(firstId);
+    container.dispatch('keydown', { key: 'L', target: container });
+    expect(controller.engine.state.tasks[firstId]?.anchored).toBe(true);
+    container.dispatch('keydown', { key: 's', target: container });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks[firstId]?.anchored).toBe(false);
+
+    // 6. Brain Dump + Later drawer open: Undo ('u') keeps focus on .sns-root (never drops focus to null!)
+    container.byAction('phase-dump').dispatch('click');
+    await flushMicrotasks();
+    container.byAction('toggle-later').dispatch('click');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'later-drawer')).toHaveLength(1);
+    container.dispatch('keydown', { key: 'u', target: container });
+    await flushMicrotasks();
+    expect(doc.activeElement).not.toBeNull();
+    expect(doc.activeElement?.classList.contains('sns-root')).toBe(true);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

@@ -1145,4 +1145,105 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     );
     expect(shortFrame.split('\n')).toHaveLength(7);
   });
+
+  it('converges scroll window without clipping indicators, supports Triage Inspector (i), Later Stone unanchor (s), Ctrl+h/I/A editing, and clears stale prompts on external deletion', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-p39${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    // Ctrl+h backspaces in Insert mode; Esc -> I jumps to start, Esc -> A jumps to end
+    await typeText(controller, 'TaskX');
+    await press(controller, { name: 'h', ctrl: true });
+    expect(controller.ui.dumpBuffer).toBe('Task');
+    await press(controller, { name: 'escape' });
+    await press(controller, { sequence: 'I' });
+    expect(controller.ui.dumpEditing).toBe(true);
+    expect(controller.ui.dumpCursor).toBe(0);
+    await typeText(controller, 'Sub ');
+    await press(controller, { name: 'escape' });
+    await press(controller, { sequence: 'A' });
+    expect(controller.ui.dumpCursor).toBe('Sub Task'.length);
+    await typeText(controller, ' 1');
+    await press(controller, { name: 'return' });
+    const subId = engine.state.triageQueue[0]!;
+    expect(engine.state.tasks[subId]?.title).toBe('Sub Task 1');
+
+    // Add Parent linking [[subId]] and 18 more tasks to test Triage Inspector and scroll window convergence
+    await typeText(controller, `Parent [[${subId}]]`);
+    await press(controller, { name: 'return' });
+    for (let i = 1; i <= 18; i++) {
+      await typeText(controller, `Item ${i}`);
+      await press(controller, { name: 'return' });
+    }
+
+    // Enter Triage, move Sub Task 1 -> Now so Parent is top Triage card, toggle Inspector ('i')
+    await press(controller, { name: 'tab' });
+    await press(controller, { sequence: 'l' });
+    await press(controller, { sequence: 'i' });
+    expect(controller.ui.showInspector).toBe(true);
+    const triageInspectorFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 84, rows: 22 },
+      ),
+    );
+    expect(triageInspectorFrame).toContain('Inspector — Parent');
+    expect(triageInspectorFrame).toContain('Linked todo subtasks (1): Sub Task 1 (30m)');
+    await press(controller, { sequence: 'i' }); // close inspector
+    await press(controller, { sequence: 'A' }); // Accept all 19 remaining -> 20 tasks in Agenda
+
+    // Scroll window convergence: 20 tasks, rows=16 (bodyBudget=11, listBudget=10), selectedIndex=5
+    // Previously this overflowed to 11 lines and clipped '▼ ... more below'!
+    controller.ui.selectedIndex = 5;
+    const midScrollFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 84, rows: 16 },
+      ),
+    );
+    expect(midScrollFrame.split('\n')).toHaveLength(16);
+    expect(midScrollFrame).toContain('▲');
+    expect(midScrollFrame).toContain('▼');
+    expect(midScrollFrame).toContain('▸');
+
+    // Anchor selected task as Stone, defer to Later, open Later, unanchor via 's'
+    const targetSlot = controller.getTimeline()[controller.ui.selectedIndex]!;
+    expect(targetSlot.kind).toBe('task');
+    const stoneTaskId = targetSlot.kind === 'task' ? targetSlot.task.id : '';
+    await press(controller, { sequence: 's' });
+    expect(engine.state.tasks[stoneTaskId]?.anchored).toBe(true);
+    await press(controller, { sequence: 'd' });
+    await press(controller, { sequence: 'L' });
+    await press(controller, { sequence: 's' });
+    expect(engine.state.tasks[stoneTaskId]?.anchored).toBe(false);
+    expect(controller.ui.statusMessage).toContain('Unanchored');
+    // Pressing 's' again on now-liquid Later task reports truthful hint
+    await press(controller, { sequence: 's' });
+    expect(controller.ui.statusMessage).toContain('Promote to Now');
+    await press(controller, { sequence: 'L' });
+
+    // Stale rename prompt is cleared when target task is deleted externally and reloaded
+    const firstSlot = controller.getTimeline()[0]!;
+    const firstId = firstSlot.kind === 'task' ? firstSlot.task.id : '';
+    controller.ui.selectedIndex = 0;
+    await press(controller, { sequence: 'r' });
+    expect(controller.ui.inputMode.kind).toBe('rename');
+    await repo.deleteTask(firstId);
+    await engine.reload();
+    controller.reconcileUiAfterReload();
+    expect(controller.ui.inputMode.kind).toBe('none');
+  });
 });

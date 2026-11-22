@@ -194,10 +194,11 @@ function parseYamlBlock(yamlText: string): ParsedYamlBlock {
       if (trimmed.startsWith('#')) {
         continue;
       }
-      if (currentListKey !== null && /^\s*-\s+/.test(rawLine)) {
-        const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ''));
+      if (currentListKey !== null && /^\s*-(?:\s+.*)?$/.test(rawLine)) {
+        const afterDash = rawLine.replace(/^\s*-(?:\s+|$)/, '');
+        const itemText = stripInlineComment(afterDash);
         const list = fields[currentListKey];
-        if (Array.isArray(list)) {
+        if (Array.isArray(list) && itemText.length > 0) {
           list.push(unquoteYamlString(itemText));
         }
         continue;
@@ -205,11 +206,12 @@ function parseYamlBlock(yamlText: string): ParsedYamlBlock {
       throw new Error(`Invalid YAML frontmatter line: "${rawLine}"`);
     }
 
-    if (/^\s*-\s+/.test(rawLine)) {
+    if (/^\s*-(?:\s+.*)?$/.test(rawLine)) {
       if (currentListKey !== null) {
-        const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ''));
+        const afterDash = rawLine.replace(/^\s*-(?:\s+|$)/, '');
+        const itemText = stripInlineComment(afterDash);
         const list = fields[currentListKey];
-        if (Array.isArray(list)) {
+        if (Array.isArray(list) && itemText.length > 0) {
           list.push(unquoteYamlString(itemText));
         }
         continue;
@@ -277,8 +279,9 @@ function parseStatus(value: string | string[] | undefined): TaskStatus {
     throw new Error('Frontmatter field "status" is required.');
   }
   const unquoted = unquoteYamlString(value);
-  if (unquoted === 'todo' || unquoted === 'done') {
-    return unquoted;
+  const lower = unquoted.toLowerCase();
+  if (lower === 'todo' || lower === 'done') {
+    return lower;
   }
   throw new Error(`Frontmatter field "status" must be "todo" or "done", got "${unquoted}".`);
 }

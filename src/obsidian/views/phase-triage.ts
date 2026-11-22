@@ -1,7 +1,6 @@
 import {
-  calculateRollupDuration,
+  calculateRollupSummary,
   formatDurationBadge,
-  getReachableTodoDescendants,
   toTaskMap,
   type TaskNode,
 } from '../../core/index.js';
@@ -120,9 +119,8 @@ export function renderSwipeCard(
   let durLabel = `${task.duration}m`;
   if (task.links.length > 0) {
     const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
-    const rollup = calculateRollupDuration(task.id, taskMap);
-    const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
-    durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+    const summary = calculateRollupSummary(task.id, taskMap);
+    durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
   }
   const stoneSuffix = task.anchored ? '  ·  ◆' : '';
   card.appendChild(
@@ -176,7 +174,7 @@ export function renderSwipeCard(
   };
 
   card.addEventListener('pointerdown', (ev: DomPointerEvent) => {
-    if (swipeSubmitted) {
+    if (swipeSubmitted || activePointerId !== null) {
       return;
     }
     if (ev.button !== undefined && ev.button !== 0) {
@@ -256,15 +254,12 @@ export function renderSwipeCard(
     host.deferredSnapshot = null;
 
     const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
-    if (!cancelled && wasHorizontal && deltaX !== 0) {
-      if (committed) {
-        swipeSubmitted = true;
-        host.clearInlineEditors();
-        host.pendingFocusTarget = 'root';
-      }
+    if (committed) {
+      swipeSubmitted = true;
+      host.clearInlineEditors();
+      host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx));
-    }
-    if (!committed && pending) {
+    } else if (pending) {
       host.renderSnapshot(pending);
     }
   };

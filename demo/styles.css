@@ -382,6 +382,7 @@
   border-radius: 7px;
   border: 1px solid var(--interactive-accent);
   background: var(--background-secondary);
+  flex-shrink: 0;
 }
 
 .sns-root input.sns-inline-input {
@@ -739,7 +740,7 @@
     min-height: 34px;
   }
 
-  .sns-slot-card.is-selected .sns-slot-duration {
+  .sns-slot-card.is-selected:not(.is-editing) .sns-slot-duration {
     opacity: 1;
   }
 
@@ -769,6 +770,7 @@
   border-radius: 7px;
   border: 1px solid var(--interactive-accent);
   background: var(--background-secondary);
+  flex-shrink: 0;
 }
 
 /* Later Drawer */

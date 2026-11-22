@@ -307,6 +307,36 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     expect(parsedUnanchored.due).toBeUndefined();
   });
 
+  it('tolerates empty YAML list items in links/extra properties and case-insensitive status scalars', () => {
+    const md = [
+      '---',
+      'id: "2026-11-22-0700-obs3-empty-dash"',
+      'title: "Empty Dash Task"',
+      'status: TODO',
+      'anchored: false',
+      'duration: 20',
+      'links:',
+      '  -',
+      '  -   ',
+      '  - "[[sub-1]]"',
+      'tags:',
+      '- work',
+      '-',
+      '---',
+      '',
+      '# Empty Dash Task',
+      '',
+    ].join('\n');
+
+    const parsed = parseTaskMarkdown(md);
+    expect(parsed.status).toBe('todo');
+    expect(parsed.links).toEqual(['sub-1']);
+    expect(parsed.extraFrontmatter).toEqual(['tags:', '- work', '-']);
+
+    const doneParsed = parseTaskMarkdown(md.replace('status: TODO', 'status: Done'));
+    expect(doneParsed.status).toBe('done');
+  });
+
   it('follows the exact Checkpoint v1 UX duration stepping scale', () => {
     expect([...DURATION_STEPS_MINUTES]).toEqual([
       1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,

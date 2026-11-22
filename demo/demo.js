@@ -97,71 +97,59 @@
     }
     return map;
   }
-  function calculateRollupDuration(rootId, tasks) {
+  function resolveLinkedTask(link, taskMap) {
+    const direct = taskMap.get(link);
+    if (direct) {
+      return direct;
+    }
+    let candidate = link.trim();
+    const slashIdx = candidate.lastIndexOf("/");
+    if (slashIdx !== -1) {
+      candidate = candidate.slice(slashIdx + 1);
+    }
+    if (candidate.toLowerCase().endsWith(".md")) {
+      candidate = candidate.slice(0, -3);
+    }
+    return candidate.length > 0 && candidate !== link ? taskMap.get(candidate) : void 0;
+  }
+  function calculateRollupSummary(rootId, tasks) {
     const taskMap = toTaskMap(tasks);
     const root = taskMap.get(rootId);
     if (!root) {
-      return 0;
+      return { rollupMinutes: 0, linkedTodoCount: 0, descendants: [] };
     }
     let total = normalizeDuration(root.duration);
-    const visited = /* @__PURE__ */ new Set([root.id]);
-    const queue = [];
-    for (const link of root.links) {
-      if (!visited.has(link)) {
-        queue.push(link);
-      }
-    }
-    let head = 0;
-    while (head < queue.length) {
-      const currentId = queue[head++];
-      if (visited.has(currentId)) {
-        continue;
-      }
-      visited.add(currentId);
-      const node = taskMap.get(currentId);
-      if (!node) {
-        continue;
-      }
-      if (node.status !== "todo") {
-        continue;
-      }
-      total += normalizeDuration(node.duration);
-      for (const nextLink of node.links) {
-        if (!visited.has(nextLink)) {
-          queue.push(nextLink);
-        }
-      }
-    }
-    return total;
-  }
-  function getReachableTodoDescendants(rootId, tasks) {
-    const taskMap = toTaskMap(tasks);
-    const root = taskMap.get(rootId);
-    if (!root) {
-      return [];
-    }
     const visited = /* @__PURE__ */ new Set([root.id]);
     const descendants = [];
     const queue = [...root.links];
     let head = 0;
     while (head < queue.length) {
-      const currentId = queue[head++];
-      if (visited.has(currentId)) {
+      const rawLink = queue[head++];
+      const node = resolveLinkedTask(rawLink, taskMap);
+      if (!node) {
         continue;
       }
-      visited.add(currentId);
-      const node = taskMap.get(currentId);
-      if (!node || node.status !== "todo") {
+      if (visited.has(node.id)) {
         continue;
       }
+      visited.add(node.id);
+      if (node.status !== "todo") {
+        continue;
+      }
+      total += normalizeDuration(node.duration);
       descendants.push(node.id);
       for (const nextLink of node.links) {
-        if (!visited.has(nextLink)) {
-          queue.push(nextLink);
-        }
+        queue.push(nextLink);
       }
     }
-    return descendants;
+    return {
+      rollupMinutes: total,
+      linkedTodoCount: descendants.length,
+      descendants
+    };
+  }
+  function calculateRollupDuration(rootId, tasks) {
+    return calculateRollupSummary(rootId, tasks).rollupMinutes;
   }
 
   // src/core/timeline.ts
@@ -436,21 +424,23 @@
         if (trimmed.startsWith("#")) {
           continue;
         }
-        if (currentListKey !== null && /^\s*-\s+/.test(rawLine)) {
-          const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ""));
+        if (currentListKey !== null && /^\s*-(?:\s+.*)?$/.test(rawLine)) {
+          const afterDash = rawLine.replace(/^\s*-(?:\s+|$)/, "");
+          const itemText = stripInlineComment(afterDash);
           const list = fields[currentListKey];
-          if (Array.isArray(list)) {
+          if (Array.isArray(list) && itemText.length > 0) {
             list.push(unquoteYamlString(itemText));
           }
           continue;
         }
         throw new Error(`Invalid YAML frontmatter line: "${rawLine}"`);
       }
-      if (/^\s*-\s+/.test(rawLine)) {
+      if (/^\s*-(?:\s+.*)?$/.test(rawLine)) {
         if (currentListKey !== null) {
-          const itemText = stripInlineComment(rawLine.replace(/^\s*-\s+/, ""));
+          const afterDash = rawLine.replace(/^\s*-(?:\s+|$)/, "");
+          const itemText = stripInlineComment(afterDash);
           const list = fields[currentListKey];
-          if (Array.isArray(list)) {
+          if (Array.isArray(list) && itemText.length > 0) {
             list.push(unquoteYamlString(itemText));
           }
           continue;
@@ -510,8 +500,9 @@
       throw new Error('Frontmatter field "status" is required.');
     }
     const unquoted = unquoteYamlString(value);
-    if (unquoted === "todo" || unquoted === "done") {
-      return unquoted;
+    const lower = unquoted.toLowerCase();
+    if (lower === "todo" || lower === "done") {
+      return lower;
     }
     throw new Error(`Frontmatter field "status" must be "todo" or "done", got "${unquoted}".`);
   }
@@ -1952,7 +1943,13 @@
         current = current.length > 0 ? `${current}/${segment}` : segment;
         const existing = this.vault.getAbstractFileByPath(current);
         if (!existing) {
-          await this.vault.createFolder(current);
+          try {
+            await this.vault.createFolder(current);
+          } catch (err) {
+            if (!this.vault.getAbstractFileByPath(current)) {
+              throw err;
+            }
+          }
         }
       }
     }
@@ -2179,7 +2176,7 @@
               durationMinutes: slot.durationMinutes
             };
           }
-          const linkedTodoCount = taskMap !== null && slot.task.links.length > 0 ? getReachableTodoDescendants(slot.task.id, taskMap).length : 0;
+          const linkedTodoCount = taskMap !== null && slot.task.links.length > 0 ? calculateRollupSummary(slot.task.id, taskMap).linkedTodoCount : 0;
           return {
             kind: "task",
             task: slot.task,
@@ -2613,6 +2610,7 @@
   function createEmptyDomRefs() {
     return {
       rootEl: null,
+      bodyEl: null,
       clockEl: null,
       dumpPromptEl: null,
       dumpInputEl: null,
@@ -2795,11 +2793,12 @@
       }
       return;
     }
+    const isDumpInsertVisible = snapshot.phase === "dump" && !host.dumpNormalMode && !host.laterDrawerOpen && !host.helpOpen;
     if (mod && key.toLowerCase() === "z") {
       ev.preventDefault();
       const canRun = ev.shiftKey ? snapshot.canRedo : snapshot.canUndo;
       if (canRun) {
-        host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+        host.pendingFocusTarget = isDumpInsertVisible ? "dump" : "root";
       }
       host.runAsync(() => ev.shiftKey ? host.viewModel.redo() : host.viewModel.undo());
       return;
@@ -2807,7 +2806,7 @@
     if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "r") {
       ev.preventDefault();
       if (snapshot.canRedo) {
-        host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+        host.pendingFocusTarget = isDumpInsertVisible ? "dump" : "root";
       }
       host.runAsync(() => host.viewModel.redo());
       return;
@@ -2867,14 +2866,14 @@
     if (key === "u") {
       ev.preventDefault();
       if (snapshot.canUndo) {
-        host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+        host.pendingFocusTarget = isDumpInsertVisible ? "dump" : "root";
       }
       host.runAsync(() => host.viewModel.undo());
       return;
     }
     if (key === "R") {
       ev.preventDefault();
-      host.pendingFocusTarget = snapshot.phase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+      host.pendingFocusTarget = isDumpInsertVisible ? "dump" : "root";
       host.runAsync(() => host.viewModel.reloadFromVault());
       return;
     }
@@ -3006,6 +3005,16 @@
       ev.preventDefault();
       host.pendingFocusTarget = "root";
       host.runAsync(() => host.viewModel.stepDuration(selected.id, "down"));
+      return;
+    }
+    if (key === "s") {
+      ev.preventDefault();
+      if (selected.anchored) {
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.unanchorStone(selected.id));
+      } else {
+        host.viewModel.setTransientStatus("Promote to Now (l) to anchor as a Stone on the timeline.");
+      }
       return;
     }
     if (key === "r") {
@@ -3870,7 +3879,7 @@
           return;
         }
         host.clearInlineEditors();
-        host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+        host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode && !host.laterDrawerOpen && !host.helpOpen ? "dump" : "root";
         host.runAsync(() => host.viewModel.undo());
       },
       { disabled: !snapshot.canUndo, title: "Undo (u)" }
@@ -3886,7 +3895,7 @@
           return;
         }
         host.clearInlineEditors();
-        host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+        host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode && !host.laterDrawerOpen && !host.helpOpen ? "dump" : "root";
         host.runAsync(() => host.viewModel.redo());
       },
       { disabled: !snapshot.canRedo, title: "Redo (Ctrl+r)" }
@@ -3900,7 +3909,7 @@
         "reload",
         () => {
           host.clearInlineEditors();
-          host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode ? "dump" : "root";
+          host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode && !host.laterDrawerOpen && !host.helpOpen ? "dump" : "root";
           host.runAsync(() => host.viewModel.reloadFromVault());
         },
         { title: "Sync from Vault (R)" }
@@ -4138,9 +4147,8 @@
       }
       let durLabel = `${task.duration}m`;
       if (taskMap && task.links.length > 0) {
-        const rollup = calculateRollupDuration(task.id, taskMap);
-        const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
-        durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+        const summary = calculateRollupSummary(task.id, taskMap);
+        durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
       }
       row.appendChild(host.el("span", "sns-slot-duration", durLabel, { "data-role": "later-duration" }));
       const actions = host.el("div", "sns-later-actions");
@@ -4494,6 +4502,15 @@
   function updateDumpPhaseInPlace(host, snapshot) {
     const dom = host.dom;
     dom.lastRenderedState = host.viewModel.engine.state;
+    if (dom.dumpPromptEl) {
+      const prevMode = dom.dumpPromptEl.getAttribute("data-dump-mode");
+      const nextMode = host.dumpNormalMode ? "normal" : "insert";
+      if (prevMode !== nextMode) {
+        dom.dumpPromptEl.classList.toggle("is-normal", host.dumpNormalMode);
+        dom.dumpPromptEl.setAttribute("data-dump-mode", nextMode);
+        refreshKeyhintsInPlace(host, snapshot);
+      }
+    }
     if (dom.clockEl) {
       dom.clockEl.textContent = snapshot.nowFormatted;
     }
@@ -4615,9 +4632,8 @@
     let durLabel = `${task.duration}m`;
     if (task.links.length > 0) {
       const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
-      const rollup = calculateRollupDuration(task.id, taskMap);
-      const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
-      durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+      const summary = calculateRollupSummary(task.id, taskMap);
+      durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
     }
     const stoneSuffix = task.anchored ? "  \xB7  \u25C6" : "";
     card.appendChild(
@@ -4663,7 +4679,7 @@
       card.classList.remove("swipe-now", "swipe-later", "is-dragging");
     };
     card.addEventListener("pointerdown", (ev) => {
-      if (swipeSubmitted) {
+      if (swipeSubmitted || activePointerId !== null) {
         return;
       }
       if (ev.button !== void 0 && ev.button !== 0) {
@@ -4735,15 +4751,12 @@
       const pending = host.deferredSnapshot;
       host.deferredSnapshot = null;
       const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
-      if (!cancelled && wasHorizontal && deltaX !== 0) {
-        if (committed) {
-          swipeSubmitted = true;
-          host.clearInlineEditors();
-          host.pendingFocusTarget = "root";
-        }
+      if (committed) {
+        swipeSubmitted = true;
+        host.clearInlineEditors();
+        host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx));
-      }
-      if (!committed && pending) {
+      } else if (pending) {
         host.renderSnapshot(pending);
       }
     };
@@ -5410,6 +5423,7 @@
         }
       }
       const wasLaterOpen = this.dom.lastRenderedLaterOpen;
+      const prevBodyScrollTop = sameChrome && this.dom.bodyEl && typeof this.dom.bodyEl.scrollTop === "number" ? this.dom.bodyEl.scrollTop : null;
       this.resetDomRefs();
       this.deferredSnapshot = null;
       const focusTargets = /* @__PURE__ */ new Map();
@@ -5424,20 +5438,21 @@
       const shell = this.host.el("div", "sns-shell");
       root.appendChild(shell);
       shell.appendChild(renderHeader(this.host, snapshot));
-      const body = this.host.el("div", "sns-body");
-      shell.appendChild(body);
       if (this.appendOpen && (snapshot.phase !== "dump" || this.laterDrawerOpen)) {
         const { bar, input } = renderQuickAppendBar(this.host);
         this.dom.activeInlineInputEl = input;
         focusTargets.set("append", input);
-        body.appendChild(bar);
+        shell.appendChild(bar);
       }
       if (this.searchOpen && (snapshot.phase !== "dump" || this.laterDrawerOpen)) {
         const { bar, input } = renderSearchBar(this.host);
         this.dom.activeInlineInputEl = input;
         focusTargets.set("search", input);
-        body.appendChild(bar);
+        shell.appendChild(bar);
       }
+      const body = this.host.el("div", "sns-body");
+      this.dom.bodyEl = body;
+      shell.appendChild(body);
       if (snapshot.phase === "dump") {
         if (!this.laterDrawerOpen) {
           const { section, input } = renderDumpPhase(this.host, snapshot);
@@ -5458,17 +5473,26 @@
         root.appendChild(renderHelpOverlay(this.host));
       }
       this.container.appendChild(root);
+      if (prevBodyScrollTop !== null && typeof body.scrollTop === "number") {
+        body.scrollTop = prevBodyScrollTop;
+      }
       this.dom.lastRenderedPhase = snapshot.phase;
       this.dom.lastRenderedState = engineState;
       this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
       this.dom.lastRenderedHelpOpen = this.helpOpen;
       this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
       this.dom.lastRenderedStatusTone = snapshot.statusTone;
-      if (this.laterDrawerOpen && !wasLaterOpen) {
-        this.dom.laterDrawerEl?.scrollIntoView?.({ block: "nearest" });
-      }
       const target = this.pendingFocusTarget;
       this.pendingFocusTarget = null;
+      if (this.laterDrawerOpen && !wasLaterOpen) {
+        this.dom.laterDrawerEl?.scrollIntoView?.({ block: "nearest" });
+      } else if (target !== null) {
+        if (this.laterDrawerOpen) {
+          this.dom.laterItemEls[this.laterSelectedIndex]?.scrollIntoView?.({ block: "nearest" });
+        } else if (snapshot.phase === "agenda") {
+          this.dom.slotCardEls[this.selectedIndex]?.scrollIntoView?.({ block: "nearest" });
+        }
+      }
       let resolvedFocusKey = null;
       if (target !== null) {
         resolvedFocusKey = target === "root" && snapshot.phase === "dump" && !this.dumpNormalMode && !this.helpOpen && !this.laterDrawerOpen && !this.hasOpenInlineEditor() && focusTargets.has("dump") ? "dump" : target;
@@ -5482,7 +5506,7 @@
         }
       }
       if (resolvedFocusKey) {
-        const focusEl = focusTargets.get(resolvedFocusKey);
+        const focusEl = focusTargets.get(resolvedFocusKey) ?? focusTargets.get("root");
         if (focusEl) {
           focusEl.focus?.();
           if (preservedFocusKey === resolvedFocusKey && preservedSelStart !== null && preservedSelEnd !== null && typeof focusEl.setSelectionRange === "function") {

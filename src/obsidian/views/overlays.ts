@@ -1,7 +1,6 @@
 import {
-  calculateRollupDuration,
+  calculateRollupSummary,
   formatDurationBadge,
-  getReachableTodoDescendants,
   toTaskMap,
   type TaskNode,
 } from '../../core/index.js';
@@ -102,7 +101,12 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
       }
       host.clearInlineEditors();
       host.pendingFocusTarget =
-        host.dom.lastRenderedPhase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+        host.dom.lastRenderedPhase === 'dump' &&
+        !host.dumpNormalMode &&
+        !host.laterDrawerOpen &&
+        !host.helpOpen
+          ? 'dump'
+          : 'root';
       host.runAsync(() => host.viewModel.undo());
     },
     { disabled: !snapshot.canUndo, title: 'Undo (u)' },
@@ -120,7 +124,12 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
       }
       host.clearInlineEditors();
       host.pendingFocusTarget =
-        host.dom.lastRenderedPhase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+        host.dom.lastRenderedPhase === 'dump' &&
+        !host.dumpNormalMode &&
+        !host.laterDrawerOpen &&
+        !host.helpOpen
+          ? 'dump'
+          : 'root';
       host.runAsync(() => host.viewModel.redo());
     },
     { disabled: !snapshot.canRedo, title: 'Redo (Ctrl+r)' },
@@ -136,7 +145,12 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
       () => {
         host.clearInlineEditors();
         host.pendingFocusTarget =
-          host.dom.lastRenderedPhase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
+          host.dom.lastRenderedPhase === 'dump' &&
+          !host.dumpNormalMode &&
+          !host.laterDrawerOpen &&
+          !host.helpOpen
+            ? 'dump'
+            : 'root';
         host.runAsync(() => host.viewModel.reloadFromVault());
       },
       { title: 'Sync from Vault (R)' },
@@ -406,9 +420,8 @@ export function renderLaterDrawer(
     }
     let durLabel = `${task.duration}m`;
     if (taskMap && task.links.length > 0) {
-      const rollup = calculateRollupDuration(task.id, taskMap);
-      const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
-      durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+      const summary = calculateRollupSummary(task.id, taskMap);
+      durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
     }
     row.appendChild(host.el('span', 'sns-slot-duration', durLabel, { 'data-role': 'later-duration' }));
 

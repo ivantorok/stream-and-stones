@@ -840,6 +840,10 @@ export class StreamAndStonesViewRenderer {
     }
 
     const wasLaterOpen = this.dom.lastRenderedLaterOpen;
+    const prevBodyScrollTop =
+      sameChrome && this.dom.bodyEl && typeof this.dom.bodyEl.scrollTop === 'number'
+        ? this.dom.bodyEl.scrollTop
+        : null;
     this.resetDomRefs();
     this.deferredSnapshot = null;
 
@@ -859,22 +863,23 @@ export class StreamAndStonesViewRenderer {
 
     shell.appendChild(renderHeader(this.host, snapshot));
 
-    const body = this.host.el('div', 'sns-body');
-    shell.appendChild(body);
-
     if (this.appendOpen && (snapshot.phase !== 'dump' || this.laterDrawerOpen)) {
       const { bar, input } = renderQuickAppendBar(this.host);
       this.dom.activeInlineInputEl = input;
       focusTargets.set('append', input);
-      body.appendChild(bar);
+      shell.appendChild(bar);
     }
 
     if (this.searchOpen && (snapshot.phase !== 'dump' || this.laterDrawerOpen)) {
       const { bar, input } = renderSearchBar(this.host);
       this.dom.activeInlineInputEl = input;
       focusTargets.set('search', input);
-      body.appendChild(bar);
+      shell.appendChild(bar);
     }
+
+    const body = this.host.el('div', 'sns-body');
+    this.dom.bodyEl = body;
+    shell.appendChild(body);
 
     if (snapshot.phase === 'dump') {
       if (!this.laterDrawerOpen) {
@@ -902,6 +907,10 @@ export class StreamAndStonesViewRenderer {
     // Attach the entire tree BEFORE focusing any element (detached .focus() is a no-op in browsers/Electron)
     this.container.appendChild(root);
 
+    if (prevBodyScrollTop !== null && typeof body.scrollTop === 'number') {
+      body.scrollTop = prevBodyScrollTop;
+    }
+
     this.dom.lastRenderedPhase = snapshot.phase;
     this.dom.lastRenderedState = engineState;
     this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
@@ -909,13 +918,19 @@ export class StreamAndStonesViewRenderer {
     this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
     this.dom.lastRenderedStatusTone = snapshot.statusTone;
 
-    if (this.laterDrawerOpen && !wasLaterOpen) {
-      this.dom.laterDrawerEl?.scrollIntoView?.({ block: 'nearest' });
-    }
-
     // Restore focus cleanly without stealing focus from other Obsidian panes during background ticks
     const target = this.pendingFocusTarget;
     this.pendingFocusTarget = null;
+
+    if (this.laterDrawerOpen && !wasLaterOpen) {
+      this.dom.laterDrawerEl?.scrollIntoView?.({ block: 'nearest' });
+    } else if (target !== null) {
+      if (this.laterDrawerOpen) {
+        this.dom.laterItemEls[this.laterSelectedIndex]?.scrollIntoView?.({ block: 'nearest' });
+      } else if (snapshot.phase === 'agenda') {
+        this.dom.slotCardEls[this.selectedIndex]?.scrollIntoView?.({ block: 'nearest' });
+      }
+    }
 
     let resolvedFocusKey: string | null = null;
     if (target !== null) {
@@ -940,7 +955,7 @@ export class StreamAndStonesViewRenderer {
     }
 
     if (resolvedFocusKey) {
-      const focusEl = focusTargets.get(resolvedFocusKey);
+      const focusEl = focusTargets.get(resolvedFocusKey) ?? focusTargets.get('root');
       if (focusEl) {
         focusEl.focus?.();
         if (

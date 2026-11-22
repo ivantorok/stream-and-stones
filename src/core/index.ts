@@ -18,8 +18,10 @@ export {
 
 export {
   calculateRollupDuration,
+  calculateRollupSummary,
   getReachableTodoDescendants,
   toTaskMap,
+  type RollupSummary,
   type TaskCollection,
 } from './graph.js';
 

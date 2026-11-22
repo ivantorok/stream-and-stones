@@ -134,7 +134,7 @@ function applyTextEditKey(
   ) {
     return deleteWordAfterCursor(text, pos);
   }
-  if (key.name === 'backspace') {
+  if (key.name === 'backspace' || (key.ctrl && key.name === 'h')) {
     return backspaceAtCursor(text, pos);
   }
   if (key.name === 'delete') {
@@ -449,6 +449,18 @@ export class TuiController {
       this.setStatus('Insert mode — write a thought and press Enter.');
       return 'continue';
     }
+    if (seq === 'I') {
+      this.ui.dumpCursor = 0;
+      this.ui.dumpEditing = true;
+      this.setStatus('Insert mode — write a thought and press Enter.');
+      return 'continue';
+    }
+    if (seq === 'A') {
+      this.ui.dumpCursor = this.ui.dumpBuffer.length;
+      this.ui.dumpEditing = true;
+      this.setStatus('Insert mode — write a thought and press Enter.');
+      return 'continue';
+    }
     if (seq === '2') {
       await this.switchToPhase('triage');
       return 'continue';
@@ -618,6 +630,11 @@ export class TuiController {
     if (seq === 'L') {
       this.ui.showLater = true;
       this.setStatus('Opened Later list.');
+      return 'continue';
+    }
+    if (seq === 'i') {
+      this.ui.showInspector = !this.ui.showInspector;
+      this.setStatus(this.ui.showInspector ? 'Opened task inspector.' : 'Closed task inspector.');
       return 'continue';
     }
     if (seq === 'a') {
@@ -998,9 +1015,20 @@ export class TuiController {
     return 'continue';
   }
 
+  reconcileUiAfterReload(): void {
+    const mode = this.ui.inputMode;
+    if (mode.kind === 'rename' || mode.kind === 'anchor') {
+      const task = this.engine.state.tasks[mode.taskId];
+      if (!task || task.status !== 'todo') {
+        this.ui.inputMode = { kind: 'none' };
+      }
+    }
+    this.getTimeline();
+  }
+
   private async reloadWorkspace(): Promise<void> {
     const { warnings } = await this.engine.reload();
-    this.getTimeline();
+    this.reconcileUiAfterReload();
     if (warnings.length > 0) {
       this.setStatus(`Reloaded from disk (${warnings.length} skipped file(s)).`, 'error');
     } else {
@@ -1126,6 +1154,17 @@ export class TuiController {
 
     if (seq === '-' || seq === '[') {
       await this.stepTaskDurationWithStatus(selectedId, 'down');
+      return 'continue';
+    }
+
+    if (seq === 's') {
+      const task = this.engine.state.tasks[selectedId];
+      if (task?.anchored) {
+        await this.engine.setAnchored(selectedId, false);
+        this.setStatus(`Unanchored "${task.title}" back to Liquid.`);
+      } else {
+        this.setStatus('Promote to Now (l) to anchor as a Stone on the timeline.');
+      }
       return 'continue';
     }
 

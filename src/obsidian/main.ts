@@ -77,6 +77,7 @@ class StreamAndStonesItemView extends ItemView {
 
 class StreamAndStonesSettingTab extends PluginSettingTab {
   private folderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingTasksFolder: string | null = null;
 
   constructor(
     app: App,
@@ -90,6 +91,11 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
     if (this.folderDebounceTimer !== null) {
       clearTimeout(this.folderDebounceTimer);
       this.folderDebounceTimer = null;
+    }
+    if (this.pendingTasksFolder !== null) {
+      const folder = this.pendingTasksFolder;
+      this.pendingTasksFolder = null;
+      void this.controller.updateSettings({ tasksFolder: folder });
     }
   }
 
@@ -112,12 +118,17 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .setPlaceholder(DEFAULT_OBSIDIAN_SETTINGS.tasksFolder)
           .setValue(this.controller.settings.tasksFolder)
           .onChange((value) => {
+            this.pendingTasksFolder = value;
             if (this.folderDebounceTimer !== null) {
               clearTimeout(this.folderDebounceTimer);
             }
             this.folderDebounceTimer = setTimeout(() => {
               this.folderDebounceTimer = null;
-              void this.controller.updateSettings({ tasksFolder: value });
+              const folder = this.pendingTasksFolder;
+              this.pendingTasksFolder = null;
+              if (folder !== null) {
+                void this.controller.updateSettings({ tasksFolder: folder });
+              }
             }, 350);
           }),
       );
@@ -132,6 +143,9 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .setPlaceholder(String(DEFAULT_OBSIDIAN_SETTINGS.tickIntervalMs))
           .setValue(String(this.controller.settings.tickIntervalMs))
           .onChange(async (value) => {
+            if (value.trim().length === 0) {
+              return;
+            }
             const parsed = Number(value);
             if (Number.isFinite(parsed)) {
               await this.controller.updateSettings({ tickIntervalMs: parsed });
@@ -147,6 +161,9 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .setPlaceholder(String(DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx))
           .setValue(String(this.controller.settings.swipeThresholdPx))
           .onChange(async (value) => {
+            if (value.trim().length === 0) {
+              return;
+            }
             const parsed = Number(value);
             if (Number.isFinite(parsed)) {
               await this.controller.updateSettings({ swipeThresholdPx: parsed });

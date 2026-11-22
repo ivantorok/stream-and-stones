@@ -1,7 +1,6 @@
 import {
-  calculateRollupDuration,
+  calculateRollupSummary,
   formatDurationBadge,
-  getReachableTodoDescendants,
   sliceVisibleInputWindow,
   toTaskMap,
   type EngineState,
@@ -193,7 +192,12 @@ function renderDumpPhase(
   return lines;
 }
 
-function renderTriagePhase(state: EngineState, cols: number): string[] {
+function renderTriagePhase(
+  state: EngineState,
+  ui: TuiUiState,
+  cols: number,
+  bodyBudget: number,
+): string[] {
   const queue = state.triageQueue;
   const lines: string[] = [''];
 
@@ -208,13 +212,16 @@ function renderTriagePhase(state: EngineState, cols: number): string[] {
   const cardWidth = Math.min(Math.max(36, cols - 8), 72);
   const border = '─'.repeat(cardWidth - 2);
 
-  let durLabel = `${task?.duration ?? 30}m`;
-  if (task && task.links.length > 0) {
-    const taskMap = toTaskMap(Object.values(state.tasks));
-    const rollup = calculateRollupDuration(task.id, taskMap);
-    const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
-    durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
-  }
+  const needsTaskMap = Boolean(task && (ui.showInspector || task.links.length > 0));
+  const taskMap = needsTaskMap ? toTaskMap(Object.values(state.tasks)) : null;
+  const summary =
+    task && taskMap && task.links.length > 0
+      ? calculateRollupSummary(task.id, taskMap)
+      : null;
+  const durLabel =
+    task && summary
+      ? formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount)
+      : `${task?.duration ?? 30}m`;
   const stoneLabel = task?.anchored ? '  ·  [KŐ]' : '';
   lines.push(`${ANSI.gray}${truncate(`1 / ${queue.length}  ·  ${durLabel}${stoneLabel}`, cols)}${ANSI.reset}`);
   lines.push(`┌${border}┐`);
@@ -227,12 +234,37 @@ function renderTriagePhase(state: EngineState, cols: number): string[] {
       : `${ANSI.magenta}[h] Later${ANSI.reset}  ${ANSI.cyan}[A] All(${queue.length})${ANSI.reset}  ${ANSI.green}Now [l]${ANSI.reset}`;
   lines.push(visibleLength(actionRow) <= cols ? actionRow : truncate(stripAnsi(actionRow), cols));
 
+  const inspectorLines =
+    ui.showInspector && task && taskMap
+      ? renderTaskInspector(
+          taskMap,
+          task,
+          summary ? summary.rollupMinutes : task.duration,
+          cols,
+          summary?.descendants,
+        )
+      : [];
+
   if (queue.length > 1) {
-    lines.push('');
-    for (const id of queue.slice(1, 5)) {
-      const upcoming = state.tasks[id];
-      lines.push(`  ${ANSI.gray}· ${truncate(upcoming?.title ?? id, cols - 6)}${ANSI.reset}`);
+    const remainingForUpcoming =
+      inspectorLines.length > 0
+        ? Math.max(0, bodyBudget - lines.length - inspectorLines.length - 1)
+        : 4;
+    if (remainingForUpcoming > 0) {
+      lines.push('');
+      for (const id of queue.slice(1, 1 + Math.min(4, remainingForUpcoming))) {
+        const upcoming = state.tasks[id];
+        lines.push(`  ${ANSI.gray}· ${truncate(upcoming?.title ?? id, cols - 6)}${ANSI.reset}`);
+      }
     }
+  }
+
+  if (inspectorLines.length > 0) {
+    const listTarget = Math.max(lines.length, bodyBudget - inspectorLines.length);
+    while (lines.length < listTarget) {
+      lines.push('');
+    }
+    lines.push(...inspectorLines);
   }
 
   return lines;
@@ -246,25 +278,41 @@ interface ScrollWindow {
 }
 
 function computeScrollWindow(total: number, selectedIndex: number, maxVisible: number): ScrollWindow {
-  if (total <= maxVisible || maxVisible <= 0) {
+  if (maxVisible <= 0) {
+    return { start: 0, end: 0, hiddenAbove: 0, hiddenBelow: 0 };
+  }
+  if (total <= maxVisible) {
     return { start: 0, end: total, hiddenAbove: 0, hiddenBelow: 0 };
   }
-
-  let capacity = Math.max(1, maxVisible);
-  let start = Math.max(0, selectedIndex - Math.floor(capacity / 2));
-  let end = Math.min(total, start + capacity);
-  if (end - start < capacity) {
-    start = Math.max(0, end - capacity);
+  if (maxVisible <= 2) {
+    const start = Math.max(0, Math.min(total - 1, selectedIndex));
+    const end = start + 1;
+    if (maxVisible === 1) {
+      return { start, end, hiddenAbove: 0, hiddenBelow: 0 };
+    }
+    const hiddenAbove = start;
+    const hiddenBelow = total - end;
+    if (hiddenBelow > 0) {
+      return { start, end, hiddenAbove: 0, hiddenBelow };
+    }
+    return { start, end, hiddenAbove, hiddenBelow: 0 };
   }
 
-  const indicators = (start > 0 ? 1 : 0) + (end < total ? 1 : 0);
-  if (indicators > 0 && maxVisible > indicators) {
-    capacity = maxVisible - indicators;
+  let capacity = maxVisible;
+  let start = 0;
+  let end = total;
+  for (let pass = 0; pass < 3; pass++) {
     start = Math.max(0, selectedIndex - Math.floor(capacity / 2));
     end = Math.min(total, start + capacity);
     if (end - start < capacity) {
       start = Math.max(0, end - capacity);
     }
+    const indicators = (start > 0 ? 1 : 0) + (end < total ? 1 : 0);
+    const nextCapacity = Math.max(1, maxVisible - indicators);
+    if (nextCapacity === capacity) {
+      break;
+    }
+    capacity = nextCapacity;
   }
 
   return {
@@ -280,9 +328,12 @@ function renderTaskInspector(
   task: TaskNode,
   rollupDuration: number,
   cols: number,
+  precomputedDescendants?: readonly string[],
 ): string[] {
   const lines: string[] = [horizontalRule(cols)];
-  const descendants = task.links.length > 0 ? getReachableTodoDescendants(task.id, taskMap) : [];
+  const descendants =
+    precomputedDescendants ??
+    (task.links.length > 0 ? calculateRollupSummary(task.id, taskMap).descendants : []);
   const childSum = rollupDuration - task.duration;
   const stoneInfo = task.anchored && task.due ? ` · Stone due: ${task.due}` : ' · Liquid';
 
@@ -376,7 +427,7 @@ function renderAgendaPhase(
 
     const extraRollup =
       slot.durationMinutes > slot.task.duration
-        ? ` · +${slot.durationMinutes - slot.task.duration}m (${getReachableTodoDescendants(slot.task.id, taskMap).length} links)`
+        ? ` · +${slot.durationMinutes - slot.task.duration}m (${calculateRollupSummary(slot.task.id, taskMap).linkedTodoCount} links)`
         : '';
     const tag = slot.anchored ? '[KŐ]  ' : '[TASK]';
     const rawLine = `${range} ${tag} ${slot.task.title} (${slot.durationMinutes}m${extraRollup})`;
@@ -433,15 +484,18 @@ function renderLaterDrawer(
 
   const selectedLaterId = laterIds[ui.laterSelectedIndex];
   const selectedLaterTask = selectedLaterId ? state.tasks[selectedLaterId] : undefined;
+  const selectedLaterSummary =
+    taskMap && selectedLaterTask && selectedLaterTask.links.length > 0
+      ? calculateRollupSummary(selectedLaterTask.id, taskMap)
+      : null;
   const inspectorLines =
     ui.showInspector && taskMap && selectedLaterTask
       ? renderTaskInspector(
           taskMap,
           selectedLaterTask,
-          selectedLaterTask.links.length > 0
-            ? calculateRollupDuration(selectedLaterTask.id, taskMap)
-            : selectedLaterTask.duration,
+          selectedLaterSummary ? selectedLaterSummary.rollupMinutes : selectedLaterTask.duration,
           cols,
+          selectedLaterSummary?.descendants,
         )
       : [];
 
@@ -461,9 +515,11 @@ function renderLaterDrawer(
     const stoneTag = task.anchored ? '[KŐ] ' : '';
     let durLabel = `${task.duration}m`;
     if (taskMap && task.links.length > 0) {
-      const rollup = calculateRollupDuration(task.id, taskMap);
-      const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
-      durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+      const summary =
+        id === selectedLaterId && selectedLaterSummary
+          ? selectedLaterSummary
+          : calculateRollupSummary(task.id, taskMap);
+      durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
     }
     const text = truncate(`${stoneTag}${task.title} (${durLabel})`, cols - 4);
     const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);
@@ -783,7 +839,7 @@ export function renderTui(
   } else if (state.phase === 'dump') {
     body = renderDumpPhase(state, ui, cols, bodyBudget);
   } else if (state.phase === 'triage') {
-    body = renderTriagePhase(state, cols);
+    body = renderTriagePhase(state, ui, cols, bodyBudget);
   } else {
     body = renderAgendaPhase(state, ui, slots, cols, bodyBudget);
   }
