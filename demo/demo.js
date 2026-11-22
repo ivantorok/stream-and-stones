@@ -2275,6 +2275,13 @@
     }
     return false;
   }
+  function formatKeySpecCompact(spec) {
+    return spec.replace(/^Ctrl\+/i, "^").replace(/^Shift\+Tab$/i, "S-Tab").replace(/ArrowRight/g, "\u2192").replace(/ArrowLeft/g, "\u2190").replace(/ArrowUp/g, "\u2191").replace(/ArrowDown/g, "\u2193").replace(/Backspace/g, "BS");
+  }
+  function formatActionKeyLabel(keybindings, action, maxSpecs = 1, separator = "/") {
+    const specs = keybindings[action] ?? DEFAULT_KEYBINDINGS[action];
+    return specs.slice(0, maxSpecs).map(formatKeySpecCompact).join(separator);
+  }
   function parseKeybindingListInput(raw) {
     const result = [];
     const seen = /* @__PURE__ */ new Set();
@@ -2998,13 +3005,9 @@
             try {
               const cached = this.parsedCache.get(file.path);
               if (cached && file.stat && cached.mtime !== void 0 && cached.size !== void 0 && cached.mtime === file.stat.mtime && cached.size === file.stat.size) {
-                return { task: cached.task, path: file.path };
+                return cached.task ? { task: cached.task, path: file.path } : { path: file.path };
               }
               const content = await this.readFileFast(file);
-              if (isAgendaExportMarkdown(content)) {
-                this.parsedCache.delete(file.path);
-                return { path: file.path };
-              }
               if (cached && cached.raw === content) {
                 if (file.stat && (cached.mtime !== file.stat.mtime || cached.size !== file.stat.size)) {
                   this.parsedCache.set(file.path, {
@@ -3014,7 +3017,16 @@
                     size: file.stat.size
                   });
                 }
-                return { task: cached.task, path: file.path };
+                return cached.task ? { task: cached.task, path: file.path } : { path: file.path };
+              }
+              if (isAgendaExportMarkdown(content)) {
+                this.parsedCache.set(file.path, {
+                  raw: content,
+                  task: null,
+                  mtime: file.stat?.mtime,
+                  size: file.stat?.size
+                });
+                return { path: file.path };
               }
               const task = parseTaskMarkdown(content);
               this.parsedCache.set(file.path, {
@@ -3183,6 +3195,16 @@
           await this.vault.create(vaultPath, content);
         }
       });
+      if (this.isManagedMarkdownPath(vaultPath) && isAgendaExportMarkdown(content)) {
+        const saved = this.vault.getAbstractFileByPath(vaultPath);
+        const stat = isTFile(saved) ? saved.stat : void 0;
+        this.parsedCache.set(vaultPath, {
+          raw: content,
+          task: null,
+          mtime: stat?.mtime,
+          size: stat?.size
+        });
+      }
       return vaultPath;
     }
   };
@@ -3949,6 +3971,21 @@
     }
     return true;
   }
+  function normalizeDomKeyEvent(ev) {
+    return {
+      key: ev.key === " " ? "Space" : ev.key,
+      ctrl: Boolean(ev.ctrlKey),
+      alt: Boolean(ev.altKey),
+      meta: Boolean(ev.metaKey),
+      shift: Boolean(ev.shiftKey)
+    };
+  }
+  function isPrintableDomKey(ev) {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+      return false;
+    }
+    return ev.key.length === 1;
+  }
   function getAltPhaseShortcut(ev) {
     if (!ev.altKey || ev.ctrlKey || ev.metaKey) {
       return null;
@@ -4017,15 +4054,6 @@
 
   // src/obsidian/views/keyboard.ts
   var HALF_PAGE_STEP = 10;
-  function normalizeDomKeyEvent(ev) {
-    return {
-      key: ev.key === " " ? "Space" : ev.key,
-      ctrl: Boolean(ev.ctrlKey),
-      alt: Boolean(ev.altKey),
-      meta: Boolean(ev.metaKey),
-      shift: Boolean(ev.shiftKey)
-    };
-  }
   function matchesDomAction(host, ev, action) {
     return matchesControlAction(normalizeDomKeyEvent(ev), host.keybindings, action);
   }
@@ -4175,7 +4203,7 @@
       host.toggleLaterDrawer(snapshot);
       return;
     }
-    if (isCustomBound("agenda.export") && host.onExportAgenda && snapshot.phase === "agenda" && !host.laterDrawerOpen) {
+    if (isCustomBound("agenda.export") && host.onExportAgenda) {
       ev.preventDefault();
       host.runAsync(async () => host.onExportAgenda());
       return;
@@ -4620,6 +4648,7 @@
   }
   function renderAgendaPhase(host, snapshot, focusTargets) {
     const section = host.el("div", "sns-agenda-section", void 0, { "data-role": "agenda-view" });
+    const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
     if (snapshot.subAgendaTrail.length > 0) {
       const bar = host.el("div", "sns-sub-agenda-bar", void 0, { "data-role": "sub-agenda-bar" });
       bar.appendChild(
@@ -4630,7 +4659,7 @@
           () => {
             host.closeSubAgenda();
           },
-          { title: "Return to parent agenda (< / Backspace)" }
+          { title: `Return to parent agenda (${k("subAgenda.back", 2)})` }
         )
       );
       const trail = host.el("div", "sns-sub-agenda-trail");
@@ -4640,11 +4669,7 @@
           "sns-breadcrumb-btn",
           "sub-agenda-root",
           () => {
-            host.clearInlineEditors();
-            host.selectedIndex = 0;
-            host.selectedSlotKey = null;
-            host.pendingFocusTarget = "root";
-            host.viewModel.jumpToSubAgendaDepth(0);
+            host.jumpToSubAgendaDepth(0);
           },
           { title: "Return to root Agenda" }
         )
@@ -4662,11 +4687,7 @@
               "sns-breadcrumb-btn",
               "sub-agenda-jump",
               () => {
-                host.clearInlineEditors();
-                host.selectedIndex = 0;
-                host.selectedSlotKey = null;
-                host.pendingFocusTarget = "root";
-                host.viewModel.jumpToSubAgendaDepth(depth);
+                host.jumpToSubAgendaDepth(depth);
               },
               { extraAttrs: { "data-depth": String(depth) } }
             )
@@ -4688,7 +4709,7 @@
             () => {
               host.openAppendEditor(host.viewModel.getSnapshot());
             },
-            { title: "Add linked subtask (a)" }
+            { title: `Add linked subtask (${k("task.quickAdd")})` }
           )
         );
       } else {
@@ -4701,7 +4722,7 @@
             () => {
               host.switchToPhase("dump");
             },
-            { title: "Switch to Brain Dump (1)" }
+            { title: `Switch to Brain Dump (${k("phase.dump")})` }
           )
         );
       }
@@ -4709,6 +4730,7 @@
       return section;
     }
     const list = host.el("div", "sns-timeline-list", void 0, { "data-role": "timeline-list" });
+    const nowOrderSet = new Set(host.viewModel.engine.state.nowOrder);
     let totalLiquids = 0;
     for (const slot of snapshot.timeline) {
       if (slot.kind === "task" && !slot.anchored) {
@@ -4731,7 +4753,8 @@
           isSelected,
           {
             canMoveUp: liquidPos > 0,
-            canMoveDown: liquidPos !== -1 && liquidPos < totalLiquids - 1
+            canMoveDown: liquidPos !== -1 && liquidPos < totalLiquids - 1,
+            inRootNowOrder: nowOrderSet.has(slot.task.id)
           },
           focusTargets
         );
@@ -4747,6 +4770,7 @@
     return section;
   }
   function renderTaskCard(host, slot, index, isSelected, reorder, focusTargets) {
+    const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
     const isEditing = host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id;
     const isSearchMatch = host.searchQuery.length > 0 && slot.task.title.toLowerCase().includes(host.searchQuery.toLowerCase());
     const classes = [
@@ -5026,7 +5050,8 @@
           { title: "Rename (r)", extraAttrs: { "data-task-id": slot.task.id } }
         )
       );
-      if (host.viewModel.engine.state.nowOrder.includes(slot.task.id)) {
+      const inRootNowOrder = reorder.inRootNowOrder ?? host.viewModel.engine.state.nowOrder.includes(slot.task.id);
+      if (inRootNowOrder) {
         actions.appendChild(
           host.button(
             "\u2192",
@@ -5038,7 +5063,7 @@
               host.pendingFocusTarget = "root";
               host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
             },
-            { title: "Defer to Later (d)", extraAttrs: { "data-task-id": slot.task.id } }
+            { title: `Defer to Later (${k("task.defer")})`, extraAttrs: { "data-task-id": slot.task.id } }
           )
         );
       }
@@ -5316,15 +5341,16 @@
   }
   function renderHeader(host, snapshot) {
     const header = host.el("header", "sns-header");
+    const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs);
     const tabs = host.el("nav", "sns-tabs", void 0, { "aria-label": "Workflow phases" });
     tabs.appendChild(
-      renderPhaseTab(host, "1", "Dump", snapshot.phase === "dump", "phase-dump", () => {
+      renderPhaseTab(host, k("phase.dump"), "Dump", snapshot.phase === "dump", "phase-dump", () => {
         host.switchToPhase("dump");
       }).button
     );
     const triageTab = renderPhaseTab(
       host,
-      "2",
+      k("phase.triage"),
       "Triage",
       snapshot.phase === "triage",
       "phase-triage",
@@ -5337,7 +5363,7 @@
     host.dom.triageCountBadgeEl = triageTab.countEl;
     tabs.appendChild(triageTab.button);
     tabs.appendChild(
-      renderPhaseTab(host, "3", "Agenda", snapshot.phase === "agenda", "phase-agenda", () => {
+      renderPhaseTab(host, k("phase.agenda"), "Agenda", snapshot.phase === "agenda", "phase-agenda", () => {
         host.switchToPhase("agenda");
       }).button
     );
@@ -5350,7 +5376,7 @@
       () => {
         host.toggleLaterDrawer(host.viewModel.getSnapshot());
       },
-      { title: "Toggle Later drawer (L)" }
+      { title: `Toggle Later drawer (${k("drawer.later")})` }
     );
     host.dom.laterToggleBtnEl = laterBtn;
     toolbar.appendChild(laterBtn);
@@ -5366,7 +5392,7 @@
         host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode && !host.laterDrawerOpen && !host.helpOpen ? "dump" : "root";
         host.runAsync(() => host.viewModel.undo());
       },
-      { disabled: !snapshot.canUndo, title: "Undo (u)" }
+      { disabled: !snapshot.canUndo, title: `Undo (${k("history.undo")})` }
     );
     host.dom.undoBtnEl = undoBtn;
     toolbar.appendChild(undoBtn);
@@ -5382,7 +5408,7 @@
         host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode && !host.laterDrawerOpen && !host.helpOpen ? "dump" : "root";
         host.runAsync(() => host.viewModel.redo());
       },
-      { disabled: !snapshot.canRedo, title: "Redo (Ctrl+r)" }
+      { disabled: !snapshot.canRedo, title: `Redo (${k("history.redo")})` }
     );
     host.dom.redoBtnEl = redoBtn;
     toolbar.appendChild(redoBtn);
@@ -5396,7 +5422,7 @@
           host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode && !host.laterDrawerOpen && !host.helpOpen ? "dump" : "root";
           host.runAsync(() => host.viewModel.reloadFromVault());
         },
-        { title: "Sync from Vault (R)" }
+        { title: `Sync from Vault (${k("workspace.reload")})` }
       )
     );
     toolbar.appendChild(
@@ -5407,7 +5433,7 @@
         () => {
           host.toggleHelpOverlay(host.viewModel.getSnapshot());
         },
-        { title: "Keyboard shortcuts (?)" }
+        { title: `Keyboard shortcuts (${k("overlay.help")})` }
       )
     );
     const clockEl = host.el("span", "sns-clock", snapshot.nowFormatted, { "data-role": "clock" });
@@ -5723,13 +5749,19 @@
     return drawer;
   }
   function getContextualHints(host, snapshot) {
+    const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs);
+    const navPair = `${k("nav.down")}/${k("nav.up")}`;
+    const movePair = `${k("task.reorderDown")}/${k("task.reorderUp")}`;
+    const durPair = `${k("task.durationUp")}/${k("task.durationDown")}`;
+    const subOpenKey = k("task.openSubAgenda", 2).split("/").pop() ?? k("task.openSubAgenda");
+    const subBackKey = k("subAgenda.back");
     if (host.laterDrawerOpen) {
       return [
-        { key: "j/k", label: "nav" },
-        { key: "l", label: "now" },
-        { key: "+/-", label: "dur" },
-        { key: "r", label: "rename" },
-        { key: "x", label: "done" },
+        { key: navPair, label: "nav" },
+        { key: k("task.promote"), label: "now" },
+        { key: durPair, label: "dur" },
+        { key: k("task.rename"), label: "rename" },
+        { key: k("task.done"), label: "done" },
         { key: "Esc", label: "close" }
       ];
     }
@@ -5737,79 +5769,79 @@
       if (host.dumpNormalMode) {
         return [
           { key: "i", label: "type" },
-          { key: "2", label: "triage" },
-          { key: "3", label: "agenda" },
-          { key: "Tab", label: "next" },
-          { key: "?", label: "keys" }
+          { key: k("phase.triage"), label: "triage" },
+          { key: k("phase.agenda"), label: "agenda" },
+          { key: k("phase.next"), label: "next" },
+          { key: k("overlay.help"), label: "keys" }
         ];
       }
       return [
         { key: "Enter", label: "capture" },
-        { key: "Esc", label: "normal (2/3)" },
-        { key: "Tab", label: "phase" },
+        { key: "Esc", label: `normal (${k("phase.triage")}/${k("phase.agenda")})` },
+        { key: k("phase.next"), label: "phase" },
         { key: "Alt+1-3", label: "jump" }
       ];
     }
     if (snapshot.phase === "triage") {
       return [
-        { key: "h", label: "later" },
-        { key: "l", label: "now" },
-        { key: "+/-", label: "dur" },
-        { key: "x", label: "done" },
-        { key: "A", label: "all" },
-        { key: "r", label: "rename" },
-        { key: "u", label: "undo" }
+        { key: k("triage.later"), label: "later" },
+        { key: k("triage.now"), label: "now" },
+        { key: durPair, label: "dur" },
+        { key: k("task.done"), label: "done" },
+        { key: k("triage.acceptAll"), label: "all" },
+        { key: k("task.rename"), label: "rename" },
+        { key: k("history.undo"), label: "undo" }
       ];
     }
     const selected = snapshot.timeline[host.selectedIndex];
     if (host.searchQuery) {
       return [
-        { key: "n/N", label: "match" },
+        { key: `${k("view.searchNext")}/${k("view.searchPrev")}`, label: "match" },
         { key: "Esc", label: "clear" },
         { key: "Enter", label: "open" }
       ];
     }
     if (selected?.kind === "ghost") {
       return [
-        { key: "Enter", label: "fill gap" },
-        { key: "j/k", label: "nav" },
-        { key: "/", label: "find" },
-        { key: "?", label: "keys" }
+        { key: k("ghost.materialize", 2).split("/").pop() ?? "Enter", label: "fill gap" },
+        { key: navPair, label: "nav" },
+        { key: k("view.search"), label: "find" },
+        { key: k("overlay.help"), label: "keys" }
       ];
     }
     if (selected?.kind === "task" && selected.anchored) {
       return snapshot.activeSubAgendaParentId ? [
-        { key: "j/k", label: "nav" },
-        { key: "+/-", label: "dur" },
-        { key: "S", label: "time" },
-        { key: "<", label: "back" },
-        { key: "x", label: "done" },
-        { key: "?", label: "keys" }
+        { key: navPair, label: "nav" },
+        { key: durPair, label: "dur" },
+        { key: k("task.setStoneTime"), label: "time" },
+        { key: subBackKey, label: "back" },
+        { key: k("task.done"), label: "done" },
+        { key: k("overlay.help"), label: "keys" }
       ] : [
-        { key: "j/k", label: "nav" },
-        { key: "+/-", label: "dur" },
-        { key: "S", label: "time" },
-        { key: "s", label: "liquid" },
-        { key: "x", label: "done" },
-        { key: "?", label: "keys" }
+        { key: navPair, label: "nav" },
+        { key: durPair, label: "dur" },
+        { key: k("task.setStoneTime"), label: "time" },
+        { key: k("task.toggleStone"), label: "liquid" },
+        { key: k("task.done"), label: "done" },
+        { key: k("overlay.help"), label: "keys" }
       ];
     }
     return snapshot.activeSubAgendaParentId ? [
-      { key: "j/k", label: "nav" },
-      { key: "J/K", label: "move" },
-      { key: "a", label: "sub" },
-      { key: ">", label: "open sub" },
-      { key: "<", label: "back" },
-      { key: "x", label: "done" },
-      { key: "?", label: "keys" }
+      { key: navPair, label: "nav" },
+      { key: movePair, label: "move" },
+      { key: k("task.quickAdd"), label: "sub" },
+      { key: subOpenKey, label: "open sub" },
+      { key: subBackKey, label: "back" },
+      { key: k("task.done"), label: "done" },
+      { key: k("overlay.help"), label: "keys" }
     ] : [
-      { key: "j/k", label: "nav" },
-      { key: "J/K", label: "move" },
-      { key: "a", label: "add" },
-      { key: "+/-", label: "dur" },
-      { key: "s", label: "stone" },
-      { key: "x", label: "done" },
-      { key: "?", label: "keys" }
+      { key: navPair, label: "nav" },
+      { key: movePair, label: "move" },
+      { key: k("task.quickAdd"), label: "add" },
+      { key: durPair, label: "dur" },
+      { key: k("task.toggleStone"), label: "stone" },
+      { key: k("task.done"), label: "done" },
+      { key: k("overlay.help"), label: "keys" }
     ];
   }
   function refreshKeyhintsInPlace(host, snapshot) {
@@ -5891,8 +5923,7 @@
       )
     );
     dialog.appendChild(head);
-    const fmtKey = (spec) => spec.replace(/^Ctrl\+/i, "^").replace(/^Shift\+Tab$/i, "S-Tab").replace(/ArrowRight/g, "\u2192").replace(/ArrowLeft/g, "\u2190").replace(/ArrowUp/g, "\u2191").replace(/ArrowDown/g, "\u2193").replace(/Backspace/g, "BS");
-    const k = (action, maxSpecs = 1) => (host.keybindings[action] ?? DEFAULT_KEYBINDINGS[action]).slice(0, maxSpecs).map(fmtKey).join(" / ");
+    const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
     const groups = [
       {
         title: "Global",
@@ -6009,11 +6040,20 @@
         host.switchToPhase(altPhase);
         return;
       }
-      if (ev.key === "Tab" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.cyclePhase("dump", ev.shiftKey ? -1 : 1);
-        return;
+      if (!isPrintableDomKey(ev)) {
+        const normalized = normalizeDomKeyEvent(ev);
+        if (matchesControlAction(normalized, host.keybindings, "phase.prev")) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          host.cyclePhase("dump", -1);
+          return;
+        }
+        if (matchesControlAction(normalized, host.keybindings, "phase.next")) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          host.cyclePhase("dump", 1);
+          return;
+        }
       }
       if (ev.key === "Enter") {
         ev.preventDefault();
@@ -6138,7 +6178,7 @@
           () => {
             host.switchToPhase("agenda");
           },
-          { title: "Switch to Agenda (3 / Enter)" }
+          { title: `Switch to Agenda (${formatActionKeyLabel(host.keybindings, "phase.agenda", 1)} / Enter)` }
         )
       );
       section.appendChild(emptyWrap);
@@ -6149,25 +6189,43 @@
     );
     const controls = host.el("div", "sns-triage-actions");
     controls.appendChild(
-      host.renderKeyedAction("h", "\u2190 Later", "sns-ghost-btn sns-btn-later", "triage-later", () => {
-        host.clearInlineEditors();
-        host.pendingFocusTarget = "root";
-        host.runAsync(() => host.viewModel.triageDecision("later"));
-      })
+      host.renderKeyedAction(
+        formatActionKeyLabel(host.keybindings, "triage.later", 1),
+        "\u2190 Later",
+        "sns-ghost-btn sns-btn-later",
+        "triage-later",
+        () => {
+          host.clearInlineEditors();
+          host.pendingFocusTarget = "root";
+          host.runAsync(() => host.viewModel.triageDecision("later"));
+        }
+      )
     );
     controls.appendChild(
-      host.renderKeyedAction("A", "Accept all", "sns-ghost-btn", "triage-accept-all", () => {
-        host.clearInlineEditors();
-        host.pendingFocusTarget = "root";
-        host.runAsync(() => host.viewModel.acceptAllTriage());
-      })
+      host.renderKeyedAction(
+        formatActionKeyLabel(host.keybindings, "triage.acceptAll", 1),
+        "Accept all",
+        "sns-ghost-btn",
+        "triage-accept-all",
+        () => {
+          host.clearInlineEditors();
+          host.pendingFocusTarget = "root";
+          host.runAsync(() => host.viewModel.acceptAllTriage());
+        }
+      )
     );
     controls.appendChild(
-      host.renderKeyedAction("l", "Now \u2192", "sns-ghost-btn sns-btn-now", "triage-now", () => {
-        host.clearInlineEditors();
-        host.pendingFocusTarget = "root";
-        host.runAsync(() => host.viewModel.triageDecision("now"));
-      })
+      host.renderKeyedAction(
+        formatActionKeyLabel(host.keybindings, "triage.now", 1),
+        "Now \u2192",
+        "sns-ghost-btn sns-btn-now",
+        "triage-now",
+        () => {
+          host.clearInlineEditors();
+          host.pendingFocusTarget = "root";
+          host.runAsync(() => host.viewModel.triageDecision("now"));
+        }
+      )
     );
     section.appendChild(controls);
     if (snapshot.triageUpcoming.length > 0) {
@@ -6616,6 +6674,7 @@
         openAppendEditor: (snap) => self.openAppendEditor(snap),
         openSubAgenda: (taskId) => self.openSubAgenda(taskId),
         closeSubAgenda: () => self.closeSubAgenda(),
+        jumpToSubAgendaDepth: (depth) => self.jumpToSubAgendaDepth(depth),
         toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
         toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
         clearInlineEditors: () => self.clearInlineEditors(),
@@ -6623,6 +6682,7 @@
       };
     }
     updateOptions(options) {
+      let keybindingsChanged = false;
       if (options.mobile !== void 0 || options.swipeThresholdPx !== void 0) {
         this.mobile = sanitizeMobileGestures(
           { ...this.mobile, ...options.mobile ?? {} },
@@ -6638,7 +6698,17 @@
         this.swipeThresholdPx = this.mobile.swipeThresholdPx;
       }
       if (options.keybindings !== void 0) {
-        this.keybindings = mergeKeybindings(options.keybindings);
+        const nextKeybindings = mergeKeybindings(options.keybindings);
+        const prevKeybindings = this.keybindings;
+        for (const action of Object.keys(nextKeybindings)) {
+          const prevList = prevKeybindings[action];
+          const nextList = nextKeybindings[action];
+          if (prevList.length !== nextList.length || prevList.some((spec, idx) => spec !== nextList[idx])) {
+            keybindingsChanged = true;
+            break;
+          }
+        }
+        this.keybindings = nextKeybindings;
       }
       if (options.mouse !== void 0) {
         this.mouse = sanitizeMouseControls({ ...this.mouse, ...options.mouse }, this.mouse);
@@ -6653,8 +6723,8 @@
         this.dom.rootEl.classList.toggle("sns-no-hover-actions", !this.mouse.enableHoverActions);
         const snapshot = this.viewModel.getSnapshot();
         refreshKeyhintsInPlace(this.host, snapshot);
-        if (this.helpOpen) {
-          this.render(snapshot);
+        if (this.helpOpen || keybindingsChanged && !this.hasOpenInlineEditor() && !this.isDraggingCard) {
+          this.render(snapshot, keybindingsChanged);
         }
       }
     }
@@ -6940,12 +7010,23 @@
       this.runAsync(() => this.viewModel.openSubAgenda(taskId));
     }
     closeSubAgenda() {
+      const closedId = this.viewModel.activeSubAgendaParentId;
       this.searchQuery = "";
       this.clearInlineEditors();
       this.selectedIndex = 0;
-      this.selectedSlotKey = null;
+      this.selectedSlotKey = closedId ? `task:${closedId}` : null;
       this.pendingFocusTarget = "root";
       this.viewModel.closeSubAgenda();
+    }
+    jumpToSubAgendaDepth(depth) {
+      const trail = this.viewModel.getSnapshot().subAgendaTrail;
+      const restoredId = trail[depth]?.id ?? null;
+      this.searchQuery = "";
+      this.clearInlineEditors();
+      this.selectedIndex = 0;
+      this.selectedSlotKey = restoredId ? `task:${restoredId}` : null;
+      this.pendingFocusTarget = "root";
+      this.viewModel.jumpToSubAgendaDepth(depth);
     }
     openAppendEditor(snapshot = this.viewModel.getSnapshot()) {
       this.clearInlineEditors();
@@ -6963,7 +7044,7 @@
       this.pendingFocusTarget = "append";
       this.render(snapshot);
     }
-    render(snapshot) {
+    render(snapshot, forceRebuild = false) {
       if (this.disposed) {
         return;
       }
@@ -6975,7 +7056,7 @@
         this.dumpNormalMode = false;
       }
       const engineState = this.viewModel.engine.state;
-      const sameChrome = this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen && this.helpOpen === this.dom.lastRenderedHelpOpen;
+      const sameChrome = !forceRebuild && this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen && this.helpOpen === this.dom.lastRenderedHelpOpen;
       const inlineEditorTargetMissing = this.anchoringTaskId !== null && !snapshot.timeline.some(
         (slot) => slot.kind === "task" && slot.task.id === this.anchoringTaskId
       ) || this.renamingTaskId !== null && !snapshot.timeline.some(
@@ -7184,21 +7265,23 @@
   function normalizePath(path) {
     return path.replace(/^\/+|\/+$/g, "").replace(/\/+/g, "/");
   }
-  function makeTFile(path) {
+  function makeTFile(path, stat) {
     const clean = normalizePath(path);
     const slashIdx = clean.lastIndexOf("/");
     const name = slashIdx === -1 ? clean : clean.slice(slashIdx + 1);
     const dotIdx = name.lastIndexOf(".");
     const extension = dotIdx === -1 ? "" : name.slice(dotIdx + 1);
     const basename = dotIdx === -1 ? name : name.slice(0, dotIdx);
-    return { path: clean, name, extension, basename };
+    return stat ? { path: clean, name, extension, basename, stat } : { path: clean, name, extension, basename };
   }
   var BrowserMemoryVault = class {
     files = /* @__PURE__ */ new Map();
+    stats = /* @__PURE__ */ new Map();
     folders = /* @__PURE__ */ new Set();
     eventListeners = /* @__PURE__ */ new Map();
     changeListeners = /* @__PURE__ */ new Set();
     nextEventId = 1;
+    nextMtime = 1;
     adapter;
     constructor() {
       this.adapter = {
@@ -7216,7 +7299,7 @@
         write: async (normalizedPath, data) => {
           const clean = normalizePath(normalizedPath);
           this.ensureParentFolders(clean);
-          this.files.set(clean, data);
+          this.setFileContent(clean, data);
           this.notifyChange();
         }
       };
@@ -7249,8 +7332,15 @@
         this.folders.add(current);
       }
     }
+    setFileContent(cleanPath, data) {
+      this.files.set(cleanPath, data);
+      const stat = { mtime: this.nextMtime++, size: data.length };
+      this.stats.set(cleanPath, stat);
+      return makeTFile(cleanPath, stat);
+    }
     clear() {
       this.files.clear();
+      this.stats.clear();
       this.folders.clear();
       this.notifyChange();
     }
@@ -7277,8 +7367,7 @@
       const clean = normalizePath(path);
       const existed = this.files.has(clean);
       this.ensureParentFolders(clean);
-      this.files.set(clean, data);
-      const file = makeTFile(clean);
+      const file = this.setFileContent(clean, data);
       this.emit(existed ? "modify" : "create", file);
       this.notifyChange();
       return file;
@@ -7287,7 +7376,7 @@
       const result = [];
       for (const path of this.files.keys()) {
         if (path.endsWith(".md")) {
-          result.push(makeTFile(path));
+          result.push(makeTFile(path, this.stats.get(path)));
         }
       }
       return result;
@@ -7295,7 +7384,7 @@
     getAbstractFileByPath(path) {
       const clean = normalizePath(path);
       if (this.files.has(clean)) {
-        return makeTFile(clean);
+        return makeTFile(clean, this.stats.get(clean));
       }
       if (this.folders.has(clean)) {
         const slashIdx = clean.lastIndexOf("/");
@@ -7315,21 +7404,21 @@
     async create(path, data) {
       const clean = normalizePath(path);
       this.ensureParentFolders(clean);
-      this.files.set(clean, data);
-      const file = makeTFile(clean);
+      const file = this.setFileContent(clean, data);
       this.emit("create", file);
       this.notifyChange();
       return file;
     }
     async modify(file, data) {
       const clean = normalizePath(file.path);
-      this.files.set(clean, data);
-      this.emit("modify", file);
+      const updated = this.setFileContent(clean, data);
+      this.emit("modify", updated);
       this.notifyChange();
     }
     async delete(file) {
       const clean = normalizePath(file.path);
       this.files.delete(clean);
+      this.stats.delete(clean);
       this.emit("delete", file);
       this.notifyChange();
     }
