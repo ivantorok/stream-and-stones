@@ -1,17 +1,17 @@
 import { t, type LocaleCode } from './i18n.js';
 
 /**
- * Timezone identifier seam for future timezone support.
- * Currently only `'local'` (system local clock) is implemented.
+ * Timezone identifier: `'local'` uses the host's system clock,
+ * any other string is treated as an IANA timezone (e.g. `'America/New_York'`, `'Asia/Tokyo'`).
  */
 export type TimeZoneId = 'local' | (string & {});
 
 export const DEFAULT_TIME_ZONE: TimeZoneId = 'local';
 
 export interface TimeFormatOptions {
-  /** Reserved timezone identifier (`'local'` by default). */
+  /** Timezone identifier — `'local'` (default) or any IANA zone (e.g. `'Europe/Berlin'`). */
   readonly timeZone?: TimeZoneId;
-  /** Reserved locale identifier (`'en'` by default). */
+  /** Locale identifier (`'en'` by default). */
   readonly locale?: LocaleCode;
 }
 
@@ -28,23 +28,89 @@ function pad2(value: number): string {
 }
 
 /**
- * Centralized calendar/clock extraction seam.
- * Currently resolves against the host's local timezone (`'local'`); future timezone
- * implementations can resolve IANA zones in this single function.
+ * Cache of Intl.DateTimeFormat instances keyed by IANA timezone string.
+ * We use `formatToParts` which returns numeric calendar fields in the target zone.
  */
-export function getDateParts(date: Date, _options?: TimeFormatOptions): CalendarDateParts {
-  return {
-    year: date.getFullYear(),
-    month: date.getMonth() + 1,
-    day: date.getDate(),
-    hours: date.getHours(),
-    minutes: date.getMinutes(),
-  };
+const ianaFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getIanaFormatter(tz: string): Intl.DateTimeFormat {
+  let fmt = ianaFormatterCache.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      hour12: false,
+    });
+    ianaFormatterCache.set(tz, fmt);
+  }
+  return fmt;
+}
+
+/**
+ * Extracts calendar/clock parts from an absolute `Date` in the requested timezone.
+ *
+ * - `'local'` (default): uses the host's system timezone via `Date` getters.
+ * - Any other string: treated as an IANA timezone and resolved via `Intl.DateTimeFormat`.
+ */
+export function getDateParts(date: Date, options?: TimeFormatOptions): CalendarDateParts {
+  const tz = options?.timeZone;
+  if (!tz || tz === 'local') {
+    return {
+      year: date.getFullYear(),
+      month: date.getMonth() + 1,
+      day: date.getDate(),
+      hours: date.getHours(),
+      minutes: date.getMinutes(),
+    };
+  }
+
+  const fmt = getIanaFormatter(tz);
+  const partsArr = fmt.formatToParts(date);
+
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hours = 0;
+  let minutes = 0;
+
+  for (const p of partsArr) {
+    switch (p.type) {
+      case 'year':
+        year = Number(p.value);
+        break;
+      case 'month':
+        month = Number(p.value);
+        break;
+      case 'day':
+        day = Number(p.value);
+        break;
+      case 'hour':
+        // Intl hour12:false returns 0–23, but midnight can appear as 24 in some engines
+        hours = Number(p.value) % 24;
+        break;
+      case 'minute':
+        minutes = Number(p.value);
+        break;
+    }
+  }
+
+  return { year, month, day, hours, minutes };
 }
 
 export function floorToMinute(date: Date, options?: TimeFormatOptions): Date {
-  const parts = getDateParts(date, options);
-  return new Date(parts.year, parts.month - 1, parts.day, parts.hours, parts.minutes, 0, 0);
+  const tz = options?.timeZone;
+  if (!tz || tz === 'local') {
+    const parts = getDateParts(date);
+    return new Date(parts.year, parts.month - 1, parts.day, parts.hours, parts.minutes, 0, 0);
+  }
+  // For IANA zones, floor the milliseconds to the start of the current minute in UTC terms.
+  // The Date instant itself does not carry timezone; we just zero out seconds and sub-seconds.
+  const ms = date.getTime();
+  return new Date(ms - (ms % 60_000));
 }
 
 export function formatHHMM(date: Date, options?: TimeFormatOptions): string {

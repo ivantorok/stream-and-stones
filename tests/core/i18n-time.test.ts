@@ -88,3 +88,110 @@ describe('i18n and timezone preparation seams', () => {
     );
   });
 });
+
+describe('IANA timezone support', () => {
+  // Use a fixed UTC instant: 2026-11-22T14:30:00Z
+  const utcInstant = new Date('2026-11-22T14:30:00Z');
+
+  it('resolves getDateParts in America/New_York (UTC-5 in November)', () => {
+    const parts = getDateParts(utcInstant, { timeZone: 'America/New_York' });
+    // 14:30 UTC = 09:30 EST
+    expect(parts).toEqual({
+      year: 2026,
+      month: 11,
+      day: 22,
+      hours: 9,
+      minutes: 30,
+    });
+  });
+
+  it('resolves getDateParts in Asia/Tokyo (UTC+9, no DST)', () => {
+    const parts = getDateParts(utcInstant, { timeZone: 'Asia/Tokyo' });
+    // 14:30 UTC = 23:30 JST
+    expect(parts).toEqual({
+      year: 2026,
+      month: 11,
+      day: 22,
+      hours: 23,
+      minutes: 30,
+    });
+  });
+
+  it('handles date boundary crossover in Pacific/Auckland (UTC+13 in November NZDT)', () => {
+    const parts = getDateParts(utcInstant, { timeZone: 'Pacific/Auckland' });
+    // 14:30 UTC on Nov 22 = 03:30 NZDT on Nov 23
+    expect(parts).toEqual({
+      year: 2026,
+      month: 11,
+      day: 23,
+      hours: 3,
+      minutes: 30,
+    });
+  });
+
+  it('formats HH:MM and ISO date in a specific timezone', () => {
+    const opts = { timeZone: 'America/Los_Angeles' as const };
+    // 14:30 UTC = 06:30 PST
+    expect(formatHHMM(utcInstant, opts)).toBe('06:30');
+    expect(formatLocalIsoDate(utcInstant, opts)).toBe('2026-11-22');
+    expect(formatLocalIsoDateTime(utcInstant, opts)).toBe('2026-11-22T06:30:00');
+  });
+
+  it('generates task ID in target timezone', () => {
+    const opts = { timeZone: 'America/New_York' as const };
+    const id = generateTaskId('Deploy hotfix', utcInstant, 'abcd', opts);
+    // 14:30 UTC = 09:30 EST → "0930" in the ID
+    expect(id).toBe('2026-11-22-0930-abcd-deploy-hotfix');
+  });
+
+  it('parseDueInput resolves HH:MM onto the IANA-aware calendar day', () => {
+    // In Auckland, utcInstant (Nov 22 14:30 UTC) is Nov 23 03:30 NZDT
+    const opts = { timeZone: 'Pacific/Auckland' as const };
+    const due = parseDueInput('10:00', utcInstant, opts);
+    // The reference date in Auckland is 2026-11-23, so result should be 2026-11-23T10:00:00
+    expect(due).toBe('2026-11-23T10:00:00');
+  });
+
+  it('floorToMinute zeroes seconds/ms for IANA timezone', () => {
+    const dateWithSeconds = new Date('2026-11-22T14:30:45.123Z');
+    const floored = floorToMinute(dateWithSeconds, { timeZone: 'Europe/Berlin' });
+    // Should zero out seconds and ms, keeping the same minute
+    expect(floored.getTime()).toBe(new Date('2026-11-22T14:30:00.000Z').getTime());
+  });
+
+  it('handles midnight (hour 0) correctly in UTC', () => {
+    const midnight = new Date('2026-11-23T00:05:00Z');
+    const parts = getDateParts(midnight, { timeZone: 'UTC' });
+    expect(parts.hours).toBe(0);
+    expect(parts.minutes).toBe(5);
+    expect(parts.day).toBe(23);
+  });
+
+  it('formatTimeline renders times in the specified IANA timezone', () => {
+    const slots: TaskSlot[] = [
+      {
+        kind: 'task',
+        task: {
+          id: 'tz-test',
+          title: 'Cross-timezone call',
+          status: 'todo',
+          anchored: false,
+          duration: 30,
+          links: [],
+        },
+        start: new Date('2026-11-22T14:00:00Z'),
+        end: new Date('2026-11-22T14:30:00Z'),
+        durationMinutes: 30,
+        anchored: false,
+      },
+    ];
+    // In America/New_York (EST, UTC-5): 14:00–14:30 UTC → 09:00–09:30
+    expect(formatTimeline(slots, { timeZone: 'America/New_York' })).toBe(
+      '09:00 - 09:30 [TASK] Cross-timezone call (30m)',
+    );
+    // In Asia/Tokyo (JST, UTC+9): 14:00–14:30 UTC → 23:00–23:30
+    expect(formatTimeline(slots, { timeZone: 'Asia/Tokyo' })).toBe(
+      '23:00 - 23:30 [TASK] Cross-timezone call (30m)',
+    );
+  });
+});
