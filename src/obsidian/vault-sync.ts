@@ -15,6 +15,8 @@ export interface VaultSyncOptions {
 export class VaultSyncController {
   private readonly eventRefs: ObsidianEventRef[] = [];
   private readonly debounceMs: number;
+  private readonly pendingPaths = new Set<string>();
+  private requiresFullReload = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
@@ -32,20 +34,32 @@ export class VaultSyncController {
       return;
     }
 
-    const handleFileEvent = (file: ObsidianTAbstractFile): void => {
+    const handleWriteEvent = (file: ObsidianTAbstractFile): void => {
       if (this.repository.isSelfWrite(file.path)) {
         return;
       }
       if (!this.repository.isManagedMarkdownPath(file.path)) {
         return;
       }
+      this.pendingPaths.add(file.path.replace(/^\/+/, ''));
+      this.scheduleReload();
+    };
+
+    const handleDeleteEvent = (file: ObsidianTAbstractFile): void => {
+      if (this.repository.isSelfWrite(file.path)) {
+        return;
+      }
+      if (!this.repository.isManagedMarkdownPath(file.path)) {
+        return;
+      }
+      this.requiresFullReload = true;
       this.scheduleReload();
     };
 
     this.eventRefs.push(
-      this.vault.on('create', handleFileEvent),
-      this.vault.on('modify', handleFileEvent),
-      this.vault.on('delete', handleFileEvent),
+      this.vault.on('create', handleWriteEvent),
+      this.vault.on('modify', handleWriteEvent),
+      this.vault.on('delete', handleDeleteEvent),
       this.vault.on('rename', (file, oldPath) => {
         if (this.repository.isSelfWrite(file.path) || this.repository.isSelfWrite(oldPath)) {
           return;
@@ -54,6 +68,7 @@ export class VaultSyncController {
           this.repository.isManagedMarkdownPath(file.path) ||
           this.repository.isManagedMarkdownPath(oldPath)
         ) {
+          this.requiresFullReload = true;
           this.scheduleReload();
         }
       }),
@@ -69,9 +84,27 @@ export class VaultSyncController {
     }
     this.timer = setTimeout(() => {
       this.timer = null;
-      if (!this.disposed) {
-        void this.viewModel.reloadFromVault({ silentIfUnchanged: true });
+      if (this.disposed) {
+        return;
       }
+      const dirtyPaths = Array.from(this.pendingPaths);
+      const forceFull = this.requiresFullReload;
+      this.pendingPaths.clear();
+      this.requiresFullReload = false;
+
+      void (async () => {
+        if (!forceFull && dirtyPaths.length > 0) {
+          const unchanged = await this.repository.hasUnchangedCachedFiles(dirtyPaths);
+          if (unchanged || this.disposed) {
+            return;
+          }
+        }
+        if (!this.disposed) {
+          await this.viewModel.reloadFromVault({ silentIfUnchanged: true });
+        }
+      })().catch(() => {
+        // Silent background sync guard
+      });
     }, this.debounceMs);
   }
 
@@ -80,6 +113,8 @@ export class VaultSyncController {
       return;
     }
     this.disposed = true;
+    this.pendingPaths.clear();
+    this.requiresFullReload = false;
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;

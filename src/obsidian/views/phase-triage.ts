@@ -65,18 +65,21 @@ export function renderTriagePhase(
   const controls = host.el('div', 'sns-triage-actions');
   controls.appendChild(
     host.renderKeyedAction('h', '← Later', 'sns-ghost-btn sns-btn-later', 'triage-later', () => {
+      host.clearInlineEditors();
       host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.triageDecision('later'));
     }),
   );
   controls.appendChild(
     host.renderKeyedAction('A', 'Accept all', 'sns-ghost-btn', 'triage-accept-all', () => {
+      host.clearInlineEditors();
       host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.acceptAllTriage());
     }),
   );
   controls.appendChild(
     host.renderKeyedAction('l', 'Now →', 'sns-ghost-btn sns-btn-now', 'triage-now', () => {
+      host.clearInlineEditors();
       host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.triageDecision('now'));
     }),
@@ -130,6 +133,7 @@ export function renderSwipeCard(
   let dragLock: 'pending' | 'horizontal' | 'vertical' = 'pending';
   let pendingDeltaX = 0;
   let swipeZone: -1 | 0 | 1 = 0;
+  let swipeSubmitted = false;
 
   const applyDragFrame = (deltaX: number): void => {
     const rotation = Math.max(-10, Math.min(10, deltaX / 20));
@@ -158,6 +162,9 @@ export function renderSwipeCard(
   };
 
   card.addEventListener('pointerdown', (ev: DomPointerEvent) => {
+    if (swipeSubmitted) {
+      return;
+    }
     if (ev.button !== undefined && ev.button !== 0) {
       return;
     }
@@ -237,6 +244,8 @@ export function renderSwipeCard(
     const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
     if (!cancelled && wasHorizontal && deltaX !== 0) {
       if (committed) {
+        swipeSubmitted = true;
+        host.clearInlineEditors();
         host.pendingFocusTarget = 'root';
       }
       host.runAsync(() => host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx));

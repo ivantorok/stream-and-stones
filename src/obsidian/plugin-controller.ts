@@ -116,6 +116,9 @@ export class StreamAndStonesPluginController {
     const { engine, warnings } = await PersistentEngine.open(repo, {
       idGenerator: this.options.idGenerator,
     });
+    if (this.unloaded) {
+      return;
+    }
     const vm = new ObsidianViewModel(engine, {
       nowFn: this.options.nowFn,
       initialWarnings: warnings,

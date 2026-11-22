@@ -313,6 +313,7 @@ export class StreamAndStonesViewRenderer {
       openAppendEditor: (snap) => self.openAppendEditor(snap),
       toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
       toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
+      clearInlineEditors: () => self.clearInlineEditors(),
       hasOpenInlineEditor: () => self.hasOpenInlineEditor(),
     };
   }
@@ -369,14 +370,20 @@ export class StreamAndStonesViewRenderer {
     this.clearInlineEditors();
     this.searchQuery = '';
     this.laterDrawerOpen = !this.laterDrawerOpen;
-    this.pendingFocusTarget = 'root';
+    this.pendingFocusTarget =
+      !this.laterDrawerOpen && !this.helpOpen && snapshot.phase === 'dump' && !this.dumpNormalMode
+        ? 'dump'
+        : 'root';
     this.render(snapshot);
   }
 
   private toggleHelpOverlay(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
     this.clearInlineEditors();
     this.helpOpen = !this.helpOpen;
-    this.pendingFocusTarget = 'root';
+    this.pendingFocusTarget =
+      !this.helpOpen && !this.laterDrawerOpen && snapshot.phase === 'dump' && !this.dumpNormalMode
+        ? 'dump'
+        : 'root';
     this.render(snapshot);
   }
 
@@ -521,11 +528,14 @@ export class StreamAndStonesViewRenderer {
       this.dom.slotCardEls.length === snapshot.timeline.length &&
       this.dom.slotCardEls[clamped]
     ) {
+      const nextCard = this.dom.slotCardEls[clamped]!;
+      if (prev === clamped && nextCard.getAttribute('data-selected') === 'true') {
+        return;
+      }
       if (prev !== clamped && this.dom.slotCardEls[prev]) {
         this.dom.slotCardEls[prev]!.classList.remove('is-selected');
         this.dom.slotCardEls[prev]!.setAttribute('data-selected', 'false');
       }
-      const nextCard = this.dom.slotCardEls[clamped]!;
       nextCard.classList.add('is-selected');
       nextCard.setAttribute('data-selected', 'true');
       nextCard.scrollIntoView?.({ block: 'nearest' });
@@ -547,11 +557,14 @@ export class StreamAndStonesViewRenderer {
     this.laterSelectedIndex = clamped;
 
     if (this.dom.laterItemEls.length === snapshot.laterTasks.length && this.dom.laterItemEls[clamped]) {
+      const nextRow = this.dom.laterItemEls[clamped]!;
+      if (prev === clamped && nextRow.getAttribute('data-selected') === 'true') {
+        return;
+      }
       if (prev !== clamped && this.dom.laterItemEls[prev]) {
         this.dom.laterItemEls[prev]!.classList.remove('is-selected');
         this.dom.laterItemEls[prev]!.setAttribute('data-selected', 'false');
       }
-      const nextRow = this.dom.laterItemEls[clamped]!;
       nextRow.classList.add('is-selected');
       nextRow.setAttribute('data-selected', 'true');
       nextRow.scrollIntoView?.({ block: 'nearest' });
@@ -667,14 +680,14 @@ export class StreamAndStonesViewRenderer {
 
     // Fast path 0: Never tear down an open inline input (quick-add, rename, stone time, ghost, search)
     // due to background clock ticks or VaultSync updates while the user is actively typing.
+    // Explicit user actions (Undo, Done, Move, etc.) set pendingFocusTarget !== null and must always re-render.
     if (
       sameChrome &&
       this.hasOpenInlineEditor() &&
       this.dom.activeInlineInputEl !== null &&
       this.dom.activeInlineInputEl.isConnected !== false &&
-      (this.pendingFocusTarget === null || this.pendingFocusTarget === 'root')
+      this.pendingFocusTarget === null
     ) {
-      this.pendingFocusTarget = null;
       if (this.dom.clockEl && this.dom.clockEl.textContent !== snapshot.nowFormatted) {
         this.dom.clockEl.textContent = snapshot.nowFormatted;
       }

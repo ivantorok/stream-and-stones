@@ -52,6 +52,7 @@ function areEngineStatesEqual(a: EngineState, b: EngineState): boolean {
  */
 export class PersistentEngine {
   private writeQueue: Promise<void> = Promise.resolve();
+  private mutationGeneration = 0;
   private _machine: CoreStateMachine;
   private readonly machineOptions: Omit<CoreStateMachineOptions, 'initialState'>;
 
@@ -87,18 +88,26 @@ export class PersistentEngine {
    * and rebasing local Undo/Redo history.
    */
   async reload(): Promise<ReloadPersistentEngineResult> {
-    await this.writeQueue;
-    const prevState = this._machine.state;
-    const [{ tasks, warnings }, meta] = await Promise.all([
-      this.repository.loadTasks(),
-      this.repository.loadWorkspaceMeta(),
-    ]);
-    const reconciled = reconcileEngineState(tasks, meta);
-    const changed = !areEngineStatesEqual(prevState, reconciled);
-    if (changed) {
-      this._machine.syncExternalState(reconciled);
+    while (true) {
+      await this.writeQueue;
+      const gen = this.mutationGeneration;
+      const prevState = this._machine.state;
+      const [{ tasks, warnings }, meta] = await Promise.all([
+        this.repository.loadTasks(),
+        this.repository.loadWorkspaceMeta(),
+      ]);
+      // If a local mutation occurred while reading storage, wait for its write and re-read
+      // so stale disk snapshots can never clobber in-flight user actions.
+      if (this.mutationGeneration !== gen) {
+        continue;
+      }
+      const reconciled = reconcileEngineState(tasks, meta);
+      const changed = !areEngineStatesEqual(prevState, reconciled);
+      if (changed) {
+        this._machine.syncExternalState(reconciled);
+      }
+      return { state: this._machine.state, warnings, changed };
     }
-    return { state: this._machine.state, warnings, changed };
   }
 
   get state(): EngineState {
@@ -147,6 +156,9 @@ export class PersistentEngine {
     const prev = this.machine.state;
     const result = mutate();
     const next = this.machine.state;
+    if (prev !== next) {
+      this.mutationGeneration++;
+    }
     await this.persistDiff(prev, next);
     return result;
   }

@@ -44,7 +44,12 @@ function unquoteYamlString(raw: string): string {
   if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
     return trimmed
       .slice(1, -1)
-      .replace(/\\([\\n"])/g, (_match, ch: string) => (ch === 'n' ? '\n' : ch));
+      .replace(/\\([\\nrt"])/g, (_match, ch: string) => {
+        if (ch === 'n') return '\n';
+        if (ch === 'r') return '\r';
+        if (ch === 't') return '\t';
+        return ch;
+      });
   }
   if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
     return trimmed.slice(1, -1).replace(/''/g, "'");
@@ -265,7 +270,8 @@ function parseStatus(value: string | string[] | undefined): TaskStatus {
  * Parses a Checkpoint v1 Markdown task file into a validated TaskNode.
  */
 export function parseTaskMarkdown(markdown: string): TaskNode {
-  const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
+  const cleanMarkdown = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+  const match = cleanMarkdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
   if (!match) {
     throw new Error('Markdown content is missing valid YAML frontmatter delimited by "---".');
   }
@@ -337,7 +343,12 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
 }
 
 function escapeYamlString(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\t/g, '\\t');
 }
 
 /**

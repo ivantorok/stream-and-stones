@@ -71,6 +71,15 @@ export function deleteWordBeforeCursor(text: string, cursor: number): TextCursor
   };
 }
 
+export function deleteWordAfterCursor(text: string, cursor: number): TextCursorState {
+  const pos = clampCursor(text, cursor);
+  const nextPos = moveCursorWordRight(text, pos);
+  return {
+    text: text.slice(0, pos) + text.slice(nextPos),
+    cursor: pos,
+  };
+}
+
 export function deleteToLineStart(text: string, cursor: number): TextCursorState {
   const pos = clampCursor(text, cursor);
   return {

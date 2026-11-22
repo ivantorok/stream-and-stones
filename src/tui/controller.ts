@@ -6,6 +6,7 @@ import {
   deleteAtCursor,
   deleteToLineEnd,
   deleteToLineStart,
+  deleteWordAfterCursor,
   deleteWordBeforeCursor,
   findLaterSearchMatches,
   findTimelineSearchMatches,
@@ -118,8 +119,19 @@ function applyTextEditKey(
   if (key.ctrl && key.name === 'k') {
     return deleteToLineEnd(text, pos);
   }
-  if (key.ctrl && key.name === 'w') {
+  if (
+    (key.ctrl && key.name === 'w') ||
+    ((key.meta || key.ctrl) && key.name === 'backspace') ||
+    key.sequence === '\x1b\x7f'
+  ) {
     return deleteWordBeforeCursor(text, pos);
+  }
+  if (
+    (key.meta && key.name === 'd') ||
+    ((key.ctrl || key.meta) && key.name === 'delete') ||
+    key.sequence === '\x1bd'
+  ) {
+    return deleteWordAfterCursor(text, pos);
   }
   if (key.name === 'backspace') {
     return backspaceAtCursor(text, pos);
@@ -235,6 +247,28 @@ export class TuiController {
       placement: resolved.placement,
       promptLabel: resolved.promptLabel,
     };
+  }
+
+  private async stepTaskDurationWithStatus(
+    taskId: string,
+    direction: 'up' | 'down',
+    followInTimeline = false,
+  ): Promise<void> {
+    const prevDuration = this.engine.state.tasks[taskId]?.duration;
+    await this.engine.stepTaskDuration(taskId, direction);
+    if (followInTimeline) {
+      this.followTaskInTimeline(taskId);
+    }
+    const updated = this.engine.state.tasks[taskId]!;
+    if (prevDuration !== undefined && updated.duration === prevDuration) {
+      this.setStatus(
+        direction === 'up'
+          ? `Already at maximum duration (${updated.duration}m).`
+          : `Already at minimum duration (${updated.duration}m).`,
+      );
+      return;
+    }
+    this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
   }
 
   private async performUndo(): Promise<void> {
@@ -492,7 +526,14 @@ export class TuiController {
             this.setStatus('Empty title ignored.');
             return 'continue';
           }
-          const task = await this.engine.materializeGhost(mode.ghost, value, this.nowFn());
+          const freshGhost = this.getTimeline().find(
+            (slot) =>
+              slot.kind === 'ghost' &&
+              slot.beforeStoneTaskId === mode.ghost.beforeStoneTaskId &&
+              slot.beforeLiquidTaskId === mode.ghost.beforeLiquidTaskId,
+          );
+          const ghostToMaterialize = freshGhost?.kind === 'ghost' ? freshGhost : mode.ghost;
+          const task = await this.engine.materializeGhost(ghostToMaterialize, value, this.nowFn());
           this.followTaskInTimeline(task.id);
           this.setStatus(`Materialized Ghost (${task.duration}m) → "${task.title}".`);
         } else if (mode.kind === 'anchor') {
@@ -503,6 +544,11 @@ export class TuiController {
         } else if (mode.kind === 'rename') {
           if (value.length === 0) {
             this.setStatus('Empty title ignored.');
+            return 'continue';
+          }
+          const prevTitle = this.engine.state.tasks[mode.taskId]?.title;
+          if (prevTitle === value) {
+            this.setStatus('Title unchanged.');
             return 'continue';
           }
           await this.engine.updateTaskTitle(mode.taskId, value);
@@ -615,18 +661,14 @@ export class TuiController {
     if (seq === '+' || seq === '=' || seq === ']') {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
-        await this.engine.stepTaskDuration(topId, 'up');
-        const updated = this.engine.state.tasks[topId]!;
-        this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+        await this.stepTaskDurationWithStatus(topId, 'up');
       }
       return 'continue';
     }
     if (seq === '-' || seq === '[') {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
-        await this.engine.stepTaskDuration(topId, 'down');
-        const updated = this.engine.state.tasks[topId]!;
-        this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+        await this.stepTaskDurationWithStatus(topId, 'down');
       }
       return 'continue';
     }
@@ -824,18 +866,12 @@ export class TuiController {
     const task = selected.task;
 
     if (seq === '+' || seq === '=' || seq === ']') {
-      await this.engine.stepTaskDuration(task.id, 'up');
-      this.followTaskInTimeline(task.id);
-      const updated = this.engine.state.tasks[task.id]!;
-      this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+      await this.stepTaskDurationWithStatus(task.id, 'up', true);
       return 'continue';
     }
 
     if (seq === '-' || seq === '[') {
-      await this.engine.stepTaskDuration(task.id, 'down');
-      this.followTaskInTimeline(task.id);
-      const updated = this.engine.state.tasks[task.id]!;
-      this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+      await this.stepTaskDurationWithStatus(task.id, 'down', true);
       return 'continue';
     }
 
@@ -1023,16 +1059,12 @@ export class TuiController {
     }
 
     if (seq === '+' || seq === '=' || seq === ']') {
-      await this.engine.stepTaskDuration(selectedId, 'up');
-      const updated = this.engine.state.tasks[selectedId]!;
-      this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+      await this.stepTaskDurationWithStatus(selectedId, 'up');
       return 'continue';
     }
 
     if (seq === '-' || seq === '[') {
-      await this.engine.stepTaskDuration(selectedId, 'down');
-      const updated = this.engine.state.tasks[selectedId]!;
-      this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+      await this.stepTaskDurationWithStatus(selectedId, 'down');
       return 'continue';
     }
 

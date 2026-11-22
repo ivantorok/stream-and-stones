@@ -132,6 +132,36 @@ export class ObsidianVaultRepository implements TaskRepository {
     return this.activeWrites.has(path.replace(/^\/+/, ''));
   }
 
+  /**
+   * Returns true iff every given vault path is currently cached in `parsedCache` AND
+   * its current vault content is byte-for-byte identical to the cached copy.
+   * Lets VaultSyncController skip expensive full-vault reloads on delayed self-write echoes.
+   */
+  async hasUnchangedCachedFiles(paths: Iterable<string>): Promise<boolean> {
+    let checkedAny = false;
+    for (const rawPath of paths) {
+      checkedAny = true;
+      const clean = rawPath.replace(/^\/+/, '');
+      const cached = this.parsedCache.get(clean);
+      if (!cached) {
+        return false;
+      }
+      const abstractFile = this.vault.getAbstractFileByPath(clean);
+      if (!isTFile(abstractFile)) {
+        return false;
+      }
+      try {
+        const content = await this.readFileFast(abstractFile);
+        if (content !== cached.raw) {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    }
+    return checkedAny;
+  }
+
   private async ensureFolderExists(): Promise<void> {
     if (this.tasksFolder.length === 0) {
       return;
@@ -160,7 +190,7 @@ export class ObsidianVaultRepository implements TaskRepository {
   async loadTasks(): Promise<LoadTasksResult> {
     const tasks: TaskNode[] = [];
     const warnings: string[] = [];
-    this.idToPath.clear();
+    const nextIdToPath = new Map<string, string>();
 
     const files = this.vault
       .getMarkdownFiles()
@@ -200,12 +230,17 @@ export class ObsidianVaultRepository implements TaskRepository {
 
       for (const result of batchResults) {
         if (result.task) {
-          this.idToPath.set(result.task.id, result.path);
+          nextIdToPath.set(result.task.id, result.path);
           tasks.push(result.task);
         } else if (result.warning) {
           warnings.push(result.warning);
         }
       }
+    }
+
+    this.idToPath.clear();
+    for (const [id, path] of nextIdToPath) {
+      this.idToPath.set(id, path);
     }
 
     return { tasks, warnings };

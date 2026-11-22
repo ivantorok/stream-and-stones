@@ -250,6 +250,7 @@ export function renderTaskCard(
         'sns-icon-btn',
         'done',
         () => {
+          host.clearInlineEditors();
           host.selectedSlotKey = null;
           host.pendingFocusTarget = 'root';
           host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, 'done'));
@@ -265,6 +266,7 @@ export function renderTaskCard(
           'sns-icon-btn',
           'move-up',
           () => {
+            host.clearInlineEditors();
             host.selectedSlotKey = `task:${slot.task.id}`;
             host.pendingFocusTarget = 'root';
             host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, -1));
@@ -282,6 +284,7 @@ export function renderTaskCard(
           'sns-icon-btn',
           'move-down',
           () => {
+            host.clearInlineEditors();
             host.selectedSlotKey = `task:${slot.task.id}`;
             host.pendingFocusTarget = 'root';
             host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, 1));
@@ -301,6 +304,7 @@ export function renderTaskCard(
         'sns-icon-btn',
         'dur-down',
         () => {
+          host.clearInlineEditors();
           host.selectedSlotKey = `task:${slot.task.id}`;
           host.pendingFocusTarget = 'root';
           host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'down'));
@@ -314,6 +318,7 @@ export function renderTaskCard(
         'sns-icon-btn',
         'dur-up',
         () => {
+          host.clearInlineEditors();
           host.selectedSlotKey = `task:${slot.task.id}`;
           host.pendingFocusTarget = 'root';
           host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'up'));
@@ -327,6 +332,7 @@ export function renderTaskCard(
         'sns-icon-btn',
         'toggle-anchor',
         () => {
+          host.clearInlineEditors();
           host.selectedSlotKey = `task:${slot.task.id}`;
           host.pendingFocusTarget = 'root';
           if (slot.anchored) {
@@ -358,6 +364,7 @@ export function renderTaskCard(
         'sns-icon-btn',
         'defer',
         () => {
+          host.clearInlineEditors();
           host.selectedSlotKey = null;
           host.pendingFocusTarget = 'root';
           host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
@@ -553,7 +560,11 @@ export function renderGhostCard(
         return;
       }
       host.runAsync(async () => {
-        const created = await host.viewModel.materializeGhost(slot.ghost, title);
+        const liveSlot = host.viewModel
+          .getSnapshot()
+          .timeline.find((s) => s.kind === 'ghost' && ghostKey(s.ghost) === key);
+        const targetGhost = liveSlot?.kind === 'ghost' ? liveSlot.ghost : slot.ghost;
+        const created = await host.viewModel.materializeGhost(targetGhost, title);
         if (!host.disposed) {
           host.selectedSlotKey = `task:${created.id}`;
           const fresh = host.viewModel.getSnapshot();

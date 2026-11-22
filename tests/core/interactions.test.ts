@@ -8,6 +8,7 @@ import {
   deleteLastWord,
   deleteToLineEnd,
   deleteToLineStart,
+  deleteWordAfterCursor,
   deleteWordBeforeCursor,
   findLaterSearchMatches,
   findTimelineSearchMatches,
@@ -152,6 +153,14 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
     expect(deleteWordBeforeCursor('draft release notes', 13)).toEqual({
       text: 'draft notes',
       cursor: 5,
+    });
+    expect(deleteWordAfterCursor('draft release notes', 5)).toEqual({
+      text: 'draft notes',
+      cursor: 5,
+    });
+    expect(deleteWordAfterCursor('draft release notes', 0)).toEqual({
+      text: ' release notes',
+      cursor: 0,
     });
     expect(deleteToLineStart('prefix keep', 7)).toEqual({
       text: 'keep',

@@ -93,6 +93,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
       if (!host.viewModel.getSnapshot().canUndo) {
         return;
       }
+      host.clearInlineEditors();
       host.pendingFocusTarget =
         host.dom.lastRenderedPhase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
       host.runAsync(() => host.viewModel.undo());
@@ -110,6 +111,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
       if (!host.viewModel.getSnapshot().canRedo) {
         return;
       }
+      host.clearInlineEditors();
       host.pendingFocusTarget =
         host.dom.lastRenderedPhase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
       host.runAsync(() => host.viewModel.redo());
@@ -125,6 +127,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
       'sns-ghost-icon',
       'reload',
       () => {
+        host.clearInlineEditors();
         host.pendingFocusTarget =
           host.dom.lastRenderedPhase === 'dump' && !host.dumpNormalMode ? 'dump' : 'root';
         host.runAsync(() => host.viewModel.reloadFromVault());
@@ -350,6 +353,10 @@ export function renderLaterDrawer(
       }
     });
 
+    if (task.anchored) {
+      row.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: 'Anchored Stone (Kő)' }));
+    }
+
     if (isRenaming) {
       const { form, input } = renderInlineRenameForm(host, task);
       host.dom.activeInlineInputEl = input;
@@ -381,6 +388,7 @@ export function renderLaterDrawer(
         'sns-ghost-btn',
         'promote',
         () => {
+          host.clearInlineEditors();
           host.pendingFocusTarget = 'root';
           host.runAsync(() => host.viewModel.promoteToNow(task.id));
         },
@@ -393,6 +401,7 @@ export function renderLaterDrawer(
         'sns-icon-btn',
         'done',
         () => {
+          host.clearInlineEditors();
           host.pendingFocusTarget = 'root';
           host.runAsync(() => host.viewModel.setTaskStatus(task.id, 'done'));
         },
@@ -558,9 +567,7 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
   });
   backdrop.addEventListener('click', () => {
     if (!host.disposed) {
-      host.helpOpen = false;
-      host.pendingFocusTarget = 'root';
-      host.renderSnapshot(host.viewModel.getSnapshot());
+      host.toggleHelpOverlay(host.viewModel.getSnapshot());
     }
   });
 
@@ -577,9 +584,7 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
       'sns-ghost-icon',
       'close-help',
       () => {
-        host.helpOpen = false;
-        host.pendingFocusTarget = 'root';
-        host.renderSnapshot(host.viewModel.getSnapshot());
+        host.toggleHelpOverlay(host.viewModel.getSnapshot());
       },
       { title: 'Close (Esc / ?)' },
     ),

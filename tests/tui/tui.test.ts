@@ -848,4 +848,83 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       }
     }
   });
+
+  it('supports Alt+Backspace / Alt+d word deletion, live shrinking Ghost duration, truthful bounds, and 40-col empty views', async () => {
+    let seq = 0;
+    let currentTime = at(17, 23);
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-wd${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => currentTime);
+
+    // 40-col empty Agenda and empty Triage never wrap past 40 columns
+    await press(controller, { name: 'escape' });
+    await press(controller, { sequence: '3' });
+    const emptyAgenda40 = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 40, rows: 20 },
+      ),
+    );
+    expect(emptyAgenda40.split('\n')).toHaveLength(20);
+    for (const line of emptyAgenda40.split('\n')) {
+      expect(line.length).toBeLessThanOrEqual(40);
+    }
+
+    // Alt+Backspace deletes word before cursor; Alt+d deletes word after cursor
+    await press(controller, { sequence: '1' });
+    await typeText(controller, 'keep drop mid tail');
+    await press(controller, { name: 'backspace', meta: true, sequence: '\x1b\x7f' }); // deletes "tail"
+    expect(controller.ui.dumpBuffer).toBe('keep drop mid');
+    await press(controller, { name: 'home' });
+    await press(controller, { name: 'right', ctrl: true }); // after "keep" (4)
+    await press(controller, { name: 'd', meta: true, sequence: '\x1bd' }); // deletes " drop"
+    expect(controller.ui.dumpBuffer).toBe('keep mid');
+    await press(controller, { name: 'return' });
+
+    await typeText(controller, 'Fixed Stone');
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'tab' });
+    await press(controller, { sequence: 'A' });
+
+    // Unchanged rename reports truthful feedback; min duration bound reports truthful feedback
+    await press(controller, { sequence: 'r' });
+    await press(controller, { name: 'return' });
+    expect(controller.ui.statusMessage).toBe('Title unchanged.');
+
+    // Anchor Fixed Stone at 18:00 -> creates 7m Ghost gap at 17:53 - 18:00
+    await press(controller, { sequence: 'j' });
+    await press(controller, { sequence: 'S' });
+    await press(controller, { name: 'u', ctrl: true });
+    await typeText(controller, '18:00');
+    await press(controller, { name: 'return' });
+
+    // Open Ghost materialize prompt at 17:23 (7m gap), advance clock 2m to 17:25 (5m gap) while typing!
+    await press(controller, { sequence: 'k' }); // select Ghost slot
+    await press(controller, { sequence: 'm' });
+    await typeText(controller, 'Quick Ping');
+    currentTime = at(17, 25);
+    await press(controller, { name: 'return' });
+
+    // Materialized task must use live 5m gap (not stale 7m) so it fills the gap without jumping the Stone!
+    const timeline = controller.getTimeline();
+    expect(timeline.some((s) => s.kind === 'ghost')).toBe(false);
+    const materialized = timeline.find((s) => s.kind === 'task' && s.task.title === 'Quick Ping');
+    expect(materialized?.kind).toBe('task');
+    if (materialized?.kind === 'task') {
+      expect(materialized.durationMinutes).toBe(5);
+    }
+
+    // Stepping down to minimum (1m) and pressing '-' again reports truthful bound message
+    for (let i = 0; i < 4; i++) {
+      await press(controller, { sequence: '-' });
+    }
+    expect(controller.ui.statusMessage).toBe('Already at minimum duration (1m).');
+  });
 });

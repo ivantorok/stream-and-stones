@@ -259,4 +259,43 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     expect(engine.state.tasks['2026-11-22-0400-cc01-task-20']).toBeUndefined();
     expect(Object.keys(engine.state.tasks)).toHaveLength(19);
   });
+
+  it('never clobbers an in-flight local mutation when reload() overlaps with slow storage reads', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => `2026-11-22-0500-race-${title.toLowerCase().replace(/\s+/g, '-')}`,
+    });
+
+    await engine.captureThought('Existing', at(17, 23));
+
+    // Delay the first loadTasks() call so a local captureThought() runs while reload() is mid-read
+    const origLoadTasks = repo.loadTasks.bind(repo);
+    let releaseFirstLoad!: () => void;
+    let loadCalls = 0;
+    repo.loadTasks = async () => {
+      loadCalls++;
+      const res = await origLoadTasks();
+      if (loadCalls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstLoad = resolve;
+        });
+      }
+      return res;
+    };
+
+    const reloadPromise = engine.reload();
+    // Wait until reload() has started its first read
+    while (!releaseFirstLoad) {
+      await new Promise((r) => setTimeout(r, 1));
+    }
+
+    // Perform a local mutation while the stale read is still in flight
+    const createdPromise = engine.captureThought('Concurrent Local Thought', at(17, 24));
+    releaseFirstLoad();
+
+    const [created] = await Promise.all([createdPromise, reloadPromise]);
+    expect(loadCalls).toBe(2);
+    expect(engine.state.tasks[created.id]?.title).toBe('Concurrent Local Thought');
+    expect(engine.state.triageQueue).toContain(created.id);
+  });
 });

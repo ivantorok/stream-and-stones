@@ -307,7 +307,12 @@
   function unquoteYamlString(raw) {
     const trimmed = raw.trim();
     if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-      return trimmed.slice(1, -1).replace(/\\([\\n"])/g, (_match, ch) => ch === "n" ? "\n" : ch);
+      return trimmed.slice(1, -1).replace(/\\([\\nrt"])/g, (_match, ch) => {
+        if (ch === "n") return "\n";
+        if (ch === "r") return "\r";
+        if (ch === "t") return "	";
+        return ch;
+      });
     }
     if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
       return trimmed.slice(1, -1).replace(/''/g, "'");
@@ -498,7 +503,8 @@
     throw new Error(`Frontmatter field "status" must be "todo" or "done", got "${unquoted}".`);
   }
   function parseTaskMarkdown(markdown) {
-    const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
+    const cleanMarkdown = markdown.charCodeAt(0) === 65279 ? markdown.slice(1) : markdown;
+    const match = cleanMarkdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
     if (!match) {
       throw new Error('Markdown content is missing valid YAML frontmatter delimited by "---".');
     }
@@ -558,7 +564,7 @@
     return node;
   }
   function escapeYamlString(value) {
-    return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+    return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
   }
   function serializeTaskMarkdown(task) {
     if (task.anchored && !task.due) {
@@ -1591,6 +1597,7 @@
     }
     repository;
     writeQueue = Promise.resolve();
+    mutationGeneration = 0;
     _machine;
     machineOptions;
     get machine() {
@@ -1611,18 +1618,24 @@
      * and rebasing local Undo/Redo history.
      */
     async reload() {
-      await this.writeQueue;
-      const prevState = this._machine.state;
-      const [{ tasks, warnings }, meta] = await Promise.all([
-        this.repository.loadTasks(),
-        this.repository.loadWorkspaceMeta()
-      ]);
-      const reconciled = reconcileEngineState(tasks, meta);
-      const changed = !areEngineStatesEqual(prevState, reconciled);
-      if (changed) {
-        this._machine.syncExternalState(reconciled);
+      while (true) {
+        await this.writeQueue;
+        const gen = this.mutationGeneration;
+        const prevState = this._machine.state;
+        const [{ tasks, warnings }, meta] = await Promise.all([
+          this.repository.loadTasks(),
+          this.repository.loadWorkspaceMeta()
+        ]);
+        if (this.mutationGeneration !== gen) {
+          continue;
+        }
+        const reconciled = reconcileEngineState(tasks, meta);
+        const changed = !areEngineStatesEqual(prevState, reconciled);
+        if (changed) {
+          this._machine.syncExternalState(reconciled);
+        }
+        return { state: this._machine.state, warnings, changed };
       }
-      return { state: this._machine.state, warnings, changed };
     }
     get state() {
       return this.machine.state;
@@ -1663,6 +1676,9 @@
       const prev = this.machine.state;
       const result = mutate();
       const next = this.machine.state;
+      if (prev !== next) {
+        this.mutationGeneration++;
+      }
       await this.persistDiff(prev, next);
       return result;
     }
@@ -1821,6 +1837,35 @@
     isSelfWrite(path) {
       return this.activeWrites.has(path.replace(/^\/+/, ""));
     }
+    /**
+     * Returns true iff every given vault path is currently cached in `parsedCache` AND
+     * its current vault content is byte-for-byte identical to the cached copy.
+     * Lets VaultSyncController skip expensive full-vault reloads on delayed self-write echoes.
+     */
+    async hasUnchangedCachedFiles(paths) {
+      let checkedAny = false;
+      for (const rawPath of paths) {
+        checkedAny = true;
+        const clean = rawPath.replace(/^\/+/, "");
+        const cached = this.parsedCache.get(clean);
+        if (!cached) {
+          return false;
+        }
+        const abstractFile = this.vault.getAbstractFileByPath(clean);
+        if (!isTFile(abstractFile)) {
+          return false;
+        }
+        try {
+          const content = await this.readFileFast(abstractFile);
+          if (content !== cached.raw) {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+      return checkedAny;
+    }
     async ensureFolderExists() {
       if (this.tasksFolder.length === 0) {
         return;
@@ -1847,7 +1892,7 @@
     async loadTasks() {
       const tasks = [];
       const warnings = [];
-      this.idToPath.clear();
+      const nextIdToPath = /* @__PURE__ */ new Map();
       const files = this.vault.getMarkdownFiles().filter((file) => this.isManagedMarkdownPath(file.path)).sort((a, b) => a.path.localeCompare(b.path));
       const livePaths = /* @__PURE__ */ new Set();
       for (const file of files) {
@@ -1880,12 +1925,16 @@
         );
         for (const result of batchResults) {
           if (result.task) {
-            this.idToPath.set(result.task.id, result.path);
+            nextIdToPath.set(result.task.id, result.path);
             tasks.push(result.task);
           } else if (result.warning) {
             warnings.push(result.warning);
           }
         }
+      }
+      this.idToPath.clear();
+      for (const [id, path] of nextIdToPath) {
+        this.idToPath.set(id, path);
       }
       return { tasks, warnings };
     }
@@ -2294,30 +2343,44 @@
     viewModel;
     eventRefs = [];
     debounceMs;
+    pendingPaths = /* @__PURE__ */ new Set();
+    requiresFullReload = false;
     timer = null;
     disposed = false;
     start() {
       if (this.eventRefs.length > 0 || this.disposed) {
         return;
       }
-      const handleFileEvent = (file) => {
+      const handleWriteEvent = (file) => {
         if (this.repository.isSelfWrite(file.path)) {
           return;
         }
         if (!this.repository.isManagedMarkdownPath(file.path)) {
           return;
         }
+        this.pendingPaths.add(file.path.replace(/^\/+/, ""));
+        this.scheduleReload();
+      };
+      const handleDeleteEvent = (file) => {
+        if (this.repository.isSelfWrite(file.path)) {
+          return;
+        }
+        if (!this.repository.isManagedMarkdownPath(file.path)) {
+          return;
+        }
+        this.requiresFullReload = true;
         this.scheduleReload();
       };
       this.eventRefs.push(
-        this.vault.on("create", handleFileEvent),
-        this.vault.on("modify", handleFileEvent),
-        this.vault.on("delete", handleFileEvent),
+        this.vault.on("create", handleWriteEvent),
+        this.vault.on("modify", handleWriteEvent),
+        this.vault.on("delete", handleDeleteEvent),
         this.vault.on("rename", (file, oldPath) => {
           if (this.repository.isSelfWrite(file.path) || this.repository.isSelfWrite(oldPath)) {
             return;
           }
           if (this.repository.isManagedMarkdownPath(file.path) || this.repository.isManagedMarkdownPath(oldPath)) {
+            this.requiresFullReload = true;
             this.scheduleReload();
           }
         })
@@ -2332,9 +2395,25 @@
       }
       this.timer = setTimeout(() => {
         this.timer = null;
-        if (!this.disposed) {
-          void this.viewModel.reloadFromVault({ silentIfUnchanged: true });
+        if (this.disposed) {
+          return;
         }
+        const dirtyPaths = Array.from(this.pendingPaths);
+        const forceFull = this.requiresFullReload;
+        this.pendingPaths.clear();
+        this.requiresFullReload = false;
+        void (async () => {
+          if (!forceFull && dirtyPaths.length > 0) {
+            const unchanged = await this.repository.hasUnchangedCachedFiles(dirtyPaths);
+            if (unchanged || this.disposed) {
+              return;
+            }
+          }
+          if (!this.disposed) {
+            await this.viewModel.reloadFromVault({ silentIfUnchanged: true });
+          }
+        })().catch(() => {
+        });
       }, this.debounceMs);
     }
     dispose() {
@@ -2342,6 +2421,8 @@
         return;
       }
       this.disposed = true;
+      this.pendingPaths.clear();
+      this.requiresFullReload = false;
       if (this.timer !== null) {
         clearTimeout(this.timer);
         this.timer = null;
@@ -2510,9 +2591,7 @@
     if (host.helpOpen) {
       if (key === "Escape" || key === "?") {
         ev.preventDefault();
-        host.helpOpen = false;
-        host.pendingFocusTarget = "root";
-        host.renderSnapshot(snapshot);
+        host.toggleHelpOverlay(snapshot);
       }
       return;
     }
@@ -3129,6 +3208,7 @@
           "sns-icon-btn",
           "done",
           () => {
+            host.clearInlineEditors();
             host.selectedSlotKey = null;
             host.pendingFocusTarget = "root";
             host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, "done"));
@@ -3143,6 +3223,7 @@
             "sns-icon-btn",
             "move-up",
             () => {
+              host.clearInlineEditors();
               host.selectedSlotKey = `task:${slot.task.id}`;
               host.pendingFocusTarget = "root";
               host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, -1));
@@ -3160,6 +3241,7 @@
             "sns-icon-btn",
             "move-down",
             () => {
+              host.clearInlineEditors();
               host.selectedSlotKey = `task:${slot.task.id}`;
               host.pendingFocusTarget = "root";
               host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, 1));
@@ -3178,6 +3260,7 @@
           "sns-icon-btn",
           "dur-down",
           () => {
+            host.clearInlineEditors();
             host.selectedSlotKey = `task:${slot.task.id}`;
             host.pendingFocusTarget = "root";
             host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "down"));
@@ -3191,6 +3274,7 @@
           "sns-icon-btn",
           "dur-up",
           () => {
+            host.clearInlineEditors();
             host.selectedSlotKey = `task:${slot.task.id}`;
             host.pendingFocusTarget = "root";
             host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "up"));
@@ -3204,6 +3288,7 @@
           "sns-icon-btn",
           "toggle-anchor",
           () => {
+            host.clearInlineEditors();
             host.selectedSlotKey = `task:${slot.task.id}`;
             host.pendingFocusTarget = "root";
             if (slot.anchored) {
@@ -3233,6 +3318,7 @@
           "sns-icon-btn",
           "defer",
           () => {
+            host.clearInlineEditors();
             host.selectedSlotKey = null;
             host.pendingFocusTarget = "root";
             host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
@@ -3394,7 +3480,9 @@
           return;
         }
         host.runAsync(async () => {
-          const created = await host.viewModel.materializeGhost(slot.ghost, title);
+          const liveSlot = host.viewModel.getSnapshot().timeline.find((s) => s.kind === "ghost" && ghostKey(s.ghost) === key);
+          const targetGhost = liveSlot?.kind === "ghost" ? liveSlot.ghost : slot.ghost;
+          const created = await host.viewModel.materializeGhost(targetGhost, title);
           if (!host.disposed) {
             host.selectedSlotKey = `task:${created.id}`;
             const fresh = host.viewModel.getSnapshot();
@@ -3535,6 +3623,7 @@
         if (!host.viewModel.getSnapshot().canUndo) {
           return;
         }
+        host.clearInlineEditors();
         host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode ? "dump" : "root";
         host.runAsync(() => host.viewModel.undo());
       },
@@ -3550,6 +3639,7 @@
         if (!host.viewModel.getSnapshot().canRedo) {
           return;
         }
+        host.clearInlineEditors();
         host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode ? "dump" : "root";
         host.runAsync(() => host.viewModel.redo());
       },
@@ -3563,6 +3653,7 @@
         "sns-ghost-icon",
         "reload",
         () => {
+          host.clearInlineEditors();
           host.pendingFocusTarget = host.dom.lastRenderedPhase === "dump" && !host.dumpNormalMode ? "dump" : "root";
           host.runAsync(() => host.viewModel.reloadFromVault());
         },
@@ -3758,6 +3849,9 @@
           host.selectLaterAt(i, host.viewModel.getSnapshot());
         }
       });
+      if (task.anchored) {
+        row.appendChild(host.el("span", "sns-badge-stone", "\u25C6", { title: "Anchored Stone (K\u0151)" }));
+      }
       if (isRenaming) {
         const { form, input } = renderInlineRenameForm(host, task);
         host.dom.activeInlineInputEl = input;
@@ -3788,6 +3882,7 @@
           "sns-ghost-btn",
           "promote",
           () => {
+            host.clearInlineEditors();
             host.pendingFocusTarget = "root";
             host.runAsync(() => host.viewModel.promoteToNow(task.id));
           },
@@ -3800,6 +3895,7 @@
           "sns-icon-btn",
           "done",
           () => {
+            host.clearInlineEditors();
             host.pendingFocusTarget = "root";
             host.runAsync(() => host.viewModel.setTaskStatus(task.id, "done"));
           },
@@ -3944,9 +4040,7 @@
     });
     backdrop.addEventListener("click", () => {
       if (!host.disposed) {
-        host.helpOpen = false;
-        host.pendingFocusTarget = "root";
-        host.renderSnapshot(host.viewModel.getSnapshot());
+        host.toggleHelpOverlay(host.viewModel.getSnapshot());
       }
     });
     const dialog = host.el("div", "sns-help-dialog");
@@ -3961,9 +4055,7 @@
         "sns-ghost-icon",
         "close-help",
         () => {
-          host.helpOpen = false;
-          host.pendingFocusTarget = "root";
-          host.renderSnapshot(host.viewModel.getSnapshot());
+          host.toggleHelpOverlay(host.viewModel.getSnapshot());
         },
         { title: "Close (Esc / ?)" }
       )
@@ -4214,18 +4306,21 @@
     const controls = host.el("div", "sns-triage-actions");
     controls.appendChild(
       host.renderKeyedAction("h", "\u2190 Later", "sns-ghost-btn sns-btn-later", "triage-later", () => {
+        host.clearInlineEditors();
         host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.triageDecision("later"));
       })
     );
     controls.appendChild(
       host.renderKeyedAction("A", "Accept all", "sns-ghost-btn", "triage-accept-all", () => {
+        host.clearInlineEditors();
         host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.acceptAllTriage());
       })
     );
     controls.appendChild(
       host.renderKeyedAction("l", "Now \u2192", "sns-ghost-btn sns-btn-now", "triage-now", () => {
+        host.clearInlineEditors();
         host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.triageDecision("now"));
       })
@@ -4267,6 +4362,7 @@
     let dragLock = "pending";
     let pendingDeltaX = 0;
     let swipeZone = 0;
+    let swipeSubmitted = false;
     const applyDragFrame = (deltaX) => {
       const rotation = Math.max(-10, Math.min(10, deltaX / 20));
       card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
@@ -4290,6 +4386,9 @@
       card.classList.remove("swipe-now", "swipe-later", "is-dragging");
     };
     card.addEventListener("pointerdown", (ev) => {
+      if (swipeSubmitted) {
+        return;
+      }
       if (ev.button !== void 0 && ev.button !== 0) {
         return;
       }
@@ -4361,6 +4460,8 @@
       const committed = !cancelled && wasHorizontal && Math.abs(deltaX) >= host.swipeThresholdPx;
       if (!cancelled && wasHorizontal && deltaX !== 0) {
         if (committed) {
+          swipeSubmitted = true;
+          host.clearInlineEditors();
           host.pendingFocusTarget = "root";
         }
         host.runAsync(() => host.viewModel.handleSwipeEnd(deltaX, host.swipeThresholdPx));
@@ -4619,6 +4720,7 @@
         openAppendEditor: (snap) => self.openAppendEditor(snap),
         toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
         toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
+        clearInlineEditors: () => self.clearInlineEditors(),
         hasOpenInlineEditor: () => self.hasOpenInlineEditor()
       };
     }
@@ -4663,13 +4765,13 @@
       this.clearInlineEditors();
       this.searchQuery = "";
       this.laterDrawerOpen = !this.laterDrawerOpen;
-      this.pendingFocusTarget = "root";
+      this.pendingFocusTarget = !this.laterDrawerOpen && !this.helpOpen && snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
       this.render(snapshot);
     }
     toggleHelpOverlay(snapshot = this.viewModel.getSnapshot()) {
       this.clearInlineEditors();
       this.helpOpen = !this.helpOpen;
-      this.pendingFocusTarget = "root";
+      this.pendingFocusTarget = !this.helpOpen && !this.laterDrawerOpen && snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
       this.render(snapshot);
     }
     cyclePhase(currentPhase, direction) {
@@ -4793,11 +4895,14 @@
       this.selectedIndex = clamped;
       this.selectedSlotKey = slotKey(snapshot.timeline[clamped]);
       if (!this.laterDrawerOpen && this.dom.slotCardEls.length === snapshot.timeline.length && this.dom.slotCardEls[clamped]) {
+        const nextCard = this.dom.slotCardEls[clamped];
+        if (prev === clamped && nextCard.getAttribute("data-selected") === "true") {
+          return;
+        }
         if (prev !== clamped && this.dom.slotCardEls[prev]) {
           this.dom.slotCardEls[prev].classList.remove("is-selected");
           this.dom.slotCardEls[prev].setAttribute("data-selected", "false");
         }
-        const nextCard = this.dom.slotCardEls[clamped];
         nextCard.classList.add("is-selected");
         nextCard.setAttribute("data-selected", "true");
         nextCard.scrollIntoView?.({ block: "nearest" });
@@ -4816,11 +4921,14 @@
       const clamped = Math.max(0, Math.min(snapshot.laterTasks.length - 1, index));
       this.laterSelectedIndex = clamped;
       if (this.dom.laterItemEls.length === snapshot.laterTasks.length && this.dom.laterItemEls[clamped]) {
+        const nextRow = this.dom.laterItemEls[clamped];
+        if (prev === clamped && nextRow.getAttribute("data-selected") === "true") {
+          return;
+        }
         if (prev !== clamped && this.dom.laterItemEls[prev]) {
           this.dom.laterItemEls[prev].classList.remove("is-selected");
           this.dom.laterItemEls[prev].setAttribute("data-selected", "false");
         }
-        const nextRow = this.dom.laterItemEls[clamped];
         nextRow.classList.add("is-selected");
         nextRow.setAttribute("data-selected", "true");
         nextRow.scrollIntoView?.({ block: "nearest" });
@@ -4910,8 +5018,7 @@
       }
       const engineState = this.viewModel.engine.state;
       const sameChrome = this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen && this.helpOpen === this.dom.lastRenderedHelpOpen;
-      if (sameChrome && this.hasOpenInlineEditor() && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && (this.pendingFocusTarget === null || this.pendingFocusTarget === "root")) {
-        this.pendingFocusTarget = null;
+      if (sameChrome && this.hasOpenInlineEditor() && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && this.pendingFocusTarget === null) {
         if (this.dom.clockEl && this.dom.clockEl.textContent !== snapshot.nowFormatted) {
           this.dom.clockEl.textContent = snapshot.nowFormatted;
         }

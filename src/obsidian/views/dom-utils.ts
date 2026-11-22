@@ -173,6 +173,7 @@ export interface RendererHost {
   openAppendEditor(snapshot?: ObsidianViewSnapshot): void;
   toggleLaterDrawer(snapshot?: ObsidianViewSnapshot): void;
   toggleHelpOverlay(snapshot?: ObsidianViewSnapshot): void;
+  clearInlineEditors(): void;
   hasOpenInlineEditor(): boolean;
 }
 

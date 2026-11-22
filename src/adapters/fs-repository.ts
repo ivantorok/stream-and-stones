@@ -101,7 +101,7 @@ export class FsTaskRepository implements TaskRepository {
     const entries = await readdir(this.rootDir, { withFileTypes: true });
     const tasks: TaskNode[] = [];
     const warnings: string[] = [];
-    this.idToFilename.clear();
+    const nextIdToFilename = new Map<string, string>();
 
     const mdEntries = entries
       .filter((entry) => entry.isFile() && entry.name.endsWith('.md') && !entry.name.startsWith('.'))
@@ -138,12 +138,17 @@ export class FsTaskRepository implements TaskRepository {
 
       for (const result of batchResults) {
         if (result.task) {
-          this.idToFilename.set(result.task.id, result.name);
+          nextIdToFilename.set(result.task.id, result.name);
           tasks.push(result.task);
         } else if (result.warning) {
           warnings.push(result.warning);
         }
       }
+    }
+
+    this.idToFilename.clear();
+    for (const [id, name] of nextIdToFilename) {
+      this.idToFilename.set(id, name);
     }
 
     return { tasks, warnings };

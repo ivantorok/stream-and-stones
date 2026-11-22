@@ -27,9 +27,7 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
   if (host.helpOpen) {
     if (key === 'Escape' || key === '?') {
       ev.preventDefault();
-      host.helpOpen = false;
-      host.pendingFocusTarget = 'root';
-      host.renderSnapshot(snapshot);
+      host.toggleHelpOverlay(snapshot);
     }
     return;
   }

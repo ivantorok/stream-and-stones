@@ -1684,4 +1684,113 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     controller.unload();
   });
+
+  it('unblocks actions while inline editors are open, renders Later Stone badges, materializes live shrinking Ghosts, restores Dump focus on overlay close, and guards double-swipe', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let currentTime = at(17, 23);
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000, swipeThresholdPx: 60 }),
+      saveSettings: async () => {},
+      nowFn: () => currentTime,
+      idGenerator: () => `2026-11-19-1723-fx${String(++seq).padStart(2, '0')}-item`,
+    });
+
+    await controller.load();
+    controller.mountView(container, doc);
+
+    // 1. Opening Help or Later from Brain Dump Insert mode and closing restores focus to dump-input
+    const dumpInput = container.byRole('dump-input');
+    expect(doc.activeElement).toBe(dumpInput);
+    container.byAction('toggle-help').dispatch('click');
+    expect(container.byRole('help-overlay')).toBeTruthy();
+    container.byAction('close-help').dispatch('click');
+    expect(doc.activeElement).toBe(container.byRole('dump-input'));
+
+    container.byAction('toggle-later').dispatch('click');
+    expect(container.byRole('later-drawer')).toBeTruthy();
+    container.byAction('close-later').dispatch('click');
+    expect(doc.activeElement).toBe(container.byRole('dump-input'));
+
+    // Seed 3 tasks into Triage
+    await controller.viewModel.submitDumpLine('Task One');
+    await controller.viewModel.submitDumpLine('Stone Meeting');
+    await controller.viewModel.submitDumpLine('Task Three');
+    await controller.viewModel.finishDump();
+
+    // 2. Rapid double-swipe on the same Triage card DOM node before async flush only commits ONCE
+    const triageCard = container.byRole('triage-card');
+    triageCard.dispatch('pointerdown', { pointerId: 1, clientX: 100, clientY: 50, button: 0 });
+    triageCard.dispatch('pointermove', { pointerId: 1, clientX: 200, clientY: 50 });
+    triageCard.dispatch('pointerup', { pointerId: 1, clientX: 200, clientY: 50 });
+    // Second swipe on the same card before re-render must be ignored
+    triageCard.dispatch('pointerdown', { pointerId: 2, clientX: 100, clientY: 50, button: 0 });
+    triageCard.dispatch('pointermove', { pointerId: 2, clientX: 200, clientY: 50 });
+    triageCard.dispatch('pointerup', { pointerId: 2, clientX: 200, clientY: 50 });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().triageCount).toBe(2);
+
+    await controller.viewModel.acceptAllTriage();
+    const taskOneId = '2026-11-19-1723-fx01-item';
+    const stoneId = '2026-11-19-1723-fx02-item';
+    const taskThreeId = '2026-11-19-1723-fx03-item';
+    await controller.viewModel.anchorStone(stoneId, '18:00');
+
+    // 3. Clicking row Done or header Undo while Quick-Add bar is open MUST close the bar & update DOM immediately (not freeze via Fast Path 0!)
+    container.dispatch('keydown', { key: 'a', target: container });
+    expect(container.byRole('append-bar')).toBeTruthy();
+    container.byAction('done', taskThreeId).dispatch('click');
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
+    expect(
+      container.queryAll((el) => el.getAttribute('data-task-id') === taskThreeId && el.classList.contains('sns-slot-card')),
+    ).toHaveLength(0);
+
+    // Re-open Quick-Add bar and click Undo -> Task Three reappears immediately!
+    container.dispatch('keydown', { key: 'a', target: container });
+    expect(container.byRole('append-bar')).toBeTruthy();
+    container.byAction('undo').dispatch('click');
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
+    expect(
+      container.queryAll((el) => el.getAttribute('data-task-id') === taskThreeId && el.classList.contains('sns-slot-card')),
+    ).toHaveLength(1);
+
+    // 4. Materializing a Ghost after the clock ticks while typing uses the live remaining gap (5m, not stale 7m)
+    const ghostCard = container.queryOne((el) => el.getAttribute('data-slot-kind') === 'ghost');
+    ghostCard.dispatch('click');
+    const ghostInput = container.byRole('ghost-input');
+    ghostInput.value = 'Live Gap Fill';
+    ghostInput.dispatch('input');
+    currentTime = at(17, 25); // 7m gap shrinks to 5m while typing
+    controller.viewModel.tick();
+    ghostInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+
+    const snapAfterGhost = controller.viewModel.getSnapshot();
+    expect(snapAfterGhost.timeline.some((s) => s.kind === 'ghost')).toBe(false);
+    const filledSlot = snapAfterGhost.timeline.find(
+      (s) => s.kind === 'task' && s.task.title === 'Live Gap Fill',
+    );
+    expect(filledSlot?.kind).toBe('task');
+    if (filledSlot?.kind === 'task') {
+      expect(filledSlot.rollupDurationMinutes).toBe(5);
+    }
+
+    // 5. Deferred Stone renders the '◆' Stone badge inside Later drawer
+    await controller.viewModel.deferToLater(stoneId);
+    container.byAction('toggle-later').dispatch('click');
+    const laterRow = container.queryOne(
+      (el) => el.classList.contains('sns-later-item') && el.getAttribute('data-task-id') === stoneId,
+    );
+    expect(laterRow.queryAll((el) => el.classList.contains('sns-badge-stone'))).toHaveLength(1);
+    expect(taskOneId).toBeTruthy();
+
+    controller.unload();
+  });
 });

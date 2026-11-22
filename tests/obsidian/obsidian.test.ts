@@ -365,6 +365,15 @@ describe('ObsidianViewModel & VaultSyncController — 3-phase flow, swipe triage
       // Undo history remains intact after external VaultSync reload
       expect(snapshot.canUndo).toBe(true);
 
+      // Delayed self-write echo (vault emits modify after saveTask finished, with unchanged cached content)
+      // must NOT trigger a redundant full-vault reload!
+      reloadSpy.mockClear();
+      const unchangedParent = vault.getAbstractFileByPath(`Tasks/${parent!.id}.md`) as ObsidianTFile;
+      const unchangedContent = vault.files.get(unchangedParent.path)!;
+      await vault.modify(unchangedParent, unchangedContent);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(reloadSpy).not.toHaveBeenCalled();
+
       sync.dispose();
       expect(vault.activeListenerCount).toBe(0);
     } finally {

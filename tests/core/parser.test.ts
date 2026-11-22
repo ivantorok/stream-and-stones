@@ -217,6 +217,20 @@ describe('Parser, serializer, IDs & duration stepping', () => {
 
     const withTildeDue = withInlineCommentAndEmptyDue.replace('due: ""', 'due: ~');
     expect(parseTaskMarkdown(withTildeDue).due).toBeUndefined();
+
+    // Round-trip \r / \t escapes and UTF-8 BOM prefix cleanly
+    const controlCharTask: TaskNode = {
+      id: '2026-11-22-0500-esc3-crlf-tab',
+      title: 'Column A\tColumn B\rLine 2',
+      status: 'todo',
+      anchored: false,
+      duration: 10,
+      links: [],
+      body: '# Column A\n',
+    };
+    const serializedControl = serializeTaskMarkdown(controlCharTask);
+    expect(serializedControl).toContain('title: "Column A\\tColumn B\\rLine 2"');
+    expect(parseTaskMarkdown(`\uFEFF${serializedControl}`)).toEqual(controlCharTask);
   });
 
   it('follows the exact Checkpoint v1 UX duration stepping scale', () => {

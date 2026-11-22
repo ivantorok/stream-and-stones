@@ -196,8 +196,8 @@ function renderTriagePhase(state: EngineState, cols: number): string[] {
   const lines: string[] = [''];
 
   if (queue.length === 0) {
-    lines.push(`${ANSI.green}Queue clear.${ANSI.reset}`);
-    lines.push(`${ANSI.gray}[3] Agenda · [1] Dump · [a] Append${ANSI.reset}`);
+    lines.push(`${ANSI.green}${truncate('Queue clear.', cols)}${ANSI.reset}`);
+    lines.push(`${ANSI.gray}${truncate('[3] Agenda · [1] Dump · [a] Append', cols)}${ANSI.reset}`);
     return lines;
   }
 
@@ -327,7 +327,7 @@ function renderAgendaPhase(
   const lines: string[] = [''];
 
   if (slots.length === 0) {
-    lines.push(`${ANSI.gray}Stream is clear. [1] Dump · [a] Append · [L] Later${ANSI.reset}`);
+    lines.push(`${ANSI.gray}${truncate('Stream is clear. [1] Dump · [a] Append · [L] Later', cols)}${ANSI.reset}`);
     return lines;
   }
 
@@ -351,9 +351,12 @@ function renderAgendaPhase(
 
     if (slot.kind === 'ghost') {
       const label = `${range} [GHOST] Ghost gap (${slot.durationMinutes}m)`;
+      const isGhostMatch = needle.length > 0 && 'ghost gap'.includes(needle);
       const formatted = isSelected
         ? `${pointer} ${ANSI.inverse}${ANSI.yellow}${truncate(label, cols - 4)}${ANSI.reset}`
-        : `${pointer} ${ANSI.dim}${ANSI.yellow}${truncate(label, cols - 4)}${ANSI.reset}`;
+        : isGhostMatch
+          ? `${pointer} ${ANSI.bold}${ANSI.yellow}${truncate(label, cols - 4)}${ANSI.reset}`
+          : `${pointer} ${ANSI.dim}${ANSI.yellow}${truncate(label, cols - 4)}${ANSI.reset}`;
       lines.push(formatted);
       continue;
     }

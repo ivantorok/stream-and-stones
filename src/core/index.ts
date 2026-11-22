@@ -69,6 +69,7 @@ export {
   deleteLastWord,
   deleteToLineEnd,
   deleteToLineStart,
+  deleteWordAfterCursor,
   deleteWordBeforeCursor,
   findLaterSearchMatches,
   findTimelineSearchMatches,

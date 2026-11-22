@@ -727,6 +727,7 @@
     padding: 4px 0 2px;
     border-top: 1px solid var(--background-modifier-border);
     justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 4px;
   }
 
