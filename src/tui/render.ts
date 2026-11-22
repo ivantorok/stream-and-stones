@@ -275,39 +275,21 @@ function computeScrollWindow(total: number, selectedIndex: number, maxVisible: n
   };
 }
 
-function renderInspector(
+function renderTaskInspector(
   taskMap: ReadonlyMap<string, TaskNode>,
-  slot: TimelineSlot | undefined,
+  task: TaskNode,
+  rollupDuration: number,
   cols: number,
 ): string[] {
   const lines: string[] = [horizontalRule(cols)];
-  if (!slot) {
-    lines.push(`${ANSI.gray}Inspector: no slot selected.${ANSI.reset}`);
-    return lines;
-  }
-
-  if (slot.kind === 'ghost') {
-    lines.push(
-      `${ANSI.yellow}${ANSI.bold}${truncate(`Inspector — Ephemeral Ghost Slot (${slot.durationMinutes}m)`, cols)}${ANSI.reset}`,
-    );
-    lines.push(
-      `${ANSI.gray}${truncate(`Window: ${formatHHMM(slot.start)} - ${formatHHMM(slot.end)} · Precedes stone: ${slot.beforeStoneTaskId}`, cols)}${ANSI.reset}`,
-    );
-    lines.push(
-      `${ANSI.gray}${truncate('Press m or Enter to materialize into a flat .md task file.', cols)}${ANSI.reset}`,
-    );
-    return lines;
-  }
-
-  const task = slot.task;
   const descendants = task.links.length > 0 ? getReachableTodoDescendants(task.id, taskMap) : [];
-  const childSum = slot.durationMinutes - task.duration;
+  const childSum = rollupDuration - task.duration;
   const stoneInfo = task.anchored && task.due ? ` · Stone due: ${task.due}` : ' · Liquid';
 
   lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(`Inspector — ${task.title}`, cols)}${ANSI.reset}`);
   lines.push(`${ANSI.gray}${truncate(`File: ${task.id}.md`, cols)}${ANSI.reset}`);
   lines.push(
-    `${ANSI.gray}${truncate(`Duration: own ${task.duration}m + ${childSum}m children = ${slot.durationMinutes}m rollup${stoneInfo}`, cols)}${ANSI.reset}`,
+    `${ANSI.gray}${truncate(`Duration: own ${task.duration}m + ${childSum}m children = ${rollupDuration}m rollup${stoneInfo}`, cols)}${ANSI.reset}`,
   );
   if (descendants.length > 0) {
     const childTitles = descendants
@@ -325,6 +307,27 @@ function renderInspector(
     lines.push(`${ANSI.gray}${truncate('Linked todo subtasks: none', cols)}${ANSI.reset}`);
   }
   return lines;
+}
+
+function renderInspector(
+  taskMap: ReadonlyMap<string, TaskNode>,
+  slot: TimelineSlot | undefined,
+  cols: number,
+): string[] {
+  if (!slot) {
+    return [horizontalRule(cols), `${ANSI.gray}Inspector: no slot selected.${ANSI.reset}`];
+  }
+
+  if (slot.kind === 'ghost') {
+    return [
+      horizontalRule(cols),
+      `${ANSI.yellow}${ANSI.bold}${truncate(`Inspector — Ephemeral Ghost Slot (${slot.durationMinutes}m)`, cols)}${ANSI.reset}`,
+      `${ANSI.gray}${truncate(`Window: ${formatHHMM(slot.start)} - ${formatHHMM(slot.end)} · Precedes stone: ${slot.beforeStoneTaskId}`, cols)}${ANSI.reset}`,
+      `${ANSI.gray}${truncate('Press m or Enter to materialize into a flat .md task file.', cols)}${ANSI.reset}`,
+    ];
+  }
+
+  return renderTaskInspector(taskMap, slot.task, slot.durationMinutes, cols);
 }
 
 function renderAgendaPhase(
@@ -424,7 +427,25 @@ function renderLaterDrawer(
     return lines;
   }
 
-  const listBudget = Math.max(1, bodyBudget - lines.length);
+  const needsLinkLookup =
+    ui.showInspector || laterIds.some((id) => (state.tasks[id]?.links.length ?? 0) > 0);
+  const taskMap = needsLinkLookup ? toTaskMap(Object.values(state.tasks)) : null;
+
+  const selectedLaterId = laterIds[ui.laterSelectedIndex];
+  const selectedLaterTask = selectedLaterId ? state.tasks[selectedLaterId] : undefined;
+  const inspectorLines =
+    ui.showInspector && taskMap && selectedLaterTask
+      ? renderTaskInspector(
+          taskMap,
+          selectedLaterTask,
+          selectedLaterTask.links.length > 0
+            ? calculateRollupDuration(selectedLaterTask.id, taskMap)
+            : selectedLaterTask.duration,
+          cols,
+        )
+      : [];
+
+  const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
   const window = computeScrollWindow(laterIds.length, ui.laterSelectedIndex, listBudget);
   const needle = ui.searchQuery.trim().toLowerCase();
 
@@ -438,7 +459,13 @@ function renderLaterDrawer(
     const isSelected = i === ui.laterSelectedIndex;
     const pointer = isSelected ? `${ANSI.magenta}▸${ANSI.reset}` : ' ';
     const stoneTag = task.anchored ? '[KŐ] ' : '';
-    const text = truncate(`${stoneTag}${task.title} (${task.duration}m)`, cols - 4);
+    let durLabel = `${task.duration}m`;
+    if (taskMap && task.links.length > 0) {
+      const rollup = calculateRollupDuration(task.id, taskMap);
+      const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
+      durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+    }
+    const text = truncate(`${stoneTag}${task.title} (${durLabel})`, cols - 4);
     const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);
     if (isSelected) {
       lines.push(`${pointer} ${ANSI.inverse}${ANSI.magenta}${text}${ANSI.reset}`);
@@ -451,6 +478,14 @@ function renderLaterDrawer(
 
   if (window.hiddenBelow > 0) {
     lines.push(`${ANSI.gray}  ▼ ${window.hiddenBelow} more below${ANSI.reset}`);
+  }
+
+  if (inspectorLines.length > 0) {
+    const listTarget = Math.max(lines.length, bodyBudget - inspectorLines.length);
+    while (lines.length < listTarget) {
+      lines.push('');
+    }
+    lines.push(...inspectorLines);
   }
 
   return lines;
@@ -642,10 +677,12 @@ function renderPrompt(
         slot.beforeStoneTaskId === mode.ghost.beforeStoneTaskId &&
         slot.beforeLiquidTaskId === mode.ghost.beforeLiquidTaskId,
     );
-    const liveDuration =
-      liveGhost?.kind === 'ghost' ? liveGhost.durationMinutes : mode.ghost.durationMinutes;
+    const prefix =
+      liveGhost?.kind === 'ghost'
+        ? `${ANSI.yellow}Fill ${liveGhost.durationMinutes}m gap:${ANSI.reset} `
+        : `${ANSI.yellow}Gap closed — add task:${ANSI.reset} `;
     return formatBoundedInputPrompt(
-      `${ANSI.yellow}Fill ${liveDuration}m gap:${ANSI.reset} `,
+      prefix,
       mode.buffer,
       mode.cursor,
       '(Enter: create · Esc: cancel)',
@@ -736,7 +773,7 @@ export function renderTui(
 
   const header = renderHeader(state, ui, now, canUndo, canRedo, cols);
   const footer = renderFooter(state, ui, slots, cols);
-  const bodyBudget = Math.max(4, viewport.rows - header.length - footer.length);
+  const bodyBudget = Math.max(1, viewport.rows - header.length - footer.length);
 
   let body: string[];
   if (ui.showHelp) {

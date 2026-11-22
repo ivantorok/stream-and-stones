@@ -1058,4 +1058,91 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(controller.ui.showHelp).toBe(false);
     expect(controller.ui.helpScrollOffset).toBe(0);
   });
+
+  it('supports Later rollup badges, ArrowRight promote, Later Inspector, closed-Ghost prompt label, and short-terminal height bounds', async () => {
+    let seq = 0;
+    let currentTime = at(17, 23);
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-p36${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => currentTime);
+
+    await typeText(controller, 'Subtask');
+    await press(controller, { name: 'return' });
+    const subId = engine.state.triageQueue[0]!;
+    await typeText(controller, `Parent [[${subId}]]`);
+    await press(controller, { name: 'return' });
+    await typeText(controller, 'Stone Meeting');
+    await press(controller, { name: 'return' });
+
+    await press(controller, { name: 'tab' });
+    await press(controller, { sequence: 'l' }); // Subtask -> Now
+    await press(controller, { sequence: 'h' }); // Parent -> Later
+    await press(controller, { sequence: 'l' }); // Stone Meeting -> Now
+
+    // Open Later drawer -> shows rollup badge (60m (30m + 1)) and toggles Task Inspector ('i')
+    await press(controller, { sequence: 'L' });
+    await press(controller, { sequence: 'i' });
+    const laterFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 84, rows: 22 },
+      ),
+    );
+    expect(laterFrame).toContain('60m (30m + 1)');
+    expect(laterFrame).toContain('Inspector — Parent');
+    expect(laterFrame).toContain('Linked todo subtasks (1): Subtask (30m)');
+
+    // ArrowRight promotes from Later -> Now cleanly
+    await press(controller, { name: 'right' });
+    expect(engine.state.laterOrder).toHaveLength(0);
+    expect(engine.state.nowOrder).toHaveLength(3);
+    await press(controller, { sequence: 'i' }); // close inspector
+    await press(controller, { sequence: 'L' }); // close Later
+
+    // Anchor Stone Meeting at 18:00 -> creates 7m Ghost gap at index 1
+    await press(controller, { sequence: 'j' }); // Stone Meeting
+    await press(controller, { sequence: 'S' });
+    await press(controller, { name: 'u', ctrl: true });
+    await typeText(controller, '18:00');
+    await press(controller, { name: 'return' });
+
+    // Open Ghost prompt, then advance clock to 17:30 so 30m Subtask reaches 18:00 and Ghost gap closes to 0m!
+    await press(controller, { sequence: 'k' }); // Ghost slot
+    await press(controller, { sequence: 'm' });
+    currentTime = at(17, 30);
+    const closedGhostFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 20 },
+      ),
+    );
+    expect(closedGhostFrame).toContain('Gap closed — add task:');
+    await press(controller, { name: 'escape' });
+
+    // Ultra-short 7-row tmux split never overflows viewport.rows
+    const shortFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 60, rows: 7 },
+      ),
+    );
+    expect(shortFrame.split('\n')).toHaveLength(7);
+  });
 });

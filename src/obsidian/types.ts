@@ -106,6 +106,8 @@ export interface DomElement {
   title: string;
   selectionStart?: number | null;
   selectionEnd?: number | null;
+  scrollTop?: number;
+  readonly scrollHeight?: number;
   readonly isConnected?: boolean;
   appendChild<T extends DomElement>(node: T): T;
   removeChild<T extends DomElement>(child: T): T;

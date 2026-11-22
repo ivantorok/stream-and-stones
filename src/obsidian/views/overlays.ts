@@ -1,4 +1,10 @@
-import type { TaskNode } from '../../core/index.js';
+import {
+  calculateRollupDuration,
+  formatDurationBadge,
+  getReachableTodoDescendants,
+  toTaskMap,
+  type TaskNode,
+} from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import {
@@ -343,6 +349,10 @@ export function renderLaterDrawer(
 
   const list = host.el('div', 'sns-later-list');
   const needle = host.searchQuery.toLowerCase();
+  const needsLinkLookup = laterTasks.some((t) => t.links.length > 0);
+  const taskMap = needsLinkLookup
+    ? toTaskMap(Object.values(host.viewModel.engine.state.tasks))
+    : null;
   for (let i = 0; i < laterTasks.length; i++) {
     const task = laterTasks[i]!;
     const isSelected = i === host.laterSelectedIndex;
@@ -363,7 +373,7 @@ export function renderLaterDrawer(
     host.dom.laterItemEls.push(row);
 
     row.addEventListener('click', () => {
-      if (!host.disposed && !isRenaming && host.laterSelectedIndex !== i) {
+      if (!host.disposed && !isRenaming && (host.laterSelectedIndex !== i || host.hasOpenInlineEditor())) {
         host.selectLaterAt(i, host.viewModel.getSnapshot());
       }
     });
@@ -394,7 +404,13 @@ export function renderLaterDrawer(
       });
       row.appendChild(titleBtn);
     }
-    row.appendChild(host.el('span', 'sns-slot-duration', `${task.duration}m`));
+    let durLabel = `${task.duration}m`;
+    if (taskMap && task.links.length > 0) {
+      const rollup = calculateRollupDuration(task.id, taskMap);
+      const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
+      durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+    }
+    row.appendChild(host.el('span', 'sns-slot-duration', durLabel, { 'data-role': 'later-duration' }));
 
     const actions = host.el('div', 'sns-later-actions');
     actions.appendChild(
@@ -586,7 +602,8 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
     }
   });
 
-  const dialog = host.el('div', 'sns-help-dialog');
+  const dialog = host.el('div', 'sns-help-dialog', undefined, { 'data-role': 'help-dialog' });
+  host.dom.helpDialogEl = dialog;
   dialog.addEventListener('click', (ev: DomEvent) => {
     ev.stopPropagation();
   });

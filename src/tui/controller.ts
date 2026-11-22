@@ -759,6 +759,11 @@ export class TuiController {
       this.setStatus('Closed Later list.');
       return 'continue';
     }
+    if (seq === 'i') {
+      this.ui.showInspector = !this.ui.showInspector;
+      this.setStatus(this.ui.showInspector ? 'Opened task inspector.' : 'Closed task inspector.');
+      return 'continue';
+    }
 
     return this.handleLaterDrawerKey(key);
   }
@@ -1100,7 +1105,7 @@ export class TuiController {
       return 'continue';
     }
 
-    if (seq === 'l' || key.name === 'return' || key.name === 'enter') {
+    if (seq === 'l' || key.name === 'right' || key.name === 'return' || key.name === 'enter') {
       const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
       await this.engine.promoteLaterToNow(selectedId);
       this.setStatus(`Promoted "${title}" to Now.`);

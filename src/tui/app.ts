@@ -44,9 +44,10 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   let lastDrawnMinuteMs: number | null = null;
   let lastDrawnState: typeof engine.state | null = null;
   let lastWarnings: readonly string[] = warnings;
-  let lastSelfActionAt = 0;
   let watcher: FSWatcher | null = null;
   let watchDebounce: ReturnType<typeof setTimeout> | null = null;
+  const pendingWatchFiles = new Set<string>();
+  let requiresFullWatchReload = false;
   let externalEditActive = false;
 
   const openInExternalEditor = (filePath: string): void => {
@@ -74,7 +75,6 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       }
       stdin.resume();
       lastFrame = '';
-      lastSelfActionAt = Date.now();
       externalEditActive = false;
     }
   };
@@ -155,6 +155,10 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       if (closed || externalEditActive) {
         return;
       }
+      if (key?.ctrl && key.name === 'l') {
+        draw(true);
+        return;
+      }
       const event: KeyEvent = {
         name: key?.name,
         sequence: key?.sequence ?? _str,
@@ -168,11 +172,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
           if (closed) {
             return;
           }
-          const prevState = engine.state;
           const action = await controller.handleKey(event);
-          if (engine.state !== prevState) {
-            lastSelfActionAt = Date.now();
-          }
           if (action === 'quit') {
             cleanup();
           } else {
@@ -209,9 +209,13 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
         if (name.length > 0 && !name.endsWith('.md') && name !== '.stream-and-stones.json') {
           return;
         }
-        // Ignore fs events caused by our own recent writes
-        if (Date.now() - lastSelfActionAt < 250) {
-          return;
+        if (name.length > 0) {
+          if (repository.isSelfWrite(name) || repository.consumeRecentSelfDelete(name)) {
+            return;
+          }
+          pendingWatchFiles.add(name);
+        } else {
+          requiresFullWatchReload = true;
         }
         if (watchDebounce !== null) {
           clearTimeout(watchDebounce);
@@ -221,10 +225,20 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
           if (closed || externalEditActive) {
             return;
           }
+          const dirtyFiles = Array.from(pendingWatchFiles);
+          const forceFull = requiresFullWatchReload;
+          pendingWatchFiles.clear();
+          requiresFullWatchReload = false;
           processing = processing
             .then(async () => {
               if (closed || externalEditActive) {
                 return;
+              }
+              if (!forceFull && dirtyFiles.length > 0) {
+                const unchanged = await repository.hasUnchangedCachedFiles(dirtyFiles);
+                if (unchanged || closed || externalEditActive) {
+                  return;
+                }
               }
               const { warnings: reloadWarnings, changed } = await engine.reload();
               const warningsChanged =

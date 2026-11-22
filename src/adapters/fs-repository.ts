@@ -57,6 +57,7 @@ function parseWorkspaceMeta(raw: string): WorkspaceMeta | null {
  *   so every `.md` file keeps strict Checkpoint v1 YAML frontmatter.
  */
 const READ_CONCURRENCY = 16;
+const SELF_DELETE_ECHO_WINDOW_MS = 2_000;
 
 interface ParsedFileCacheEntry {
   readonly raw: string;
@@ -66,12 +67,76 @@ interface ParsedFileCacheEntry {
 export class FsTaskRepository implements TaskRepository {
   private readonly idToFilename = new Map<string, string>();
   private readonly parsedCache = new Map<string, ParsedFileCacheEntry>();
+  private readonly activeWrites = new Set<string>();
+  private readonly recentSelfDeletes = new Map<string, number>();
+  private lastMetaRaw: string | null = null;
   private writeCounter = 0;
 
   constructor(public readonly rootDir: string) {}
 
+  isSelfWrite(filename: string): boolean {
+    return this.activeWrites.has(filename);
+  }
+
+  consumeRecentSelfDelete(filename: string, nowMs: number = Date.now()): boolean {
+    const deletedAt = this.recentSelfDeletes.get(filename);
+    if (deletedAt === undefined) {
+      return false;
+    }
+    this.recentSelfDeletes.delete(filename);
+    return nowMs - deletedAt <= SELF_DELETE_ECHO_WINDOW_MS;
+  }
+
+  /**
+   * Returns true iff every given filename is cached and matches the current disk bytes.
+   * Lets TUI fs.watch skip redundant full-directory reloads on delayed self-write echoes.
+   */
+  async hasUnchangedCachedFiles(filenames: Iterable<string>): Promise<boolean> {
+    let checkedAny = false;
+    for (const filename of filenames) {
+      checkedAny = true;
+      const fullPath = join(this.rootDir, filename);
+      if (filename === WORKSPACE_META_FILENAME) {
+        if (this.lastMetaRaw === null) {
+          return false;
+        }
+        try {
+          const content = await readFile(fullPath, 'utf8');
+          if (content !== this.lastMetaRaw) {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+        continue;
+      }
+      const cached = this.parsedCache.get(filename);
+      if (!cached) {
+        return false;
+      }
+      try {
+        const content = await readFile(fullPath, 'utf8');
+        if (content !== cached.raw) {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    }
+    return checkedAny;
+  }
+
   private async ensureRootDir(): Promise<void> {
     await mkdir(this.rootDir, { recursive: true });
+  }
+
+  private async withSelfWriteGuard<T>(filename: string, operation: () => Promise<T>): Promise<T> {
+    this.activeWrites.add(filename);
+    try {
+      return await operation();
+    } finally {
+      this.activeWrites.delete(filename);
+    }
   }
 
   private async writeFileAtomic(targetPath: string, content: string): Promise<void> {
@@ -157,9 +222,12 @@ export class FsTaskRepository implements TaskRepository {
   async saveTask(task: TaskNode): Promise<void> {
     const filename = this.idToFilename.get(task.id) ?? toFilename(task.id);
     this.idToFilename.set(task.id, filename);
+    this.recentSelfDeletes.delete(filename);
     const fullPath = join(this.rootDir, filename);
     const markdown = serializeTaskMarkdown(task);
-    await this.writeFileAtomic(fullPath, markdown);
+    await this.withSelfWriteGuard(filename, async () => {
+      await this.writeFileAtomic(fullPath, markdown);
+    });
     this.parsedCache.set(filename, { raw: markdown, task });
   }
 
@@ -168,21 +236,26 @@ export class FsTaskRepository implements TaskRepository {
     const fullPath = join(this.rootDir, filename);
     this.idToFilename.delete(taskId);
     this.parsedCache.delete(filename);
-    try {
-      await unlink(fullPath);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw err;
+    this.recentSelfDeletes.set(filename, Date.now());
+    await this.withSelfWriteGuard(filename, async () => {
+      try {
+        await unlink(fullPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw err;
+        }
       }
-    }
+    });
   }
 
   async loadWorkspaceMeta(): Promise<WorkspaceMeta | null> {
     try {
       const raw = await readFile(this.getMetaFilePath(), 'utf8');
+      this.lastMetaRaw = raw;
       return parseWorkspaceMeta(raw);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.lastMetaRaw = null;
         return null;
       }
       throw err;
@@ -191,6 +264,9 @@ export class FsTaskRepository implements TaskRepository {
 
   async saveWorkspaceMeta(meta: WorkspaceMeta): Promise<void> {
     const json = JSON.stringify(meta, null, 2) + '\n';
-    await this.writeFileAtomic(this.getMetaFilePath(), json);
+    await this.withSelfWriteGuard(WORKSPACE_META_FILENAME, async () => {
+      await this.writeFileAtomic(this.getMetaFilePath(), json);
+    });
+    this.lastMetaRaw = json;
   }
 }

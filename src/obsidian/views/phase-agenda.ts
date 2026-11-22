@@ -172,7 +172,7 @@ export function renderTaskCard(
   });
 
   card.addEventListener('click', () => {
-    if (!host.disposed && !isEditing && host.selectedIndex !== index) {
+    if (!host.disposed && !isEditing && (host.selectedIndex !== index || host.hasOpenInlineEditor())) {
       host.selectSlotAt(index, host.viewModel.getSnapshot());
     }
   });
@@ -195,8 +195,10 @@ export function renderTaskCard(
     ev.preventDefault();
     ev.stopPropagation();
     if (!host.disposed) {
-      host.selectedIndex = index;
-      const freshSlot = host.viewModel.getSnapshot().timeline[index];
+      const timeline = host.viewModel.getSnapshot().timeline;
+      const freshIdx = timeline.findIndex((s) => s.kind === 'task' && s.task.id === slot.task.id);
+      const freshSlot = freshIdx !== -1 ? timeline[freshIdx] : undefined;
+      host.selectedIndex = freshIdx !== -1 ? freshIdx : index;
       host.openAnchorEditor(freshSlot?.kind === 'task' ? freshSlot : slot);
     }
   });
@@ -660,8 +662,10 @@ export function renderGhostCard(
       if (host.disposed) {
         return;
       }
-      host.selectedIndex = index;
-      const freshSlot = host.viewModel.getSnapshot().timeline[index];
+      const timeline = host.viewModel.getSnapshot().timeline;
+      const freshIdx = timeline.findIndex((s) => s.kind === 'ghost' && ghostKey(s.ghost) === key);
+      const freshSlot = freshIdx !== -1 ? timeline[freshIdx] : undefined;
+      host.selectedIndex = freshIdx !== -1 ? freshIdx : index;
       host.openGhostEditor(freshSlot?.kind === 'ghost' ? freshSlot : slot);
     });
   }

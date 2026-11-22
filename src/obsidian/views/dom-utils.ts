@@ -1,6 +1,7 @@
 import {
   deleteToLineEnd,
   deleteToLineStart,
+  deleteWordAfterCursor,
   deleteWordBeforeCursor,
   type EngineState,
   type GhostSlot,
@@ -58,6 +59,7 @@ export interface RendererDomRefs {
   renderedSlotDurations: number[];
   laterItemEls: DomElement[];
   laterDrawerEl: DomElement | null;
+  helpDialogEl: DomElement | null;
   keyhintsEl: DomElement | null;
   lastRenderedPhase: WorkflowPhase | null;
   lastRenderedState: EngineState | null;
@@ -89,6 +91,7 @@ export function createEmptyDomRefs(): RendererDomRefs {
     renderedSlotDurations: [],
     laterItemEls: [],
     laterDrawerEl: null,
+    helpDialogEl: null,
     keyhintsEl: null,
     lastRenderedPhase: null,
     lastRenderedState: null,
@@ -211,7 +214,7 @@ export function isCoarseTouchDevice(): boolean {
 }
 
 /**
- * Cursor-aware readline editing shortcuts (`Ctrl+u`, `Ctrl+k`, `Ctrl+w`) shared across
+ * Cursor-aware readline editing shortcuts (`Ctrl+u`, `Ctrl+k`, `Ctrl+w`, `Alt+d`) shared across
  * all Obsidian text inputs (Brain Dump, Quick Append, Search, Rename, Stone Time, Ghost Fill).
  */
 export function handleInlineInputEditShortcuts(
@@ -219,11 +222,14 @@ export function handleInlineInputEditShortcuts(
   input: DomElement,
   setDraft: (nextValue: string) => void,
 ): boolean {
-  if (!ev.ctrlKey || ev.metaKey || ev.altKey) {
-    return false;
-  }
   const lower = ev.key.toLowerCase();
-  if (lower !== 'u' && lower !== 'w' && lower !== 'k') {
+  const isCtrlEdit = Boolean(
+    ev.ctrlKey && !ev.metaKey && !ev.altKey && (lower === 'u' || lower === 'w' || lower === 'k'),
+  );
+  const isAltForwardDelete = Boolean(
+    ev.altKey && !ev.ctrlKey && !ev.metaKey && (lower === 'd' || ev.code === 'KeyD'),
+  );
+  if (!isCtrlEdit && !isAltForwardDelete) {
     return false;
   }
   ev.preventDefault();
@@ -231,8 +237,9 @@ export function handleInlineInputEditShortcuts(
 
   const text = input.value ?? '';
   const cursor = typeof input.selectionStart === 'number' ? input.selectionStart : text.length;
-  const next =
-    lower === 'u'
+  const next = isAltForwardDelete
+    ? deleteWordAfterCursor(text, cursor)
+    : lower === 'u'
       ? deleteToLineStart(text, cursor)
       : lower === 'k'
         ? deleteToLineEnd(text, cursor)

@@ -270,6 +270,43 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     ).toThrow(/anchored/i);
   });
 
+  it('unwraps Obsidian Properties wikilink entries in YAML links and tolerates case-insensitive Null/True/False', () => {
+    const md = [
+      '---',
+      'id: "2026-11-22-0630-obs2-wikilink-props"',
+      'title: "Properties Links Task"',
+      'status: todo',
+      'anchored: TRUE',
+      'due: "2026-11-22T18:00:00"',
+      'duration: Null',
+      'links:',
+      '  - "[[2026-11-22-0630-sub1-alpha]]"',
+      '  - "[[2026-11-22-0630-sub2-beta|Beta Alias]]"',
+      '  - "[[2026-11-22-0630-sub1-alpha#Heading]]"',
+      '  - "plain-id"',
+      '---',
+      '',
+      '# Properties Links Task',
+      '',
+    ].join('\n');
+
+    const parsed = parseTaskMarkdown(md);
+    expect(parsed.anchored).toBe(true);
+    expect(parsed.duration).toBe(30);
+    expect(parsed.links).toEqual([
+      '2026-11-22-0630-sub1-alpha',
+      '2026-11-22-0630-sub2-beta',
+      'plain-id',
+    ]);
+
+    const unanchoredCase = md
+      .replace('anchored: TRUE', 'anchored: FALSE')
+      .replace('due: "2026-11-22T18:00:00"', 'due: NULL');
+    const parsedUnanchored = parseTaskMarkdown(unanchoredCase);
+    expect(parsedUnanchored.anchored).toBe(false);
+    expect(parsedUnanchored.due).toBeUndefined();
+  });
+
   it('follows the exact Checkpoint v1 UX duration stepping scale', () => {
     expect([...DURATION_STEPS_MINUTES]).toEqual([
       1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,

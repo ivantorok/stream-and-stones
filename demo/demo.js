@@ -292,14 +292,20 @@
     }
     return links;
   }
+  function normalizeLinkTarget(raw) {
+    const trimmed = raw.trim();
+    const inner = trimmed.startsWith("[[") && trimmed.endsWith("]]") ? trimmed.slice(2, -2) : trimmed;
+    const withoutAlias = inner.split("|")[0] ?? "";
+    return (withoutAlias.split("#")[0] ?? "").trim();
+  }
   function deduplicate(items) {
     const seen = /* @__PURE__ */ new Set();
     const result = [];
     for (const item of items) {
-      const trimmed = item.trim();
-      if (trimmed.length > 0 && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        result.push(trimmed);
+      const target = normalizeLinkTarget(item);
+      if (target.length > 0 && !seen.has(target)) {
+        seen.add(target);
+        result.push(target);
       }
     }
     return result;
@@ -487,13 +493,14 @@
       throw new Error(`Frontmatter field "${field}" must be a boolean.`);
     }
     const unquoted = unquoteYamlString(value);
-    if (unquoted === "" || unquoted === "null" || unquoted === "~") {
+    const lower = unquoted.toLowerCase();
+    if (lower === "" || lower === "null" || lower === "~") {
       return false;
     }
-    if (unquoted === "true") {
+    if (lower === "true") {
       return true;
     }
-    if (unquoted === "false") {
+    if (lower === "false") {
       return false;
     }
     throw new Error(`Frontmatter field "${field}" must be "true" or "false", got "${unquoted}".`);
@@ -530,7 +537,8 @@
     let due;
     if (typeof fields.due === "string") {
       const unquotedDue = unquoteYamlString(fields.due);
-      if (unquotedDue.length > 0 && unquotedDue !== "null" && unquotedDue !== "~") {
+      const lowerDue = unquotedDue.toLowerCase();
+      if (unquotedDue.length > 0 && lowerDue !== "null" && lowerDue !== "~") {
         due = unquotedDue;
         if (Number.isNaN(Date.parse(due))) {
           throw new Error(`Frontmatter field "due" is not a valid ISO timestamp: "${due}".`);
@@ -543,7 +551,8 @@
     let duration = DEFAULT_DURATION_MINUTES;
     if (typeof fields.duration === "string" && fields.duration.length > 0) {
       const rawDuration = unquoteYamlString(fields.duration);
-      if (rawDuration.length > 0 && rawDuration !== "null" && rawDuration !== "~") {
+      const lowerDuration = rawDuration.toLowerCase();
+      if (rawDuration.length > 0 && lowerDuration !== "null" && lowerDuration !== "~") {
         const parsedDuration = Number(rawDuration);
         if (!Number.isFinite(parsedDuration) || parsedDuration < 0) {
           throw new Error(`Frontmatter field "duration" must be a non-negative number, got "${fields.duration}".`);
@@ -1454,6 +1463,14 @@
       cursor: before.length
     };
   }
+  function deleteWordAfterCursor(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    const nextPos = moveCursorWordRight(text, pos);
+    return {
+      text: text.slice(0, pos) + text.slice(nextPos),
+      cursor: pos
+    };
+  }
   function deleteToLineStart(text, cursor) {
     const pos = clampCursor(text, cursor);
     return {
@@ -1467,6 +1484,16 @@
       text: text.slice(0, pos),
       cursor: pos
     };
+  }
+  function moveCursorWordRight(text, cursor) {
+    let pos = clampCursor(text, cursor);
+    while (pos < text.length && /\s/.test(text[pos])) {
+      pos++;
+    }
+    while (pos < text.length && !/\s/.test(text[pos])) {
+      pos++;
+    }
+    return pos;
   }
   function findTimelineSearchMatches(slots, query) {
     const needle = query.trim().toLowerCase();
@@ -2605,6 +2632,7 @@
       renderedSlotDurations: [],
       laterItemEls: [],
       laterDrawerEl: null,
+      helpDialogEl: null,
       keyhintsEl: null,
       lastRenderedPhase: null,
       lastRenderedState: null,
@@ -2636,18 +2664,21 @@
     return typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(hover: none) and (pointer: coarse)").matches;
   }
   function handleInlineInputEditShortcuts(ev, input, setDraft) {
-    if (!ev.ctrlKey || ev.metaKey || ev.altKey) {
-      return false;
-    }
     const lower = ev.key.toLowerCase();
-    if (lower !== "u" && lower !== "w" && lower !== "k") {
+    const isCtrlEdit = Boolean(
+      ev.ctrlKey && !ev.metaKey && !ev.altKey && (lower === "u" || lower === "w" || lower === "k")
+    );
+    const isAltForwardDelete = Boolean(
+      ev.altKey && !ev.ctrlKey && !ev.metaKey && (lower === "d" || ev.code === "KeyD")
+    );
+    if (!isCtrlEdit && !isAltForwardDelete) {
       return false;
     }
     ev.preventDefault();
     ev.stopPropagation();
     const text = input.value ?? "";
     const cursor = typeof input.selectionStart === "number" ? input.selectionStart : text.length;
-    const next = lower === "u" ? deleteToLineStart(text, cursor) : lower === "k" ? deleteToLineEnd(text, cursor) : deleteWordBeforeCursor(text, cursor);
+    const next = isAltForwardDelete ? deleteWordAfterCursor(text, cursor) : lower === "u" ? deleteToLineStart(text, cursor) : lower === "k" ? deleteToLineEnd(text, cursor) : deleteWordBeforeCursor(text, cursor);
     setDraft(next.text);
     input.value = next.text;
     if (typeof input.setSelectionRange === "function") {
@@ -2737,9 +2768,30 @@
     const mod = Boolean(ev.ctrlKey || ev.metaKey);
     const snapshot = host.viewModel.getSnapshot();
     if (host.helpOpen) {
-      if (key === "Escape" || key === "?") {
+      const dialog = host.dom.helpDialogEl;
+      if (key === "Escape" || key === "?" || !mod && !ev.altKey && key === "q") {
         ev.preventDefault();
         host.toggleHelpOverlay(snapshot);
+      } else if (dialog && typeof dialog.scrollTop === "number") {
+        if (key === "j" || key === "ArrowDown") {
+          ev.preventDefault();
+          dialog.scrollTop += 48;
+        } else if (key === "k" || key === "ArrowUp") {
+          ev.preventDefault();
+          dialog.scrollTop = Math.max(0, dialog.scrollTop - 48);
+        } else if (key === "PageDown" || ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "d") {
+          ev.preventDefault();
+          dialog.scrollTop += 180;
+        } else if (key === "PageUp" || ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "u") {
+          ev.preventDefault();
+          dialog.scrollTop = Math.max(0, dialog.scrollTop - 180);
+        } else if (key === "g" || key === "Home") {
+          ev.preventDefault();
+          dialog.scrollTop = 0;
+        } else if (key === "G" || key === "End") {
+          ev.preventDefault();
+          dialog.scrollTop = dialog.scrollHeight ?? 1e4;
+        }
       }
       return;
     }
@@ -2932,7 +2984,7 @@
     if (!selected) {
       return;
     }
-    if (key === "l" || key === "Enter") {
+    if (key === "l" || key === "ArrowRight" || key === "Enter") {
       ev.preventDefault();
       host.pendingFocusTarget = "root";
       host.runAsync(() => host.viewModel.promoteToNow(selected.id));
@@ -3290,7 +3342,7 @@
       "data-selected": String(isSelected)
     });
     card.addEventListener("click", () => {
-      if (!host.disposed && !isEditing && host.selectedIndex !== index) {
+      if (!host.disposed && !isEditing && (host.selectedIndex !== index || host.hasOpenInlineEditor())) {
         host.selectSlotAt(index, host.viewModel.getSnapshot());
       }
     });
@@ -3312,8 +3364,10 @@
       ev.preventDefault();
       ev.stopPropagation();
       if (!host.disposed) {
-        host.selectedIndex = index;
-        const freshSlot = host.viewModel.getSnapshot().timeline[index];
+        const timeline = host.viewModel.getSnapshot().timeline;
+        const freshIdx = timeline.findIndex((s) => s.kind === "task" && s.task.id === slot.task.id);
+        const freshSlot = freshIdx !== -1 ? timeline[freshIdx] : void 0;
+        host.selectedIndex = freshIdx !== -1 ? freshIdx : index;
         host.openAnchorEditor(freshSlot?.kind === "task" ? freshSlot : slot);
       }
     });
@@ -3728,8 +3782,10 @@
         if (host.disposed) {
           return;
         }
-        host.selectedIndex = index;
-        const freshSlot = host.viewModel.getSnapshot().timeline[index];
+        const timeline = host.viewModel.getSnapshot().timeline;
+        const freshIdx = timeline.findIndex((s) => s.kind === "ghost" && ghostKey(s.ghost) === key);
+        const freshSlot = freshIdx !== -1 ? timeline[freshIdx] : void 0;
+        host.selectedIndex = freshIdx !== -1 ? freshIdx : index;
         host.openGhostEditor(freshSlot?.kind === "ghost" ? freshSlot : slot);
       });
     }
@@ -4032,6 +4088,8 @@
     }
     const list = host.el("div", "sns-later-list");
     const needle = host.searchQuery.toLowerCase();
+    const needsLinkLookup = laterTasks.some((t) => t.links.length > 0);
+    const taskMap = needsLinkLookup ? toTaskMap(Object.values(host.viewModel.engine.state.tasks)) : null;
     for (let i = 0; i < laterTasks.length; i++) {
       const task = laterTasks[i];
       const isSelected = i === host.laterSelectedIndex;
@@ -4049,7 +4107,7 @@
       });
       host.dom.laterItemEls.push(row);
       row.addEventListener("click", () => {
-        if (!host.disposed && !isRenaming && host.laterSelectedIndex !== i) {
+        if (!host.disposed && !isRenaming && (host.laterSelectedIndex !== i || host.hasOpenInlineEditor())) {
           host.selectLaterAt(i, host.viewModel.getSnapshot());
         }
       });
@@ -4078,7 +4136,13 @@
         });
         row.appendChild(titleBtn);
       }
-      row.appendChild(host.el("span", "sns-slot-duration", `${task.duration}m`));
+      let durLabel = `${task.duration}m`;
+      if (taskMap && task.links.length > 0) {
+        const rollup = calculateRollupDuration(task.id, taskMap);
+        const linkedCount = getReachableTodoDescendants(task.id, taskMap).length;
+        durLabel = formatDurationBadge(task.duration, rollup, linkedCount);
+      }
+      row.appendChild(host.el("span", "sns-slot-duration", durLabel, { "data-role": "later-duration" }));
       const actions = host.el("div", "sns-later-actions");
       actions.appendChild(
         host.button(
@@ -4247,7 +4311,8 @@
         host.toggleHelpOverlay(host.viewModel.getSnapshot());
       }
     });
-    const dialog = host.el("div", "sns-help-dialog");
+    const dialog = host.el("div", "sns-help-dialog", void 0, { "data-role": "help-dialog" });
+    host.dom.helpDialogEl = dialog;
     dialog.addEventListener("click", (ev) => {
       ev.stopPropagation();
     });
@@ -5274,6 +5339,13 @@
             }
           } else {
             this.dom.activeInlineInputEl.placeholder = "Gap closed \u2014 Enter to add task\u2026";
+            const renderedIdx = this.dom.renderedSlotKeys.indexOf(`ghost:${this.materializingGhostKey}`);
+            if (renderedIdx !== -1) {
+              const durEl = this.dom.slotDurationEls[renderedIdx];
+              if (durEl) {
+                durEl.textContent = "0m";
+              }
+            }
           }
         }
         updateFooterStatusInPlace(this.host, snapshot);

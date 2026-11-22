@@ -27,11 +27,38 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
   const mod = Boolean(ev.ctrlKey || ev.metaKey);
   const snapshot = host.viewModel.getSnapshot();
 
-  // Help overlay captures Escape / ?
+  // Help overlay captures Escape / ? / q to close and j/k/arrows/PageUp/Down/g/G to scroll
   if (host.helpOpen) {
-    if (key === 'Escape' || key === '?') {
+    const dialog = host.dom.helpDialogEl;
+    if (key === 'Escape' || key === '?' || (!mod && !ev.altKey && key === 'q')) {
       ev.preventDefault();
       host.toggleHelpOverlay(snapshot);
+    } else if (dialog && typeof dialog.scrollTop === 'number') {
+      if (key === 'j' || key === 'ArrowDown') {
+        ev.preventDefault();
+        dialog.scrollTop += 48;
+      } else if (key === 'k' || key === 'ArrowUp') {
+        ev.preventDefault();
+        dialog.scrollTop = Math.max(0, dialog.scrollTop - 48);
+      } else if (
+        key === 'PageDown' ||
+        (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === 'd')
+      ) {
+        ev.preventDefault();
+        dialog.scrollTop += 180;
+      } else if (
+        key === 'PageUp' ||
+        (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === 'u')
+      ) {
+        ev.preventDefault();
+        dialog.scrollTop = Math.max(0, dialog.scrollTop - 180);
+      } else if (key === 'g' || key === 'Home') {
+        ev.preventDefault();
+        dialog.scrollTop = 0;
+      } else if (key === 'G' || key === 'End') {
+        ev.preventDefault();
+        dialog.scrollTop = dialog.scrollHeight ?? 10_000;
+      }
     }
     return;
   }
@@ -267,7 +294,7 @@ function handleLaterKeyDown(
     return;
   }
 
-  if (key === 'l' || key === 'Enter') {
+  if (key === 'l' || key === 'ArrowRight' || key === 'Enter') {
     ev.preventDefault();
     host.pendingFocusTarget = 'root';
     host.runAsync(() => host.viewModel.promoteToNow(selected.id));

@@ -328,4 +328,30 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     await engine.deferNowToLater(task.id);
     expect(metaWrites).toBe(writesAfterSetup + 1);
   });
+
+  it('tracks self-writes, recent self-deletes, and unchanged cached files for zero-echo fs.watch reloads', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => '2026-11-22-0635-echo-task',
+    });
+
+    const task = await engine.captureThought('Echo Guard', at(17, 23));
+    const filename = `${task.id}.md`;
+
+    // After saveTask + saveWorkspaceMeta, both files match cache -> unchanged = true
+    expect(repo.isSelfWrite(filename)).toBe(false);
+    expect(await repo.hasUnchangedCachedFiles([filename, WORKSPACE_META_FILENAME])).toBe(true);
+
+    // External modification invalidates the unchanged check
+    const raw = await readFile(join(tempDir, filename), 'utf8');
+    await writeFile(join(tempDir, filename), raw.replace('duration: 30', 'duration: 45'), 'utf8');
+    expect(await repo.hasUnchangedCachedFiles([filename])).toBe(false);
+
+    // Reload refreshes cache; Undo deletes the file and marks a one-shot recent self-delete
+    await engine.reload();
+    expect(await repo.hasUnchangedCachedFiles([filename])).toBe(true);
+    await engine.undo();
+    expect(repo.consumeRecentSelfDelete(filename)).toBe(true);
+    expect(repo.consumeRecentSelfDelete(filename)).toBe(false);
+  });
 });

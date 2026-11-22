@@ -26,14 +26,24 @@ export function extractWikilinks(markdownBody: string): string[] {
   return links;
 }
 
+function normalizeLinkTarget(raw: string): string {
+  const trimmed = raw.trim();
+  const inner =
+    trimmed.startsWith('[[') && trimmed.endsWith(']]')
+      ? trimmed.slice(2, -2)
+      : trimmed;
+  const withoutAlias = inner.split('|')[0] ?? '';
+  return (withoutAlias.split('#')[0] ?? '').trim();
+}
+
 function deduplicate(items: readonly string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   for (const item of items) {
-    const trimmed = item.trim();
-    if (trimmed.length > 0 && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      result.push(trimmed);
+    const target = normalizeLinkTarget(item);
+    if (target.length > 0 && !seen.has(target)) {
+      seen.add(target);
+      result.push(target);
     }
   }
   return result;
@@ -249,13 +259,14 @@ function parseBoolean(value: string | string[] | undefined, field: string): bool
     throw new Error(`Frontmatter field "${field}" must be a boolean.`);
   }
   const unquoted = unquoteYamlString(value);
-  if (unquoted === '' || unquoted === 'null' || unquoted === '~') {
+  const lower = unquoted.toLowerCase();
+  if (lower === '' || lower === 'null' || lower === '~') {
     return false;
   }
-  if (unquoted === 'true') {
+  if (lower === 'true') {
     return true;
   }
-  if (unquoted === 'false') {
+  if (lower === 'false') {
     return false;
   }
   throw new Error(`Frontmatter field "${field}" must be "true" or "false", got "${unquoted}".`);
@@ -302,7 +313,8 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
   let due: string | undefined;
   if (typeof fields.due === 'string') {
     const unquotedDue = unquoteYamlString(fields.due);
-    if (unquotedDue.length > 0 && unquotedDue !== 'null' && unquotedDue !== '~') {
+    const lowerDue = unquotedDue.toLowerCase();
+    if (unquotedDue.length > 0 && lowerDue !== 'null' && lowerDue !== '~') {
       due = unquotedDue;
       if (Number.isNaN(Date.parse(due))) {
         throw new Error(`Frontmatter field "due" is not a valid ISO timestamp: "${due}".`);
@@ -316,7 +328,8 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
   let duration = DEFAULT_DURATION_MINUTES;
   if (typeof fields.duration === 'string' && fields.duration.length > 0) {
     const rawDuration = unquoteYamlString(fields.duration);
-    if (rawDuration.length > 0 && rawDuration !== 'null' && rawDuration !== '~') {
+    const lowerDuration = rawDuration.toLowerCase();
+    if (rawDuration.length > 0 && lowerDuration !== 'null' && lowerDuration !== '~') {
       const parsedDuration = Number(rawDuration);
       if (!Number.isFinite(parsedDuration) || parsedDuration < 0) {
         throw new Error(`Frontmatter field "duration" must be a non-negative number, got "${fields.duration}".`);

@@ -40,6 +40,8 @@ class FakeElement implements DomElement {
   public focused = false;
   public selectionStart: number | null = null;
   public selectionEnd: number | null = null;
+  public scrollTop = 0;
+  public scrollHeight = 400;
   public parent: FakeElement | null = null;
   public isRootContainer = false;
   public readonly style: DomStyle = { transform: '', opacity: '' };
@@ -1950,11 +1952,100 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       expect(container.byRole('ghost-input')).toBe(ghostInput);
       expect(ghostInput.value).toBe('Still typing');
       expect(ghostInput.placeholder).toBe('Gap closed — Enter to add task…');
+      const closedGhostCard = container.queryOne((el) => el.getAttribute('data-slot-kind') === 'ghost');
+      expect(closedGhostCard.byRole('slot-duration').textContent).toBe('0m');
 
       controller.unmountView(mounted);
       controller.unload();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('supports Alt+d forward word delete, keyboard-scrollable Help overlay, Later rollup & ArrowRight promote, same-card inline dismiss, and unmounted tickNow skip', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let currentTime = at(17, 23);
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 5_000 }),
+      saveSettings: async () => {},
+      nowFn: () => currentTime,
+      idGenerator: () => `2026-11-19-1723-p37${String(++seq).padStart(2, '0')}-item`,
+    });
+
+    await controller.load();
+    // tickNow() skips idle tick when 0 views are mounted
+    const tickSpy = vi.spyOn(controller.viewModel, 'tick');
+    currentTime = at(17, 24);
+    controller.tickNow();
+    expect(tickSpy).not.toHaveBeenCalled();
+
+    currentTime = at(17, 23);
+    const mounted = controller.mountView(container, doc);
+
+    // Alt+d deletes next word at cursor inside Brain Dump input
+    const dumpInput = container.byRole('dump-input');
+    dumpInput.value = 'keep drop tail';
+    dumpInput.selectionStart = 4;
+    dumpInput.selectionEnd = 4;
+    dumpInput.dispatch('input');
+    dumpInput.dispatch('keydown', { key: 'd', code: 'KeyD', altKey: true });
+    expect(dumpInput.value).toBe('keep tail');
+    expect(dumpInput.selectionStart).toBe(4);
+
+    // Seed Child + Parent referencing [[Child]] -> defer Parent to Later
+    const child = await controller.viewModel.submitDumpLine('Child Sub');
+    const parent = await controller.viewModel.submitDumpLine(`Parent [[${child!.id}]]`);
+    await controller.viewModel.finishDump();
+    await controller.viewModel.triageDecision('now');
+    await controller.viewModel.triageDecision('later');
+
+    // Clicking already-selected card 0 while Quick Append is open dismisses Quick Append cleanly
+    container.dispatch('keydown', { key: 'a', target: container });
+    expect(container.byRole('append-bar')).toBeTruthy();
+    const firstCard = container.queryAll((el) => el.classList.contains('sns-slot-card'))[0]!;
+    firstCard.dispatch('click');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
+
+    // Help overlay scrolls with j/k/G/g and closes with q
+    container.dispatch('keydown', { key: '?', target: container });
+    const helpDialog = container.byRole('help-dialog');
+    expect(helpDialog.scrollTop).toBe(0);
+    container.dispatch('keydown', { key: 'j', target: container });
+    expect(helpDialog.scrollTop).toBeGreaterThan(0);
+    container.dispatch('keydown', { key: 'G', target: container });
+    expect(helpDialog.scrollTop).toBe(helpDialog.scrollHeight);
+    container.dispatch('keydown', { key: 'g', target: container });
+    expect(helpDialog.scrollTop).toBe(0);
+    container.dispatch('keydown', { key: 'q', target: container });
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'help-overlay')).toHaveLength(0);
+
+    // Later drawer shows rollup badge (60m (30m + 1)), dismisses Quick Append on same-row click, and promotes on ArrowRight
+    container.dispatch('keydown', { key: 'L', target: container });
+    const laterRow = container.queryOne(
+      (el) => el.classList.contains('sns-later-item') && el.getAttribute('data-task-id') === parent!.id,
+    );
+    expect(laterRow.byRole('later-duration').textContent).toBe('60m (30m + 1)');
+
+    container.dispatch('keydown', { key: 'a', target: container });
+    expect(container.byRole('append-bar')).toBeTruthy();
+    const laterRowFresh = container.queryOne(
+      (el) => el.classList.contains('sns-later-item') && el.getAttribute('data-task-id') === parent!.id,
+    );
+    laterRowFresh.dispatch('click');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
+
+    container.dispatch('keydown', { key: 'ArrowRight', target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().laterTasks).toHaveLength(0);
+    expect(controller.engine.state.nowOrder).toContain(parent!.id);
+
+    controller.unmountView(mounted);
+    controller.unload();
   });
 });

@@ -733,6 +733,13 @@ export class StreamAndStonesViewRenderer {
           }
         } else {
           this.dom.activeInlineInputEl.placeholder = 'Gap closed — Enter to add task…';
+          const renderedIdx = this.dom.renderedSlotKeys.indexOf(`ghost:${this.materializingGhostKey}`);
+          if (renderedIdx !== -1) {
+            const durEl = this.dom.slotDurationEls[renderedIdx];
+            if (durEl) {
+              durEl.textContent = '0m';
+            }
+          }
         }
       }
       updateFooterStatusInPlace(this.host, snapshot);

@@ -168,7 +168,7 @@ export class StreamAndStonesPluginController {
    * Immediately checks present-time primacy when the app/tab returns to the foreground.
    */
   tickNow(): void {
-    if (!this.unloaded && this._viewModel) {
+    if (!this.unloaded && this._viewModel && this.mountedViews.size > 0) {
       this._viewModel.tick();
     }
   }
