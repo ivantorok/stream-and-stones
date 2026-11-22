@@ -1,4 +1,4 @@
-/* Stream & Stones ("Patak és Kövek") — Minimalist, Keyboard-First Obsidian Styles */
+/* Stream & Stones — Minimalist, Keyboard-First Obsidian Styles */
 
 .sns-root {
   position: relative;
@@ -510,7 +510,7 @@
   opacity: 0.65;
 }
 
-/* Phase 3: Minimalist Agenda ("Patak és Kövek") */
+/* Phase 3: Minimalist Agenda (Stream & Stones) */
 .sns-timeline-list {
   display: flex;
   flex-direction: column;

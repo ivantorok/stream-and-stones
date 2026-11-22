@@ -31,9 +31,9 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
       idGenerator: (title) => `2026-11-19-1723-a00${++seq}-${title.toLowerCase().replace(/\s+/g, '-')}`,
     });
 
-    const a = await engine.captureThought('Feladat A', at(17, 23));
-    const meeting = await engine.captureThought('Megbeszélés', at(17, 23));
-    const b = await engine.captureThought('Feladat B', at(17, 23));
+    const a = await engine.captureThought('Task A', at(17, 23));
+    const meeting = await engine.captureThought('Meeting', at(17, 23));
+    const b = await engine.captureThought('Task B', at(17, 23));
 
     // Verify immediate flat .md file creation and zero subdirectories
     const entries = await readdir(tempDir, { withFileTypes: true });
@@ -48,7 +48,7 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     const rawA = await readFile(join(tempDir, `${a.id}.md`), 'utf8');
     const parsedA = parseTaskMarkdown(rawA);
     expect(parsedA.id).toBe(a.id);
-    expect(parsedA.title).toBe('Feladat A');
+    expect(parsedA.title).toBe('Task A');
     expect(parsedA.status).toBe('todo');
     expect(parsedA.anchored).toBe(false);
     expect(parsedA.duration).toBe(30);
@@ -69,10 +69,10 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     const slots = reopened.engine.getTimeline(at(17, 23));
     expect(formatTimeline(slots)).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
         '17:53 - 18:00 [GHOST] Ghost (7m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
-        '18:30 - 19:00 [TASK] Feladat B (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
+        '18:30 - 19:00 [TASK] Task B (30m)',
       ].join('\n'),
     );
   });

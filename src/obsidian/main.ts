@@ -105,7 +105,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
     containerEl.innerHTML = '';
 
     const heading = containerEl.ownerDocument.createElement('h2');
-    heading.textContent = 'Stream & Stones (Patak és Kövek)';
+    heading.textContent = 'Stream & Stones';
     containerEl.appendChild(heading);
 
     new Setting(containerEl)

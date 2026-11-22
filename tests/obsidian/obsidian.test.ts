@@ -229,10 +229,10 @@ describe('ObsidianViewModel & VaultSyncController — 3-phase flow, swipe triage
     const unsubscribe = vm.subscribe((snap) => snapshots.push(snap.timeline.length));
 
     // Phase 1: Brain Dump
-    const a = await vm.submitDumpLine('Feladat A');
-    const meeting = await vm.submitDumpLine('Megbeszélés');
-    const b = await vm.submitDumpLine('Feladat B');
-    const later = await vm.submitDumpLine('Későbbi ötlet');
+    const a = await vm.submitDumpLine('Task A');
+    const meeting = await vm.submitDumpLine('Meeting');
+    const b = await vm.submitDumpLine('Task B');
+    const later = await vm.submitDumpLine('Later Idea');
     expect(a && meeting && b && later).toBeTruthy();
 
     // Typing 'done' switches to Triage
@@ -243,22 +243,22 @@ describe('ObsidianViewModel & VaultSyncController — 3-phase flow, swipe triage
 
     // Phase 2: Touch/Swipe Triage
     expect(await vm.handleSwipeEnd(20)).toBeNull(); // below threshold -> ignored
-    expect(await vm.handleSwipeEnd(100)).toBe('now'); // Feladat A -> Now
-    expect(await vm.handleSwipeEnd(120)).toBe('now'); // Megbeszélés -> Now
-    expect(await vm.handleSwipeEnd(90)).toBe('now'); // Feladat B -> Now
-    expect(await vm.handleSwipeEnd(-95)).toBe('later'); // Későbbi ötlet -> Later
+    expect(await vm.handleSwipeEnd(100)).toBe('now'); // Task A -> Now
+    expect(await vm.handleSwipeEnd(120)).toBe('now'); // Meeting -> Now
+    expect(await vm.handleSwipeEnd(90)).toBe('now'); // Task B -> Now
+    expect(await vm.handleSwipeEnd(-95)).toBe('later'); // Later Idea -> Later
 
     expect(vm.getSnapshot().phase).toBe('agenda');
     expect(vm.getSnapshot().laterTasks.map((t) => t.id)).toEqual([later!.id]);
 
-    // Phase 3: Anchor Megbeszélés at 18:00 -> creates 7m Ghost slot
+    // Phase 3: Anchor Meeting at 18:00 -> creates 7m Ghost slot
     await vm.anchorStone(meeting!.id, '18:00');
     expect(formatTimeline(engine.getTimeline(currentTime))).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
         '17:53 - 18:00 [GHOST] Ghost (7m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
-        '18:30 - 19:00 [TASK] Feladat B (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
+        '18:30 - 19:00 [TASK] Task B (30m)',
       ].join('\n'),
     );
 
@@ -271,10 +271,10 @@ describe('ObsidianViewModel & VaultSyncController — 3-phase flow, swipe triage
 
     expect(formatTimeline(engine.getTimeline(currentTime))).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
         '17:53 - 18:00 [TASK] Gyors email (7m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
-        '18:30 - 19:00 [TASK] Feladat B (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
+        '18:30 - 19:00 [TASK] Task B (30m)',
       ].join('\n'),
     );
 

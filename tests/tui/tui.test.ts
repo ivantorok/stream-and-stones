@@ -56,13 +56,13 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
 
     // Phase 1: Brain Dump
     expect(engine.state.phase).toBe('dump');
-    await typeText(controller, 'Feladat A');
+    await typeText(controller, 'Task A');
     await press(controller, { name: 'return' });
-    await typeText(controller, 'Megbeszélés');
+    await typeText(controller, 'Meeting');
     await press(controller, { name: 'return' });
-    await typeText(controller, 'Feladat B');
+    await typeText(controller, 'Task B');
     await press(controller, { name: 'return' });
-    await typeText(controller, 'Későbbi ötlet');
+    await typeText(controller, 'Later Idea');
     await press(controller, { name: 'return' });
 
     // Typing 'done' transitions to Triage
@@ -72,22 +72,22 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(engine.state.triageQueue.length).toBe(4);
 
     // Phase 2: Triage with Vim keys (l = Now, h = Later, A = Accept All)
-    await press(controller, { sequence: 'l' }); // Feladat A -> Now
-    await press(controller, { sequence: 'l' }); // Megbeszélés -> Now
-    await press(controller, { sequence: 'l' }); // Feladat B -> Now
-    await press(controller, { sequence: 'h' }); // Későbbi ötlet -> Later
+    await press(controller, { sequence: 'l' }); // Task A -> Now
+    await press(controller, { sequence: 'l' }); // Meeting -> Now
+    await press(controller, { sequence: 'l' }); // Task B -> Now
+    await press(controller, { sequence: 'h' }); // Later Idea -> Later
     expect(engine.state.phase).toBe('agenda');
     expect(engine.state.nowOrder.length).toBe(3);
     expect(engine.state.laterOrder.length).toBe(1);
 
-    // Phase 3: Press 's' on Megbeszélés (index 1) -> immediately anchors at its current timeline position (17:53, NOT now 17:23!)
-    await press(controller, { sequence: 'j' }); // select Megbeszélés (17:53 - 18:23)
+    // Phase 3: Press 's' on Meeting (index 1) -> immediately anchors at its current timeline position (17:53, NOT now 17:23!)
+    await press(controller, { sequence: 'j' }); // select Meeting (17:53 - 18:23)
     await press(controller, { sequence: 's' });
     expect(controller.ui.inputMode.kind).toBe('none');
     expect(engine.state.tasks['2026-11-19-1723-t002-item']?.anchored).toBe(true);
     expect(engine.state.tasks['2026-11-19-1723-t002-item']?.due).toBe('2026-11-19T17:53:00');
 
-    // Now reschedule Megbeszélés to 18:00 using 'S'
+    // Now reschedule Meeting to 18:00 using 'S'
     await press(controller, { sequence: 'S' }); // open anchor prompt (prefilled with 17:53)
     expect(controller.ui.inputMode.kind).toBe('anchor');
     // Clear prefilled "17:53" and type "18:00"
@@ -99,10 +99,10 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
 
     expect(formatTimeline(controller.getTimeline())).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
         '17:53 - 18:00 [GHOST] Ghost (7m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
-        '18:30 - 19:00 [TASK] Feladat B (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
+        '18:30 - 19:00 [TASK] Task B (30m)',
       ].join('\n'),
     );
 
@@ -120,9 +120,9 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     );
     expect(renderedAgenda).toContain('Stream & Stones');
     expect(renderedAgenda).toContain('17:53 - 18:00 [GHOST] Ghost gap (7m)');
-    expect(renderedAgenda).toContain('18:00 - 18:30 [KŐ]   Megbeszélés (30m)');
+    expect(renderedAgenda).toContain('18:00 - 18:30 [STONE] Meeting (30m)');
 
-    // Cursor followed Megbeszélés to index 2 after Stone reschedule; move up ('k') to Ghost (index 1) and press 'm'
+    // Cursor followed Meeting to index 2 after Stone reschedule; move up ('k') to Ghost (index 1) and press 'm'
     expect(controller.ui.selectedIndex).toBe(2);
     await press(controller, { sequence: 'k' });
     expect(controller.ui.selectedIndex).toBe(1);
@@ -134,14 +134,14 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
 
     expect(formatTimeline(controller.getTimeline())).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
         '17:53 - 18:00 [TASK] Gyors email (7m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
-        '18:30 - 19:00 [TASK] Feladat B (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
+        '18:30 - 19:00 [TASK] Task B (30m)',
       ].join('\n'),
     );
 
-    // Open Later drawer with 'L', promote 'Későbbi ötlet' to Now with 'l', close drawer with 'L'
+    // Open Later drawer with 'L', promote 'Later Idea' to Now with 'l', close drawer with 'L'
     await press(controller, { sequence: 'L' });
     expect(controller.ui.showLater).toBe(true);
     await press(controller, { sequence: 'l' });

@@ -205,7 +205,7 @@ export function renderTaskCard(
   main.appendChild(timeBtn);
 
   if (slot.anchored) {
-    main.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: 'Anchored Stone (Kő)' }));
+    main.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: 'Anchored Stone' }));
   }
 
   if (host.renamingTaskId === slot.task.id) {

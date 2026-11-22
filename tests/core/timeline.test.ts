@@ -24,43 +24,43 @@ function isoLocal(hour: number, minute: number): string {
 describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
   it('Verification Test 1: baseline with 3 liquid 30m tasks', () => {
     const tasks: TaskNode[] = [
-      makeTask({ id: 'a', title: 'Feladat A', duration: 30 }),
-      makeTask({ id: 'b', title: 'Feladat B', duration: 30 }),
-      makeTask({ id: 'c', title: 'Feladat C', duration: 30 }),
+      makeTask({ id: 'a', title: 'Task A', duration: 30 }),
+      makeTask({ id: 'b', title: 'Task B', duration: 30 }),
+      makeTask({ id: 'c', title: 'Task C', duration: 30 }),
     ];
 
     const slots = calculateTimeline(tasks, at(17, 23));
 
     expect(formatTimeline(slots)).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
-        '17:53 - 18:23 [TASK] Feladat B (30m)',
-        '18:23 - 18:53 [TASK] Feladat C (30m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
+        '17:53 - 18:23 [TASK] Task B (30m)',
+        '18:23 - 18:53 [TASK] Task C (30m)',
       ].join('\n'),
     );
   });
 
   it('Verification Test 2: stone in the stream + full jump + Ghost gap', () => {
     const tasks: TaskNode[] = [
-      makeTask({ id: 'a', title: 'Feladat A', duration: 30 }),
+      makeTask({ id: 'a', title: 'Task A', duration: 30 }),
       makeTask({
         id: 'meeting',
-        title: 'Megbeszélés',
+        title: 'Meeting',
         anchored: true,
         due: isoLocal(18, 0),
         duration: 30,
       }),
-      makeTask({ id: 'b', title: 'Feladat B', duration: 30 }),
+      makeTask({ id: 'b', title: 'Task B', duration: 30 }),
     ];
 
     const slots = calculateTimeline(tasks, at(17, 23));
 
     expect(formatTimeline(slots)).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
         '17:53 - 18:00 [GHOST] Ghost (7m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
-        '18:30 - 19:00 [TASK] Feladat B (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
+        '18:30 - 19:00 [TASK] Task B (30m)',
       ].join('\n'),
     );
 
@@ -77,31 +77,31 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     const tasks: TaskNode[] = [
       makeTask({
         id: 'past-stone',
-        title: 'Múltbéli Kő',
+        title: 'Past Stone',
         anchored: true,
         due: isoLocal(17, 0),
         duration: 20,
       }),
-      makeTask({ id: 'liquid', title: 'Folyékony feladat', duration: 15 }),
+      makeTask({ id: 'liquid', title: 'Liquid Task', duration: 15 }),
     ];
 
     const slots = calculateTimeline(tasks, at(17, 23));
 
     expect(formatTimeline(slots)).toBe(
       [
-        '17:23 - 17:43 [TASK] [KŐ] Múltbéli Kő (20m)',
-        '17:43 - 17:58 [TASK] Folyékony feladat (15m)',
+        '17:23 - 17:43 [TASK] [STONE] Past Stone (20m)',
+        '17:43 - 17:58 [TASK] Liquid Task (15m)',
       ].join('\n'),
     );
   });
 
   it('enforces strict liquid ordering (no Tetris jumping into smaller gaps)', () => {
     const tasks: TaskNode[] = [
-      makeTask({ id: 'big', title: 'Nagy feladat', duration: 45 }),
-      makeTask({ id: 'small', title: 'Kicsi feladat', duration: 15 }),
+      makeTask({ id: 'big', title: 'Large Task', duration: 45 }),
+      makeTask({ id: 'small', title: 'Small Task', duration: 15 }),
       makeTask({
         id: 'stone',
-        title: 'Kő',
+        title: 'Stone',
         anchored: true,
         due: isoLocal(18, 0),
         duration: 30,
@@ -109,39 +109,39 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     ];
 
     // Gap before stone is 37m (17:23 -> 18:00).
-    // "Nagy feladat" (45m) does not fit; "Kicsi feladat" (15m) MUST NOT overtake it.
+    // "Large Task" (45m) does not fit; "Small Task" (15m) MUST NOT overtake it.
     const slots = calculateTimeline(tasks, at(17, 23));
 
     expect(formatTimeline(slots)).toBe(
       [
         '17:23 - 18:00 [GHOST] Ghost (37m)',
-        '18:00 - 18:30 [TASK] [KŐ] Kő (30m)',
-        '18:30 - 19:15 [TASK] Nagy feladat (45m)',
-        '19:15 - 19:30 [TASK] Kicsi feladat (15m)',
+        '18:00 - 18:30 [TASK] [STONE] Stone (30m)',
+        '18:30 - 19:15 [TASK] Large Task (45m)',
+        '19:15 - 19:30 [TASK] Small Task (15m)',
       ].join('\n'),
     );
   });
 
   it('resolves stone-stone collisions sequentially without allowing liquid tasks to push stones', () => {
     const tasks: TaskNode[] = [
-      makeTask({ id: 'liquid', title: 'Folyékony', duration: 60 }),
+      makeTask({ id: 'liquid', title: 'Liquid', duration: 60 }),
       makeTask({
         id: 'stone-2',
-        title: 'Második Kő',
+        title: 'Second Stone',
         anchored: true,
         due: isoLocal(18, 15),
         duration: 30,
       }),
       makeTask({
         id: 'stone-1',
-        title: 'Első Kő',
+        title: 'First Stone',
         anchored: true,
         due: isoLocal(18, 0),
         duration: 45,
       }),
       makeTask({
         id: 'stone-3',
-        title: 'Harmadik Kő',
+        title: 'Third Stone',
         anchored: true,
         due: isoLocal(19, 0),
         duration: 20,
@@ -157,10 +157,10 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     expect(formatTimeline(slots)).toBe(
       [
         '17:23 - 18:00 [GHOST] Ghost (37m)',
-        '18:00 - 18:45 [TASK] [KŐ] Első Kő (45m)',
-        '18:45 - 19:15 [TASK] [KŐ] Második Kő (30m)',
-        '19:15 - 19:35 [TASK] [KŐ] Harmadik Kő (20m)',
-        '19:35 - 20:35 [TASK] Folyékony (60m)',
+        '18:00 - 18:45 [TASK] [STONE] First Stone (45m)',
+        '18:45 - 19:15 [TASK] [STONE] Second Stone (30m)',
+        '19:15 - 19:35 [TASK] [STONE] Third Stone (20m)',
+        '19:35 - 20:35 [TASK] Liquid (60m)',
       ].join('\n'),
     );
   });
@@ -169,14 +169,14 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     const tasks: TaskNode[] = [
       makeTask({
         id: 's1',
-        title: 'Régi Kő 1',
+        title: 'Past Stone 1',
         anchored: true,
         due: isoLocal(16, 0),
         duration: 20,
       }),
       makeTask({
         id: 's2',
-        title: 'Régi Kő 2',
+        title: 'Past Stone 2',
         anchored: true,
         due: isoLocal(16, 10),
         duration: 15,
@@ -187,18 +187,18 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
 
     expect(formatTimeline(slots)).toBe(
       [
-        '17:00 - 17:20 [TASK] [KŐ] Régi Kő 1 (20m)',
-        '17:20 - 17:35 [TASK] [KŐ] Régi Kő 2 (15m)',
+        '17:00 - 17:20 [TASK] [STONE] Past Stone 1 (20m)',
+        '17:20 - 17:35 [TASK] [STONE] Past Stone 2 (15m)',
       ].join('\n'),
     );
   });
 
   it('creates no Ghost when a liquid task fits the gap before a stone exactly', () => {
     const tasks: TaskNode[] = [
-      makeTask({ id: 'a', title: 'Pontos feladat', duration: 30 }),
+      makeTask({ id: 'a', title: 'Exact Task', duration: 30 }),
       makeTask({
         id: 's1',
-        title: 'Kő',
+        title: 'Stone',
         anchored: true,
         due: isoLocal(18, 0),
         duration: 30,
@@ -209,25 +209,25 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
 
     expect(formatTimeline(slots)).toBe(
       [
-        '17:30 - 18:00 [TASK] Pontos feladat (30m)',
-        '18:00 - 18:30 [TASK] [KŐ] Kő (30m)',
+        '17:30 - 18:00 [TASK] Exact Task (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Stone (30m)',
       ].join('\n'),
     );
   });
 
   it('jumps across multiple separated stones with Ghost gaps when a large task fits neither gap', () => {
     const tasks: TaskNode[] = [
-      makeTask({ id: 'big', title: 'Hosszú fókusz', duration: 45 }),
+      makeTask({ id: 'big', title: 'Long Focus', duration: 45 }),
       makeTask({
         id: 's1',
-        title: 'Kő 1',
+        title: 'Stone 1',
         anchored: true,
         due: isoLocal(18, 0),
         duration: 30,
       }),
       makeTask({
         id: 's2',
-        title: 'Kő 2',
+        title: 'Stone 2',
         anchored: true,
         due: isoLocal(18, 45),
         duration: 15,
@@ -239,10 +239,10 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     expect(formatTimeline(slots)).toBe(
       [
         '17:30 - 18:00 [GHOST] Ghost (30m)',
-        '18:00 - 18:30 [TASK] [KŐ] Kő 1 (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Stone 1 (30m)',
         '18:30 - 18:45 [GHOST] Ghost (15m)',
-        '18:45 - 19:00 [TASK] [KŐ] Kő 2 (15m)',
-        '19:00 - 19:45 [TASK] Hosszú fókusz (45m)',
+        '18:45 - 19:00 [TASK] [STONE] Stone 2 (15m)',
+        '19:00 - 19:45 [TASK] Long Focus (45m)',
       ].join('\n'),
     );
   });
@@ -251,7 +251,7 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     const tasks: TaskNode[] = [
       makeTask({
         id: 's1',
-        title: 'Esti hívás',
+        title: 'Evening Call',
         anchored: true,
         due: isoLocal(18, 0),
         duration: 30,
@@ -263,28 +263,28 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     expect(formatTimeline(slots)).toBe(
       [
         '17:23 - 18:00 [GHOST] Ghost (37m)',
-        '18:00 - 18:30 [TASK] [KŐ] Esti hívás (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Evening Call (30m)',
       ].join('\n'),
     );
   });
 
   it('excludes status: done tasks and uses graph rollup duration for scheduling', () => {
-    const subtaskTodo = makeTask({ id: 'sub-todo', title: 'Alfeladat Todo', duration: 20 });
+    const subtaskTodo = makeTask({ id: 'sub-todo', title: 'Subtask Todo', duration: 20 });
     const subtaskDone = makeTask({
       id: 'sub-done',
-      title: 'Alfeladat Done',
+      title: 'Subtask Done',
       status: 'done',
       duration: 50,
     });
     const parent = makeTask({
       id: 'parent',
-      title: 'Projekt feladat',
+      title: 'Project Task',
       duration: 20,
       links: ['sub-todo', 'sub-done'],
     });
     const stone = makeTask({
       id: 'stone',
-      title: 'Megbeszélés',
+      title: 'Meeting',
       anchored: true,
       due: isoLocal(18, 0),
       duration: 30,
@@ -300,19 +300,19 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     expect(formatTimeline(slots)).toBe(
       [
         '17:23 - 18:00 [GHOST] Ghost (37m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
-        '18:30 - 19:10 [TASK] Projekt feladat (40m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
+        '18:30 - 19:10 [TASK] Project Task (40m)',
       ].join('\n'),
     );
   });
 
   it('throws on anchored tasks missing a valid due timestamp', () => {
-    const badStone = makeTask({ id: 'bad', title: 'Hibás Kő', anchored: true });
+    const badStone = makeTask({ id: 'bad', title: 'Invalid Stone', anchored: true });
     expect(() => calculateTimeline([badStone], at(17, 0))).toThrow(/missing a required "due"/i);
 
     const invalidDateStone = makeTask({
       id: 'bad-date',
-      title: 'Hibás dátum',
+      title: 'Invalid Date',
       anchored: true,
       due: 'not-a-date',
     });
@@ -321,10 +321,10 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
 
   it('does not emit bogus 0m Ghost slots for sub-minute gaps before a Stone', () => {
     const tasks: TaskNode[] = [
-      makeTask({ id: 'a', title: 'Feladat A', duration: 30 }),
+      makeTask({ id: 'a', title: 'Task A', duration: 30 }),
       makeTask({
         id: 'stone',
-        title: 'Megbeszélés',
+        title: 'Meeting',
         anchored: true,
         due: isoLocal(18, 0),
         duration: 30,

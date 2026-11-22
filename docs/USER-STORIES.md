@@ -35,16 +35,16 @@ Each story below describes a real everyday goal in plain English, along with exa
 
 ---
 
-### US-03: Lock a Fixed Meeting as a Stone (`[KŐ]`) & Flow Around It
+### US-03: Lock a Fixed Meeting as a Stone (`[STONE]`) & Flow Around It
 **As a** user with a fixed meeting at `18:00`,  
 **I want to** anchor that meeting so flexible tasks flow around it without ever being split in half,  
 **So that** I see an honest schedule including any small gap before the meeting.
 
 - **Try it:**
-  - *Browser Playground*: Load **Stream & Stones Showcase** (clock at `17:23`). Observe `Review release notes` (30m) from `17:23–17:53`, a yellow dashed **Ghost (7m)** gap from `17:53–18:00`, **`[KŐ] Team sync meeting`** from `18:00–18:30`, and `Ship v1 announcement` starting intact at `18:30`.
+  - *Browser Playground*: Load **Stream & Stones Showcase** (clock at `17:23`). Observe `Review release notes` (30m) from `17:23–17:53`, a yellow dashed **Ghost (7m)** gap from `17:53–18:00`, **`[STONE] Team sync meeting`** from `18:00–18:30`, and `Ship v1 announcement` starting intact at `18:30`.
   - *TUI / Desktop*: Select a task with `j`/`k`, press `s` to anchor it right at its current timeline position, or press `S` (or click its time badge), type `18:00`, and press `Enter`.
 - **How you know it worked:**
-  - The anchored task displays `[KŐ]` and `anchored: true` + `due: "...T18:00:00"` in its `.md` file.
+  - The anchored task displays `[STONE]` and `anchored: true` + `due: "...T18:00:00"` in its `.md` file.
   - The next task that doesn't fit in the 7-minute gap jumps the entire Stone instead of splitting.
   - A dashed **Ghost (7m)** card appears automatically without creating any `.md` file.
 
@@ -87,7 +87,7 @@ Each story below describes a real everyday goal in plain English, along with exa
   - *Browser Playground*: In **Stream & Stones Showcase** (at `17:23`), click **`+15m`** three times until the clock passes `18:00` (e.g. `18:08`), or load **Present-Time & Stone Collision**.
 - **How you know it worked:**
   - As time advances past `17:53`, the 7m Ghost shrinks and then vanishes cleanly once the gap closes.
-  - Once `now()` passes `18:00`, the `[KŐ]` Stone shifts immediately to start at `now()` (e.g. `18:08–18:38`), pushing any overlapping Stone behind it too.
+  - Once `now()` passes `18:00`, the `[STONE]` Stone shifts immediately to start at `now()` (e.g. `18:08–18:38`), pushing any overlapping Stone behind it too.
 
 ---
 

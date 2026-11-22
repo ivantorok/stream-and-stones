@@ -12,9 +12,9 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
       idGenerator: (title) => `t-${++seq}-${title.toLowerCase().replace(/\s+/g, '-')}`,
     });
 
-    const a = machine.captureThought('Feladat A', at(17, 23));
-    const b = machine.captureThought('Feladat B', at(17, 23));
-    const c = machine.captureThought('Feladat C', at(17, 23));
+    const a = machine.captureThought('Task A', at(17, 23));
+    const b = machine.captureThought('Task B', at(17, 23));
+    const c = machine.captureThought('Task C', at(17, 23));
     expect(machine.state.phase).toBe('dump');
     expect(machine.state.triageQueue).toEqual([a.id, b.id, c.id]);
 
@@ -53,9 +53,9 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
       idGenerator: () => `task-${++seq}`,
     });
 
-    const a = machine.captureThought('Feladat A', at(17, 23));
-    const meeting = machine.captureThought('Megbeszélés', at(17, 23));
-    const b = machine.captureThought('Feladat B', at(17, 23));
+    const a = machine.captureThought('Task A', at(17, 23));
+    const meeting = machine.captureThought('Meeting', at(17, 23));
+    const b = machine.captureThought('Task B', at(17, 23));
     machine.finishDump();
     machine.acceptAllTriage();
     machine.setAnchored(meeting.id, true, '2026-11-19T18:00:00');
@@ -73,14 +73,14 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     const afterMaterialize = machine.getTimeline(at(17, 23));
     expect(formatTimeline(afterMaterialize)).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
         '17:53 - 18:00 [TASK] Gyors email (7m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
-        '18:30 - 19:00 [TASK] Feladat B (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
+        '18:30 - 19:00 [TASK] Task B (30m)',
       ].join('\n'),
     );
 
-    // Undo materialization and instead shrink Feladat B to 5m -> Ghost naturally vanishes
+    // Undo materialization and instead shrink Task B to 5m -> Ghost naturally vanishes
     machine.undo();
     machine.stepTaskDuration(b.id, 'down'); // 25
     machine.stepTaskDuration(b.id, 'down'); // 20
@@ -91,14 +91,14 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     const afterShrink = machine.getTimeline(at(17, 23));
     expect(formatTimeline(afterShrink)).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
-        '17:53 - 17:58 [TASK] Feladat B (5m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
+        '17:53 - 17:58 [TASK] Task B (5m)',
         '17:58 - 18:00 [GHOST] Ghost (2m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
       ].join('\n'),
     );
 
-    // Completing Feladat A removes it from the timeline
+    // Completing Task A removes it from the timeline
     machine.setStatus(a.id, 'done');
     const afterDone = machine.getTimeline(at(17, 23));
     expect(afterDone.some((s) => s.kind === 'task' && s.task.id === a.id)).toBe(false);
@@ -175,7 +175,7 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     expect(formatTimeline(machine.getTimeline(lateNow))).toBe(
       [
         '23:40 - 00:10 [TASK] Late Evening Task (30m)',
-        '00:10 - 00:40 [TASK] [KŐ] Past Midnight Task (30m)',
+        '00:10 - 00:40 [TASK] [STONE] Past Midnight Task (30m)',
       ].join('\n'),
     );
 
@@ -187,7 +187,7 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
       [
         '23:40 - 23:55 [TASK] Late Evening Task (15m)',
         '23:55 - 00:10 [GHOST] Ghost (15m)',
-        '00:10 - 00:40 [TASK] [KŐ] Past Midnight Task (30m)',
+        '00:10 - 00:40 [TASK] [STONE] Past Midnight Task (30m)',
       ].join('\n'),
     );
   });

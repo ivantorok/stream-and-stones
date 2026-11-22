@@ -228,7 +228,7 @@ function renderTriagePhase(
     task && summary
       ? formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount)
       : `${task?.duration ?? 30}m`;
-  const stoneLabel = task?.anchored ? '  ·  [KŐ]' : '';
+  const stoneLabel = task?.anchored ? '  ·  [STONE]' : '';
   lines.push(`${ANSI.gray}${truncate(`1 / ${queue.length}  ·  ${durLabel}${stoneLabel}`, cols)}${ANSI.reset}`);
   lines.push(`┌${border}┐`);
   lines.push(`│ ${ANSI.bold}${truncate(task?.title ?? topId, cardWidth - 4).padEnd(cardWidth - 4)}${ANSI.reset} │`);
@@ -436,7 +436,7 @@ function renderAgendaPhase(
       slot.durationMinutes > slot.task.duration && linkedCount > 0
         ? ` · +${slot.durationMinutes - slot.task.duration}m (${linkedCount} links)`
         : '';
-    const tag = slot.anchored ? '[KŐ]  ' : '[TASK]';
+    const tag = slot.anchored ? '[STONE]' : '[TASK] ';
     const rawLine = `${range} ${tag} ${slot.task.title} (${slot.durationMinutes}m${extraRollup})`;
     const clipped = truncate(rawLine, cols - 4);
     const isMatch = needle.length > 0 && slot.task.title.toLowerCase().includes(needle);
@@ -519,7 +519,7 @@ function renderLaterDrawer(
     const task = state.tasks[id]!;
     const isSelected = i === ui.laterSelectedIndex;
     const pointer = isSelected ? `${ANSI.magenta}▸${ANSI.reset}` : ' ';
-    const stoneTag = task.anchored ? '[KŐ] ' : '';
+    const stoneTag = task.anchored ? '[STONE] ' : '';
     let durLabel = `${task.duration}m`;
     if (taskMap && task.links.length > 0) {
       const summary =
@@ -641,7 +641,7 @@ function renderHelpOverlay(cols: number, bodyBudget: number, ui: TuiUiState): st
       '  + / -  x       Step duration / Mark done',
       '  A / a / r / o  Accept All / Add next / Rename / Open in $EDITOR',
       '',
-      `${ANSI.bold}Phase 3 — Agenda ("Patak és Kövek") & Later:${ANSI.reset}`,
+      `${ANSI.bold}Phase 3 — Agenda & Later:${ANSI.reset}`,
       '  j/k  g/G ^d/^u Move selection (line / ends / half-page)',
       '  a              Quick-add directly below cursor (or in Later)',
       '  /  n / N       Search tasks / Next & previous match',

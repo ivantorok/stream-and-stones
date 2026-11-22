@@ -25,7 +25,11 @@ export {
   type TaskCollection,
 } from './graph.js';
 
-export { calculateTimeline, formatTimeline } from './timeline.js';
+export {
+  calculateTimeline,
+  formatTimeline,
+  type FormatTimelineOptions,
+} from './timeline.js';
 
 export {
   extractWikilinks,
@@ -55,12 +59,30 @@ export {
 } from './ports.js';
 
 export {
+  DEFAULT_TIME_ZONE,
   floorToMinute,
   formatHHMM,
   formatLocalIsoDate,
   formatLocalIsoDateTime,
+  getDateParts,
   parseDueInput,
+  type CalendarDateParts,
+  type TimeFormatOptions,
+  type TimeZoneId,
 } from './time.js';
+
+export {
+  createTranslator,
+  DEFAULT_LOCALE,
+  EN_MESSAGES,
+  formatMessage,
+  t,
+  type LocaleCode,
+  type MessageCatalog,
+  type MessageKey,
+  type TranslationParams,
+  type Translator,
+} from './i18n.js';
 
 export {
   backspaceAtCursor,

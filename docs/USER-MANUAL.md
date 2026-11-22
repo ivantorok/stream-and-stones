@@ -1,4 +1,4 @@
-# Stream & Stones ("Patak és Kövek") — User Manual
+# Stream & Stones — User Manual
 
 Stream & Stones is a calm, honest daily planner built around plain Markdown (`.md`) files. Instead of stretching boxes across a rigid calendar grid, it treats your day like a **stream flowing around stones**.
 
@@ -13,7 +13,7 @@ You only need to know four simple concepts:
 | Concept | What it is | How it behaves |
 |---|---|---|
 | **Liquid Task** (`[TASK]`) | Flexible work you want to do today | Flows in your chosen order from **right now** (`now()`). Never gets split in half, and smaller tasks never jump ahead of earlier ones (**no Tetris jumping**). |
-| **Stone** (`[KŐ]`) | A fixed-time commitment (e.g., `18:00` meeting) | Anchored at its `due` time. Liquid tasks flow around it. If two Stones overlap, the earlier Stone pushes the later Stone forward. |
+| **Stone** (`[STONE]`) | A fixed-time commitment (e.g., `18:00` meeting) | Anchored at its `due` time. Liquid tasks flow around it. If two Stones overlap, the earlier Stone pushes the later Stone forward. |
 | **Ghost** (`[GHOST]`) | An empty gap before a Stone that is too small for the next Liquid task | Appears automatically with a dashed yellow border. **Click it (or press `m`)** to turn it into a real task, or ignore it — if the gap disappears, the Ghost vanishes without leaving junk files behind. |
 | **Present Time** (`⏱`) | The real current clock | Always pushes everything forward honestly. If a Stone's start time is in the past, Present Time pushes it to `now()`. |
 
@@ -24,7 +24,7 @@ All cards in the Agenda have the **same uniform height** so a 5-minute errand an
 ## 2. The 3-Phase Daily Workflow
 
 ```text
-[ 1. Brain Dump ] ──( "done" / Button )──► [ 2. Swipe Triage ] ──► [ 3. Agenda ("Patak és Kövek") ]
+[ 1. Brain Dump ] ──( "done" / Button )──► [ 2. Swipe Triage ] ──► [ 3. Agenda (Stream & Stones) ]
   Empty your head                           Swipe Left = Later       Watch your day flow honestly
   1 line = 1 .md file                       Swipe Right = Now        Stones, Ghosts & Rollup sums
 ```
@@ -49,11 +49,11 @@ You see one card at a time so you never feel overwhelmed by a wall of tasks:
 
 ![Phase 2: Touch and pointer Swipe Triage](media/obsidian-02-swipe-triage.png)
 
-### Phase 3: Agenda ("Patak és Kövek")
+### Phase 3: Agenda (Stream & Stones)
 
 Your day calculates itself automatically from the current clock:
 - **Liquid tasks** queue up one after another starting from `now()`.
-- Click **◆** (or press `s`) to anchor a task as a **`[KŐ]` Stone** right at its current timeline position (`slot.start`), or press `s` again to turn it back to Liquid. Click the task's time badge (or press `S`) and enter `HH:MM` (like `18:00`) to set or reschedule a Stone's exact time.
+- Click **◆** (or press `s`) to anchor a task as a **`[STONE]`** right at its current timeline position (`slot.start`), or press `s` again to turn it back to Liquid. Click the task's time badge (or press `S`) and enter `HH:MM` (like `18:00`) to set or reschedule a Stone's exact time.
 - When the next liquid task doesn't fit before a Stone, it **jumps the entire Stone intact**, leaving a dashed **`Ghost`** gap you can fill with one click.
 - Use **−** / **+** to adjust duration along the human-friendly scale (`1, 2, 5, 10, 15, 20, 25, 30, 45, 50m`, then `1h, 1.5h, 2h, 3h, 4h, 5h`).
 - Use **↑** / **↓** (or `K` / `J` in TUI) to reorder liquid tasks.
@@ -130,7 +130,7 @@ npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
 | **Agenda** | `a` | Quick-add directly below cursor |
 | **Agenda** | `J` / `K` | Reorder selected liquid task down / up |
 | **Agenda** | `+` / `-` (or `]` / `[`) | Step duration up / down |
-| **Agenda** | `s` / `S` | Toggle `[KŐ]` Stone at current position / Set Stone time (`HH:MM`) |
+| **Agenda** | `s` / `S` | Toggle `[STONE]` at current position / Set Stone time (`HH:MM`) |
 | **Agenda** | `r` / `i` | Rename task / Toggle Task Inspector |
 | **Agenda** | `m` or `Enter` | Materialize selected Ghost gap into a task |
 | **Agenda** | `x` or `Space` | Mark task done |
@@ -160,7 +160,7 @@ node dist/tui/cli.js ./tasks --dump-timeline --json
    ```text
    <your-vault>/.obsidian/plugins/stream-and-stones/
    ```
-3. In Obsidian, go to **Settings → Community Plugins**, enable **Stream & Stones (Patak és Kövek)**.
+3. In Obsidian, go to **Settings → Community Plugins**, enable **Stream & Stones**.
 4. Click the **waves icon** in the left ribbon (or open the Command Palette and run **Open Stream & Stones view**).
 5. Optional settings (**Settings → Stream & Stones**):
    - **Tasks folder**: Vault-relative flat folder (default `StreamAndStones`, or empty for vault root).

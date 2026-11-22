@@ -44,7 +44,7 @@ async function run() {
   await mkdir(workDir, { recursive: true });
 
   process.stdout.write(
-    `\n${BOLD}${CYAN}Stream & Stones ("Patak és Kövek") — End-to-End Product Verification${RESET}\n`,
+    `\n${BOLD}${CYAN}Stream & Stones — End-to-End Product Verification${RESET}\n`,
   );
   process.stdout.write(`${DIM}Temp workspace: ${workDir}${RESET}\n\n`);
 

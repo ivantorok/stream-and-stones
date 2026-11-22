@@ -18,23 +18,23 @@ describe('Parser, serializer, IDs & duration stepping', () => {
   it('parses strict Checkpoint v1 YAML frontmatter and extracts deduplicated wikilinks', () => {
     const md = [
       '---',
-      'id: "2026-11-19-1723-a1b2-feladat-slug"',
-      'title: "A nyers szöveg pontosan úgy, ahogy beírtad"',
-      'status: todo                      # Szigorúan: todo | done',
-      'anchored: true                    # Kő',
+      'id: "2026-11-19-1723-a1b2-task-slug"',
+      'title: "The raw text exactly as you typed it"',
+      'status: todo                      # Strictly: todo | done',
+      'anchored: true                    # Stone',
       'due: "2026-11-19T18:00:00"',
       'duration: 45',
       'links: []',
       '---',
       '',
-      '# A nyers szöveg pontosan úgy, ahogy beírtad',
+      '# The raw text exactly as you typed it',
       '',
-      'Kapcsolódó: [[subtask-1]], [[subtask-2|Második]], [[subtask-1#Részletek]]',
+      'Related: [[subtask-1]], [[subtask-2|Second]], [[subtask-1#Details]]',
     ].join('\n');
 
     const task = parseTaskMarkdown(md);
-    expect(task.id).toBe('2026-11-19-1723-a1b2-feladat-slug');
-    expect(task.title).toBe('A nyers szöveg pontosan úgy, ahogy beírtad');
+    expect(task.id).toBe('2026-11-19-1723-a1b2-task-slug');
+    expect(task.title).toBe('The raw text exactly as you typed it');
     expect(task.status).toBe('todo');
     expect(task.anchored).toBe(true);
     expect(task.due).toBe('2026-11-19T18:00:00');
@@ -44,14 +44,14 @@ describe('Parser, serializer, IDs & duration stepping', () => {
 
   it('round-trips a TaskNode through serializeTaskMarkdown and parseTaskMarkdown', () => {
     const original: TaskNode = {
-      id: '2026-11-19-1723-a1b2-megbeszeles',
-      title: 'Megbeszélés "fontos" ügyben',
+      id: '2026-11-19-1723-a1b2-meeting',
+      title: 'Meeting about "important" topic',
       status: 'todo',
       anchored: true,
       due: '2026-11-19T18:00:00',
       duration: 30,
       links: ['prep-1', 'prep-2'],
-      body: '# Megbeszélés "fontos" ügyben\n\n- [[prep-1]]\n- [[prep-2|Előkészítés]]\n',
+      body: '# Meeting about "important" topic\n\n- [[prep-1]]\n- [[prep-2|Preparation]]\n',
     };
 
     const serialized = serializeTaskMarkdown(original);
@@ -94,13 +94,13 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     ).toEqual(['alpha', 'beta', 'gamma']);
   });
 
-  it('generates deterministic filenames and Hungarian-safe ASCII slugs', () => {
-    expect(sanitizeSlug('Árvíztűrő tükörfúrógép! 2026')).toBe('arvizturo-tukorfurogep-2026');
+  it('generates deterministic filenames and diacritic-safe ASCII slugs', () => {
+    expect(sanitizeSlug('Café résumé naïve! 2026')).toBe('cafe-resume-naive-2026');
     expect(sanitizeSlug('   !!!   ')).toBe('untitled');
 
-    const id = generateTaskId('Feladat slug', new Date(2026, 10, 19, 17, 23), 'a1b2');
-    expect(id).toBe('2026-11-19-1723-a1b2-feladat-slug');
-    expect(toFilename(id)).toBe('2026-11-19-1723-a1b2-feladat-slug.md');
+    const id = generateTaskId('Task slug', new Date(2026, 10, 19, 17, 23), 'a1b2');
+    expect(id).toBe('2026-11-19-1723-a1b2-task-slug');
+    expect(toFilename(id)).toBe('2026-11-19-1723-a1b2-task-slug.md');
   });
 
   it('preserves extra Obsidian YAML frontmatter properties (tags, aliases, scalars, nested blocks) on round-trip', () => {

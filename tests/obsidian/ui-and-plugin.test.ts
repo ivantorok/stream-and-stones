@@ -431,10 +431,10 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       await flushMicrotasks();
     };
 
-    await submitThought('Feladat A');
-    await submitThought('Megbeszélés');
-    await submitThought('Feladat B');
-    await submitThought('Későbbi ötlet');
+    await submitThought('Task A');
+    await submitThought('Meeting');
+    await submitThought('Task B');
+    await submitThought('Later Idea');
     expect(container.byRole('dump-queue-count').textContent).toContain('4');
 
     await submitThought('done');
@@ -456,17 +456,17 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     await dragCard(30);
     expect(controller.viewModel.getSnapshot().triageCount).toBe(4);
 
-    // Swipe right -> Now (Feladat A, Megbeszélés, Feladat B)
+    // Swipe right -> Now (Task A, Meeting, Task B)
     await dragCard(90, 'swipe-now');
     await dragCard(85, 'swipe-now');
     await dragCard(80, 'swipe-now');
-    // Swipe left -> Later (Későbbi ötlet)
+    // Swipe left -> Later (Later Idea)
     await dragCard(-95, 'swipe-later');
 
     expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
     expect(controller.viewModel.getSnapshot().laterTasks).toHaveLength(1);
 
-    // Phase 3: Clicking toggle-anchor immediately anchors "Megbeszélés" at its current position (17:53),
+    // Phase 3: Clicking toggle-anchor immediately anchors "Meeting" at its current position (17:53),
     // and clicking its time badge opens the inline reschedule editor to move it to 18:00.
     const meetingId = '2026-11-19-1723-ui02-item';
     container.byAction('toggle-anchor', meetingId).dispatch('click');
@@ -484,10 +484,10 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     expect(formatTimeline(controller.engine.getTimeline(currentTime))).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
         '17:53 - 18:00 [GHOST] Ghost (7m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
-        '18:30 - 19:00 [TASK] Feladat B (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
+        '18:30 - 19:00 [TASK] Task B (30m)',
       ].join('\n'),
     );
 
@@ -502,10 +502,10 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     expect(formatTimeline(controller.engine.getTimeline(currentTime))).toBe(
       [
-        '17:23 - 17:53 [TASK] Feladat A (30m)',
+        '17:23 - 17:53 [TASK] Task A (30m)',
         '17:53 - 18:00 [TASK] Gyors email (7m)',
-        '18:00 - 18:30 [TASK] [KŐ] Megbeszélés (30m)',
-        '18:30 - 19:00 [TASK] Feladat B (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Meeting (30m)',
+        '18:30 - 19:00 [TASK] Task B (30m)',
       ].join('\n'),
     );
 
@@ -518,11 +518,11 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     const taskAId = '2026-11-19-1723-ui01-item';
     container.byAction('start-rename', taskAId).dispatch('click');
     const renameInput = container.byRole('rename-input');
-    renameInput.value = 'Feladat A (friss)';
+    renameInput.value = 'Task A (updated)';
     renameInput.dispatch('input');
     renameInput.dispatch('keydown', { key: 'Enter' });
     await flushMicrotasks();
-    expect(controller.engine.state.tasks[taskAId]?.title).toBe('Feladat A (friss)');
+    expect(controller.engine.state.tasks[taskAId]?.title).toBe('Task A (updated)');
 
     container.byAction('dur-up', taskAId).dispatch('click');
     await flushMicrotasks();
@@ -803,7 +803,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       [
         '17:23 - 17:53 [TASK] Task Alpha (30m)',
         '17:53 - 18:00 [TASK] Inbox zero (7m)',
-        '18:00 - 18:30 [TASK] [KŐ] Standup (30m)',
+        '18:00 - 18:30 [TASK] [STONE] Standup (30m)',
         '18:30 - 19:00 [TASK] Task Beta (30m)',
       ].join('\n'),
     );
@@ -1884,7 +1884,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       await controller.viewModel.acceptAllTriage();
       const standupId = '2026-11-19-1723-p3403-item';
       await controller.viewModel.anchorStone(standupId, '18:00');
-      // Timeline at 17:23: Child Work (17:23-17:53), Ghost 7m (17:53-18:00), [KŐ] Fixed Standup (18:00-18:30), Parent (18:30-19:30)
+      // Timeline at 17:23: Child Work (17:23-17:53), Ghost 7m (17:53-18:00), [STONE] Fixed Standup (18:00-18:30), Parent (18:30-19:30)
 
       // 1. O(1) derived timeline cache: status-only update reuses exact timeline array reference without calling getTimeline()
       const timelineSpy = vi.spyOn(controller.engine, 'getTimeline');

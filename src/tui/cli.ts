@@ -8,7 +8,7 @@ import { floorToMinute } from './time.js';
 function printHelp(): void {
   process.stdout.write(
     [
-      'Stream & Stones ("Patak és Kövek") — Terminal Client',
+      'Stream & Stones — Terminal Client',
       '',
       'Usage:',
       '  stream-and-stones [directory] [options]',

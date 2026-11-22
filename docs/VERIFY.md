@@ -33,13 +33,13 @@ Open **`http://127.0.0.1:4173/`** (or open [`demo/index.html`](../demo/index.htm
 
 - [ ] **1. Brain Dump creates instant `.md` files:** Switch Scenario to **Fresh Brain Dump**, type `Buy milk`, press **Enter**. Verify a new `.md` file appears immediately in the right-hand **Flat Markdown Vault** panel with `0 subfolders`.
 - [ ] **2. Swipe Triage sorts without moving files:** Switch Scenario to **Swipe Triage Queue**. Drag the top card right (green glow → **Now**) and the next card left (purple glow → **Later**). Verify the file count stays flat in `StreamAndStones/`.
-- [ ] **3. Ghost gap & `[KŐ]` Stone work:** Switch Scenario to **Stream & Stones Showcase**. Verify you see:
+- [ ] **3. Ghost gap & `[STONE]` Stone work:** Switch Scenario to **Stream & Stones Showcase**. Verify you see:
   - `17:23 – 17:53` `Review release notes` (`30m`)
   - `17:53 – 18:00` dashed yellow **Ghost (7m)**
-  - `18:00 – 18:30` purple **`[KŐ] Team sync meeting`** (`30m`)
+  - `18:00 – 18:30` purple **`[STONE] Team sync meeting`** (`30m`)
   - `18:30 – 19:20` `Ship v1 announcement` **`50m (20m + 2)`** (automatic subtask rollup!)
 - [ ] **4. 1-Click Ghost Materialization + Undo:** Click the yellow **Ghost (7m)** card, type `Quick inbox check`, press **Enter**. Watch the Ghost become a real `.md` file in the right panel. Click **Undo** — watch the `.md` file vanish and the 7m Ghost return!
-- [ ] **5. Present-Time Primacy:** Click **`+15m`** three times in the top clock bar (advancing past `18:00`). Watch the Ghost shrink and absorb, and watch the `[KŐ]` Stone shift forward to start at the current simulated clock!
+- [ ] **5. Present-Time Primacy:** Click **`+15m`** three times in the top clock bar (advancing past `18:00`). Watch the Ghost shrink and absorb, and watch the `[STONE]` Stone shift forward to start at the current simulated clock!
 - [ ] **6. External Markdown Sync:** Click `Review release notes`, edit `duration: 30` → `duration: 15` in the right-hand YAML editor, and click **Save External Edit**. Watch the Agenda immediately update to `15m`!
 
 ---
@@ -94,7 +94,7 @@ npm run build:obsidian
 ```
 
 1. Copy `dist/obsidian-plugin/` (`main.js`, `manifest.json`, `styles.css`) into `<your-vault>/.obsidian/plugins/stream-and-stones/`.
-2. Enable **Stream & Stones (Patak és Kövek)** in **Settings → Community Plugins**.
+2. Enable **Stream & Stones** in **Settings → Community Plugins**.
 3. Click the **waves icon** in the ribbon to open the 3-phase view.
 4. Capture a thought in Phase 1 and confirm the flat `.md` file appears immediately inside `<your-vault>/StreamAndStones/`.
 5. Edit that `.md` file directly in Obsidian (change `duration: 30` to `duration: 45`) and confirm the Stream & Stones view updates automatically.

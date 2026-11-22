@@ -22,7 +22,7 @@ export const DEMO_SCENARIOS: readonly DemoScenario[] = [
     id: 'showcase',
     label: 'Stream & Stones Showcase',
     description:
-      'Complete Agenda demo at 17:23: Liquid tasks, a 7m Ghost gap before an 18:00 [KŐ] Stone meeting, a full stone jump, linked subtask rollup duration (20m + 2 subtasks = 50m), and a Later item.',
+      'Complete Agenda demo at 17:23: Liquid tasks, a 7m Ghost gap before an 18:00 [STONE] meeting, a full stone jump, linked subtask rollup duration (20m + 2 subtasks = 50m), and a Later item.',
     initialClockIso: '2026-11-21T17:23:00',
     tasks: [
       {

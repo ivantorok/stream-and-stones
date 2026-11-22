@@ -1,4 +1,6 @@
 import { calculateRollupSummary, toTaskMap, type TaskCollection } from './graph.js';
+import { t, type Translator } from './i18n.js';
+import { formatHHMM, type TimeFormatOptions } from './time.js';
 import type { GhostSlot, TaskNode, TaskSlot, TimelineSlot } from './types.js';
 
 const MS_PER_MINUTE = 60_000;
@@ -67,9 +69,9 @@ function createGhostSlot(
 }
 
 /**
- * Calculates the deterministic "Patak és Kövek" (Stream & Stones) timeline.
+ * Calculates the deterministic Stream & Stones timeline.
  *
- * Rules (Checkpoint v1, Section 3 & 5):
+ * Rules:
  * 1. Present-time primacy: `currentTime` pushes every item forward, including overdue stones.
  * 2. Stone-stone collisions: stones push later overlapping stones forward; liquid tasks never push stones.
  * 3. Strict ordering: liquid tasks never overtake each other (no Tetris jumping).
@@ -211,24 +213,31 @@ export function calculateTimeline(
   return slots;
 }
 
-function formatHHMM(date: Date): string {
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
+export interface FormatTimelineOptions extends TimeFormatOptions {
+  readonly translate?: Translator;
 }
 
 /**
- * Formats a timeline into the human-readable verification log format from Section 5.
+ * Formats a timeline into a deterministic human-readable text representation.
  */
-export function formatTimeline(slots: readonly TimelineSlot[]): string {
+export function formatTimeline(
+  slots: readonly TimelineSlot[],
+  options?: FormatTimelineOptions,
+): string {
+  const translate = options?.translate ?? t;
+  const taskTag = translate('timeline.taskTag');
+  const stoneLabel = translate('timeline.stoneTag');
+  const ghostTag = translate('timeline.ghostTag');
+  const ghostLabel = translate('timeline.ghostLabel');
+
   return slots
     .map((slot) => {
-      const range = `${formatHHMM(slot.start)} - ${formatHHMM(slot.end)}`;
+      const range = `${formatHHMM(slot.start, options)} - ${formatHHMM(slot.end, options)}`;
       if (slot.kind === 'ghost') {
-        return `${range} [GHOST] Ghost (${slot.durationMinutes}m)`;
+        return `${range} ${ghostTag} ${ghostLabel} (${slot.durationMinutes}m)`;
       }
-      const stoneTag = slot.anchored ? ' [KŐ]' : '';
-      return `${range} [TASK]${stoneTag} ${slot.task.title} (${slot.durationMinutes}m)`;
+      const stoneTag = slot.anchored ? ` ${stoneLabel}` : '';
+      return `${range} ${taskTag}${stoneTag} ${slot.task.title} (${slot.durationMinutes}m)`;
     })
     .join('\n');
 }

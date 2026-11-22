@@ -1,3 +1,4 @@
+import { t, type Translator } from './i18n.js';
 import type { EngineState, QuickAddPlacement, WorkflowPhase } from './state.js';
 
 /**
@@ -267,21 +268,26 @@ export interface QuickAddResolution {
  * Resolves the exact contextual insertion placement, TUI prompt label, and Obsidian placeholder
  * for the `a` quick-add shortcut across Later, Triage, and Agenda views.
  */
-export function resolveContextualQuickAdd(ctx: QuickAddContextInput): QuickAddResolution {
+export function resolveContextualQuickAdd(
+  ctx: QuickAddContextInput,
+  translate: Translator = t,
+): QuickAddResolution {
   if (ctx.laterOpen) {
     const afterTaskId = ctx.selectedLaterTaskId ?? null;
     return {
       placement: { target: 'later-after', afterTaskId },
-      promptLabel: afterTaskId ? 'Add below (Later)' : 'Add to Later',
-      placeholder: afterTaskId ? 'Add task below selected (Later)…' : 'Add task to Later…',
+      promptLabel: translate(afterTaskId ? 'quickAdd.laterBelow.label' : 'quickAdd.later.label'),
+      placeholder: translate(
+        afterTaskId ? 'quickAdd.laterBelow.placeholder' : 'quickAdd.later.placeholder',
+      ),
     };
   }
 
   if (ctx.phase === 'triage') {
     return {
       placement: { target: 'triage-next' },
-      promptLabel: 'Add next (Triage)',
-      placeholder: 'Add next in Triage…',
+      promptLabel: translate('quickAdd.triageNext.label'),
+      placeholder: translate('quickAdd.triageNext.placeholder'),
     };
   }
 
@@ -289,8 +295,8 @@ export function resolveContextualQuickAdd(ctx: QuickAddContextInput): QuickAddRe
   if (selected?.kind === 'task' && !selected.anchored && selected.task) {
     return {
       placement: { target: 'now-after', afterTaskId: selected.task.id },
-      promptLabel: 'Add below cursor',
-      placeholder: 'Add task below cursor…',
+      promptLabel: translate('quickAdd.belowCursor.label'),
+      placeholder: translate('quickAdd.belowCursor.placeholder'),
     };
   }
 
@@ -302,32 +308,36 @@ export function resolveContextualQuickAdd(ctx: QuickAddContextInput): QuickAddRe
       placement: nextLiquid?.task
         ? { target: 'now-after', beforeTaskId: nextLiquid.task.id }
         : { target: 'now-after' },
-      promptLabel: 'Add below cursor',
-      placeholder: 'Add task below cursor…',
+      promptLabel: translate('quickAdd.belowCursor.label'),
+      placeholder: translate('quickAdd.belowCursor.placeholder'),
     };
   }
 
   return {
     placement: { target: 'now-after' },
-    promptLabel: 'Add to Agenda',
-    placeholder: 'Add task to Agenda…',
+    promptLabel: translate('quickAdd.agenda.label'),
+    placeholder: translate('quickAdd.agenda.placeholder'),
   };
 }
 
 /**
  * Formats a consistent status confirmation message after contextual quick-add.
  */
-export function formatQuickAddStatus(title: string, placement: QuickAddPlacement): string {
+export function formatQuickAddStatus(
+  title: string,
+  placement: QuickAddPlacement,
+  translate: Translator = t,
+): string {
   if (placement.target === 'now-after') {
-    return `Added "${title}" to Agenda.`;
+    return translate('status.addedAgenda', { title });
   }
   if (placement.target === 'later-after') {
-    return `Added "${title}" to Later.`;
+    return translate('status.addedLater', { title });
   }
   if (placement.target === 'triage-next') {
-    return `Added "${title}" next in Triage.`;
+    return translate('status.addedTriageNext', { title });
   }
-  return `Appended "${title}" to Triage.`;
+  return translate('status.appendedTriage', { title });
 }
 
 /**

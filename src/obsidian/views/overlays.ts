@@ -393,7 +393,7 @@ export function renderLaterDrawer(
     });
 
     if (task.anchored) {
-      row.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: 'Anchored Stone (Kő)' }));
+      row.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: 'Anchored Stone' }));
     }
 
     if (isRenaming) {

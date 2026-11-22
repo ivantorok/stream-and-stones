@@ -1,3 +1,5 @@
+import { getDateParts, type TimeFormatOptions } from './time.js';
+
 export type TaskStatus = 'todo' | 'done';
 
 export interface TaskNode {
@@ -123,18 +125,20 @@ export function generateRandomSuffix(
 
 /**
  * Generates a deterministic task ID:
- * YYYY-MM-DD-HHmm-abcd-[sanitized-szoveg]
+ * YYYY-MM-DD-HHmm-abcd-[sanitized-text]
  */
 export function generateTaskId(
   rawText: string,
   timestamp: Date,
   suffix?: string,
+  timeOptions?: TimeFormatOptions,
 ): string {
-  const yyyy = String(timestamp.getFullYear());
-  const mm = pad2(timestamp.getMonth() + 1);
-  const dd = pad2(timestamp.getDate());
-  const hh = pad2(timestamp.getHours());
-  const min = pad2(timestamp.getMinutes());
+  const parts = getDateParts(timestamp, timeOptions);
+  const yyyy = String(parts.year);
+  const mm = pad2(parts.month);
+  const dd = pad2(parts.day);
+  const hh = pad2(parts.hours);
+  const min = pad2(parts.minutes);
   const code = suffix ?? generateRandomSuffix(4);
   const slug = sanitizeSlug(rawText);
   return `${yyyy}-${mm}-${dd}-${hh}${min}-${code}-${slug}`;

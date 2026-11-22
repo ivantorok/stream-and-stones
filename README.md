@@ -1,4 +1,4 @@
-# Stream & Stones (`stream-and-stones`) — *"Patak és Kövek"*
+# Stream & Stones (`stream-and-stones`)
 
 A calm, deterministic daily planner powered by plain flat Markdown (`.md`) files — available as an **Interactive Browser Playground**, a **Vim Terminal Client (TUI)**, and an **Obsidian Plugin**.
 
@@ -29,7 +29,7 @@ A calm, deterministic daily planner powered by plain flat Markdown (`.md`) files
 |---|---|
 | ![Brain Dump](docs/media/obsidian-01-brain-dump.png) | ![Swipe Triage](docs/media/obsidian-02-swipe-triage.png) |
 
-| Phase 3: Agenda (Ghost gap, `[KŐ]` Stone & Rollup) | 1-Click Ghost Materialization & Later Drawer |
+| Phase 3: Agenda (Ghost gap, `[STONE]` & Rollup) | 1-Click Ghost Materialization & Later Drawer |
 |---|---|
 | ![Agenda Stream and Stones](docs/media/obsidian-03-agenda-stream-and-stones.png) | ![Ghost Materialized and Later Drawer](docs/media/obsidian-04-ghost-materialized-and-later.png) |
 
@@ -46,7 +46,7 @@ A calm, deterministic daily planner powered by plain flat Markdown (`.md`) files
 ## Architecture (Hexagonal / Checkpoint v1)
 
 - **Zero-dependency core (`src/core/`)** — no Obsidian API, no Node `fs`, no browser/Node globals.
-  - **Timeline Calculator (`calculateTimeline`)** — "Patak és Kövek" engine with present-time primacy, stone-stone collision resolution, strict liquid task ordering (no Tetris jumping), full stone jumps, and ephemeral Ghost slots.
+  - **Timeline Calculator (`calculateTimeline`)** — Stream & Stones engine with present-time primacy, stone-stone collision resolution, strict liquid task ordering (no Tetris jumping), full stone jumps, and ephemeral Ghost slots.
   - **Graph Walker (`calculateRollupDuration`, `getReachableTodoDescendants`)** — queue-based BFS rollup duration with cycle protection and `status: todo` filtering.
   - **Parser & Serializer (`parseTaskMarkdown`, `serializeTaskMarkdown`)** — strict YAML frontmatter schema and wikilink extraction.
   - **In-Memory State Machine (`CoreStateMachine`)** — 3-phase workflow (Brain Dump → Triage → Agenda) with Undo/Redo, reordering, Later ↔ Now transitions, title/body editing, and Ghost materialization.
@@ -88,7 +88,7 @@ npm run obsidian:deploy -- --open
 
 Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obsidian` to execute a full 9-check live end-to-end verification (DOM, flat `.md` creation, pointer swipe triage, Ghost/Stone/Rollup, `obsidian property:set` external Vault sync, Ghost materialization + Undo, CSS/layout checks, and zero `dev:errors`) inside your running Obsidian instance using an isolated temporary folder that is cleaned up automatically.
 
-**Manual installation:** Run `npm run build:obsidian` and copy `dist/obsidian-plugin/` into `<your-vault>/.obsidian/plugins/stream-and-stones/`. Enable **Stream & Stones (Patak és Kövek)** in Obsidian Settings → Community Plugins.
+**Manual installation:** Run `npm run build:obsidian` and copy `dist/obsidian-plugin/` into `<your-vault>/.obsidian/plugins/stream-and-stones/`. Enable **Stream & Stones** in Obsidian Settings → Community Plugins.
 
 ---
 

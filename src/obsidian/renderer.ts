@@ -56,7 +56,7 @@ export interface StreamAndStonesRendererOptions {
  * Minimalist, keyboard-first, framework-free Obsidian DOM renderer for the 3-phase flow:
  * - Phase 1: Zen Brain Dump (1 line = 1 thought, Enter to capture, Esc/Tab to Triage)
  * - Phase 2: Single-focus Triage (h/← Later, l/→ Now, A Accept All, a Append, + touch swipe)
- * - Phase 3: Calm "Patak és Kövek" Stream (j/k navigate, J/K reorder, +/- duration, s stone,
+ * - Phase 3: Calm Stream & Stones Agenda (j/k navigate, J/K reorder, +/- duration, s stone,
  *   r rename, x done, d later, Enter open/materialize, L later drawer, ? shortcuts; hover-revealed actions)
  *
  * Delegates DOM rendering to phase-scoped view modules under `src/obsidian/views/`.

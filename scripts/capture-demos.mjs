@@ -452,7 +452,7 @@ async function captureTuiDemos(cdp, tempDir) {
   // Phase 3: Agenda — Anchor Team sync meeting at 18:00
   await recordGifFrame(
     renderFrame(),
-    '5. Phase 3: Agenda ("Patak és Kövek") — Liquid tasks flow from present time (17:23)',
+    '5. Phase 3: Agenda — Liquid tasks flow from present time (17:23)',
     'j / k',
     1700,
   );
@@ -463,7 +463,7 @@ async function captureTuiDemos(cdp, tempDir) {
   await typeString('18:00');
   await recordGifFrame(
     renderFrame(),
-    '6. Press [s] to anchor "Team sync meeting" as a [KŐ] Stone at 18:00',
+    '6. Press [s] to anchor "Team sync meeting" as a [STONE] at 18:00',
     's → 18:00',
     1700,
   );
@@ -662,7 +662,7 @@ async function captureObsidianDemos(cdp, baseUrl, tempDir) {
 
   // Finish triage → Agenda
   await cdp.evaluate(`(async () => { await window.__SNS_DEMO__.getViewModel().triageDecision('later'); })()`);
-  await snapFrame('Step 7/9 — Phase 3: Agenda ("Patak és Kövek") — Liquid tasks flow from 17:23', 1600);
+  await snapFrame('Step 7/9 — Phase 3: Agenda — Liquid tasks flow from 17:23', 1600);
 
   // Anchor Team sync meeting at 18:00 → Ghost appears!
   await cdp.evaluate(`(async () => {
@@ -675,7 +675,7 @@ async function captureObsidianDemos(cdp, baseUrl, tempDir) {
       window.__SNS_DEMO__.selectFile('StreamAndStones/' + meeting.task.id + '.md');
     }
   })()`);
-  await snapFrame('Step 8/9 — Anchored 18:00 [KŐ] Stone → 7m Ghost gap & full Stone jump (no splitting!)', 2200);
+  await snapFrame('Step 8/9 — Anchored 18:00 [STONE] → 7m Ghost gap & full Stone jump (no splitting!)', 2200);
 
   // Click Ghost card to show inline materialization
   await cdp.evaluate(`(() => {
