@@ -757,4 +757,95 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { name: 'return' });
     expect(engine.state.tasks['2026-11-19-1723-cur01-item']?.title).toBe('Chip v1 now');
   });
+
+  it('supports word-jump (Ctrl+Left/Right, Alt+b/f), Home/End/PageUp/PageDown nav, truthful Undo/Redo feedback, and wrap-proof 40-col narrow layout', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-nav${String(++seq).padStart(2, '0')}-very-long-stone-slug`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    // Empty Undo/Redo stack reports truthful status in Dump Normal mode
+    await press(controller, { name: 'escape' });
+    await press(controller, { sequence: 'u' });
+    expect(controller.ui.statusMessage).toBe('Nothing to undo.');
+    await press(controller, { name: 'r', ctrl: true });
+    expect(controller.ui.statusMessage).toBe('Nothing to redo.');
+    await press(controller, { sequence: 'i' });
+
+    // Word-jump editing in Brain Dump: "alpha beta gamma" -> Ctrl+Left -> Alt+b -> insert "top " -> Ctrl+Right -> insert "!"
+    await typeText(controller, 'alpha beta gamma');
+    await press(controller, { name: 'left', ctrl: true }); // before "gamma" (11)
+    await press(controller, { name: 'b', meta: true, sequence: '\x1bb' }); // before "beta" (6)
+    await typeText(controller, 'top ');
+    await press(controller, { name: 'right', ctrl: true }); // after "beta" (14)
+    await typeText(controller, '!');
+    expect(controller.ui.dumpBuffer).toBe('alpha top beta! gamma');
+
+    // Narrow 40-col Dump Normal mode with long draft never wraps
+    await press(controller, { name: 'escape' });
+    const narrowDump = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 40, rows: 20 },
+      ),
+    );
+    expect(narrowDump.split('\n')).toHaveLength(20);
+    for (const line of narrowDump.split('\n')) {
+      expect(line.length).toBeLessThanOrEqual(40);
+    }
+
+    await press(controller, { sequence: 'i' });
+    await press(controller, { name: 'return' });
+    for (let i = 2; i <= 14; i++) {
+      await typeText(controller, `Item ${i}`);
+      await press(controller, { name: 'return' });
+    }
+    await press(controller, { name: 'tab' });
+    await press(controller, { sequence: 'A' }); // -> Agenda with 14 items
+
+    // PageDown / PageUp / End / Home navigation in Agenda
+    await press(controller, { name: 'pagedown' });
+    expect(controller.ui.selectedIndex).toBe(10);
+    await press(controller, { name: 'end' });
+    expect(controller.ui.selectedIndex).toBe(13);
+    await press(controller, { name: 'pageup' });
+    expect(controller.ui.selectedIndex).toBe(3);
+    await press(controller, { name: 'home' });
+    expect(controller.ui.selectedIndex).toBe(0);
+
+    // Anchor Item 2 as Stone at 18:00 (creating Ghost gap), open Inspector, verify 40-col narrow render never exceeds 40 cols
+    await press(controller, { sequence: 'j' });
+    await press(controller, { sequence: 'S' });
+    await press(controller, { name: 'u', ctrl: true });
+    await typeText(controller, '18:00');
+    await press(controller, { name: 'return' });
+    await press(controller, { sequence: 'i' });
+
+    // Check both Stone inspector and Ghost inspector at 40 cols
+    for (const targetIdx of [controller.ui.selectedIndex, controller.ui.selectedIndex - 1]) {
+      controller.ui.selectedIndex = targetIdx;
+      const narrowFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 40, rows: 24 },
+        ),
+      );
+      expect(narrowFrame.split('\n')).toHaveLength(24);
+      for (const line of narrowFrame.split('\n')) {
+        expect(line.length).toBeLessThanOrEqual(40);
+      }
+    }
+  });
 });

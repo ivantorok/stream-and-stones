@@ -87,6 +87,28 @@ export function deleteToLineEnd(text: string, cursor: number): TextCursorState {
   };
 }
 
+export function moveCursorWordLeft(text: string, cursor: number): number {
+  let pos = clampCursor(text, cursor);
+  while (pos > 0 && /\s/.test(text[pos - 1]!)) {
+    pos--;
+  }
+  while (pos > 0 && !/\s/.test(text[pos - 1]!)) {
+    pos--;
+  }
+  return pos;
+}
+
+export function moveCursorWordRight(text: string, cursor: number): number {
+  let pos = clampCursor(text, cursor);
+  while (pos < text.length && /\s/.test(text[pos]!)) {
+    pos++;
+  }
+  while (pos < text.length && !/\s/.test(text[pos]!)) {
+    pos++;
+  }
+  return pos;
+}
+
 export interface VisibleInputWindow {
   readonly visible: string;
   readonly cursorOffset: number;

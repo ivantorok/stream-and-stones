@@ -15,6 +15,8 @@ import {
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
   insertAtCursor,
+  moveCursorWordLeft,
+  moveCursorWordRight,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
   sliceVisibleInputWindow,
@@ -159,6 +161,12 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
       text: 'keep',
       cursor: 4,
     });
+    expect(moveCursorWordLeft('hello   world', 13)).toBe(8);
+    expect(moveCursorWordLeft('hello   world', 8)).toBe(0);
+    expect(moveCursorWordLeft('hello   world', 0)).toBe(0);
+    expect(moveCursorWordRight('hello   world', 0)).toBe(5);
+    expect(moveCursorWordRight('hello   world', 5)).toBe(13);
+    expect(moveCursorWordRight('hello   world', 13)).toBe(13);
 
     // Bounded window keeps rendered width (including trailing cursor cell) <= maxWidth for every cursor position
     const longText = '0123456789abcdefghijklmnopqrstuvwxyz';

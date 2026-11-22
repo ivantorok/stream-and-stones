@@ -223,7 +223,14 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
               if (closed || externalEditActive) {
                 return;
               }
-              await engine.reload();
+              const { warnings: reloadWarnings, changed } = await engine.reload();
+              if (reloadWarnings.length > 0) {
+                controller.ui.statusMessage = `Synced from disk (${reloadWarnings.length} skipped file(s)).`;
+                controller.ui.statusTone = 'error';
+              } else if (changed && controller.ui.statusTone === 'error') {
+                controller.ui.statusMessage = null;
+                controller.ui.statusTone = 'info';
+              }
               controller.getTimeline();
               draw();
             })

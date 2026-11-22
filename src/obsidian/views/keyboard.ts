@@ -202,9 +202,7 @@ function handleLaterKeyDown(
       host.renderSnapshot(snapshot);
       return;
     }
-    host.laterDrawerOpen = false;
-    host.pendingFocusTarget = 'root';
-    host.renderSnapshot(snapshot);
+    host.toggleLaterDrawer(snapshot);
     return;
   }
 
@@ -238,13 +236,25 @@ function handleLaterKeyDown(
     return;
   }
 
-  if (key === 'g') {
+  if (key === 'PageDown') {
+    ev.preventDefault();
+    host.selectLaterAt(host.laterSelectedIndex + HALF_PAGE_STEP, snapshot);
+    return;
+  }
+
+  if (key === 'PageUp') {
+    ev.preventDefault();
+    host.selectLaterAt(host.laterSelectedIndex - HALF_PAGE_STEP, snapshot);
+    return;
+  }
+
+  if (key === 'g' || key === 'Home') {
     ev.preventDefault();
     host.selectLaterAt(0, snapshot);
     return;
   }
 
-  if (key === 'G') {
+  if (key === 'G' || key === 'End') {
     ev.preventDefault();
     host.selectLaterAt(tasks.length - 1, snapshot);
     return;
@@ -362,8 +372,7 @@ function handleTriageKeyDown(
 
   if (key === 'Enter' && !snapshot.triageCard) {
     ev.preventDefault();
-    host.pendingFocusTarget = 'root';
-    host.runAsync(() => host.viewModel.setPhase('agenda'));
+    host.switchToPhase('agenda');
   }
 }
 
@@ -413,13 +422,25 @@ function handleAgendaKeyDown(
     return;
   }
 
-  if (key === 'g') {
+  if (key === 'PageDown') {
+    ev.preventDefault();
+    host.selectSlotAt(host.selectedIndex + HALF_PAGE_STEP, snapshot);
+    return;
+  }
+
+  if (key === 'PageUp') {
+    ev.preventDefault();
+    host.selectSlotAt(host.selectedIndex - HALF_PAGE_STEP, snapshot);
+    return;
+  }
+
+  if (key === 'g' || key === 'Home') {
     ev.preventDefault();
     host.selectSlotAt(0, snapshot);
     return;
   }
 
-  if (key === 'G') {
+  if (key === 'G' || key === 'End') {
     ev.preventDefault();
     host.selectSlotAt(timeline.length - 1, snapshot);
     return;

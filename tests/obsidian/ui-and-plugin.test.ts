@@ -992,14 +992,20 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       '2026-11-19T19:00:00',
     );
 
-    // 4b. When a minute tick changes a Ghost gap duration (17:27->17:28 shrinks the 33m Ghost to 32m),
-    // the renderer MUST rebuild so the Ghost badge updates honestly
+    // 4b. When a minute tick shrinks a Ghost gap duration (17:27->17:28 shrinks the 33m Ghost to 32m),
+    // the renderer patches the Ghost label & duration badge in-place (zero DOM teardown / scroll reset),
+    // and rebuilds cleanly once the Ghost vanishes completely
     const rootWithGhost = container.children[0];
     expect(container.queryOne((el) => el.getAttribute('data-slot-kind') === 'ghost').byRole('slot-duration').textContent).toBe('33m');
     currentTime = at(17, 28);
     controller.viewModel.tick();
-    expect(container.children[0]).not.toBe(rootWithGhost);
+    expect(container.children[0]).toBe(rootWithGhost);
+    expect(container.queryOne((el) => el.getAttribute('data-slot-kind') === 'ghost').byRole('ghost-label').textContent).toBe('32m gap');
     expect(container.queryOne((el) => el.getAttribute('data-slot-kind') === 'ghost').byRole('slot-duration').textContent).toBe('32m');
+    currentTime = at(18, 30);
+    controller.viewModel.tick();
+    expect(container.children[0]).not.toBe(rootWithGhost);
+    expect(container.queryAll((el) => el.getAttribute('data-slot-kind') === 'ghost')).toHaveLength(0);
 
     // 5. Vault reload uses cachedRead in parallel and returns all tasks cleanly
     cachedReadCalls.length = 0;
@@ -1542,6 +1548,139 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     container.byAction('close-later').dispatch('click');
     expect(container.queryAll((el) => el.getAttribute('data-role') === 'later-drawer')).toHaveLength(0);
     expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
+
+    controller.unload();
+  });
+
+  it('patches shrinking Ghost gaps in-place on minute ticks, supports mid-line Ctrl+w/u/k & PageUp/Down/Home/End, recovers lostpointercapture, and guards two-tap touch title open', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const openedPaths: string[] = [];
+    let currentTime = at(17, 23);
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000, swipeThresholdPx: 60 }),
+      saveSettings: async () => {},
+      nowFn: () => currentTime,
+      openTaskFile: (path) => {
+        openedPaths.push(path);
+      },
+      idGenerator: () => `2026-11-19-1723-mb${String(++seq).padStart(2, '0')}-item`,
+    });
+
+    await controller.load();
+    controller.mountView(container, doc);
+
+    // Mid-line Ctrl+w, Ctrl+k, Ctrl+u in Brain Dump input respect selectionStart cursor position
+    const dumpInput = container.byRole('dump-input');
+    dumpInput.value = 'Write draft notes extra';
+    dumpInput.dispatch('input');
+    dumpInput.setSelectionRange(11, 11); // right after "Write draft"
+    dumpInput.dispatch('keydown', { key: 'w', ctrlKey: true });
+    expect(dumpInput.value).toBe('Write notes extra');
+    expect(dumpInput.selectionStart).toBe(5);
+    dumpInput.setSelectionRange(11, 11); // right after "Write notes"
+    dumpInput.dispatch('keydown', { key: 'k', ctrlKey: true });
+    expect(dumpInput.value).toBe('Write notes');
+    dumpInput.setSelectionRange(6, 6); // right after "Write "
+    dumpInput.dispatch('keydown', { key: 'u', ctrlKey: true });
+    expect(dumpInput.value).toBe('notes');
+    expect(dumpInput.selectionStart).toBe(0);
+
+    // Seed tasks: Liquid A (30m), Stone at 18:00 (30m) -> 7m Ghost gap at 17:53 - 18:00, plus Liquid B (30m)
+    await controller.viewModel.submitDumpLine('Liquid A');
+    await controller.viewModel.submitDumpLine('Meeting Stone');
+    await controller.viewModel.submitDumpLine('Liquid B');
+    await controller.viewModel.finishDump();
+
+    // Mobile lostpointercapture during active horizontal Triage swipe clears isDraggingCard so renders resume
+    const triageCard = container.byRole('triage-card');
+    triageCard.dispatch('pointerdown', {
+      pointerId: 9,
+      pointerType: 'touch',
+      clientX: 160,
+      clientY: 200,
+      button: 0,
+    });
+    triageCard.dispatch('pointermove', {
+      pointerId: 9,
+      pointerType: 'touch',
+      clientX: 190,
+      clientY: 200,
+    });
+    expect(triageCard.classList.contains('is-dragging')).toBe(true);
+    triageCard.dispatch('lostpointercapture', {
+      pointerId: 9,
+      pointerType: 'touch',
+      clientX: 190,
+      clientY: 200,
+    });
+    expect(triageCard.classList.contains('is-dragging')).toBe(false);
+
+    await controller.viewModel.acceptAllTriage();
+    await controller.viewModel.anchorStone('2026-11-19-1723-mb02-item', '18:00');
+
+    // Verify shrinking Ghost gap (7m -> 6m) updates in-place with ZERO DOM teardown!
+    const cardsBeforeTick = container.queryAll((el) => el.classList.contains('sns-slot-card'));
+    expect(cardsBeforeTick).toHaveLength(4);
+    const ghostCardBefore = cardsBeforeTick[1]!;
+    expect(ghostCardBefore.getAttribute('data-slot-kind')).toBe('ghost');
+    expect(ghostCardBefore.byRole('ghost-label').textContent).toBe('7m gap');
+    expect(ghostCardBefore.byRole('slot-duration').textContent).toBe('7m');
+
+    currentTime = at(17, 24);
+    controller.viewModel.tick();
+
+    const cardsAfterTick = container.queryAll((el) => el.classList.contains('sns-slot-card'));
+    expect(cardsAfterTick[1]).toBe(ghostCardBefore); // exact same DOM node preserved!
+    expect(ghostCardBefore.byRole('slot-time').textContent).toBe('17:54 – 18:00');
+    expect(ghostCardBefore.byRole('ghost-label').textContent).toBe('6m gap');
+    expect(ghostCardBefore.byRole('slot-duration').textContent).toBe('6m');
+
+    // End / Home / PageDown / PageUp keyboard navigation + Ghost search match highlight
+    container.dispatch('keydown', { key: 'End', target: container });
+    expect(cardsAfterTick[3]?.getAttribute('data-selected')).toBe('true');
+    container.dispatch('keydown', { key: 'Home', target: container });
+    expect(cardsAfterTick[0]?.getAttribute('data-selected')).toBe('true');
+
+    container.dispatch('keydown', { key: '/', target: container });
+    const searchInput = container.byRole('search-input');
+    searchInput.value = 'ghost';
+    searchInput.dispatch('input');
+    searchInput.dispatch('keydown', { key: 'Enter' });
+    const matchedGhost = container.queryOne((el) => el.getAttribute('data-slot-kind') === 'ghost');
+    expect(matchedGhost.classList.contains('is-search-match')).toBe(true);
+    expect(matchedGhost.getAttribute('data-selected')).toBe('true');
+    container.dispatch('keydown', { key: 'Escape', target: container });
+
+    // Coarse-touch mobile two-tap title guard: tap 1 selects unselected row without navigating away; tap 2 opens note
+    const originalMatchMedia = globalThis.matchMedia;
+    (globalThis as unknown as { matchMedia: (query: string) => { matches: boolean } }).matchMedia =
+      (query: string) => ({ matches: query.includes('pointer: coarse') });
+    try {
+      const liquidBId = '2026-11-19-1723-mb03-item';
+      // Currently index 1 (Ghost) is selected; tap 1 on Liquid B selects it without opening
+      container.byAction('open-task', liquidBId).dispatch('click');
+      await flushMicrotasks();
+      expect(openedPaths).toEqual([]);
+      expect(
+        container
+          .queryAll((el) => el.classList.contains('sns-slot-card'))[3]
+          ?.getAttribute('data-selected'),
+      ).toBe('true');
+
+      // Tap 2 on already-selected Liquid B opens the note
+      container.byAction('open-task', liquidBId).dispatch('click');
+      await flushMicrotasks();
+      expect(openedPaths).toEqual([`Tasks/${liquidBId}.md`]);
+    } finally {
+      (globalThis as unknown as { matchMedia: typeof originalMatchMedia }).matchMedia =
+        originalMatchMedia;
+    }
 
     controller.unload();
   });

@@ -434,8 +434,12 @@ export class CoreStateMachine {
    * Transitions from Brain Dump to Triage (or directly to Agenda if triageQueue is empty).
    */
   finishDump(): EngineState {
+    const targetPhase: WorkflowPhase = this.current.triageQueue.length > 0 ? 'triage' : 'agenda';
+    if (this.current.phase === targetPhase) {
+      return this.current;
+    }
     const next = cloneState(this.current);
-    next.phase = next.triageQueue.length > 0 ? 'triage' : 'agenda';
+    next.phase = targetPhase;
     return this.commit(next);
   }
 
@@ -713,6 +717,11 @@ export class CoreStateMachine {
       if (Number.isNaN(Date.parse(due))) {
         throw new Error(`Invalid "due" timestamp for task "${taskId}": "${due}".`);
       }
+      if (existing.anchored && existing.due === due) {
+        return this.current;
+      }
+    } else if (!existing.anchored && existing.due === undefined) {
+      return this.current;
     }
 
     const next = cloneState(this.current);

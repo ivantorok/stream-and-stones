@@ -49,8 +49,7 @@ export function renderTriagePhase(
         'sns-ghost-btn is-accent',
         'phase-agenda',
         () => {
-          host.pendingFocusTarget = 'root';
-          host.runAsync(() => host.viewModel.setPhase('agenda'));
+          host.switchToPhase('agenda');
         },
         { title: 'Switch to Agenda (3 / Enter)' },
       ),
@@ -249,6 +248,7 @@ export function renderSwipeCard(
 
   card.addEventListener('pointerup', (ev: DomPointerEvent) => finishDrag(ev, false));
   card.addEventListener('pointercancel', (ev: DomPointerEvent) => finishDrag(ev, true));
+  card.addEventListener('lostpointercapture', (ev: DomPointerEvent) => finishDrag(ev, true));
 
   return card;
 }

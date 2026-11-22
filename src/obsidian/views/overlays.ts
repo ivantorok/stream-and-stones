@@ -1,8 +1,10 @@
-import { deleteLastWord, type TaskNode } from '../../core/index.js';
+import type { TaskNode } from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import {
   clearElement,
+  handleInlineInputEditShortcuts,
+  isCoarseTouchDevice,
   type RendererHost,
   type ShortcutHint,
 } from './dom-utils.js';
@@ -217,16 +219,10 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
       ev.preventDefault();
       ev.stopPropagation();
       cancel();
-    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.appendDraft = '';
-      input.value = '';
-    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.appendDraft = deleteLastWord(input.value ?? '');
-      input.value = host.appendDraft;
+    } else {
+      handleInlineInputEditShortcuts(ev, input, (value) => {
+        host.appendDraft = value;
+      });
     }
   });
 
@@ -283,16 +279,10 @@ export function renderSearchBar(host: RendererHost): { bar: DomElement; input: D
       ev.preventDefault();
       ev.stopPropagation();
       cancel();
-    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.searchDraft = '';
-      input.value = '';
-    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.searchDraft = deleteLastWord(input.value ?? '');
-      input.value = host.searchDraft;
+    } else {
+      handleInlineInputEditShortcuts(ev, input, (value) => {
+        host.searchDraft = value;
+      });
     }
   });
 
@@ -374,8 +364,9 @@ export function renderLaterDrawer(
       titleBtn.addEventListener('click', (ev: DomEvent) => {
         ev.preventDefault();
         ev.stopPropagation();
+        const wasSelected = host.laterSelectedIndex === i;
         host.selectLaterAt(i, host.viewModel.getSnapshot());
-        if (host.onOpenTask) {
+        if (host.onOpenTask && (!isCoarseTouchDevice() || wasSelected)) {
           host.runAsync(async () => host.onOpenTask!(task.id));
         }
       });

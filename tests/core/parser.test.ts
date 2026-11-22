@@ -182,6 +182,43 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     expect(roundTrip).toEqual(parsed);
   });
 
+  it('round-trips literal backslashes (\\n, \\", trailing \\) and tolerates empty/tilde YAML due values', () => {
+    const backslashTask: TaskNode = {
+      id: '2026-11-22-0400-esc1-windows-path',
+      title: 'Fix C:\\new-folder\\"notes"\\',
+      status: 'todo',
+      anchored: false,
+      duration: 15,
+      links: [],
+      body: '# Fix C:\\new-folder\\"notes"\\\n',
+    };
+
+    const serialized = serializeTaskMarkdown(backslashTask);
+    expect(parseTaskMarkdown(serialized)).toEqual(backslashTask);
+
+    const withInlineCommentAndEmptyDue = [
+      '---',
+      'id: "2026-11-22-0400-esc2-trailing"',
+      'title: "Path C:\\\\" # trailing comment',
+      'status: todo',
+      'anchored: false',
+      'due: ""',
+      'duration: 20',
+      'links: ["a\\\\", "b"]',
+      '---',
+      '',
+      '# Path C:\\',
+      '',
+    ].join('\n');
+    const parsedA = parseTaskMarkdown(withInlineCommentAndEmptyDue);
+    expect(parsedA.title).toBe('Path C:\\');
+    expect(parsedA.due).toBeUndefined();
+    expect(parsedA.links).toEqual(['a\\', 'b']);
+
+    const withTildeDue = withInlineCommentAndEmptyDue.replace('due: ""', 'due: ~');
+    expect(parseTaskMarkdown(withTildeDue).due).toBeUndefined();
+  });
+
   it('follows the exact Checkpoint v1 UX duration stepping scale', () => {
     expect([...DURATION_STEPS_MINUTES]).toEqual([
       1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,

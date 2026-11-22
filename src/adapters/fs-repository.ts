@@ -78,8 +78,13 @@ export class FsTaskRepository implements TaskRepository {
     await this.ensureRootDir();
     const tmpName = `.tmp-${process.pid}-${Date.now()}-${++this.writeCounter}`;
     const tmpPath = join(this.rootDir, tmpName);
-    await writeFile(tmpPath, content, 'utf8');
-    await rename(tmpPath, targetPath);
+    try {
+      await writeFile(tmpPath, content, 'utf8');
+      await rename(tmpPath, targetPath);
+    } catch (err) {
+      await unlink(tmpPath).catch(() => {});
+      throw err;
+    }
   }
 
   getTaskFilePath(taskId: string): string {

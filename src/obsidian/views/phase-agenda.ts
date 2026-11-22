@@ -1,5 +1,4 @@
 import {
-  deleteLastWord,
   formatDurationBadge,
   type TaskNode,
 } from '../../core/index.js';
@@ -11,6 +10,8 @@ import type {
 } from '../view-model.js';
 import {
   ghostKey,
+  handleInlineInputEditShortcuts,
+  isCoarseTouchDevice,
   slotKey,
   type RendererDomRefs,
   type RendererHost,
@@ -24,6 +25,8 @@ export function updateAgendaClockInPlace(
     dom.slotCardEls.length === 0 ||
     dom.slotCardEls.length !== snapshot.timeline.length ||
     dom.slotTimeEls.length !== snapshot.timeline.length ||
+    dom.slotDurationEls.length !== snapshot.timeline.length ||
+    dom.slotGhostLabelEls.length !== snapshot.timeline.length ||
     dom.renderedSlotKeys.length !== snapshot.timeline.length ||
     dom.renderedSlotDurations.length !== snapshot.timeline.length
   ) {
@@ -35,18 +38,30 @@ export function updateAgendaClockInPlace(
     if (slotKey(slot) !== dom.renderedSlotKeys[i]) {
       return false;
     }
-    const duration = slot.kind === 'ghost' ? slot.durationMinutes : slot.rollupDurationMinutes;
-    if (duration !== dom.renderedSlotDurations[i]) {
+    if (slot.kind === 'task' && slot.rollupDurationMinutes !== dom.renderedSlotDurations[i]) {
       return false;
     }
   }
 
-  if (dom.clockEl) {
+  if (dom.clockEl && dom.clockEl.textContent !== snapshot.nowFormatted) {
     dom.clockEl.textContent = snapshot.nowFormatted;
   }
   for (let i = 0; i < snapshot.timeline.length; i++) {
     const slot = snapshot.timeline[i]!;
-    dom.slotTimeEls[i]!.textContent = `${slot.startFormatted} – ${slot.endFormatted}`;
+    const nextRange = `${slot.startFormatted} – ${slot.endFormatted}`;
+    const timeEl = dom.slotTimeEls[i]!;
+    if (timeEl.textContent !== nextRange) {
+      timeEl.textContent = nextRange;
+    }
+    if (slot.kind === 'ghost' && slot.durationMinutes !== dom.renderedSlotDurations[i]) {
+      dom.renderedSlotDurations[i] = slot.durationMinutes;
+      const ghostLabelEl = dom.slotGhostLabelEls[i];
+      if (ghostLabelEl) {
+        ghostLabelEl.textContent = `${slot.durationMinutes}m gap`;
+      }
+      const durationEl = dom.slotDurationEls[i]!;
+      durationEl.textContent = `${slot.durationMinutes}m`;
+    }
   }
   return true;
 }
@@ -67,8 +82,7 @@ export function renderAgendaPhase(
         'sns-ghost-btn is-accent',
         'phase-dump',
         () => {
-          host.pendingFocusTarget = 'dump';
-          host.runAsync(() => host.viewModel.setPhase('dump'));
+          host.switchToPhase('dump');
         },
         { title: 'Switch to Brain Dump (1)' },
       ),
@@ -198,26 +212,28 @@ export function renderTaskCard(
     titleBtn.addEventListener('click', (ev: DomEvent) => {
       ev.preventDefault();
       ev.stopPropagation();
+      const wasSelected = !host.laterDrawerOpen && host.selectedIndex === index;
       host.selectSlotAt(index, host.viewModel.getSnapshot());
-      if (host.onOpenTask) {
+      if (host.onOpenTask && (!isCoarseTouchDevice() || wasSelected)) {
         host.runAsync(async () => host.onOpenTask!(slot.task.id));
       }
     });
     main.appendChild(titleBtn);
   }
 
-  main.appendChild(
-    host.el(
-      'span',
-      'sns-slot-duration',
-      formatDurationBadge(
-        slot.ownDurationMinutes,
-        slot.rollupDurationMinutes,
-        slot.linkedTodoCount,
-      ),
-      { 'data-role': 'slot-duration' },
+  const durationEl = host.el(
+    'span',
+    'sns-slot-duration',
+    formatDurationBadge(
+      slot.ownDurationMinutes,
+      slot.rollupDurationMinutes,
+      slot.linkedTodoCount,
     ),
+    { 'data-role': 'slot-duration' },
   );
+  host.dom.slotDurationEls.push(durationEl);
+  host.dom.slotGhostLabelEls.push(null);
+  main.appendChild(durationEl);
   card.appendChild(main);
 
   const actions = host.el('div', 'sns-slot-actions');
@@ -402,16 +418,10 @@ export function renderInlineAnchorForm(
       ev.preventDefault();
       ev.stopPropagation();
       cancel();
-    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.anchorDraft = '';
-      input.value = '';
-    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.anchorDraft = deleteLastWord(input.value ?? '');
-      input.value = host.anchorDraft;
+    } else {
+      handleInlineInputEditShortcuts(ev, input, (value) => {
+        host.anchorDraft = value;
+      });
     }
   });
 
@@ -471,16 +481,10 @@ export function renderInlineRenameForm(
       ev.preventDefault();
       ev.stopPropagation();
       cancel();
-    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.renameDraft = '';
-      input.value = '';
-    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.renameDraft = deleteLastWord(input.value ?? '');
-      input.value = host.renameDraft;
+    } else {
+      handleInlineInputEditShortcuts(ev, input, (value) => {
+        host.renameDraft = value;
+      });
     }
   });
 
@@ -502,12 +506,15 @@ export function renderGhostCard(
 ): DomElement {
   const key = ghostKey(slot.ghost);
   const isMaterializing = host.materializingGhostKey === key;
+  const isSearchMatch =
+    host.searchQuery.length > 0 && 'ghost gap'.includes(host.searchQuery.toLowerCase());
 
   const classes = [
     'sns-slot-card',
     'is-ghost',
     isSelected ? 'is-selected' : '',
     isMaterializing ? 'is-editing' : '',
+    isSearchMatch ? 'is-search-match' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -579,16 +586,10 @@ export function renderGhostCard(
         ev.preventDefault();
         ev.stopPropagation();
         cancel();
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.ghostDraft = '';
-        input.value = '';
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.ghostDraft = deleteLastWord(input.value ?? '');
-        input.value = host.ghostDraft;
+      } else {
+        handleInlineInputEditShortcuts(ev, input, (value) => {
+          host.ghostDraft = value;
+        });
       }
     });
 
@@ -600,9 +601,14 @@ export function renderGhostCard(
     main.appendChild(form);
 
     host.dom.activeInlineInputEl = input;
+    host.dom.slotGhostLabelEls.push(null);
     focusTargets.set('ghost', input);
   } else {
-    main.appendChild(host.el('span', 'sns-ghost-label', `${slot.durationMinutes}m gap`));
+    const ghostLabelEl = host.el('span', 'sns-ghost-label', `${slot.durationMinutes}m gap`, {
+      'data-role': 'ghost-label',
+    });
+    host.dom.slotGhostLabelEls.push(ghostLabelEl);
+    main.appendChild(ghostLabelEl);
     card.addEventListener('click', () => {
       if (host.disposed) {
         return;
@@ -613,11 +619,11 @@ export function renderGhostCard(
     });
   }
 
-  main.appendChild(
-    host.el('span', 'sns-slot-duration', `${slot.durationMinutes}m`, {
-      'data-role': 'slot-duration',
-    }),
-  );
+  const ghostDurationEl = host.el('span', 'sns-slot-duration', `${slot.durationMinutes}m`, {
+    'data-role': 'slot-duration',
+  });
+  host.dom.slotDurationEls.push(ghostDurationEl);
+  main.appendChild(ghostDurationEl);
 
   card.appendChild(main);
   return card;

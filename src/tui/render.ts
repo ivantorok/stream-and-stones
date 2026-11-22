@@ -103,11 +103,20 @@ function renderHeader(
   if (gap >= 2) {
     titleLine = `${left}${' '.repeat(gap)}${right}`;
   } else {
-    // Tight terminal fallback: drop optional history/brand padding so header never wraps
+    // Tight terminal fallback: drop optional history/brand/later padding so header never wraps
     const compactLeft = tabs;
-    const compactRight = laterBadge ? `${laterBadge}  ${clock}` : clock;
-    const compactGap = Math.max(1, cols - visibleLength(compactLeft) - visibleLength(compactRight));
-    titleLine = `${compactLeft}${' '.repeat(compactGap)}${compactRight}`;
+    const compactRightWithLater = laterBadge ? `${laterBadge}  ${clock}` : clock;
+    const rightFits = visibleLength(compactLeft) + 1 + visibleLength(compactRightWithLater) <= cols;
+    const compactRight = rightFits ? compactRightWithLater : clock;
+    const remaining = cols - visibleLength(compactRight) - 1;
+    if (visibleLength(compactLeft) <= remaining) {
+      const compactGap = Math.max(1, cols - visibleLength(compactLeft) - visibleLength(compactRight));
+      titleLine = `${compactLeft}${' '.repeat(compactGap)}${compactRight}`;
+    } else {
+      const clippedLeft = truncate(stripAnsi(compactLeft), Math.max(1, remaining));
+      const compactGap = Math.max(1, cols - clippedLeft.length - visibleLength(compactRight));
+      titleLine = `${clippedLeft}${' '.repeat(compactGap)}${compactRight}`;
+    }
   }
 
   return [titleLine, horizontalRule(cols)];
@@ -145,9 +154,10 @@ function renderDumpPhase(
         ? renderTextWithCursor(ui.dumpBuffer, ui.dumpCursor, maxDraftWidth)
         : `${ANSI.gray}Write a thought…${ANSI.reset}${ANSI.inverse} ${ANSI.reset}`;
   } else {
+    const normalDraftWidth = Math.max(8, maxDraftWidth - 10);
     const visibleDraft =
-      ui.dumpBuffer.length > maxDraftWidth
-        ? `…${ui.dumpBuffer.slice(-(maxDraftWidth - 1))}`
+      ui.dumpBuffer.length > normalDraftWidth
+        ? `…${ui.dumpBuffer.slice(-(normalDraftWidth - 1))}`
         : ui.dumpBuffer;
     const shown =
       visibleDraft.length > 0 ? visibleDraft : `${ANSI.gray}(press i to write)${ANSI.reset}`;
@@ -268,12 +278,14 @@ function renderInspector(
 
   if (slot.kind === 'ghost') {
     lines.push(
-      `${ANSI.yellow}${ANSI.bold}Inspector — Ephemeral Ghost Slot (${slot.durationMinutes}m)${ANSI.reset}`,
+      `${ANSI.yellow}${ANSI.bold}${truncate(`Inspector — Ephemeral Ghost Slot (${slot.durationMinutes}m)`, cols)}${ANSI.reset}`,
     );
     lines.push(
-      `${ANSI.gray}Window: ${formatHHMM(slot.start)} - ${formatHHMM(slot.end)} · Precedes stone: ${slot.beforeStoneTaskId}${ANSI.reset}`,
+      `${ANSI.gray}${truncate(`Window: ${formatHHMM(slot.start)} - ${formatHHMM(slot.end)} · Precedes stone: ${slot.beforeStoneTaskId}`, cols)}${ANSI.reset}`,
     );
-    lines.push(`${ANSI.gray}Press m or Enter to materialize into a flat .md task file.${ANSI.reset}`);
+    lines.push(
+      `${ANSI.gray}${truncate('Press m or Enter to materialize into a flat .md task file.', cols)}${ANSI.reset}`,
+    );
     return lines;
   }
 
@@ -282,12 +294,10 @@ function renderInspector(
   const childSum = slot.durationMinutes - task.duration;
   const stoneInfo = task.anchored && task.due ? ` · Stone due: ${task.due}` : ' · Liquid';
 
-  lines.push(`${ANSI.cyan}${ANSI.bold}Inspector — ${truncate(task.title, cols - 15)}${ANSI.reset}`);
+  lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(`Inspector — ${task.title}`, cols)}${ANSI.reset}`);
+  lines.push(`${ANSI.gray}${truncate(`File: ${task.id}.md`, cols)}${ANSI.reset}`);
   lines.push(
-    `${ANSI.gray}File: ${truncate(`${task.id}.md`, cols - 6)}${ANSI.reset}`,
-  );
-  lines.push(
-    `${ANSI.gray}Duration: own ${task.duration}m + ${childSum}m children = ${slot.durationMinutes}m rollup${stoneInfo}${ANSI.reset}`,
+    `${ANSI.gray}${truncate(`Duration: own ${task.duration}m + ${childSum}m children = ${slot.durationMinutes}m rollup${stoneInfo}`, cols)}${ANSI.reset}`,
   );
   if (descendants.length > 0) {
     const childTitles = descendants
@@ -299,10 +309,10 @@ function renderInspector(
       .join(', ');
     const more = descendants.length > 4 ? ` +${descendants.length - 4} more` : '';
     lines.push(
-      `${ANSI.gray}Linked todo subtasks (${descendants.length}): ${truncate(childTitles + more, cols - 28)}${ANSI.reset}`,
+      `${ANSI.gray}${truncate(`Linked todo subtasks (${descendants.length}): ${childTitles}${more}`, cols)}${ANSI.reset}`,
     );
   } else {
-    lines.push(`${ANSI.gray}Linked todo subtasks: none${ANSI.reset}`);
+    lines.push(`${ANSI.gray}${truncate('Linked todo subtasks: none', cols)}${ANSI.reset}`);
   }
   return lines;
 }

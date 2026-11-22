@@ -445,4 +445,31 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     expect(machine.state.triageQueue).toEqual([a.id]);
     expect(machine.state.tasks[a.id]?.status).toBe('todo');
   });
+
+  it('does not push duplicate Undo snapshots on no-op setAnchored or finishDump calls', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: () => `noop-${++seq}`,
+    });
+
+    const a = machine.captureThought('Alpha', at(17, 23));
+    machine.finishDump();
+    const depthAfterFinish = machine.undoDepth;
+    // Calling finishDump again while already in triage is a no-op
+    machine.finishDump();
+    expect(machine.undoDepth).toBe(depthAfterFinish);
+
+    machine.acceptAllTriage();
+    const depthBeforeUnanchor = machine.undoDepth;
+    // Unanchoring an already-liquid task is a no-op
+    machine.setAnchored(a.id, false);
+    expect(machine.undoDepth).toBe(depthBeforeUnanchor);
+
+    // Anchoring once commits; re-anchoring at the exact same due timestamp is a no-op
+    machine.setAnchored(a.id, true, '2026-11-19T18:00:00');
+    const depthAfterAnchor = machine.undoDepth;
+    expect(depthAfterAnchor).toBe(depthBeforeUnanchor + 1);
+    machine.setAnchored(a.id, true, '2026-11-19T18:00:00');
+    expect(machine.undoDepth).toBe(depthAfterAnchor);
+  });
 });

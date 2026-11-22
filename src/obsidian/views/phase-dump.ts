@@ -1,8 +1,8 @@
-import { deleteLastWord } from '../../core/index.js';
 import type { DomElement, DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import {
   getAltPhaseShortcut,
+  handleInlineInputEditShortcuts,
   type RendererHost,
 } from './dom-utils.js';
 import { updateFooterStatusInPlace } from './overlays.js';
@@ -90,16 +90,10 @@ export function renderDumpPhase(
       input.value = '';
       host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.finishDump());
-    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'u') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.dumpDraft = '';
-      input.value = '';
-    } else if (ev.ctrlKey && ev.key.toLowerCase() === 'w') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      host.dumpDraft = deleteLastWord(input.value ?? '');
-      input.value = host.dumpDraft;
+    } else {
+      handleInlineInputEditShortcuts(ev, input, (value) => {
+        host.dumpDraft = value;
+      });
     }
   });
 

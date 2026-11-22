@@ -1,9 +1,12 @@
-import type {
-  EngineState,
-  GhostSlot,
-  QuickAddPlacement,
-  TaskNode,
-  WorkflowPhase,
+import {
+  deleteToLineEnd,
+  deleteToLineStart,
+  deleteWordBeforeCursor,
+  type EngineState,
+  type GhostSlot,
+  type QuickAddPlacement,
+  type TaskNode,
+  type WorkflowPhase,
 } from '../../core/index.js';
 import type {
   DomDocument,
@@ -49,6 +52,8 @@ export interface RendererDomRefs {
   activeInlineInputEl: DomElement | null;
   slotCardEls: DomElement[];
   slotTimeEls: DomElement[];
+  slotDurationEls: DomElement[];
+  slotGhostLabelEls: Array<DomElement | null>;
   renderedSlotKeys: string[];
   renderedSlotDurations: number[];
   laterItemEls: DomElement[];
@@ -78,6 +83,8 @@ export function createEmptyDomRefs(): RendererDomRefs {
     activeInlineInputEl: null,
     slotCardEls: [],
     slotTimeEls: [],
+    slotDurationEls: [],
+    slotGhostLabelEls: [],
     renderedSlotKeys: [],
     renderedSlotDurations: [],
     laterItemEls: [],
@@ -189,6 +196,57 @@ export function isEditableTarget(target: DomElement | null | undefined): boolean
   }
   const tag = target.tagName.toUpperCase();
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+/**
+ * Returns true on touch-only mobile devices (`hover: none` and `pointer: coarse`),
+ * used for touch-safe two-tap title opening (tap 1 selects & reveals actions, tap 2 opens note).
+ */
+export function isCoarseTouchDevice(): boolean {
+  return (
+    typeof globalThis.matchMedia === 'function' &&
+    globalThis.matchMedia('(hover: none) and (pointer: coarse)').matches
+  );
+}
+
+/**
+ * Cursor-aware readline editing shortcuts (`Ctrl+u`, `Ctrl+k`, `Ctrl+w`) shared across
+ * all Obsidian text inputs (Brain Dump, Quick Append, Search, Rename, Stone Time, Ghost Fill).
+ */
+export function handleInlineInputEditShortcuts(
+  ev: DomKeyboardEvent,
+  input: DomElement,
+  setDraft: (nextValue: string) => void,
+): boolean {
+  if (!ev.ctrlKey || ev.metaKey || ev.altKey) {
+    return false;
+  }
+  const lower = ev.key.toLowerCase();
+  if (lower !== 'u' && lower !== 'w' && lower !== 'k') {
+    return false;
+  }
+  ev.preventDefault();
+  ev.stopPropagation();
+
+  const text = input.value ?? '';
+  const cursor = typeof input.selectionStart === 'number' ? input.selectionStart : text.length;
+  const next =
+    lower === 'u'
+      ? deleteToLineStart(text, cursor)
+      : lower === 'k'
+        ? deleteToLineEnd(text, cursor)
+        : deleteWordBeforeCursor(text, cursor);
+
+  setDraft(next.text);
+  input.value = next.text;
+  if (typeof input.setSelectionRange === 'function') {
+    try {
+      input.setSelectionRange(next.cursor, next.cursor);
+    } catch {
+      // Ignore inputs that disallow selection ranges
+    }
+  }
+  return true;
 }
 
 export function getAltPhaseShortcut(ev: DomKeyboardEvent): WorkflowPhase | null {

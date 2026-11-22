@@ -418,7 +418,15 @@ export class StreamAndStonesViewRenderer {
       this.unsubscribe = null;
     }
     this.clearInlineEditors();
+    if (this.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(this.swipeRafId);
+      this.swipeRafId = null;
+    }
     this.resetDomRefs();
+    this.laterDrawerOpen = false;
+    this.helpOpen = false;
+    this.dumpDraft = '';
+    this.dumpNormalMode = false;
     this.searchQuery = '';
     this.selectedIndex = 0;
     this.selectedSlotKey = null;
@@ -667,9 +675,10 @@ export class StreamAndStonesViewRenderer {
       (this.pendingFocusTarget === null || this.pendingFocusTarget === 'root')
     ) {
       this.pendingFocusTarget = null;
-      if (this.dom.clockEl) {
+      if (this.dom.clockEl && this.dom.clockEl.textContent !== snapshot.nowFormatted) {
         this.dom.clockEl.textContent = snapshot.nowFormatted;
       }
+      updateFooterStatusInPlace(this.host, snapshot);
       this.deferredSnapshot = snapshot;
       return;
     }
@@ -682,7 +691,9 @@ export class StreamAndStonesViewRenderer {
       snapshot.phase !== 'agenda' &&
       this.pendingFocusTarget === null
     ) {
-      this.dom.clockEl.textContent = snapshot.nowFormatted;
+      if (this.dom.clockEl.textContent !== snapshot.nowFormatted) {
+        this.dom.clockEl.textContent = snapshot.nowFormatted;
+      }
       updateFooterStatusInPlace(this.host, snapshot);
       return;
     }

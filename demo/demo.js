@@ -307,7 +307,7 @@
   function unquoteYamlString(raw) {
     const trimmed = raw.trim();
     if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-      return trimmed.slice(1, -1).replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+      return trimmed.slice(1, -1).replace(/\\([\\n"])/g, (_match, ch) => ch === "n" ? "\n" : ch);
     }
     if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
       return trimmed.slice(1, -1).replace(/''/g, "'");
@@ -319,7 +319,11 @@
     let inSingle = false;
     for (let i = 0; i < raw.length; i++) {
       const ch = raw[i];
-      if (ch === '"' && !inSingle && raw[i - 1] !== "\\") {
+      if (inDouble && ch === "\\" && i + 1 < raw.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"' && !inSingle) {
         inDouble = !inDouble;
       } else if (ch === "'" && !inDouble) {
         inSingle = !inSingle;
@@ -342,7 +346,12 @@
     let inSingle = false;
     for (let i = 0; i < inner.length; i++) {
       const ch = inner[i];
-      if (ch === '"' && !inSingle && inner[i - 1] !== "\\") {
+      if (inDouble && ch === "\\" && i + 1 < inner.length) {
+        current += ch + inner[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === '"' && !inSingle) {
         inDouble = !inDouble;
         current += ch;
       } else if (ch === "'" && !inDouble) {
@@ -507,10 +516,13 @@
     const status = parseStatus(fields.status);
     const anchored = fields.anchored === void 0 ? false : parseBoolean(fields.anchored, "anchored");
     let due;
-    if (typeof fields.due === "string" && fields.due.length > 0 && fields.due !== "null") {
-      due = unquoteYamlString(fields.due);
-      if (Number.isNaN(Date.parse(due))) {
-        throw new Error(`Frontmatter field "due" is not a valid ISO timestamp: "${due}".`);
+    if (typeof fields.due === "string") {
+      const unquotedDue = unquoteYamlString(fields.due);
+      if (unquotedDue.length > 0 && unquotedDue !== "null" && unquotedDue !== "~") {
+        due = unquotedDue;
+        if (Number.isNaN(Date.parse(due))) {
+          throw new Error(`Frontmatter field "due" is not a valid ISO timestamp: "${due}".`);
+        }
       }
     }
     if (anchored && !due) {
@@ -1024,8 +1036,12 @@
      * Transitions from Brain Dump to Triage (or directly to Agenda if triageQueue is empty).
      */
     finishDump() {
+      const targetPhase = this.current.triageQueue.length > 0 ? "triage" : "agenda";
+      if (this.current.phase === targetPhase) {
+        return this.current;
+      }
       const next = cloneState(this.current);
-      next.phase = next.triageQueue.length > 0 ? "triage" : "agenda";
+      next.phase = targetPhase;
       return this.commit(next);
     }
     /**
@@ -1268,6 +1284,11 @@
         if (Number.isNaN(Date.parse(due))) {
           throw new Error(`Invalid "due" timestamp for task "${taskId}": "${due}".`);
         }
+        if (existing.anchored && existing.due === due) {
+          return this.current;
+        }
+      } else if (!existing.anchored && existing.due === void 0) {
+        return this.current;
       }
       const next = cloneState(this.current);
       const updated = {
@@ -1389,6 +1410,34 @@
   }
   function deleteLastWord(text) {
     return text.replace(/\s*\S+\s*$/, "");
+  }
+  function clampCursor(text, cursor) {
+    if (!Number.isFinite(cursor)) {
+      return text.length;
+    }
+    return Math.max(0, Math.min(text.length, Math.floor(cursor)));
+  }
+  function deleteWordBeforeCursor(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    const before = deleteLastWord(text.slice(0, pos));
+    return {
+      text: before + text.slice(pos),
+      cursor: before.length
+    };
+  }
+  function deleteToLineStart(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    return {
+      text: text.slice(pos),
+      cursor: 0
+    };
+  }
+  function deleteToLineEnd(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    return {
+      text: text.slice(0, pos),
+      cursor: pos
+    };
   }
   function findTimelineSearchMatches(slots, query) {
     const needle = query.trim().toLowerCase();
@@ -2321,6 +2370,8 @@
       activeInlineInputEl: null,
       slotCardEls: [],
       slotTimeEls: [],
+      slotDurationEls: [],
+      slotGhostLabelEls: [],
       renderedSlotKeys: [],
       renderedSlotDurations: [],
       laterItemEls: [],
@@ -2351,6 +2402,32 @@
     }
     const tag = target.tagName.toUpperCase();
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  }
+  function isCoarseTouchDevice() {
+    return typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(hover: none) and (pointer: coarse)").matches;
+  }
+  function handleInlineInputEditShortcuts(ev, input, setDraft) {
+    if (!ev.ctrlKey || ev.metaKey || ev.altKey) {
+      return false;
+    }
+    const lower = ev.key.toLowerCase();
+    if (lower !== "u" && lower !== "w" && lower !== "k") {
+      return false;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    const text = input.value ?? "";
+    const cursor = typeof input.selectionStart === "number" ? input.selectionStart : text.length;
+    const next = lower === "u" ? deleteToLineStart(text, cursor) : lower === "k" ? deleteToLineEnd(text, cursor) : deleteWordBeforeCursor(text, cursor);
+    setDraft(next.text);
+    input.value = next.text;
+    if (typeof input.setSelectionRange === "function") {
+      try {
+        input.setSelectionRange(next.cursor, next.cursor);
+      } catch {
+      }
+    }
+    return true;
   }
   function getAltPhaseShortcut(ev) {
     if (!ev.altKey || ev.ctrlKey || ev.metaKey) {
@@ -2576,9 +2653,7 @@
         host.renderSnapshot(snapshot);
         return;
       }
-      host.laterDrawerOpen = false;
-      host.pendingFocusTarget = "root";
-      host.renderSnapshot(snapshot);
+      host.toggleLaterDrawer(snapshot);
       return;
     }
     if (key === "/") {
@@ -2606,12 +2681,22 @@
       host.selectLaterAt(host.laterSelectedIndex - 1, snapshot);
       return;
     }
-    if (key === "g") {
+    if (key === "PageDown") {
+      ev.preventDefault();
+      host.selectLaterAt(host.laterSelectedIndex + HALF_PAGE_STEP, snapshot);
+      return;
+    }
+    if (key === "PageUp") {
+      ev.preventDefault();
+      host.selectLaterAt(host.laterSelectedIndex - HALF_PAGE_STEP, snapshot);
+      return;
+    }
+    if (key === "g" || key === "Home") {
       ev.preventDefault();
       host.selectLaterAt(0, snapshot);
       return;
     }
-    if (key === "G") {
+    if (key === "G" || key === "End") {
       ev.preventDefault();
       host.selectLaterAt(tasks.length - 1, snapshot);
       return;
@@ -2708,8 +2793,7 @@
     }
     if (key === "Enter" && !snapshot.triageCard) {
       ev.preventDefault();
-      host.pendingFocusTarget = "root";
-      host.runAsync(() => host.viewModel.setPhase("agenda"));
+      host.switchToPhase("agenda");
     }
   }
   function handleAgendaKeyDown(host, ev, snapshot) {
@@ -2747,12 +2831,22 @@
       host.selectSlotAt(host.selectedIndex - 1, snapshot);
       return;
     }
-    if (key === "g") {
+    if (key === "PageDown") {
+      ev.preventDefault();
+      host.selectSlotAt(host.selectedIndex + HALF_PAGE_STEP, snapshot);
+      return;
+    }
+    if (key === "PageUp") {
+      ev.preventDefault();
+      host.selectSlotAt(host.selectedIndex - HALF_PAGE_STEP, snapshot);
+      return;
+    }
+    if (key === "g" || key === "Home") {
       ev.preventDefault();
       host.selectSlotAt(0, snapshot);
       return;
     }
-    if (key === "G") {
+    if (key === "G" || key === "End") {
       ev.preventDefault();
       host.selectSlotAt(timeline.length - 1, snapshot);
       return;
@@ -2846,7 +2940,7 @@
 
   // src/obsidian/views/phase-agenda.ts
   function updateAgendaClockInPlace(dom, snapshot) {
-    if (dom.slotCardEls.length === 0 || dom.slotCardEls.length !== snapshot.timeline.length || dom.slotTimeEls.length !== snapshot.timeline.length || dom.renderedSlotKeys.length !== snapshot.timeline.length || dom.renderedSlotDurations.length !== snapshot.timeline.length) {
+    if (dom.slotCardEls.length === 0 || dom.slotCardEls.length !== snapshot.timeline.length || dom.slotTimeEls.length !== snapshot.timeline.length || dom.slotDurationEls.length !== snapshot.timeline.length || dom.slotGhostLabelEls.length !== snapshot.timeline.length || dom.renderedSlotKeys.length !== snapshot.timeline.length || dom.renderedSlotDurations.length !== snapshot.timeline.length) {
       return false;
     }
     for (let i = 0; i < snapshot.timeline.length; i++) {
@@ -2854,17 +2948,29 @@
       if (slotKey(slot) !== dom.renderedSlotKeys[i]) {
         return false;
       }
-      const duration = slot.kind === "ghost" ? slot.durationMinutes : slot.rollupDurationMinutes;
-      if (duration !== dom.renderedSlotDurations[i]) {
+      if (slot.kind === "task" && slot.rollupDurationMinutes !== dom.renderedSlotDurations[i]) {
         return false;
       }
     }
-    if (dom.clockEl) {
+    if (dom.clockEl && dom.clockEl.textContent !== snapshot.nowFormatted) {
       dom.clockEl.textContent = snapshot.nowFormatted;
     }
     for (let i = 0; i < snapshot.timeline.length; i++) {
       const slot = snapshot.timeline[i];
-      dom.slotTimeEls[i].textContent = `${slot.startFormatted} \u2013 ${slot.endFormatted}`;
+      const nextRange = `${slot.startFormatted} \u2013 ${slot.endFormatted}`;
+      const timeEl = dom.slotTimeEls[i];
+      if (timeEl.textContent !== nextRange) {
+        timeEl.textContent = nextRange;
+      }
+      if (slot.kind === "ghost" && slot.durationMinutes !== dom.renderedSlotDurations[i]) {
+        dom.renderedSlotDurations[i] = slot.durationMinutes;
+        const ghostLabelEl = dom.slotGhostLabelEls[i];
+        if (ghostLabelEl) {
+          ghostLabelEl.textContent = `${slot.durationMinutes}m gap`;
+        }
+        const durationEl = dom.slotDurationEls[i];
+        durationEl.textContent = `${slot.durationMinutes}m`;
+      }
     }
     return true;
   }
@@ -2879,8 +2985,7 @@
           "sns-ghost-btn is-accent",
           "phase-dump",
           () => {
-            host.pendingFocusTarget = "dump";
-            host.runAsync(() => host.viewModel.setPhase("dump"));
+            host.switchToPhase("dump");
           },
           { title: "Switch to Brain Dump (1)" }
         )
@@ -2989,25 +3094,27 @@
       titleBtn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        const wasSelected = !host.laterDrawerOpen && host.selectedIndex === index;
         host.selectSlotAt(index, host.viewModel.getSnapshot());
-        if (host.onOpenTask) {
+        if (host.onOpenTask && (!isCoarseTouchDevice() || wasSelected)) {
           host.runAsync(async () => host.onOpenTask(slot.task.id));
         }
       });
       main.appendChild(titleBtn);
     }
-    main.appendChild(
-      host.el(
-        "span",
-        "sns-slot-duration",
-        formatDurationBadge(
-          slot.ownDurationMinutes,
-          slot.rollupDurationMinutes,
-          slot.linkedTodoCount
-        ),
-        { "data-role": "slot-duration" }
-      )
+    const durationEl = host.el(
+      "span",
+      "sns-slot-duration",
+      formatDurationBadge(
+        slot.ownDurationMinutes,
+        slot.rollupDurationMinutes,
+        slot.linkedTodoCount
+      ),
+      { "data-role": "slot-duration" }
     );
+    host.dom.slotDurationEls.push(durationEl);
+    host.dom.slotGhostLabelEls.push(null);
+    main.appendChild(durationEl);
     card.appendChild(main);
     const actions = host.el("div", "sns-slot-actions");
     if (host.anchoringTaskId === slot.task.id) {
@@ -3178,16 +3285,10 @@
         ev.preventDefault();
         ev.stopPropagation();
         cancel();
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.anchorDraft = "";
-        input.value = "";
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.anchorDraft = deleteLastWord(input.value ?? "");
-        input.value = host.anchorDraft;
+      } else {
+        handleInlineInputEditShortcuts(ev, input, (value) => {
+          host.anchorDraft = value;
+        });
       }
     });
     form.appendChild(input);
@@ -3238,16 +3339,10 @@
         ev.preventDefault();
         ev.stopPropagation();
         cancel();
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.renameDraft = "";
-        input.value = "";
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.renameDraft = deleteLastWord(input.value ?? "");
-        input.value = host.renameDraft;
+      } else {
+        handleInlineInputEditShortcuts(ev, input, (value) => {
+          host.renameDraft = value;
+        });
       }
     });
     form.appendChild(input);
@@ -3260,11 +3355,13 @@
   function renderGhostCard(host, slot, index, isSelected, focusTargets) {
     const key = ghostKey(slot.ghost);
     const isMaterializing = host.materializingGhostKey === key;
+    const isSearchMatch = host.searchQuery.length > 0 && "ghost gap".includes(host.searchQuery.toLowerCase());
     const classes = [
       "sns-slot-card",
       "is-ghost",
       isSelected ? "is-selected" : "",
-      isMaterializing ? "is-editing" : ""
+      isMaterializing ? "is-editing" : "",
+      isSearchMatch ? "is-search-match" : ""
     ].filter(Boolean).join(" ");
     const card = host.el("div", classes, void 0, {
       "data-slot-kind": "ghost",
@@ -3328,16 +3425,10 @@
           ev.preventDefault();
           ev.stopPropagation();
           cancel();
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          host.ghostDraft = "";
-          input.value = "";
-        } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          host.ghostDraft = deleteLastWord(input.value ?? "");
-          input.value = host.ghostDraft;
+        } else {
+          handleInlineInputEditShortcuts(ev, input, (value) => {
+            host.ghostDraft = value;
+          });
         }
       });
       form.appendChild(input);
@@ -3347,9 +3438,14 @@
       form.appendChild(host.button("\xD7", "sns-ghost-icon", "ghost-cancel", cancel));
       main.appendChild(form);
       host.dom.activeInlineInputEl = input;
+      host.dom.slotGhostLabelEls.push(null);
       focusTargets.set("ghost", input);
     } else {
-      main.appendChild(host.el("span", "sns-ghost-label", `${slot.durationMinutes}m gap`));
+      const ghostLabelEl = host.el("span", "sns-ghost-label", `${slot.durationMinutes}m gap`, {
+        "data-role": "ghost-label"
+      });
+      host.dom.slotGhostLabelEls.push(ghostLabelEl);
+      main.appendChild(ghostLabelEl);
       card.addEventListener("click", () => {
         if (host.disposed) {
           return;
@@ -3359,11 +3455,11 @@
         host.openGhostEditor(freshSlot?.kind === "ghost" ? freshSlot : slot);
       });
     }
-    main.appendChild(
-      host.el("span", "sns-slot-duration", `${slot.durationMinutes}m`, {
-        "data-role": "slot-duration"
-      })
-    );
+    const ghostDurationEl = host.el("span", "sns-slot-duration", `${slot.durationMinutes}m`, {
+      "data-role": "slot-duration"
+    });
+    host.dom.slotDurationEls.push(ghostDurationEl);
+    main.appendChild(ghostDurationEl);
     card.appendChild(main);
     return card;
   }
@@ -3552,16 +3648,10 @@
         ev.preventDefault();
         ev.stopPropagation();
         cancel();
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.appendDraft = "";
-        input.value = "";
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.appendDraft = deleteLastWord(input.value ?? "");
-        input.value = host.appendDraft;
+      } else {
+        handleInlineInputEditShortcuts(ev, input, (value) => {
+          host.appendDraft = value;
+        });
       }
     });
     bar.appendChild(input);
@@ -3611,16 +3701,10 @@
         ev.preventDefault();
         ev.stopPropagation();
         cancel();
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.searchDraft = "";
-        input.value = "";
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.searchDraft = deleteLastWord(input.value ?? "");
-        input.value = host.searchDraft;
+      } else {
+        handleInlineInputEditShortcuts(ev, input, (value) => {
+          host.searchDraft = value;
+        });
       }
     });
     bar.appendChild(input);
@@ -3688,8 +3772,9 @@
         titleBtn.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
+          const wasSelected = host.laterSelectedIndex === i;
           host.selectLaterAt(i, host.viewModel.getSnapshot());
-          if (host.onOpenTask) {
+          if (host.onOpenTask && (!isCoarseTouchDevice() || wasSelected)) {
             host.runAsync(async () => host.onOpenTask(task.id));
           }
         });
@@ -4019,16 +4104,10 @@
         input.value = "";
         host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.finishDump());
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === "u") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.dumpDraft = "";
-        input.value = "";
-      } else if (ev.ctrlKey && ev.key.toLowerCase() === "w") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        host.dumpDraft = deleteLastWord(input.value ?? "");
-        input.value = host.dumpDraft;
+      } else {
+        handleInlineInputEditShortcuts(ev, input, (value) => {
+          host.dumpDraft = value;
+        });
       }
     });
     promptRow.appendChild(input);
@@ -4121,8 +4200,7 @@
           "sns-ghost-btn is-accent",
           "phase-agenda",
           () => {
-            host.pendingFocusTarget = "root";
-            host.runAsync(() => host.viewModel.setPhase("agenda"));
+            host.switchToPhase("agenda");
           },
           { title: "Switch to Agenda (3 / Enter)" }
         )
@@ -4293,6 +4371,7 @@
     };
     card.addEventListener("pointerup", (ev) => finishDrag(ev, false));
     card.addEventListener("pointercancel", (ev) => finishDrag(ev, true));
+    card.addEventListener("lostpointercapture", (ev) => finishDrag(ev, true));
     return card;
   }
 
@@ -4624,7 +4703,15 @@
         this.unsubscribe = null;
       }
       this.clearInlineEditors();
+      if (this.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+        globalThis.cancelAnimationFrame(this.swipeRafId);
+        this.swipeRafId = null;
+      }
       this.resetDomRefs();
+      this.laterDrawerOpen = false;
+      this.helpOpen = false;
+      this.dumpDraft = "";
+      this.dumpNormalMode = false;
       this.searchQuery = "";
       this.selectedIndex = 0;
       this.selectedSlotKey = null;
@@ -4825,14 +4912,17 @@
       const sameChrome = this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen && this.helpOpen === this.dom.lastRenderedHelpOpen;
       if (sameChrome && this.hasOpenInlineEditor() && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && (this.pendingFocusTarget === null || this.pendingFocusTarget === "root")) {
         this.pendingFocusTarget = null;
-        if (this.dom.clockEl) {
+        if (this.dom.clockEl && this.dom.clockEl.textContent !== snapshot.nowFormatted) {
           this.dom.clockEl.textContent = snapshot.nowFormatted;
         }
+        updateFooterStatusInPlace(this.host, snapshot);
         this.deferredSnapshot = snapshot;
         return;
       }
       if (sameChrome && this.dom.clockEl !== null && engineState === this.dom.lastRenderedState && snapshot.phase !== "agenda" && this.pendingFocusTarget === null) {
-        this.dom.clockEl.textContent = snapshot.nowFormatted;
+        if (this.dom.clockEl.textContent !== snapshot.nowFormatted) {
+          this.dom.clockEl.textContent = snapshot.nowFormatted;
+        }
         updateFooterStatusInPlace(this.host, snapshot);
         return;
       }

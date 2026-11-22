@@ -44,9 +44,7 @@ function unquoteYamlString(raw: string): string {
   if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
     return trimmed
       .slice(1, -1)
-      .replace(/\\n/g, '\n')
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, '\\');
+      .replace(/\\([\\n"])/g, (_match, ch: string) => (ch === 'n' ? '\n' : ch));
   }
   if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
     return trimmed.slice(1, -1).replace(/''/g, "'");
@@ -59,7 +57,11 @@ function stripInlineComment(raw: string): string {
   let inSingle = false;
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i]!;
-    if (ch === '"' && !inSingle && raw[i - 1] !== '\\') {
+    if (inDouble && ch === '\\' && i + 1 < raw.length) {
+      i++;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
       inDouble = !inDouble;
     } else if (ch === "'" && !inDouble) {
       inSingle = !inSingle;
@@ -84,7 +86,12 @@ function parseInlineArray(raw: string): string[] {
 
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i]!;
-    if (ch === '"' && !inSingle && inner[i - 1] !== '\\') {
+    if (inDouble && ch === '\\' && i + 1 < inner.length) {
+      current += ch + inner[i + 1]!;
+      i++;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
       inDouble = !inDouble;
       current += ch;
     } else if (ch === "'" && !inDouble) {
@@ -281,10 +288,13 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
     fields.anchored === undefined ? false : parseBoolean(fields.anchored, 'anchored');
 
   let due: string | undefined;
-  if (typeof fields.due === 'string' && fields.due.length > 0 && fields.due !== 'null') {
-    due = unquoteYamlString(fields.due);
-    if (Number.isNaN(Date.parse(due))) {
-      throw new Error(`Frontmatter field "due" is not a valid ISO timestamp: "${due}".`);
+  if (typeof fields.due === 'string') {
+    const unquotedDue = unquoteYamlString(fields.due);
+    if (unquotedDue.length > 0 && unquotedDue !== 'null' && unquotedDue !== '~') {
+      due = unquotedDue;
+      if (Number.isNaN(Date.parse(due))) {
+        throw new Error(`Frontmatter field "due" is not a valid ISO timestamp: "${due}".`);
+      }
     }
   }
   if (anchored && !due) {

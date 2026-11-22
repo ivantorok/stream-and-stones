@@ -12,6 +12,8 @@ import {
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
   insertAtCursor,
+  moveCursorWordLeft,
+  moveCursorWordRight,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
   type EngineState,
@@ -84,6 +86,20 @@ function applyTextEditKey(
 ): TextCursorState | null {
   const pos = clampCursor(text, cursor);
 
+  if (
+    (key.ctrl && key.name === 'left') ||
+    (key.meta && (key.name === 'b' || key.name === 'left')) ||
+    key.sequence === '\x1bb'
+  ) {
+    return { text, cursor: moveCursorWordLeft(text, pos) };
+  }
+  if (
+    (key.ctrl && key.name === 'right') ||
+    (key.meta && (key.name === 'f' || key.name === 'right')) ||
+    key.sequence === '\x1bf'
+  ) {
+    return { text, cursor: moveCursorWordRight(text, pos) };
+  }
   if (key.name === 'left' && !key.ctrl && !key.meta) {
     return { text, cursor: Math.max(0, pos - 1) };
   }
@@ -219,6 +235,24 @@ export class TuiController {
       placement: resolved.placement,
       promptLabel: resolved.promptLabel,
     };
+  }
+
+  private async performUndo(): Promise<void> {
+    if (!this.engine.canUndo) {
+      this.setStatus('Nothing to undo.');
+      return;
+    }
+    await this.engine.undo();
+    this.setStatus('Undid last action.');
+  }
+
+  private async performRedo(): Promise<void> {
+    if (!this.engine.canRedo) {
+      this.setStatus('Nothing to redo.');
+      return;
+    }
+    await this.engine.redo();
+    this.setStatus('Redid action.');
   }
 
   private async switchToPhase(phase: WorkflowPhase): Promise<void> {
@@ -382,13 +416,11 @@ export class TuiController {
       return 'continue';
     }
     if (seq === 'u' && !key.ctrl) {
-      await this.engine.undo();
-      this.setStatus('Undid last action.');
+      await this.performUndo();
       return 'continue';
     }
     if (key.ctrl && key.name === 'r') {
-      await this.engine.redo();
-      this.setStatus('Redid action.');
+      await this.performRedo();
       return 'continue';
     }
     if (seq === 'R') {
@@ -544,14 +576,12 @@ export class TuiController {
       await this.reloadWorkspace();
       return 'continue';
     }
-    if (seq === 'u') {
-      await this.engine.undo();
-      this.setStatus('Undid last action.');
+    if (seq === 'u' && !key.ctrl) {
+      await this.performUndo();
       return 'continue';
     }
     if (key.ctrl && key.name === 'r') {
-      await this.engine.redo();
-      this.setStatus('Redid action.');
+      await this.performRedo();
       return 'continue';
     }
     if (seq === 'A') {
@@ -635,14 +665,12 @@ export class TuiController {
       await this.switchToPhase('agenda');
       return 'continue';
     }
-    if (seq === 'u') {
-      await this.engine.undo();
-      this.setStatus('Undid last action.');
+    if (seq === 'u' && !key.ctrl) {
+      await this.performUndo();
       return 'continue';
     }
     if (key.ctrl && key.name === 'r') {
-      await this.engine.redo();
-      this.setStatus('Redid action.');
+      await this.performRedo();
       return 'continue';
     }
     if (seq === 'a') {
@@ -687,13 +715,11 @@ export class TuiController {
       return 'continue';
     }
     if (seq === 'u' && !key.ctrl) {
-      await this.engine.undo();
-      this.setStatus('Undid last action.');
+      await this.performUndo();
       return 'continue';
     }
     if (key.ctrl && key.name === 'r') {
-      await this.engine.redo();
-      this.setStatus('Redid action.');
+      await this.performRedo();
       return 'continue';
     }
     if (seq === 'a') {
@@ -743,23 +769,23 @@ export class TuiController {
       }
       return 'continue';
     }
-    if (key.ctrl && key.name === 'd') {
+    if ((key.ctrl && key.name === 'd') || key.name === 'pagedown') {
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.min(slots.length - 1, this.ui.selectedIndex + HALF_PAGE_STEP);
       }
       return 'continue';
     }
-    if (key.ctrl && key.name === 'u') {
+    if ((key.ctrl && key.name === 'u') || key.name === 'pageup') {
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.max(0, this.ui.selectedIndex - HALF_PAGE_STEP);
       }
       return 'continue';
     }
-    if (seq === 'g') {
+    if (seq === 'g' || key.name === 'home') {
       this.ui.selectedIndex = 0;
       return 'continue';
     }
-    if (seq === 'G') {
+    if (seq === 'G' || key.name === 'end') {
       this.ui.selectedIndex = Math.max(0, slots.length - 1);
       return 'continue';
     }
@@ -950,7 +976,7 @@ export class TuiController {
       return 'continue';
     }
 
-    if (key.ctrl && key.name === 'd') {
+    if ((key.ctrl && key.name === 'd') || key.name === 'pagedown') {
       if (laterIds.length > 0) {
         this.ui.laterSelectedIndex = Math.min(
           laterIds.length - 1,
@@ -960,19 +986,19 @@ export class TuiController {
       return 'continue';
     }
 
-    if (key.ctrl && key.name === 'u') {
+    if ((key.ctrl && key.name === 'u') || key.name === 'pageup') {
       if (laterIds.length > 0) {
         this.ui.laterSelectedIndex = Math.max(0, this.ui.laterSelectedIndex - HALF_PAGE_STEP);
       }
       return 'continue';
     }
 
-    if (seq === 'g') {
+    if (seq === 'g' || key.name === 'home') {
       this.ui.laterSelectedIndex = 0;
       return 'continue';
     }
 
-    if (seq === 'G') {
+    if (seq === 'G' || key.name === 'end') {
       this.ui.laterSelectedIndex = Math.max(0, laterIds.length - 1);
       return 'continue';
     }

@@ -76,6 +76,8 @@ export {
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
   insertAtCursor,
+  moveCursorWordLeft,
+  moveCursorWordRight,
   PHASE_ORDER,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
