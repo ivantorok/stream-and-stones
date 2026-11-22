@@ -161,17 +161,54 @@ export class PersistentEngine {
     const meta = metaChanged ? this.machine.getWorkspaceMeta() : null;
 
     const task = async (): Promise<void> => {
+      if (modified.length === 1 && removedIds.length === 0 && meta === null) {
+        await this.repository.saveTask(modified[0]!);
+        return;
+      }
+      // On cold first write before workspace meta exists, ensure the first write initializes
+      // the target directory before fanning out remaining file writes in parallel.
+      if (!this.hasPersistedMeta && modified.length > 0) {
+        await this.repository.saveTask(modified[0]!);
+        const remainingWrites: Array<Promise<void>> = [];
+        for (let i = 1; i < modified.length; i++) {
+          remainingWrites.push(this.repository.saveTask(modified[i]!));
+        }
+        if (this.repository.deleteTask) {
+          for (const removedId of removedIds) {
+            remainingWrites.push(this.repository.deleteTask(removedId));
+          }
+        }
+        if (meta !== null) {
+          remainingWrites.push(
+            this.repository.saveWorkspaceMeta(meta).then(() => {
+              this.hasPersistedMeta = true;
+            }),
+          );
+        }
+        if (remainingWrites.length > 0) {
+          await Promise.all(remainingWrites);
+        }
+        return;
+      }
+
+      const writes: Array<Promise<void>> = [];
       for (const node of modified) {
-        await this.repository.saveTask(node);
+        writes.push(this.repository.saveTask(node));
       }
       if (this.repository.deleteTask) {
         for (const removedId of removedIds) {
-          await this.repository.deleteTask(removedId);
+          writes.push(this.repository.deleteTask(removedId));
         }
       }
       if (meta !== null) {
-        await this.repository.saveWorkspaceMeta(meta);
-        this.hasPersistedMeta = true;
+        writes.push(
+          this.repository.saveWorkspaceMeta(meta).then(() => {
+            this.hasPersistedMeta = true;
+          }),
+        );
+      }
+      if (writes.length > 0) {
+        await Promise.all(writes);
       }
     };
 
@@ -180,83 +217,131 @@ export class PersistentEngine {
     await nextQueued;
   }
 
-  private async run<T>(mutate: () => T): Promise<T> {
+  /**
+   * Waits for all queued persistence operations to settle on disk/Vault.
+   */
+  async flush(): Promise<void> {
+    await this.writeQueue;
+  }
+
+  private async run<T>(mutate: () => T, onMutated?: (result: T) => void): Promise<T> {
     const prev = this.machine.state;
     const result = mutate();
     const next = this.machine.state;
     if (prev !== next) {
       this.mutationGeneration++;
     }
-    await this.persistDiff(prev, next);
+    const persistPromise = this.persistDiff(prev, next);
+    onMutated?.(result);
+    await persistPromise;
     return result;
   }
 
-  async captureThought(rawTitle: string, timestamp: Date = new Date()): Promise<TaskNode> {
-    return this.run(() => this.machine.captureThought(rawTitle, timestamp));
+  async captureThought(
+    rawTitle: string,
+    timestamp: Date = new Date(),
+    onMutated?: (task: TaskNode) => void,
+  ): Promise<TaskNode> {
+    return this.run(() => this.machine.captureThought(rawTitle, timestamp), onMutated);
   }
 
   async insertThought(
     rawTitle: string,
     placement: QuickAddPlacement,
     timestamp: Date = new Date(),
+    onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
-    return this.run(() => this.machine.insertThought(rawTitle, placement, timestamp));
+    return this.run(() => this.machine.insertThought(rawTitle, placement, timestamp), onMutated);
   }
 
   async appendThought(
     rawTitle: string,
     timestamp: Date = new Date(),
     placement: QuickAddPlacement = { target: 'triage-next' },
+    onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
-    return this.run(() => this.machine.appendThought(rawTitle, timestamp, placement));
+    return this.run(() => this.machine.appendThought(rawTitle, timestamp, placement), onMutated);
   }
 
-  async finishDump(): Promise<EngineState> {
-    return this.run(() => this.machine.finishDump());
+  async finishDump(onMutated?: (state: EngineState) => void): Promise<EngineState> {
+    return this.run(() => this.machine.finishDump(), onMutated);
   }
 
-  async setPhase(phase: WorkflowPhase): Promise<EngineState> {
-    return this.run(() => this.machine.setPhase(phase));
+  async setPhase(
+    phase: WorkflowPhase,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.setPhase(phase), onMutated);
   }
 
-  async triageNext(decision: 'now' | 'later'): Promise<EngineState> {
-    return this.run(() => this.machine.triageNext(decision));
+  async triageNext(
+    decision: 'now' | 'later',
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.triageNext(decision), onMutated);
   }
 
-  async acceptAllTriage(): Promise<EngineState> {
-    return this.run(() => this.machine.acceptAllTriage());
+  async acceptAllTriage(onMutated?: (state: EngineState) => void): Promise<EngineState> {
+    return this.run(() => this.machine.acceptAllTriage(), onMutated);
   }
 
-  async reorderNow(taskId: string, toIndex: number): Promise<EngineState> {
-    return this.run(() => this.machine.reorderNow(taskId, toIndex));
+  async reorderNow(
+    taskId: string,
+    toIndex: number,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.reorderNow(taskId, toIndex), onMutated);
   }
 
-  async deferNowToLater(taskId: string): Promise<EngineState> {
-    return this.run(() => this.machine.deferNowToLater(taskId));
+  async deferNowToLater(
+    taskId: string,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.deferNowToLater(taskId), onMutated);
   }
 
-  async promoteLaterToNow(taskId: string): Promise<EngineState> {
-    return this.run(() => this.machine.promoteLaterToNow(taskId));
+  async promoteLaterToNow(
+    taskId: string,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.promoteLaterToNow(taskId), onMutated);
   }
 
-  async stepTaskDuration(taskId: string, direction: 'up' | 'down'): Promise<EngineState> {
-    return this.run(() => this.machine.stepTaskDuration(taskId, direction));
+  async stepTaskDuration(
+    taskId: string,
+    direction: 'up' | 'down',
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.stepTaskDuration(taskId, direction), onMutated);
   }
 
-  async setAnchored(taskId: string, anchored: boolean, due?: string): Promise<EngineState> {
-    return this.run(() => this.machine.setAnchored(taskId, anchored, due));
+  async setAnchored(
+    taskId: string,
+    anchored: boolean,
+    due?: string,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.setAnchored(taskId, anchored, due), onMutated);
   }
 
-  async anchorAtCurrentPosition(taskId: string, currentTime: Date): Promise<EngineState> {
-    return this.run(() => this.machine.anchorAtCurrentPosition(taskId, currentTime));
+  async anchorAtCurrentPosition(
+    taskId: string,
+    currentTime: Date,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.anchorAtCurrentPosition(taskId, currentTime), onMutated);
   }
 
   async anchorAtSubAgendaPosition(
     parentTaskId: string,
     taskId: string,
     currentTime: Date,
+    onMutated?: (state: EngineState) => void,
   ): Promise<EngineState> {
-    return this.run(() => this.machine.anchorAtSubAgendaPosition(parentTaskId, taskId, currentTime));
+    return this.run(
+      () => this.machine.anchorAtSubAgendaPosition(parentTaskId, taskId, currentTime),
+      onMutated,
+    );
   }
 
   async addSubtaskToParent(
@@ -268,9 +353,11 @@ export class PersistentEngine {
       readonly duration?: number;
     } = {},
     timestamp: Date = new Date(),
+    onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
-    return this.run(() =>
-      this.machine.addSubtaskToParent(parentTaskId, rawTitle, options, timestamp),
+    return this.run(
+      () => this.machine.addSubtaskToParent(parentTaskId, rawTitle, options, timestamp),
+      onMutated,
     );
   }
 
@@ -279,9 +366,11 @@ export class PersistentEngine {
     ghost: GhostSlot,
     rawTitle: string,
     timestamp: Date = new Date(),
+    onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
-    return this.run(() =>
-      this.machine.materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp),
+    return this.run(
+      () => this.machine.materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp),
+      onMutated,
     );
   }
 
@@ -289,8 +378,12 @@ export class PersistentEngine {
     parentTaskId: string,
     taskId: string,
     delta: -1 | 1,
+    onMutated?: (state: EngineState) => void,
   ): Promise<EngineState> {
-    return this.run(() => this.machine.reorderSubtaskInParent(parentTaskId, taskId, delta));
+    return this.run(
+      () => this.machine.reorderSubtaskInParent(parentTaskId, taskId, delta),
+      onMutated,
+    );
   }
 
   exportSubAgendaMarkdown(
@@ -301,39 +394,54 @@ export class PersistentEngine {
     return this.machine.exportSubAgendaMarkdown(parentTaskId, currentTime, options);
   }
 
-  async setStatus(taskId: string, status: 'todo' | 'done'): Promise<EngineState> {
-    return this.run(() => this.machine.setStatus(taskId, status));
+  async setStatus(
+    taskId: string,
+    status: 'todo' | 'done',
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.setStatus(taskId, status), onMutated);
   }
 
-  async updateTaskTitle(taskId: string, rawTitle: string): Promise<EngineState> {
-    return this.run(() => this.machine.updateTaskTitle(taskId, rawTitle));
+  async updateTaskTitle(
+    taskId: string,
+    rawTitle: string,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.updateTaskTitle(taskId, rawTitle), onMutated);
   }
 
-  async updateTaskBody(taskId: string, body: string): Promise<EngineState> {
-    return this.run(() => this.machine.updateTaskBody(taskId, body));
+  async updateTaskBody(
+    taskId: string,
+    body: string,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.updateTaskBody(taskId, body), onMutated);
   }
 
   async materializeGhost(
     ghost: GhostSlot,
     rawTitle: string,
     timestamp: Date = new Date(),
+    onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
-    return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp));
+    return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp), onMutated);
   }
 
   async loadTaskIdsIntoPhase(
     taskIds: readonly string[],
     targetPhase: 'triage' | 'agenda',
+    onMutated?: (state: EngineState) => void,
   ): Promise<EngineState> {
-    return this.run(() => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase));
+    return this.run(() => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase), onMutated);
   }
 
   async loadFromLinkFile(
     markdown: string,
     targetPhase: 'triage' | 'agenda',
     options?: ExtractSingleLayerOptions,
+    onMutated?: (result: SingleLayerLinkResult) => void,
   ): Promise<SingleLayerLinkResult> {
-    return this.run(() => this.machine.loadFromLinkFile(markdown, targetPhase, options));
+    return this.run(() => this.machine.loadFromLinkFile(markdown, targetPhase, options), onMutated);
   }
 
   exportAgendaMarkdown(
@@ -343,11 +451,11 @@ export class PersistentEngine {
     return this.machine.exportAgendaMarkdown(currentTime, options);
   }
 
-  async undo(): Promise<EngineState> {
-    return this.run(() => this.machine.undo());
+  async undo(onMutated?: (state: EngineState) => void): Promise<EngineState> {
+    return this.run(() => this.machine.undo(), onMutated);
   }
 
-  async redo(): Promise<EngineState> {
-    return this.run(() => this.machine.redo());
+  async redo(onMutated?: (state: EngineState) => void): Promise<EngineState> {
+    return this.run(() => this.machine.redo(), onMutated);
   }
 }

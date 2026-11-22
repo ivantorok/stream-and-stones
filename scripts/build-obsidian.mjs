@@ -1,4 +1,4 @@
-import { copyFile, mkdir } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -23,8 +23,13 @@ await build({
   logLevel: 'info',
 });
 
+const manifestPath = resolve(rootDir, 'obsidian', 'manifest.json');
+const rootManifestPath = resolve(rootDir, 'manifest.json');
+const manifestRaw = await readFile(manifestPath, 'utf8');
+
 await Promise.all([
-  copyFile(resolve(rootDir, 'obsidian', 'manifest.json'), resolve(outDir, 'manifest.json')),
+  writeFile(rootManifestPath, manifestRaw, 'utf8'),
+  copyFile(manifestPath, resolve(outDir, 'manifest.json')),
   copyFile(resolve(rootDir, 'obsidian', 'styles.css'), resolve(outDir, 'styles.css')),
 ]);
 

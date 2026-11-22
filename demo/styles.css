@@ -508,6 +508,11 @@
   color: var(--text-normal);
 }
 
+.sns-triage-card:not(.is-editing) .sns-triage-meta,
+.sns-triage-card:not(.is-editing) .sns-triage-title {
+  pointer-events: none;
+}
+
 .sns-triage-actions {
   display: flex;
   flex-wrap: wrap;
@@ -743,8 +748,9 @@
   margin-left: 8px;
 }
 
-/* On touch devices without hover, reveal a clean second action strip below the selected row
-   so actions never cover the task title and stay comfortably tappable */
+/* On touch devices without hover (or when Obsidian runs in body.is-mobile mode),
+   reveal a clean second action strip below the selected row so actions never cover
+   the task title and stay comfortably tappable */
 @media (hover: none) and (pointer: coarse) {
   .sns-slot-card.is-selected {
     flex-direction: column;
@@ -785,6 +791,46 @@
     min-width: 36px;
     min-height: 36px;
   }
+}
+
+body.is-mobile .sns-slot-card.is-selected {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+body.is-mobile .sns-slot-card.is-selected .sns-slot-actions {
+  position: static;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  background: transparent;
+  padding: 4px 0 2px;
+  border-top: 1px solid var(--background-modifier-border);
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+body.is-mobile .sns-slot-card.is-selected .sns-slot-actions button.sns-icon-btn {
+  min-width: 36px;
+  min-height: 34px;
+}
+
+body.is-mobile .sns-slot-card.is-selected:not(.is-editing) .sns-slot-duration {
+  opacity: 1;
+}
+
+body.is-mobile .sns-later-item {
+  min-height: 44px;
+  box-sizing: border-box;
+}
+
+body.is-mobile .sns-later-actions button.sns-ghost-btn,
+body.is-mobile .sns-later-actions button.sns-icon-btn,
+body.is-mobile .sns-triage-actions button.sns-ghost-btn {
+  min-width: 36px;
+  min-height: 36px;
 }
 
 .sns-slot-card.is-search-match,
@@ -1032,8 +1078,9 @@
   text-align: right;
 }
 
-/* Narrow sidebar / mobile container adaptation */
-@container sns-root (max-width: 520px) {
+/* Reserve bottom clearance for Obsidian Mobile's fixed floating .mobile-navbar on phones
+   so .sns-footer and scrollable content are never occluded behind the bottom navigation bar. */
+@media (max-width: 560px) {
   .sns-root {
     padding:
       10px
@@ -1041,13 +1088,85 @@
       calc(8px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))
       calc(12px + env(safe-area-inset-left, 0px));
   }
+}
+
+body.is-phone .sns-root {
+  padding-top: 10px;
+  padding-right: calc(12px + env(safe-area-inset-right, 0px));
+  padding-left: calc(12px + env(safe-area-inset-left, 0px));
+}
+
+body.is-phone:not(.is-hidden-nav) .sns-root {
+  padding-bottom: calc(
+    10px +
+    var(--navbar-height, 52px) +
+    max(
+      0px,
+      var(--navbar-bottom-offset, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))) -
+        var(--keyboard-height, 0px)
+    )
+  );
+}
+
+body.is-phone:not(.is-hidden-nav) .sns-help-backdrop {
+  padding-bottom: calc(
+    16px +
+    var(--navbar-height, 52px) +
+    max(
+      0px,
+      var(--navbar-bottom-offset, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))) -
+        var(--keyboard-height, 0px)
+    )
+  );
+}
+
+/* Narrow sidebar / mobile container adaptation */
+@container sns-root (max-width: 520px) {
+  .sns-header {
+    flex-wrap: nowrap;
+    gap: 4px 6px;
+    min-height: 34px;
+    padding-bottom: 6px;
+  }
 
   .sns-tabs {
-    gap: 10px;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .sns-toolbar {
+    gap: 1px;
+    flex-shrink: 0;
   }
 
   .sns-root button.sns-tab {
     margin-bottom: 0;
+    padding: 3px 1px 5px;
+    font-size: 0.82em;
+    gap: 3px;
+  }
+
+  .sns-tab-count {
+    font-size: 0.72em;
+    padding: 0 4px;
+  }
+
+  .sns-root button.sns-ghost-btn {
+    padding: 2px 4px;
+    font-size: 0.8em;
+  }
+
+  .sns-root button.sns-ghost-icon {
+    padding: 2px 3px;
+    min-width: 21px;
+    min-height: 22px;
+    font-size: 0.82em;
+  }
+
+  .sns-clock {
+    padding-left: 4px;
+    margin-left: 2px;
+    font-size: 0.78em;
   }
 
   .sns-tab-key {
@@ -1055,6 +1174,10 @@
   }
 
   .sns-keyhints {
+    display: none;
+  }
+
+  .sns-triage-actions .sns-kbd {
     display: none;
   }
 
@@ -1085,10 +1208,32 @@
   }
 }
 
-/* Keep Brain Dump prompt cleanly visible above mobile virtual keyboards */
+/* Keep Brain Dump & Triage controls cleanly visible above mobile virtual keyboards */
 @media (max-height: 480px) {
+  .sns-shell {
+    gap: 8px;
+  }
+
+  .sns-body {
+    gap: 8px;
+  }
+
   .sns-dump-section {
-    padding-top: 16px;
-    padding-bottom: 16px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+
+  .sns-triage-section {
+    padding-top: 6px;
+    gap: 10px;
+  }
+
+  .sns-triage-card {
+    padding: 16px 14px;
+    gap: 8px;
+  }
+
+  .sns-triage-upcoming {
+    display: none;
   }
 }

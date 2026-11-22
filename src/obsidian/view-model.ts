@@ -403,28 +403,52 @@ export class ObsidianViewModel {
       await this.finishDump();
       return null;
     }
-    const task = await this.engine.captureThought(trimmed, this.nowFn());
-    this.setStatus(`Captured "${task.title}" → ${task.id}.md`);
-    this.emit();
+    let emitted = false;
+    const task = await this.engine.captureThought(trimmed, this.nowFn(), (created) => {
+      emitted = true;
+      this.setStatus(`Captured "${created.title}" → ${created.id}.md`);
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(`Captured "${task.title}" → ${task.id}.md`);
+      this.emit();
+    }
     return task;
   }
 
   async finishDump(): Promise<void> {
-    await this.engine.finishDump();
-    this.setStatus(
-      this.engine.state.phase === 'triage'
-        ? `Entered Triage (${this.engine.state.triageQueue.length} item(s)).`
-        : 'Entered Agenda.',
-    );
-    this.emit();
+    let emitted = false;
+    await this.engine.finishDump(() => {
+      emitted = true;
+      this.setStatus(
+        this.engine.state.phase === 'triage'
+          ? `Entered Triage (${this.engine.state.triageQueue.length} item(s)).`
+          : 'Entered Agenda.',
+      );
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(
+        this.engine.state.phase === 'triage'
+          ? `Entered Triage (${this.engine.state.triageQueue.length} item(s)).`
+          : 'Entered Agenda.',
+      );
+      this.emit();
+    }
   }
 
   async setPhase(phase: WorkflowPhase): Promise<void> {
     if (phase !== 'agenda') {
       this.subAgendaStack = [];
     }
-    await this.engine.setPhase(phase);
-    this.emit();
+    let emitted = false;
+    await this.engine.setPhase(phase, () => {
+      emitted = true;
+      this.emit();
+    });
+    if (!emitted) {
+      this.emit();
+    }
   }
 
   async triageDecision(decision: 'now' | 'later'): Promise<void> {
@@ -433,9 +457,16 @@ export class ObsidianViewModel {
       return;
     }
     const title = this.engine.state.tasks[topId]?.title ?? topId;
-    await this.engine.triageNext(decision);
-    this.setStatus(decision === 'now' ? `→ Now: "${title}"` : `← Later: "${title}"`);
-    this.emit();
+    let emitted = false;
+    await this.engine.triageNext(decision, () => {
+      emitted = true;
+      this.setStatus(decision === 'now' ? `→ Now: "${title}"` : `← Later: "${title}"`);
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(decision === 'now' ? `→ Now: "${title}"` : `← Later: "${title}"`);
+      this.emit();
+    }
   }
 
   async handleSwipeEnd(
@@ -452,12 +483,19 @@ export class ObsidianViewModel {
   async acceptAllTriage(): Promise<void> {
     const count = this.engine.state.triageQueue.length;
     if (count === 0) {
-      await this.engine.setPhase('agenda');
-    } else {
-      await this.engine.acceptAllTriage();
-      this.setStatus(`Accepted all ${count} item(s) into Now.`);
+      await this.setPhase('agenda');
+      return;
     }
-    this.emit();
+    let emitted = false;
+    await this.engine.acceptAllTriage(() => {
+      emitted = true;
+      this.setStatus(`Accepted all ${count} item(s) into Now.`);
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(`Accepted all ${count} item(s) into Now.`);
+      this.emit();
+    }
   }
 
   async appendThought(
@@ -470,6 +508,7 @@ export class ObsidianViewModel {
     }
     const subParentId = placement.target === 'now-after' ? this.activeSubAgendaParentId : null;
     if (subParentId && placement.target === 'now-after') {
+      let emitted = false;
       const child = await this.engine.addSubtaskToParent(
         subParentId,
         trimmed,
@@ -478,14 +517,28 @@ export class ObsidianViewModel {
           beforeTaskId: placement.beforeTaskId,
         },
         this.nowFn(),
+        (created) => {
+          emitted = true;
+          this.setStatus(t('status.addedSubtask', { title: created.title }));
+          this.emit();
+        },
       );
-      this.setStatus(t('status.addedSubtask', { title: child.title }));
-      this.emit();
+      if (!emitted) {
+        this.setStatus(t('status.addedSubtask', { title: child.title }));
+        this.emit();
+      }
       return child;
     }
-    const task = await this.engine.insertThought(trimmed, placement, this.nowFn());
-    this.setStatus(formatQuickAddStatus(task.title, placement));
-    this.emit();
+    let emitted = false;
+    const task = await this.engine.insertThought(trimmed, placement, this.nowFn(), (created) => {
+      emitted = true;
+      this.setStatus(formatQuickAddStatus(created.title, placement));
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(formatQuickAddStatus(task.title, placement));
+      this.emit();
+    }
     return task;
   }
 
@@ -509,9 +562,16 @@ export class ObsidianViewModel {
         );
         return;
       }
-      await this.engine.reorderSubtaskInParent(subParentId, taskId, delta);
-      this.setStatus(`Moved "${target.title}" ${delta > 0 ? 'down' : 'up'}.`);
-      this.emit();
+      let emitted = false;
+      await this.engine.reorderSubtaskInParent(subParentId, taskId, delta, () => {
+        emitted = true;
+        this.setStatus(`Moved "${target.title}" ${delta > 0 ? 'down' : 'up'}.`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(`Moved "${target.title}" ${delta > 0 ? 'down' : 'up'}.`);
+        this.emit();
+      }
       return;
     }
     const targetNowIndex = getLiquidReorderTargetIndex(state, taskId, delta);
@@ -522,47 +582,75 @@ export class ObsidianViewModel {
       return;
     }
 
-    await this.engine.reorderNow(taskId, targetNowIndex);
-    this.setStatus(`Moved "${target.title}" ${delta > 0 ? 'down' : 'up'}.`);
-    this.emit();
+    let emitted = false;
+    await this.engine.reorderNow(taskId, targetNowIndex, () => {
+      emitted = true;
+      this.setStatus(`Moved "${target.title}" ${delta > 0 ? 'down' : 'up'}.`);
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(`Moved "${target.title}" ${delta > 0 ? 'down' : 'up'}.`);
+      this.emit();
+    }
   }
 
   async stepDuration(taskId: string, direction: 'up' | 'down'): Promise<void> {
     const prevDuration = this.engine.state.tasks[taskId]?.duration;
-    await this.engine.stepTaskDuration(taskId, direction);
-    const updated = this.engine.state.tasks[taskId];
-    if (updated) {
-      if (prevDuration !== undefined && updated.duration === prevDuration) {
-        this.setStatus(
-          direction === 'up'
-            ? `Already at maximum duration (${updated.duration}m).`
-            : `Already at minimum duration (${updated.duration}m).`,
-        );
-      } else {
-        this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+    let emitted = false;
+    const applyStatus = (): void => {
+      const updated = this.engine.state.tasks[taskId];
+      if (updated) {
+        if (prevDuration !== undefined && updated.duration === prevDuration) {
+          this.setStatus(
+            direction === 'up'
+              ? `Already at maximum duration (${updated.duration}m).`
+              : `Already at minimum duration (${updated.duration}m).`,
+          );
+        } else {
+          this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+        }
       }
+      this.emit();
+    };
+    await this.engine.stepTaskDuration(taskId, direction, () => {
+      emitted = true;
+      applyStatus();
+    });
+    if (!emitted) {
+      applyStatus();
     }
-    this.emit();
   }
 
   async anchorStoneAtCurrentPosition(taskId: string): Promise<void> {
     try {
       const subParentId = this.activeSubAgendaParentId;
+      let emitted = false;
+      const applyStatus = (): void => {
+        const updated = this.engine.state.tasks[taskId];
+        const title = updated?.title ?? taskId;
+        const hhmm = updated?.due ? updated.due.slice(11, 16) : '';
+        this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
+        this.emit();
+      };
       if (subParentId) {
-        await this.engine.anchorAtSubAgendaPosition(subParentId, taskId, this.getNow());
+        await this.engine.anchorAtSubAgendaPosition(subParentId, taskId, this.getNow(), () => {
+          emitted = true;
+          applyStatus();
+        });
       } else {
-        await this.engine.anchorAtCurrentPosition(taskId, this.getNow());
+        await this.engine.anchorAtCurrentPosition(taskId, this.getNow(), () => {
+          emitted = true;
+          applyStatus();
+        });
       }
-      const updated = this.engine.state.tasks[taskId];
-      const title = updated?.title ?? taskId;
-      const hhmm = updated?.due ? updated.due.slice(11, 16) : '';
-      this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
+      if (!emitted) {
+        applyStatus();
+      }
     } catch (err) {
       this.setStatus(err instanceof Error ? err.message : String(err), 'error');
       this.emit();
       throw err;
     }
-    this.emit();
   }
 
   async anchorStone(taskId: string, rawDueInput: string, referenceDate?: Date): Promise<void> {
@@ -578,39 +666,75 @@ export class ObsidianViewModel {
         refDate = slot?.kind === 'task' ? slot.start : now;
       }
       const dueIso = parseDueInput(rawDueInput, refDate);
-      await this.engine.setAnchored(taskId, true, dueIso);
-      const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-      this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+      let emitted = false;
+      await this.engine.setAnchored(taskId, true, dueIso, () => {
+        emitted = true;
+        const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+        this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+        this.emit();
+      });
+      if (!emitted) {
+        const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+        this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+        this.emit();
+      }
     } catch (err) {
       this.setStatus(err instanceof Error ? err.message : String(err), 'error');
       this.emit();
       throw err;
     }
-    this.emit();
   }
 
   async unanchorStone(taskId: string): Promise<void> {
-    await this.engine.setAnchored(taskId, false);
-    const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-    this.setStatus(`Unanchored "${title}" back to Liquid.`);
-    this.emit();
+    let emitted = false;
+    await this.engine.setAnchored(taskId, false, undefined, () => {
+      emitted = true;
+      const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+      this.setStatus(`Unanchored "${title}" back to Liquid.`);
+      this.emit();
+    });
+    if (!emitted) {
+      const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+      this.setStatus(`Unanchored "${title}" back to Liquid.`);
+      this.emit();
+    }
   }
 
   async materializeGhost(ghost: GhostSlot, rawTitle: string): Promise<TaskNode> {
     const subParentId = this.activeSubAgendaParentId;
+    let emitted = false;
+    const onCreated = (created: TaskNode): void => {
+      emitted = true;
+      this.setStatus(`Materialized Ghost (${created.duration}m) → "${created.title}".`);
+      this.emit();
+    };
     const task = subParentId
-      ? await this.engine.materializeGhostInSubAgenda(subParentId, ghost, rawTitle, this.nowFn())
-      : await this.engine.materializeGhost(ghost, rawTitle, this.nowFn());
-    this.setStatus(`Materialized Ghost (${task.duration}m) → "${task.title}".`);
-    this.emit();
+      ? await this.engine.materializeGhostInSubAgenda(
+          subParentId,
+          ghost,
+          rawTitle,
+          this.nowFn(),
+          onCreated,
+        )
+      : await this.engine.materializeGhost(ghost, rawTitle, this.nowFn(), onCreated);
+    if (!emitted) {
+      onCreated(task);
+    }
     return task;
   }
 
   async setTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
     const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-    await this.engine.setStatus(taskId, status);
-    this.setStatus(status === 'done' ? `Marked "${title}" done.` : `Reopened "${title}".`);
-    this.emit();
+    let emitted = false;
+    await this.engine.setStatus(taskId, status, () => {
+      emitted = true;
+      this.setStatus(status === 'done' ? `Marked "${title}" done.` : `Reopened "${title}".`);
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(status === 'done' ? `Marked "${title}" done.` : `Reopened "${title}".`);
+      this.emit();
+    }
   }
 
   async deferToLater(taskId: string): Promise<void> {
@@ -619,16 +743,30 @@ export class ObsidianViewModel {
       return;
     }
     const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-    await this.engine.deferNowToLater(taskId);
-    this.setStatus(`Deferred "${title}" to Later.`);
-    this.emit();
+    let emitted = false;
+    await this.engine.deferNowToLater(taskId, () => {
+      emitted = true;
+      this.setStatus(`Deferred "${title}" to Later.`);
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(`Deferred "${title}" to Later.`);
+      this.emit();
+    }
   }
 
   async promoteToNow(taskId: string): Promise<void> {
     const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-    await this.engine.promoteLaterToNow(taskId);
-    this.setStatus(`Promoted "${title}" to Now.`);
-    this.emit();
+    let emitted = false;
+    await this.engine.promoteLaterToNow(taskId, () => {
+      emitted = true;
+      this.setStatus(`Promoted "${title}" to Now.`);
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(`Promoted "${title}" to Now.`);
+      this.emit();
+    }
   }
 
   async renameTask(taskId: string, rawTitle: string): Promise<void> {
@@ -639,19 +777,32 @@ export class ObsidianViewModel {
         this.emit();
         return;
       }
-      await this.engine.updateTaskTitle(taskId, rawTitle);
-      this.setStatus(`Renamed task → "${trimmed}".`);
+      let emitted = false;
+      await this.engine.updateTaskTitle(taskId, rawTitle, () => {
+        emitted = true;
+        this.setStatus(`Renamed task → "${trimmed}".`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(`Renamed task → "${trimmed}".`);
+        this.emit();
+      }
     } catch (err) {
       this.setStatus(err instanceof Error ? err.message : String(err), 'error');
       this.emit();
       throw err;
     }
-    this.emit();
   }
 
   async updateTaskBody(taskId: string, body: string): Promise<void> {
-    await this.engine.updateTaskBody(taskId, body);
-    this.emit();
+    let emitted = false;
+    await this.engine.updateTaskBody(taskId, body, () => {
+      emitted = true;
+      this.emit();
+    });
+    if (!emitted) {
+      this.emit();
+    }
   }
 
   async undo(): Promise<void> {
@@ -659,9 +810,16 @@ export class ObsidianViewModel {
       this.setTransientStatus('Nothing to undo.');
       return;
     }
-    await this.engine.undo();
-    this.setStatus('Undid last action.');
-    this.emit();
+    let emitted = false;
+    await this.engine.undo(() => {
+      emitted = true;
+      this.setStatus('Undid last action.');
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus('Undid last action.');
+      this.emit();
+    }
   }
 
   async redo(): Promise<void> {
@@ -669,9 +827,16 @@ export class ObsidianViewModel {
       this.setTransientStatus('Nothing to redo.');
       return;
     }
-    await this.engine.redo();
-    this.setStatus('Redid action.');
-    this.emit();
+    let emitted = false;
+    await this.engine.redo(() => {
+      emitted = true;
+      this.setStatus('Redid action.');
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus('Redid action.');
+      this.emit();
+    }
   }
 
   /**

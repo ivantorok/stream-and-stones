@@ -12,7 +12,9 @@ A calm, deterministic daily planner powered by plain flat Markdown (`.md`) files
 |---|---|
 | **Try visually in your browser (zero Obsidian setup)** | `npm install && npm run demo` → open `http://127.0.0.1:4173/` (or open [demo/index.html](demo/index.html)) |
 | **Verify all 10 user stories automatically (10 sec)** | `npm run verify` |
-| **Deploy & live-verify in real Obsidian via Obsidian CLI** | `npm run obsidian:deploy -- --open` and `npm run verify:obsidian` |
+| **Deploy & live-verify in real Obsidian Desktop via Obsidian CLI** | `npm run obsidian:deploy -- --open` and `npm run verify:obsidian` |
+| **Live-verify Obsidian Mobile + CDP touch, viewports, 4x CPU & flash I/O** | `npm run verify:mobile` (see [docs/MOBILE-TESTING-EVALUATION.md](docs/MOBILE-TESTING-EVALUATION.md)) |
+| **Publish new version to GitHub Releases for Obsidian BRAT (mobile phones)** | `npm run release:brat` |
 | **Try the interactive Vim TUI with sample tasks** | `npm run seed-demo && npm run tui -- ./demo-tasks` |
 | **Read the User Manual** | [docs/USER-MANUAL.md](docs/USER-MANUAL.md) |
 | **Browse Simple User Stories (US-01 – US-10)** | [docs/USER-STORIES.md](docs/USER-STORIES.md) |
@@ -68,7 +70,9 @@ npm run verify             # End-to-end verification of all 10 User Stories on r
 npm run build              # Compile TypeScript to dist/
 npm run build:obsidian     # Build installable Obsidian plugin to dist/obsidian-plugin/
 npm run obsidian:deploy    # Build, install, enable & hot-reload in active Obsidian vault via Obsidian CLI
-npm run verify:obsidian    # End-to-end live verification inside real Obsidian via Obsidian CLI
+npm run verify:obsidian    # End-to-end live verification inside real Obsidian Desktop via Obsidian CLI
+npm run verify:mobile      # End-to-end live Obsidian Mobile + CDP Touch/Viewport/CPU/Flash-I/O verification
+npm run release:brat       # Bump version, build, validate & publish GitHub Release for Obsidian BRAT
 npm run build:demo         # Build standalone browser playground to demo/
 npm run demo               # Launch interactive browser playground at http://127.0.0.1:4173/
 npm run seed-demo          # Seed sample flat .md tasks into ./demo-tasks

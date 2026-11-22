@@ -1,6 +1,6 @@
 {
   "name": "stream-and-stones",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Stream & Stones — pure TypeScript deterministic task engine",
   "type": "module",
   "main": "./dist/core/index.js",
@@ -20,6 +20,9 @@
     "seed-demo": "npm run build && node scripts/seed-demo.mjs",
     "verify": "npm run build && node scripts/verify-product.mjs",
     "verify:obsidian": "node scripts/verify-obsidian-live.mjs",
+    "verify:mobile": "node scripts/verify-obsidian-mobile.mjs",
+    "release:brat": "node scripts/release-brat.mjs",
+    "release:brat:dry": "node scripts/release-brat.mjs --dry-run",
     "capture:demos": "npm run build && npm run build:demo && node scripts/capture-demos.mjs",
     "tui": "npm run build && node dist/tui/cli.js"
   },

@@ -22,21 +22,28 @@ export const TOUCH_EDGE_GUARD_PX = 24;
  */
 export const DRAG_START_SLOP_PX = 6;
 
-function isTouchEdgeGesture(ev: DomPointerEvent, edgeGuardPx: number): boolean {
-  if (ev.pointerType !== 'touch' || edgeGuardPx <= 0) {
+function isClientXAtScreenEdge(clientX: number, edgeGuardPx: number): boolean {
+  if (edgeGuardPx <= 0) {
     return false;
   }
-  if (ev.clientX <= edgeGuardPx) {
+  if (clientX <= edgeGuardPx) {
     return true;
   }
   const viewportWidth =
     typeof globalThis.innerWidth === 'number' && globalThis.innerWidth > 0
       ? globalThis.innerWidth
       : null;
-  if (viewportWidth !== null && ev.clientX >= viewportWidth - edgeGuardPx) {
+  if (viewportWidth !== null && clientX >= viewportWidth - edgeGuardPx) {
     return true;
   }
   return false;
+}
+
+function isTouchEdgeGesture(ev: DomPointerEvent, edgeGuardPx: number): boolean {
+  if (ev.pointerType !== 'touch') {
+    return false;
+  }
+  return isClientXAtScreenEdge(ev.clientX, edgeGuardPx);
 }
 
 export function renderTriagePhase(
@@ -133,6 +140,7 @@ export function renderSwipeCard(
   const card = host.el('div', `sns-triage-card${isRenaming ? ' is-editing' : ''}`, undefined, {
     'data-role': 'triage-card',
     'data-task-id': task.id,
+    'data-ignore-swipe': 'true',
   });
 
   let durLabel = `${task.duration}m`;
@@ -159,12 +167,61 @@ export function renderSwipeCard(
   );
 
   let activePointerId: number | null = null;
+  let activeTouchAllowed = false;
   let startX = 0;
   let startY = 0;
   let dragLock: 'pending' | 'horizontal' | 'vertical' = 'pending';
   let pendingDeltaX = 0;
   let swipeZone: 'none' | 'now' | 'later' | 'done' = 'none';
   let swipeSubmitted = false;
+
+  // Prevent Obsidian Mobile's workspace-level sliding sidebar drawer from hijacking
+  // horizontal touch swipes initiated on the Triage card body (outside the edge guard).
+  card.addEventListener(
+    'touchstart',
+    (ev: { touches?: ArrayLike<{ clientX: number }>; stopPropagation?: () => void }) => {
+      if (swipeSubmitted) {
+        activeTouchAllowed = false;
+        return;
+      }
+      const firstTouch = ev.touches && ev.touches.length > 0 ? ev.touches[0] : null;
+      if (firstTouch && isClientXAtScreenEdge(firstTouch.clientX, host.mobile.touchEdgeGuardPx)) {
+        activeTouchAllowed = false;
+        return;
+      }
+      activeTouchAllowed = true;
+      ev.stopPropagation?.();
+    },
+  );
+
+  card.addEventListener(
+    'touchmove',
+    (ev: { stopPropagation?: () => void; preventDefault?: () => void }) => {
+      if (!activeTouchAllowed) {
+        return;
+      }
+      ev.stopPropagation?.();
+      if (dragLock === 'horizontal') {
+        ev.preventDefault?.();
+      }
+    },
+  );
+
+  card.addEventListener('touchend', (ev: { stopPropagation?: () => void }) => {
+    if (!activeTouchAllowed) {
+      return;
+    }
+    activeTouchAllowed = false;
+    ev.stopPropagation?.();
+  });
+
+  card.addEventListener('touchcancel', (ev: { stopPropagation?: () => void }) => {
+    if (!activeTouchAllowed) {
+      return;
+    }
+    activeTouchAllowed = false;
+    ev.stopPropagation?.();
+  });
 
   const applyDragFrame = (deltaX: number): void => {
     const rotation = Math.max(-10, Math.min(10, deltaX / 20));
@@ -207,6 +264,7 @@ export function renderSwipeCard(
     if (isTouchEdgeGesture(ev, host.mobile.touchEdgeGuardPx)) {
       return;
     }
+    ev.stopPropagation?.();
     activePointerId = ev.pointerId;
     startX = ev.clientX;
     startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
@@ -219,6 +277,7 @@ export function renderSwipeCard(
     if (activePointerId === null || ev.pointerId !== activePointerId) {
       return;
     }
+    ev.stopPropagation?.();
     const dx = ev.clientX - startX;
     const dy = (typeof ev.clientY === 'number' ? ev.clientY : startY) - startY;
 
@@ -321,7 +380,12 @@ export function renderSwipeCard(
 
   card.addEventListener('pointerup', (ev: DomPointerEvent) => finishDrag(ev, false));
   card.addEventListener('pointercancel', (ev: DomPointerEvent) => finishDrag(ev, true));
-  card.addEventListener('lostpointercapture', (ev: DomPointerEvent) => finishDrag(ev, true));
+  card.addEventListener('lostpointercapture', (ev: { target?: unknown } & DomPointerEvent) => {
+    if (ev.target && ev.target !== card) {
+      return;
+    }
+    finishDrag(ev, true);
+  });
 
   return card;
 }

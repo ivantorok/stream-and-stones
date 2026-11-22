@@ -102,6 +102,7 @@ export class ObsidianVaultRepository implements TaskRepository {
   private readonly activeWrites = new Set<string>();
   private readonly recentSelfDeletes = new Map<string, number>();
   private readonly parsedCache = new Map<string, ParsedFileCacheEntry>();
+  private folderExistsVerified = false;
 
   constructor(
     private readonly vault: ObsidianVault,
@@ -196,6 +197,9 @@ export class ObsidianVaultRepository implements TaskRepository {
     if (this.tasksFolder.length === 0) {
       return;
     }
+    if (this.folderExistsVerified && this.vault.getAbstractFileByPath(this.tasksFolder)) {
+      return;
+    }
     const segments = this.tasksFolder.split('/').filter((s) => s.length > 0);
     let current = '';
     for (const segment of segments) {
@@ -211,6 +215,7 @@ export class ObsidianVaultRepository implements TaskRepository {
         }
       }
     }
+    this.folderExistsVerified = true;
   }
 
   private async withSelfWriteGuard<T>(path: string, operation: () => Promise<T>): Promise<T> {

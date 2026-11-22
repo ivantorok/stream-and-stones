@@ -47,3 +47,13 @@ export {
   StreamAndStonesPluginController,
   type PluginControllerOptions,
 } from './plugin-controller.js';
+export {
+  formatMobileBenchmarkMarkdown,
+  runMobileBenchmark,
+  type MobileBenchmarkReport,
+  type MobileDomGeometryAudit,
+  type MobileEnvironmentAudit,
+  type MobileStorageBenchmark,
+  type MobileUiEngineBenchmark,
+  type RunMobileBenchmarkOptions,
+} from './mobile-benchmark.js';

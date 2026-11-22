@@ -460,6 +460,24 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           this.display();
         }),
       );
+
+    const diagHeading = containerEl.ownerDocument.createElement('h3');
+    diagHeading.textContent = 'Mobile Diagnostics & Benchmark';
+    containerEl.appendChild(diagHeading);
+
+    new Setting(containerEl)
+      .setName('Run mobile UI & performance benchmark')
+      .setDesc(
+        'Executes a non-destructive storage, timeline, and DOM layout benchmark in a temporary folder and writes StreamAndStones-Mobile-Report.md to your Vault.',
+      )
+      .addButton?.((btn) =>
+        btn.setButtonText('Run benchmark').onClick(async () => {
+          const { path, report } = await this.controller.runMobileBenchmarkAndExport();
+          new Notice(
+            `Stream & Stones benchmark (${report.passed ? 'PASS' : 'WARN'}): saved to ${path}`,
+          );
+        }),
+      );
   }
 }
 
@@ -589,6 +607,18 @@ export default class StreamAndStonesPlugin extends Plugin {
         const result = await this.controller.loadInputFile(activeFile.path, 'agenda');
         await this.activateView();
         new Notice(`Loaded ${result.taskIds.length} task(s) from ${activeFile.name} into Agenda.`);
+      },
+    });
+
+    this.addCommand({
+      id: 'run-mobile-benchmark',
+      name: 'Run mobile UI & performance benchmark (export report to Vault)',
+      callback: async () => {
+        await this.activateView();
+        const { path, report } = await this.controller.runMobileBenchmarkAndExport();
+        new Notice(
+          `Stream & Stones mobile benchmark (${report.passed ? 'PASS' : 'WARN'}): saved to ${path}`,
+        );
       },
     });
 

@@ -9,6 +9,11 @@ import {
 import { PersistentEngine } from '../adapters/persistent-engine.js';
 import { StreamAndStonesViewRenderer } from './renderer.js';
 import {
+  formatMobileBenchmarkMarkdown,
+  runMobileBenchmark,
+  type MobileBenchmarkReport,
+} from './mobile-benchmark.js';
+import {
   DEFAULT_OBSIDIAN_SETTINGS,
   sanitizeObsidianSettings,
   type DomDocument,
@@ -312,6 +317,41 @@ export class StreamAndStonesPluginController {
   ): Promise<SingleLayerLinkResult> {
     const { vaultPath: resolvedPath, content } = await this.repository.readMarkdownFile(vaultPath);
     return this.viewModel.loadFromLinkFile(content, targetPhase, resolvedPath);
+  }
+
+  /**
+   * Runs the self-cleaning mobile UI & performance benchmark in an isolated temporary Vault folder
+   * and writes a standalone Markdown report (`StreamAndStones-Mobile-Report.md`) into the Vault.
+   */
+  async runMobileBenchmarkAndExport(
+    vaultPath?: string,
+    doc?: DomDocument,
+  ): Promise<{
+    readonly path: string;
+    readonly report: MobileBenchmarkReport;
+    readonly markdown: string;
+  }> {
+    const activeDoc =
+      doc ??
+      (typeof document !== 'undefined' ? (document as unknown as DomDocument) : undefined);
+    const report = await runMobileBenchmark({
+      vault: this.options.vault,
+      doc: activeDoc,
+      nowFn: this.options.nowFn,
+    });
+    const markdown = formatMobileBenchmarkMarkdown(report);
+    const defaultFilename = 'StreamAndStones-Mobile-Report.md';
+    const defaultPath =
+      this._settings.exportFolder.length > 0
+        ? joinVaultPath(this._settings.exportFolder, defaultFilename)
+        : defaultFilename;
+    const targetPath = vaultPath?.trim() || defaultPath;
+    const writtenPath = await this.repository.writeMarkdownFile(targetPath, markdown);
+    this.viewModel.setTransientStatus(
+      `Mobile benchmark (${report.passed ? 'PASS' : 'WARN'}) exported → ${writtenPath}`,
+      report.passed ? 'info' : 'error',
+    );
+    return { path: writtenPath, report, markdown };
   }
 
   unload(): void {

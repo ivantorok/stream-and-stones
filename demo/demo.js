@@ -2688,17 +2688,51 @@
       const metaChanged = !this.hasPersistedMeta || prev.phase !== next.phase || !areStringArraysEqual2(prev.triageQueue, next.triageQueue) || !areStringArraysEqual2(prev.nowOrder, next.nowOrder) || !areStringArraysEqual2(prev.laterOrder, next.laterOrder);
       const meta = metaChanged ? this.machine.getWorkspaceMeta() : null;
       const task = async () => {
+        if (modified.length === 1 && removedIds.length === 0 && meta === null) {
+          await this.repository.saveTask(modified[0]);
+          return;
+        }
+        if (!this.hasPersistedMeta && modified.length > 0) {
+          await this.repository.saveTask(modified[0]);
+          const remainingWrites = [];
+          for (let i = 1; i < modified.length; i++) {
+            remainingWrites.push(this.repository.saveTask(modified[i]));
+          }
+          if (this.repository.deleteTask) {
+            for (const removedId of removedIds) {
+              remainingWrites.push(this.repository.deleteTask(removedId));
+            }
+          }
+          if (meta !== null) {
+            remainingWrites.push(
+              this.repository.saveWorkspaceMeta(meta).then(() => {
+                this.hasPersistedMeta = true;
+              })
+            );
+          }
+          if (remainingWrites.length > 0) {
+            await Promise.all(remainingWrites);
+          }
+          return;
+        }
+        const writes = [];
         for (const node of modified) {
-          await this.repository.saveTask(node);
+          writes.push(this.repository.saveTask(node));
         }
         if (this.repository.deleteTask) {
           for (const removedId of removedIds) {
-            await this.repository.deleteTask(removedId);
+            writes.push(this.repository.deleteTask(removedId));
           }
         }
         if (meta !== null) {
-          await this.repository.saveWorkspaceMeta(meta);
-          this.hasPersistedMeta = true;
+          writes.push(
+            this.repository.saveWorkspaceMeta(meta).then(() => {
+              this.hasPersistedMeta = true;
+            })
+          );
+        }
+        if (writes.length > 0) {
+          await Promise.all(writes);
         }
       };
       const nextQueued = this.writeQueue.then(task, task);
@@ -2706,100 +2740,116 @@
       });
       await nextQueued;
     }
-    async run(mutate) {
+    /**
+     * Waits for all queued persistence operations to settle on disk/Vault.
+     */
+    async flush() {
+      await this.writeQueue;
+    }
+    async run(mutate, onMutated) {
       const prev = this.machine.state;
       const result = mutate();
       const next = this.machine.state;
       if (prev !== next) {
         this.mutationGeneration++;
       }
-      await this.persistDiff(prev, next);
+      const persistPromise = this.persistDiff(prev, next);
+      onMutated?.(result);
+      await persistPromise;
       return result;
     }
-    async captureThought(rawTitle, timestamp = /* @__PURE__ */ new Date()) {
-      return this.run(() => this.machine.captureThought(rawTitle, timestamp));
+    async captureThought(rawTitle, timestamp = /* @__PURE__ */ new Date(), onMutated) {
+      return this.run(() => this.machine.captureThought(rawTitle, timestamp), onMutated);
     }
-    async insertThought(rawTitle, placement, timestamp = /* @__PURE__ */ new Date()) {
-      return this.run(() => this.machine.insertThought(rawTitle, placement, timestamp));
+    async insertThought(rawTitle, placement, timestamp = /* @__PURE__ */ new Date(), onMutated) {
+      return this.run(() => this.machine.insertThought(rawTitle, placement, timestamp), onMutated);
     }
-    async appendThought(rawTitle, timestamp = /* @__PURE__ */ new Date(), placement = { target: "triage-next" }) {
-      return this.run(() => this.machine.appendThought(rawTitle, timestamp, placement));
+    async appendThought(rawTitle, timestamp = /* @__PURE__ */ new Date(), placement = { target: "triage-next" }, onMutated) {
+      return this.run(() => this.machine.appendThought(rawTitle, timestamp, placement), onMutated);
     }
-    async finishDump() {
-      return this.run(() => this.machine.finishDump());
+    async finishDump(onMutated) {
+      return this.run(() => this.machine.finishDump(), onMutated);
     }
-    async setPhase(phase) {
-      return this.run(() => this.machine.setPhase(phase));
+    async setPhase(phase, onMutated) {
+      return this.run(() => this.machine.setPhase(phase), onMutated);
     }
-    async triageNext(decision) {
-      return this.run(() => this.machine.triageNext(decision));
+    async triageNext(decision, onMutated) {
+      return this.run(() => this.machine.triageNext(decision), onMutated);
     }
-    async acceptAllTriage() {
-      return this.run(() => this.machine.acceptAllTriage());
+    async acceptAllTriage(onMutated) {
+      return this.run(() => this.machine.acceptAllTriage(), onMutated);
     }
-    async reorderNow(taskId, toIndex) {
-      return this.run(() => this.machine.reorderNow(taskId, toIndex));
+    async reorderNow(taskId, toIndex, onMutated) {
+      return this.run(() => this.machine.reorderNow(taskId, toIndex), onMutated);
     }
-    async deferNowToLater(taskId) {
-      return this.run(() => this.machine.deferNowToLater(taskId));
+    async deferNowToLater(taskId, onMutated) {
+      return this.run(() => this.machine.deferNowToLater(taskId), onMutated);
     }
-    async promoteLaterToNow(taskId) {
-      return this.run(() => this.machine.promoteLaterToNow(taskId));
+    async promoteLaterToNow(taskId, onMutated) {
+      return this.run(() => this.machine.promoteLaterToNow(taskId), onMutated);
     }
-    async stepTaskDuration(taskId, direction) {
-      return this.run(() => this.machine.stepTaskDuration(taskId, direction));
+    async stepTaskDuration(taskId, direction, onMutated) {
+      return this.run(() => this.machine.stepTaskDuration(taskId, direction), onMutated);
     }
-    async setAnchored(taskId, anchored, due) {
-      return this.run(() => this.machine.setAnchored(taskId, anchored, due));
+    async setAnchored(taskId, anchored, due, onMutated) {
+      return this.run(() => this.machine.setAnchored(taskId, anchored, due), onMutated);
     }
-    async anchorAtCurrentPosition(taskId, currentTime) {
-      return this.run(() => this.machine.anchorAtCurrentPosition(taskId, currentTime));
+    async anchorAtCurrentPosition(taskId, currentTime, onMutated) {
+      return this.run(() => this.machine.anchorAtCurrentPosition(taskId, currentTime), onMutated);
     }
-    async anchorAtSubAgendaPosition(parentTaskId, taskId, currentTime) {
-      return this.run(() => this.machine.anchorAtSubAgendaPosition(parentTaskId, taskId, currentTime));
-    }
-    async addSubtaskToParent(parentTaskId, rawTitle, options = {}, timestamp = /* @__PURE__ */ new Date()) {
+    async anchorAtSubAgendaPosition(parentTaskId, taskId, currentTime, onMutated) {
       return this.run(
-        () => this.machine.addSubtaskToParent(parentTaskId, rawTitle, options, timestamp)
+        () => this.machine.anchorAtSubAgendaPosition(parentTaskId, taskId, currentTime),
+        onMutated
       );
     }
-    async materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp = /* @__PURE__ */ new Date()) {
+    async addSubtaskToParent(parentTaskId, rawTitle, options = {}, timestamp = /* @__PURE__ */ new Date(), onMutated) {
       return this.run(
-        () => this.machine.materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp)
+        () => this.machine.addSubtaskToParent(parentTaskId, rawTitle, options, timestamp),
+        onMutated
       );
     }
-    async reorderSubtaskInParent(parentTaskId, taskId, delta) {
-      return this.run(() => this.machine.reorderSubtaskInParent(parentTaskId, taskId, delta));
+    async materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp = /* @__PURE__ */ new Date(), onMutated) {
+      return this.run(
+        () => this.machine.materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp),
+        onMutated
+      );
+    }
+    async reorderSubtaskInParent(parentTaskId, taskId, delta, onMutated) {
+      return this.run(
+        () => this.machine.reorderSubtaskInParent(parentTaskId, taskId, delta),
+        onMutated
+      );
     }
     exportSubAgendaMarkdown(parentTaskId, currentTime, options) {
       return this.machine.exportSubAgendaMarkdown(parentTaskId, currentTime, options);
     }
-    async setStatus(taskId, status) {
-      return this.run(() => this.machine.setStatus(taskId, status));
+    async setStatus(taskId, status, onMutated) {
+      return this.run(() => this.machine.setStatus(taskId, status), onMutated);
     }
-    async updateTaskTitle(taskId, rawTitle) {
-      return this.run(() => this.machine.updateTaskTitle(taskId, rawTitle));
+    async updateTaskTitle(taskId, rawTitle, onMutated) {
+      return this.run(() => this.machine.updateTaskTitle(taskId, rawTitle), onMutated);
     }
-    async updateTaskBody(taskId, body) {
-      return this.run(() => this.machine.updateTaskBody(taskId, body));
+    async updateTaskBody(taskId, body, onMutated) {
+      return this.run(() => this.machine.updateTaskBody(taskId, body), onMutated);
     }
-    async materializeGhost(ghost, rawTitle, timestamp = /* @__PURE__ */ new Date()) {
-      return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp));
+    async materializeGhost(ghost, rawTitle, timestamp = /* @__PURE__ */ new Date(), onMutated) {
+      return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp), onMutated);
     }
-    async loadTaskIdsIntoPhase(taskIds, targetPhase) {
-      return this.run(() => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase));
+    async loadTaskIdsIntoPhase(taskIds, targetPhase, onMutated) {
+      return this.run(() => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase), onMutated);
     }
-    async loadFromLinkFile(markdown, targetPhase, options) {
-      return this.run(() => this.machine.loadFromLinkFile(markdown, targetPhase, options));
+    async loadFromLinkFile(markdown, targetPhase, options, onMutated) {
+      return this.run(() => this.machine.loadFromLinkFile(markdown, targetPhase, options), onMutated);
     }
     exportAgendaMarkdown(currentTime, options) {
       return this.machine.exportAgendaMarkdown(currentTime, options);
     }
-    async undo() {
-      return this.run(() => this.machine.undo());
+    async undo(onMutated) {
+      return this.run(() => this.machine.undo(), onMutated);
     }
-    async redo() {
-      return this.run(() => this.machine.redo());
+    async redo(onMutated) {
+      return this.run(() => this.machine.redo(), onMutated);
     }
   };
 
@@ -2885,6 +2935,7 @@
     activeWrites = /* @__PURE__ */ new Set();
     recentSelfDeletes = /* @__PURE__ */ new Map();
     parsedCache = /* @__PURE__ */ new Map();
+    folderExistsVerified = false;
     readFileFast(file) {
       return this.vault.cachedRead ? this.vault.cachedRead(file) : this.vault.read(file);
     }
@@ -2958,6 +3009,9 @@
       if (this.tasksFolder.length === 0) {
         return;
       }
+      if (this.folderExistsVerified && this.vault.getAbstractFileByPath(this.tasksFolder)) {
+        return;
+      }
       const segments = this.tasksFolder.split("/").filter((s) => s.length > 0);
       let current = "";
       for (const segment of segments) {
@@ -2973,6 +3027,7 @@
           }
         }
       }
+      this.folderExistsVerified = true;
     }
     async withSelfWriteGuard(path, operation) {
       const clean = path.replace(/^\/+/, "");
@@ -3454,24 +3509,46 @@
         await this.finishDump();
         return null;
       }
-      const task = await this.engine.captureThought(trimmed, this.nowFn());
-      this.setStatus(`Captured "${task.title}" \u2192 ${task.id}.md`);
-      this.emit();
+      let emitted = false;
+      const task = await this.engine.captureThought(trimmed, this.nowFn(), (created) => {
+        emitted = true;
+        this.setStatus(`Captured "${created.title}" \u2192 ${created.id}.md`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(`Captured "${task.title}" \u2192 ${task.id}.md`);
+        this.emit();
+      }
       return task;
     }
     async finishDump() {
-      await this.engine.finishDump();
-      this.setStatus(
-        this.engine.state.phase === "triage" ? `Entered Triage (${this.engine.state.triageQueue.length} item(s)).` : "Entered Agenda."
-      );
-      this.emit();
+      let emitted = false;
+      await this.engine.finishDump(() => {
+        emitted = true;
+        this.setStatus(
+          this.engine.state.phase === "triage" ? `Entered Triage (${this.engine.state.triageQueue.length} item(s)).` : "Entered Agenda."
+        );
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(
+          this.engine.state.phase === "triage" ? `Entered Triage (${this.engine.state.triageQueue.length} item(s)).` : "Entered Agenda."
+        );
+        this.emit();
+      }
     }
     async setPhase(phase) {
       if (phase !== "agenda") {
         this.subAgendaStack = [];
       }
-      await this.engine.setPhase(phase);
-      this.emit();
+      let emitted = false;
+      await this.engine.setPhase(phase, () => {
+        emitted = true;
+        this.emit();
+      });
+      if (!emitted) {
+        this.emit();
+      }
     }
     async triageDecision(decision) {
       const topId = this.engine.state.triageQueue[0];
@@ -3479,9 +3556,16 @@
         return;
       }
       const title = this.engine.state.tasks[topId]?.title ?? topId;
-      await this.engine.triageNext(decision);
-      this.setStatus(decision === "now" ? `\u2192 Now: "${title}"` : `\u2190 Later: "${title}"`);
-      this.emit();
+      let emitted = false;
+      await this.engine.triageNext(decision, () => {
+        emitted = true;
+        this.setStatus(decision === "now" ? `\u2192 Now: "${title}"` : `\u2190 Later: "${title}"`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(decision === "now" ? `\u2192 Now: "${title}"` : `\u2190 Later: "${title}"`);
+        this.emit();
+      }
     }
     async handleSwipeEnd(deltaX, thresholdPx = DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx) {
       const decision = resolveSwipeDecision(deltaX, thresholdPx);
@@ -3493,12 +3577,19 @@
     async acceptAllTriage() {
       const count = this.engine.state.triageQueue.length;
       if (count === 0) {
-        await this.engine.setPhase("agenda");
-      } else {
-        await this.engine.acceptAllTriage();
-        this.setStatus(`Accepted all ${count} item(s) into Now.`);
+        await this.setPhase("agenda");
+        return;
       }
-      this.emit();
+      let emitted = false;
+      await this.engine.acceptAllTriage(() => {
+        emitted = true;
+        this.setStatus(`Accepted all ${count} item(s) into Now.`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(`Accepted all ${count} item(s) into Now.`);
+        this.emit();
+      }
     }
     async appendThought(rawTitle, placement = { target: "triage-next" }) {
       const trimmed = rawTitle.trim();
@@ -3507,6 +3598,7 @@
       }
       const subParentId = placement.target === "now-after" ? this.activeSubAgendaParentId : null;
       if (subParentId && placement.target === "now-after") {
+        let emitted2 = false;
         const child = await this.engine.addSubtaskToParent(
           subParentId,
           trimmed,
@@ -3514,15 +3606,29 @@
             afterTaskId: placement.afterTaskId,
             beforeTaskId: placement.beforeTaskId
           },
-          this.nowFn()
+          this.nowFn(),
+          (created) => {
+            emitted2 = true;
+            this.setStatus(t("status.addedSubtask", { title: created.title }));
+            this.emit();
+          }
         );
-        this.setStatus(t("status.addedSubtask", { title: child.title }));
-        this.emit();
+        if (!emitted2) {
+          this.setStatus(t("status.addedSubtask", { title: child.title }));
+          this.emit();
+        }
         return child;
       }
-      const task = await this.engine.insertThought(trimmed, placement, this.nowFn());
-      this.setStatus(formatQuickAddStatus(task.title, placement));
-      this.emit();
+      let emitted = false;
+      const task = await this.engine.insertThought(trimmed, placement, this.nowFn(), (created) => {
+        emitted = true;
+        this.setStatus(formatQuickAddStatus(created.title, placement));
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(formatQuickAddStatus(task.title, placement));
+        this.emit();
+      }
       return task;
     }
     async reorderLiquid(taskId, delta) {
@@ -3545,9 +3651,16 @@
           );
           return;
         }
-        await this.engine.reorderSubtaskInParent(subParentId, taskId, delta);
-        this.setStatus(`Moved "${target.title}" ${delta > 0 ? "down" : "up"}.`);
-        this.emit();
+        let emitted2 = false;
+        await this.engine.reorderSubtaskInParent(subParentId, taskId, delta, () => {
+          emitted2 = true;
+          this.setStatus(`Moved "${target.title}" ${delta > 0 ? "down" : "up"}.`);
+          this.emit();
+        });
+        if (!emitted2) {
+          this.setStatus(`Moved "${target.title}" ${delta > 0 ? "down" : "up"}.`);
+          this.emit();
+        }
         return;
       }
       const targetNowIndex = getLiquidReorderTargetIndex(state, taskId, delta);
@@ -3557,43 +3670,71 @@
         );
         return;
       }
-      await this.engine.reorderNow(taskId, targetNowIndex);
-      this.setStatus(`Moved "${target.title}" ${delta > 0 ? "down" : "up"}.`);
-      this.emit();
+      let emitted = false;
+      await this.engine.reorderNow(taskId, targetNowIndex, () => {
+        emitted = true;
+        this.setStatus(`Moved "${target.title}" ${delta > 0 ? "down" : "up"}.`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(`Moved "${target.title}" ${delta > 0 ? "down" : "up"}.`);
+        this.emit();
+      }
     }
     async stepDuration(taskId, direction) {
       const prevDuration = this.engine.state.tasks[taskId]?.duration;
-      await this.engine.stepTaskDuration(taskId, direction);
-      const updated = this.engine.state.tasks[taskId];
-      if (updated) {
-        if (prevDuration !== void 0 && updated.duration === prevDuration) {
-          this.setStatus(
-            direction === "up" ? `Already at maximum duration (${updated.duration}m).` : `Already at minimum duration (${updated.duration}m).`
-          );
-        } else {
-          this.setStatus(`Duration of "${updated.title}" \u2192 ${updated.duration}m.`);
+      let emitted = false;
+      const applyStatus = () => {
+        const updated = this.engine.state.tasks[taskId];
+        if (updated) {
+          if (prevDuration !== void 0 && updated.duration === prevDuration) {
+            this.setStatus(
+              direction === "up" ? `Already at maximum duration (${updated.duration}m).` : `Already at minimum duration (${updated.duration}m).`
+            );
+          } else {
+            this.setStatus(`Duration of "${updated.title}" \u2192 ${updated.duration}m.`);
+          }
         }
+        this.emit();
+      };
+      await this.engine.stepTaskDuration(taskId, direction, () => {
+        emitted = true;
+        applyStatus();
+      });
+      if (!emitted) {
+        applyStatus();
       }
-      this.emit();
     }
     async anchorStoneAtCurrentPosition(taskId) {
       try {
         const subParentId = this.activeSubAgendaParentId;
+        let emitted = false;
+        const applyStatus = () => {
+          const updated = this.engine.state.tasks[taskId];
+          const title = updated?.title ?? taskId;
+          const hhmm = updated?.due ? updated.due.slice(11, 16) : "";
+          this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
+          this.emit();
+        };
         if (subParentId) {
-          await this.engine.anchorAtSubAgendaPosition(subParentId, taskId, this.getNow());
+          await this.engine.anchorAtSubAgendaPosition(subParentId, taskId, this.getNow(), () => {
+            emitted = true;
+            applyStatus();
+          });
         } else {
-          await this.engine.anchorAtCurrentPosition(taskId, this.getNow());
+          await this.engine.anchorAtCurrentPosition(taskId, this.getNow(), () => {
+            emitted = true;
+            applyStatus();
+          });
         }
-        const updated = this.engine.state.tasks[taskId];
-        const title = updated?.title ?? taskId;
-        const hhmm = updated?.due ? updated.due.slice(11, 16) : "";
-        this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
+        if (!emitted) {
+          applyStatus();
+        }
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : String(err), "error");
         this.emit();
         throw err;
       }
-      this.emit();
     }
     async anchorStone(taskId, rawDueInput, referenceDate) {
       try {
@@ -3606,34 +3747,70 @@
           refDate = slot?.kind === "task" ? slot.start : now;
         }
         const dueIso = parseDueInput(rawDueInput, refDate);
-        await this.engine.setAnchored(taskId, true, dueIso);
-        const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-        this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+        let emitted = false;
+        await this.engine.setAnchored(taskId, true, dueIso, () => {
+          emitted = true;
+          const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+          this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+          this.emit();
+        });
+        if (!emitted) {
+          const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+          this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+          this.emit();
+        }
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : String(err), "error");
         this.emit();
         throw err;
       }
-      this.emit();
     }
     async unanchorStone(taskId) {
-      await this.engine.setAnchored(taskId, false);
-      const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-      this.setStatus(`Unanchored "${title}" back to Liquid.`);
-      this.emit();
+      let emitted = false;
+      await this.engine.setAnchored(taskId, false, void 0, () => {
+        emitted = true;
+        const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+        this.setStatus(`Unanchored "${title}" back to Liquid.`);
+        this.emit();
+      });
+      if (!emitted) {
+        const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+        this.setStatus(`Unanchored "${title}" back to Liquid.`);
+        this.emit();
+      }
     }
     async materializeGhost(ghost, rawTitle) {
       const subParentId = this.activeSubAgendaParentId;
-      const task = subParentId ? await this.engine.materializeGhostInSubAgenda(subParentId, ghost, rawTitle, this.nowFn()) : await this.engine.materializeGhost(ghost, rawTitle, this.nowFn());
-      this.setStatus(`Materialized Ghost (${task.duration}m) \u2192 "${task.title}".`);
-      this.emit();
+      let emitted = false;
+      const onCreated = (created) => {
+        emitted = true;
+        this.setStatus(`Materialized Ghost (${created.duration}m) \u2192 "${created.title}".`);
+        this.emit();
+      };
+      const task = subParentId ? await this.engine.materializeGhostInSubAgenda(
+        subParentId,
+        ghost,
+        rawTitle,
+        this.nowFn(),
+        onCreated
+      ) : await this.engine.materializeGhost(ghost, rawTitle, this.nowFn(), onCreated);
+      if (!emitted) {
+        onCreated(task);
+      }
       return task;
     }
     async setTaskStatus(taskId, status) {
       const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-      await this.engine.setStatus(taskId, status);
-      this.setStatus(status === "done" ? `Marked "${title}" done.` : `Reopened "${title}".`);
-      this.emit();
+      let emitted = false;
+      await this.engine.setStatus(taskId, status, () => {
+        emitted = true;
+        this.setStatus(status === "done" ? `Marked "${title}" done.` : `Reopened "${title}".`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(status === "done" ? `Marked "${title}" done.` : `Reopened "${title}".`);
+        this.emit();
+      }
     }
     async deferToLater(taskId) {
       if (!this.engine.state.nowOrder.includes(taskId)) {
@@ -3641,15 +3818,29 @@
         return;
       }
       const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-      await this.engine.deferNowToLater(taskId);
-      this.setStatus(`Deferred "${title}" to Later.`);
-      this.emit();
+      let emitted = false;
+      await this.engine.deferNowToLater(taskId, () => {
+        emitted = true;
+        this.setStatus(`Deferred "${title}" to Later.`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(`Deferred "${title}" to Later.`);
+        this.emit();
+      }
     }
     async promoteToNow(taskId) {
       const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-      await this.engine.promoteLaterToNow(taskId);
-      this.setStatus(`Promoted "${title}" to Now.`);
-      this.emit();
+      let emitted = false;
+      await this.engine.promoteLaterToNow(taskId, () => {
+        emitted = true;
+        this.setStatus(`Promoted "${title}" to Now.`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(`Promoted "${title}" to Now.`);
+        this.emit();
+      }
     }
     async renameTask(taskId, rawTitle) {
       try {
@@ -3659,36 +3850,63 @@
           this.emit();
           return;
         }
-        await this.engine.updateTaskTitle(taskId, rawTitle);
-        this.setStatus(`Renamed task \u2192 "${trimmed}".`);
+        let emitted = false;
+        await this.engine.updateTaskTitle(taskId, rawTitle, () => {
+          emitted = true;
+          this.setStatus(`Renamed task \u2192 "${trimmed}".`);
+          this.emit();
+        });
+        if (!emitted) {
+          this.setStatus(`Renamed task \u2192 "${trimmed}".`);
+          this.emit();
+        }
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : String(err), "error");
         this.emit();
         throw err;
       }
-      this.emit();
     }
     async updateTaskBody(taskId, body) {
-      await this.engine.updateTaskBody(taskId, body);
-      this.emit();
+      let emitted = false;
+      await this.engine.updateTaskBody(taskId, body, () => {
+        emitted = true;
+        this.emit();
+      });
+      if (!emitted) {
+        this.emit();
+      }
     }
     async undo() {
       if (!this.engine.canUndo) {
         this.setTransientStatus("Nothing to undo.");
         return;
       }
-      await this.engine.undo();
-      this.setStatus("Undid last action.");
-      this.emit();
+      let emitted = false;
+      await this.engine.undo(() => {
+        emitted = true;
+        this.setStatus("Undid last action.");
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus("Undid last action.");
+        this.emit();
+      }
     }
     async redo() {
       if (!this.engine.canRedo) {
         this.setTransientStatus("Nothing to redo.");
         return;
       }
-      await this.engine.redo();
-      this.setStatus("Redid action.");
-      this.emit();
+      let emitted = false;
+      await this.engine.redo(() => {
+        emitted = true;
+        this.setStatus("Redid action.");
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus("Redid action.");
+        this.emit();
+      }
     }
     /**
      * Loads single-layer wikilinks from a single Markdown file into Triage or Agenda
@@ -3943,7 +4161,11 @@
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   }
   function isCoarseTouchDevice() {
-    return typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(hover: none) and (pointer: coarse)").matches;
+    if (typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(hover: none) and (pointer: coarse)").matches) {
+      return true;
+    }
+    const doc = globalThis.document;
+    return Boolean(doc?.body?.classList?.contains?.("is-mobile"));
   }
   function handleInlineInputEditShortcuts(ev, input, setDraft) {
     const lower = ev.key.toLowerCase();
@@ -6152,18 +6374,24 @@
   }
 
   // src/obsidian/views/phase-triage.ts
-  function isTouchEdgeGesture(ev, edgeGuardPx) {
-    if (ev.pointerType !== "touch" || edgeGuardPx <= 0) {
+  function isClientXAtScreenEdge(clientX, edgeGuardPx) {
+    if (edgeGuardPx <= 0) {
       return false;
     }
-    if (ev.clientX <= edgeGuardPx) {
+    if (clientX <= edgeGuardPx) {
       return true;
     }
     const viewportWidth = typeof globalThis.innerWidth === "number" && globalThis.innerWidth > 0 ? globalThis.innerWidth : null;
-    if (viewportWidth !== null && ev.clientX >= viewportWidth - edgeGuardPx) {
+    if (viewportWidth !== null && clientX >= viewportWidth - edgeGuardPx) {
       return true;
     }
     return false;
+  }
+  function isTouchEdgeGesture(ev, edgeGuardPx) {
+    if (ev.pointerType !== "touch") {
+      return false;
+    }
+    return isClientXAtScreenEdge(ev.clientX, edgeGuardPx);
   }
   function renderTriagePhase(host, snapshot, focusTargets) {
     const section = host.el("div", "sns-triage-section", void 0, { "data-role": "triage-view" });
@@ -6243,7 +6471,8 @@
     const isRenaming = host.renamingTaskId === task.id;
     const card = host.el("div", `sns-triage-card${isRenaming ? " is-editing" : ""}`, void 0, {
       "data-role": "triage-card",
-      "data-task-id": task.id
+      "data-task-id": task.id,
+      "data-ignore-swipe": "true"
     });
     let durLabel = `${task.duration}m`;
     if (task.links.length > 0) {
@@ -6266,12 +6495,55 @@
       host.el("div", "sns-triage-title", task.title, { "data-role": "triage-title" })
     );
     let activePointerId = null;
+    let activeTouchAllowed = false;
     let startX = 0;
     let startY = 0;
     let dragLock = "pending";
     let pendingDeltaX = 0;
     let swipeZone = "none";
     let swipeSubmitted = false;
+    card.addEventListener(
+      "touchstart",
+      (ev) => {
+        if (swipeSubmitted) {
+          activeTouchAllowed = false;
+          return;
+        }
+        const firstTouch = ev.touches && ev.touches.length > 0 ? ev.touches[0] : null;
+        if (firstTouch && isClientXAtScreenEdge(firstTouch.clientX, host.mobile.touchEdgeGuardPx)) {
+          activeTouchAllowed = false;
+          return;
+        }
+        activeTouchAllowed = true;
+        ev.stopPropagation?.();
+      }
+    );
+    card.addEventListener(
+      "touchmove",
+      (ev) => {
+        if (!activeTouchAllowed) {
+          return;
+        }
+        ev.stopPropagation?.();
+        if (dragLock === "horizontal") {
+          ev.preventDefault?.();
+        }
+      }
+    );
+    card.addEventListener("touchend", (ev) => {
+      if (!activeTouchAllowed) {
+        return;
+      }
+      activeTouchAllowed = false;
+      ev.stopPropagation?.();
+    });
+    card.addEventListener("touchcancel", (ev) => {
+      if (!activeTouchAllowed) {
+        return;
+      }
+      activeTouchAllowed = false;
+      ev.stopPropagation?.();
+    });
     const applyDragFrame = (deltaX) => {
       const rotation = Math.max(-10, Math.min(10, deltaX / 20));
       card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
@@ -6305,6 +6577,7 @@
       if (isTouchEdgeGesture(ev, host.mobile.touchEdgeGuardPx)) {
         return;
       }
+      ev.stopPropagation?.();
       activePointerId = ev.pointerId;
       startX = ev.clientX;
       startY = typeof ev.clientY === "number" ? ev.clientY : 0;
@@ -6316,6 +6589,7 @@
       if (activePointerId === null || ev.pointerId !== activePointerId) {
         return;
       }
+      ev.stopPropagation?.();
       const dx = ev.clientX - startX;
       const dy = (typeof ev.clientY === "number" ? ev.clientY : startY) - startY;
       if (dragLock === "pending") {
@@ -6402,7 +6676,12 @@
     };
     card.addEventListener("pointerup", (ev) => finishDrag(ev, false));
     card.addEventListener("pointercancel", (ev) => finishDrag(ev, true));
-    card.addEventListener("lostpointercapture", (ev) => finishDrag(ev, true));
+    card.addEventListener("lostpointercapture", (ev) => {
+      if (ev.target && ev.target !== card) {
+        return;
+      }
+      finishDrag(ev, true);
+    });
     return card;
   }
 

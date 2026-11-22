@@ -258,14 +258,23 @@ export function isEditableTarget(target: DomElement | null | undefined): boolean
 }
 
 /**
- * Returns true on touch-only mobile devices (`hover: none` and `pointer: coarse`),
+ * Returns true on touch-only mobile devices (`hover: none` and `pointer: coarse`)
+ * or when Obsidian is running in mobile mode (`body.is-mobile`),
  * used for touch-safe two-tap title opening (tap 1 selects & reveals actions, tap 2 opens note).
  */
 export function isCoarseTouchDevice(): boolean {
-  return (
+  if (
     typeof globalThis.matchMedia === 'function' &&
     globalThis.matchMedia('(hover: none) and (pointer: coarse)').matches
-  );
+  ) {
+    return true;
+  }
+  const doc = (
+    globalThis as unknown as {
+      document?: { body?: { classList?: { contains?: (cls: string) => boolean } } };
+    }
+  ).document;
+  return Boolean(doc?.body?.classList?.contains?.('is-mobile'));
 }
 
 /**
