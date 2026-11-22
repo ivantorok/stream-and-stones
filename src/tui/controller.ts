@@ -222,6 +222,8 @@ export class TuiController {
     readonly subAgendaParentId: string | null;
     readonly slots: TimelineSlot[];
   } | null = null;
+  private triageBaselineNowIds: string[] | null = null;
+  private newTriagedNowIds: string[] = [];
 
   constructor(
     public readonly engine: PersistentEngine,
@@ -261,6 +263,31 @@ export class TuiController {
     return this.ui.subAgendaStack.length > 0
       ? this.ui.subAgendaStack[this.ui.subAgendaStack.length - 1]!
       : null;
+  }
+
+  private initTriageTracking(): void {
+    if (this.triageBaselineNowIds === null) {
+      this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+      this.newTriagedNowIds = [];
+    }
+  }
+
+  private checkTriageFinishedPrompt(): void {
+    if (
+      this.engine.state.triageQueue.length === 0 &&
+      this.triageBaselineNowIds !== null &&
+      this.triageBaselineNowIds.length > 0 &&
+      this.newTriagedNowIds.length > 0
+    ) {
+      this.ui.inputMode = {
+        kind: 'triage-finish',
+        baselineNowIds: [...this.triageBaselineNowIds],
+        newNowIds: [...this.newTriagedNowIds],
+      };
+    } else if (this.engine.state.triageQueue.length === 0) {
+      this.triageBaselineNowIds = null;
+      this.newTriagedNowIds = [];
+    }
   }
 
   async openTaskAsSubAgenda(taskId: string): Promise<void> {
@@ -625,6 +652,8 @@ export class TuiController {
     if (key.ctrl && key.name === 'd') {
       this.ui.dumpBuffer = '';
       this.ui.dumpCursor = 0;
+      this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+      this.newTriagedNowIds = [];
       await this.engine.finishDump();
       this.setStatus(
         this.engine.state.phase === 'triage'
@@ -644,6 +673,8 @@ export class TuiController {
       }
 
       if (trimmed.toLowerCase() === 'done') {
+        this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+        this.newTriagedNowIds = [];
         await this.engine.finishDump();
         this.setStatus(
           this.engine.state.phase === 'triage'
@@ -711,6 +742,8 @@ export class TuiController {
     }
     if (key.name === 'escape' || (key.ctrl && key.name === 'd')) {
       this.ui.dumpEditing = true;
+      this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+      this.newTriagedNowIds = [];
       await this.engine.finishDump();
       this.setStatus(
         this.engine.state.phase === 'triage'
@@ -765,6 +798,38 @@ export class TuiController {
         return 'quit';
       }
       this.setStatus('Quit cancelled.');
+      return 'continue';
+    }
+
+    if (mode.kind === 'triage-finish') {
+      const seq = (key.sequence ?? key.name ?? '').toLowerCase();
+      if (seq === 'r') {
+        this.ui.inputMode = { kind: 'none' };
+        const snapshotPath = await this.engine
+          .createAgendaSnapshot(this.getNow(), mode.baselineNowIds)
+          .catch(() => null);
+        await this.engine.replaceAgenda(mode.newNowIds);
+        this.triageBaselineNowIds = null;
+        this.newTriagedNowIds = [];
+        this.setStatus(
+          snapshotPath
+            ? `Replaced Agenda with ${mode.newNowIds.length} item(s) (snapshot saved to ${snapshotPath}).`
+            : `Replaced Agenda with ${mode.newNowIds.length} item(s).`,
+        );
+        return 'continue';
+      }
+      if (seq === 'a' || key.name === 'return' || key.name === 'enter' || key.name === 'escape') {
+        this.ui.inputMode = { kind: 'none' };
+        this.triageBaselineNowIds = null;
+        this.newTriagedNowIds = [];
+        this.setStatus(`Appended ${mode.newNowIds.length} item(s) to Agenda.`);
+        return 'continue';
+      }
+      if (this.matchesAction(key, 'history.undo')) {
+        this.ui.inputMode = { kind: 'none' };
+        await this.performUndo();
+        return 'continue';
+      }
       return 'continue';
     }
 
@@ -1021,30 +1086,44 @@ export class TuiController {
       return 'continue';
     }
     if (this.matchesAction(key, 'triage.acceptAll')) {
+      this.initTriageTracking();
       const count = this.engine.state.triageQueue.length;
       if (count > 0) {
+        this.newTriagedNowIds.push(...this.engine.state.triageQueue);
         await this.engine.acceptAllTriage();
-        this.setStatus(`Accepted all ${count} item(s) into Now.`);
+        this.checkTriageFinishedPrompt();
+        if (this.ui.inputMode.kind !== 'triage-finish') {
+          this.setStatus(`Accepted all ${count} item(s) into Now.`);
+        }
       } else {
         await this.engine.setPhase('agenda');
       }
       return 'continue';
     }
     if (this.matchesAction(key, 'triage.now')) {
+      this.initTriageTracking();
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
+        this.newTriagedNowIds.push(topId);
         const title = this.engine.state.tasks[topId]?.title ?? topId;
         await this.engine.triageNext('now');
-        this.setStatus(`→ Now: "${title}"`);
+        this.checkTriageFinishedPrompt();
+        if (this.ui.inputMode.kind !== 'triage-finish') {
+          this.setStatus(`→ Now: "${title}"`);
+        }
       }
       return 'continue';
     }
     if (this.matchesAction(key, 'triage.later')) {
+      this.initTriageTracking();
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         const title = this.engine.state.tasks[topId]?.title ?? topId;
         await this.engine.triageNext('later');
-        this.setStatus(`← Later: "${title}"`);
+        this.checkTriageFinishedPrompt();
+        if (this.ui.inputMode.kind !== 'triage-finish') {
+          this.setStatus(`← Later: "${title}"`);
+        }
       }
       return 'continue';
     }
@@ -1207,6 +1286,16 @@ export class TuiController {
       await this.clearDoneFromAgenda();
       return 'continue';
     }
+    if (this.matchesAction(key, 'agenda.remove')) {
+      const slots = this.getTimeline();
+      const selected = slots[this.ui.selectedIndex];
+      if (selected && selected.kind === 'task') {
+        const subParentId = this.getActiveSubAgendaParentId();
+        await this.engine.removeFromAgenda(selected.task.id, subParentId);
+        this.setStatus(`Removed "${selected.task.title}" from Agenda (u to undo).`);
+        return 'continue';
+      }
+    }
     if (this.matchesAction(key, 'view.search')) {
       this.ui.inputMode = { kind: 'search', buffer: '', cursor: 0 };
       return 'continue';
@@ -1342,6 +1431,13 @@ export class TuiController {
       }
       await this.engine.deferNowToLater(task.id);
       this.setStatus(`Deferred "${task.title}" to Later.`);
+      return 'continue';
+    }
+
+    if (this.matchesAction(key, 'agenda.remove')) {
+      const subParentId = this.getActiveSubAgendaParentId();
+      await this.engine.removeFromAgenda(task.id, subParentId);
+      this.setStatus(`Removed "${task.title}" from Agenda (u to undo).`);
       return 'continue';
     }
 

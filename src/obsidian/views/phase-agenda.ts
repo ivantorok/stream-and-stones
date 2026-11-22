@@ -93,6 +93,45 @@ export function renderAgendaPhase(
   const k = (action: ControlActionId, maxSpecs = 1): string =>
     formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
 
+  if (snapshot.pendingTriagePrompt) {
+    const prompt = snapshot.pendingTriagePrompt;
+    const banner = host.el('div', 'sns-triage-prompt-banner', undefined, {
+      'data-role': 'triage-prompt-banner',
+    });
+    const message = host.el(
+      'div',
+      'sns-triage-prompt-msg',
+      `Agenda has ${prompt.baselineCount} item(s). Replace with ${prompt.newCount} newly triaged item(s) (saves snapshot) or append?`,
+    );
+    banner.appendChild(message);
+
+    const btnGroup = host.el('div', 'sns-triage-prompt-actions');
+    btnGroup.appendChild(
+      host.button(
+        'Replace (archive snapshot)',
+        'sns-ghost-btn is-destructive',
+        'triage-prompt-replace',
+        () => {
+          host.runAsync(() => host.viewModel.commitTriageChoice('replace'));
+        },
+        { title: 'Replace existing Agenda with new items (R)' },
+      ),
+    );
+    btnGroup.appendChild(
+      host.button(
+        'Append',
+        'sns-ghost-btn is-accent',
+        'triage-prompt-append',
+        () => {
+          host.runAsync(() => host.viewModel.commitTriageChoice('append'));
+        },
+        { title: 'Append new items to existing Agenda (A / Enter)' },
+      ),
+    );
+    banner.appendChild(btnGroup);
+    section.appendChild(banner);
+  }
+
   if (snapshot.subAgendaTrail.length > 0) {
     const bar = host.el('div', 'sns-sub-agenda-bar', undefined, { 'data-role': 'sub-agenda-bar' });
     bar.appendChild(
@@ -555,6 +594,23 @@ export function renderTaskCard(
         ),
       );
     }
+    actions.appendChild(
+      host.button(
+        '×',
+        'sns-icon-btn',
+        'remove-from-agenda',
+        () => {
+          host.clearInlineEditors();
+          host.selectedSlotKey = null;
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.removeFromAgenda(slot.task.id));
+        },
+        {
+          title: `Remove from Agenda (${k('agenda.remove')})`,
+          extraAttrs: { 'data-task-id': slot.task.id, 'data-action': 'remove' },
+        },
+      ),
+    );
   }
 
   card.appendChild(actions);

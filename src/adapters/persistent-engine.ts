@@ -1,4 +1,5 @@
 import {
+  buildAgendaSnapshotFilename,
   CoreStateMachine,
   diffModifiedTasks,
   diffRemovedTaskIds,
@@ -490,6 +491,62 @@ export class PersistentEngine {
     return this.run(() => this.machine.clearDoneFromAgenda(parentTaskId), onMutated);
   }
 
+  async removeFromAgenda(
+    taskId: string,
+    parentTaskId?: string | null,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.removeFromAgenda(taskId, parentTaskId), onMutated);
+  }
+
+  async replaceAgenda(
+    taskIds: readonly string[],
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.replaceAgenda(taskIds), onMutated);
+  }
+
+  async createAgendaSnapshot(
+    currentTime: Date = new Date(),
+    taskIds?: readonly string[],
+  ): Promise<string | null> {
+    const idsToSnapshot = taskIds ?? this.state.nowOrder;
+    if (idsToSnapshot.length === 0) {
+      return null;
+    }
+    const repoWithFiles = this.repository as TaskRepository & {
+      listMarkdownFileNames?(): Promise<string[]>;
+    };
+    const existingNames = repoWithFiles.listMarkdownFileNames
+      ? await repoWithFiles.listMarkdownFileNames().catch(() => [])
+      : [];
+    const filename = buildAgendaSnapshotFilename(currentTime, existingNames);
+    const markdown = this.exportAgendaMarkdown(currentTime, {
+      taskIds: idsToSnapshot,
+      includeDone: true,
+    });
+    const repoWithWrite = this.repository as TaskRepository & {
+      writeMarkdownFile?(path: string, content: string): Promise<string>;
+    };
+    if (repoWithWrite.writeMarkdownFile) {
+      return repoWithWrite.writeMarkdownFile(filename, markdown);
+    }
+    return filename;
+  }
+
+  async replaceAgendaWithSnapshot(
+    taskIds: readonly string[],
+    currentTime: Date = new Date(),
+    onMutated?: (state: EngineState) => void,
+  ): Promise<string | null> {
+    let snapshotPath: string | null = null;
+    if (this.state.nowOrder.length > 0) {
+      snapshotPath = await this.createAgendaSnapshot(currentTime).catch(() => null);
+    }
+    await this.replaceAgenda(taskIds, onMutated);
+    return snapshotPath;
+  }
+
   async updateTaskTitle(
     taskId: string,
     rawTitle: string,
@@ -521,6 +578,9 @@ export class PersistentEngine {
     options?: { readonly includeDone?: boolean },
     onMutated?: (state: EngineState) => void,
   ): Promise<EngineState> {
+    if (targetPhase === 'agenda' && this.state.nowOrder.length > 0) {
+      await this.createAgendaSnapshot().catch(() => null);
+    }
     return this.run(
       () => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase, options),
       onMutated,
@@ -533,12 +593,17 @@ export class PersistentEngine {
     options?: ExtractSingleLayerOptions,
     onMutated?: (result: SingleLayerLinkResult) => void,
   ): Promise<SingleLayerLinkResult> {
+    if (targetPhase === 'agenda' && this.state.nowOrder.length > 0) {
+      await this.createAgendaSnapshot().catch(() => null);
+    }
     return this.run(() => this.machine.loadFromLinkFile(markdown, targetPhase, options), onMutated);
   }
 
   exportAgendaMarkdown(
     currentTime: Date,
-    options?: Omit<ExportAgendaOptions, 'slots' | 'exportedAt'>,
+    options?: Omit<ExportAgendaOptions, 'slots' | 'exportedAt'> & {
+      readonly taskIds?: readonly string[];
+    },
   ): string {
     return this.machine.exportAgendaMarkdown(currentTime, options);
   }

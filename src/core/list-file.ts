@@ -29,6 +29,28 @@ export function buildAgendaExportFilename(
   return `agenda-${isoDate}.md`;
 }
 
+/**
+ * Builds a standalone dated boundary snapshot filename (e.g. `agenda-YYYY-MM-DD.md`),
+ * appending collision counters (`-1`, `-2`) if multiple replacements occur on the same day.
+ */
+export function buildAgendaSnapshotFilename(
+  date: Date,
+  existingFilenames: Iterable<string>,
+  timeOptions?: TimeFormatOptions,
+): string {
+  const isoDate = formatLocalIsoDate(date, timeOptions);
+  const base = `agenda-${isoDate}`;
+  const existingSet = new Set(existingFilenames);
+  if (!existingSet.has(`${base}.md`)) {
+    return `${base}.md`;
+  }
+  let index = 1;
+  while (existingSet.has(`${base}-${index}.md`)) {
+    index++;
+  }
+  return `${base}-${index}.md`;
+}
+
 export interface ParsedLinkFile {
   readonly title: string | null;
   readonly links: readonly string[];
@@ -54,7 +76,7 @@ export interface ExportAgendaOptions {
   readonly tasks?: TaskCollection;
   readonly exportedAt?: Date;
   readonly includeScheduleInfo?: boolean;
-  /** When false (default), excludes completed (`status === 'done'`) tasks from exported links. */
+  /** When true (default), includes completed (`status === 'done'`) tasks in exported links. */
   readonly includeDone?: boolean;
   readonly timeOptions?: TimeFormatOptions;
   readonly translate?: Translator;
@@ -289,7 +311,7 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
   const timeOptions = options.timeOptions;
   const translate = options.translate ?? t;
   const includeScheduleInfo = options.includeScheduleInfo ?? true;
-  const includeDone = options.includeDone ?? false;
+  const includeDone = options.includeDone ?? true;
   const defaultTitle = `${translate('phase.agenda')} ${formatLocalIsoDate(exportedAt, timeOptions)}`;
   const title = (options.title ?? defaultTitle).trim() || defaultTitle;
 
@@ -304,14 +326,15 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
       if (!includeDone && slot.task.status !== 'todo') {
         continue;
       }
+      const check = slot.task.status === 'done' ? '- [x] ' : '- [ ] ';
       const wikilink = `[[${slot.task.id}|${slot.task.title}]]`;
       if (includeScheduleInfo) {
         const range = `${formatHHMM(slot.start, timeOptions)}–${formatHHMM(slot.end, timeOptions)}`;
         const donePrefix = slot.task.status === 'done' ? `${doneTag} ` : '';
         const stonePrefix = slot.anchored ? `${stoneTag} ` : '';
-        entryLines.push(`- ${wikilink} — ${donePrefix}${stonePrefix}${range} (${slot.durationMinutes}m)`);
+        entryLines.push(`${check}${wikilink} — ${donePrefix}${stonePrefix}${range} (${slot.durationMinutes}m)`);
       } else {
-        entryLines.push(`- ${wikilink}`);
+        entryLines.push(`${check}${wikilink}`);
       }
     }
   } else if (options.taskIds && options.tasks) {
@@ -321,14 +344,15 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
       if (!task || (!includeDone && task.status !== 'todo')) {
         continue;
       }
+      const check = task.status === 'done' ? '- [x] ' : '- [ ] ';
       const wikilink = `[[${task.id}|${task.title}]]`;
       if (includeScheduleInfo) {
         const donePrefix = task.status === 'done' ? `${translate('timeline.doneTag')} ` : '';
         const stonePrefix = task.anchored ? `${translate('timeline.stoneTag')} ` : '';
         const dur = task.status === 'done' ? 0 : task.duration;
-        entryLines.push(`- ${wikilink} — ${donePrefix}${stonePrefix}(${dur}m)`);
+        entryLines.push(`${check}${wikilink} — ${donePrefix}${stonePrefix}(${dur}m)`);
       } else {
-        entryLines.push(`- ${wikilink}`);
+        entryLines.push(`${check}${wikilink}`);
       }
     }
   }

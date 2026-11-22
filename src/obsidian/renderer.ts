@@ -446,6 +446,15 @@ export class StreamAndStonesViewRenderer {
     this.dom.rootEl?.focus?.({ preventScroll: true });
   }
 
+  getSelectedTaskId(): string | null {
+    const snapshot = this.viewModel.getSnapshot();
+    if (snapshot.phase !== 'agenda') {
+      return null;
+    }
+    const slot = snapshot.timeline[this.selectedIndex];
+    return slot && slot.kind === 'task' ? slot.task.id : null;
+  }
+
   private switchToPhase(phase: WorkflowPhase): void {
     this.laterDrawerOpen = false;
     this.searchQuery = '';

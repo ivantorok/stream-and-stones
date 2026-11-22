@@ -37,6 +37,11 @@ export type InputMode =
       readonly buffer: string;
       readonly cursor: number;
     }
+  | {
+      readonly kind: 'triage-finish';
+      readonly baselineNowIds: readonly string[];
+      readonly newNowIds: readonly string[];
+    }
   | { readonly kind: 'confirm-quit' };
 
 export interface TuiUiState {

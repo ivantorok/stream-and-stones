@@ -132,6 +132,14 @@ export class FsTaskRepository implements TaskRepository {
     return join(this.rootDir, WORKSPACE_META_FILENAME);
   }
 
+  async listMarkdownFileNames(): Promise<string[]> {
+    await this.ensureRootDir();
+    const entries = await readdir(this.rootDir, { withFileTypes: true });
+    return entries
+      .filter((e) => e.isFile() && e.name.endsWith('.md'))
+      .map((e) => e.name);
+  }
+
   getLegacyMetaFilePath(): string {
     return join(this.rootDir, LEGACY_WORKSPACE_META_FILENAME);
   }

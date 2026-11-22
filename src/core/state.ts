@@ -1012,6 +1012,74 @@ export class CoreStateMachine {
   }
 
   /**
+   * Removes any item (`todo` or `done`) from the active Agenda (or from parent task's
+   * sub-agenda links) with full Undo/Redo support, without deleting its .md file.
+   */
+  removeFromAgenda(taskId: string, parentTaskId?: string | null): EngineState {
+    if (parentTaskId) {
+      const parent = this.current.tasks[parentTaskId];
+      if (!parent) {
+        return this.current;
+      }
+      const allTasks = Object.values(this.current.tasks);
+      const allTasksMap = toTaskMap(allTasks);
+      const targetResolved = resolveLinkedTask(taskId, allTasksMap);
+      const targetId = targetResolved ? targetResolved.id : taskId;
+
+      const updatedParent = cloneTaskNode(parent);
+      const filteredLinks = updatedParent.links.filter((rawLink) => {
+        const resolved = resolveLinkedTask(rawLink, allTasksMap);
+        return !resolved || resolved.id !== targetId;
+      });
+      if (filteredLinks.length === updatedParent.links.length) {
+        return this.current;
+      }
+      if (updatedParent.body !== undefined) {
+        const hasTrailingNewline = updatedParent.body.endsWith('\n');
+        const keptLines = updatedParent.body
+          .replace(/\r?\n$/, '')
+          .split(/\r?\n/)
+          .filter((line) => {
+            const lineLinks = extractWikilinks(line);
+            if (lineLinks.length === 0) {
+              return true;
+            }
+            return !lineLinks.some((l) => {
+              const resolved = resolveLinkedTask(l, allTasksMap);
+              return Boolean(resolved && resolved.id === targetId);
+            });
+          });
+        updatedParent.body = keptLines.join('\n') + (hasTrailingNewline ? '\n' : '');
+        const bodyLinks = extractWikilinks(updatedParent.body);
+        updatedParent.links = bodyLinks.length > 0 ? bodyLinks : filteredLinks;
+      } else {
+        updatedParent.links = filteredLinks;
+      }
+      const next = cloneState(this.current);
+      next.tasks[parentTaskId] = updatedParent;
+      return this.commit(next);
+    }
+
+    if (!this.current.nowOrder.includes(taskId)) {
+      return this.current;
+    }
+    const next = cloneState(this.current);
+    next.nowOrder = next.nowOrder.filter((id) => id !== taskId);
+    return this.commit(next);
+  }
+
+  /**
+   * Replaces the active Agenda (`nowOrder`) with the given task IDs, transitioning to 'agenda'.
+   */
+  replaceAgenda(taskIds: readonly string[]): EngineState {
+    const validIds = taskIds.filter((id) => Boolean(this.current.tasks[id]));
+    const next = cloneState(this.current);
+    next.nowOrder = [...validIds];
+    next.phase = 'agenda';
+    return this.commit(next);
+  }
+
+  /**
    * Materializes an ephemeral Ghost slot into a concrete liquid TaskNode
    * inserted right before the task that jumped over the stone.
    */
@@ -1123,9 +1191,20 @@ export class CoreStateMachine {
    */
   exportAgendaMarkdown(
     currentTime: Date,
-    options?: Omit<ExportAgendaOptions, 'slots' | 'exportedAt'>,
+    options?: Omit<ExportAgendaOptions, 'slots' | 'exportedAt'> & {
+      readonly taskIds?: readonly string[];
+    },
   ): string {
-    const slots = this.getTimeline(currentTime);
+    const targetIds = options?.taskIds ?? this.current.nowOrder;
+    const agendaTasks: TaskNode[] = [];
+    for (const id of targetIds) {
+      const task = this.current.tasks[id];
+      if (task) {
+        agendaTasks.push(task);
+      }
+    }
+    const allTasks = Object.values(this.current.tasks);
+    const slots = calculateTimeline(agendaTasks, currentTime, allTasks);
     return buildAgendaExportMarkdown({
       ...options,
       slots,

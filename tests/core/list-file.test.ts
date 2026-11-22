@@ -129,10 +129,13 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
     expect(exported).toContain(`[[${b.id}|Task B]]`);
     expect(exported).toContain(`[[${a.id}|Task A]]`);
 
-    // Completed tasks in Agenda are excluded from export by default (matching extractSingleLayerLinkedTaskIds default)
-    // and can be included explicitly via includeDone: true
+    // Completed tasks in Agenda are included in export by default (matching C001 #3)
+    // and can be excluded explicitly via includeDone: false
     machine.setStatus(a.id, 'done');
-    const exportedTodoOnly = machine.exportAgendaMarkdown(at(17, 23), { title: 'Active Only' });
+    const exportedTodoOnly = machine.exportAgendaMarkdown(at(17, 23), {
+      title: 'Active Only',
+      includeDone: false,
+    });
     expect(exportedTodoOnly).toContain(`[[${b.id}|Task B]]`);
     expect(exportedTodoOnly).not.toContain(`[[${a.id}|Task A]]`);
     const exportedWithDone = machine.exportAgendaMarkdown(at(17, 23), {
@@ -225,7 +228,7 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
       exportedAt: at(17, 23),
       includeScheduleInfo: false,
     });
-    expect(rawExport).toContain(`- [[${a.id}|Draft Spec]]`);
-    expect(rawExport).toContain(`- [[${b.id}|Ship Patch]]`);
+    expect(rawExport).toContain(`- [ ] [[${a.id}|Draft Spec]]`);
+    expect(rawExport).toContain(`- [ ] [[${b.id}|Ship Patch]]`);
   });
 });

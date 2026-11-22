@@ -266,6 +266,16 @@ export class StreamAndStonesPluginController {
     renderer.dispose();
   }
 
+  getSelectedTaskId(): string | null {
+    for (const view of this.mountedViews) {
+      const id = view.getSelectedTaskId();
+      if (id) {
+        return id;
+      }
+    }
+    return null;
+  }
+
   getTaskFilePath(taskId: string): string {
     return this.repository.getTaskPath(taskId);
   }

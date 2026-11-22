@@ -665,7 +665,7 @@ function renderHelpOverlay(
       `${k('task.rename')} / ${k('task.inspect')} / ${k('task.openEdit')}   Rename/Inspect/Edit`,
       `${k('task.openSubAgenda', 2)}  ${k('subAgenda.back')}    Sub-agenda / Back`,
       `${k('ghost.materialize', 2)}   Fill Ghost / Open`,
-      `${k('task.done', 2)} / ${k('agenda.clearDone')}   Done / Clear done`,
+      `${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')}   Done / Clear / Remove`,
       `${k('task.defer')} / ${k('task.promote')}       Defer / Promote`,
       `${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}   Export / Load file`,
     ];
@@ -720,7 +720,7 @@ function renderHelpOverlay(
       `${padKey(`${k('task.rename')} / ${k('task.inspect')} / ${k('task.openEdit')}`)}Rename / Task inspector / Open .md in $EDITOR`,
       `${padKey(`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`)}Open task as sub-agenda / Return to parent agenda`,
       `${padKey(k('ghost.materialize', 2))}Materialize Ghost (or open/inspect task)`,
-      `${padKey(`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('task.defer')}`)}Toggle done / Clear done / Defer (${k('task.promote')}: promote in Later)`,
+      `${padKey(`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')} / ${k('task.defer')}`)}Toggle done / Clear done / Remove from Agenda / Defer (${k('task.promote')}: promote in Later)`,
       `${padKey(`${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}`)}Export Agenda (.md) / Load file → Agenda or Triage`,
       '',
       `${ANSI.gray}Press Esc, ${k('overlay.help')}, or ${k('app.quit')} to close help.${ANSI.reset}`,
@@ -853,6 +853,11 @@ function renderPrompt(
       cols,
     );
   }
+  if (mode.kind === 'triage-finish') {
+    const baseCount = mode.baselineNowIds.length;
+    const newCount = mode.newNowIds.length;
+    return `${ANSI.yellow}Agenda has ${baseCount} task(s). [R]eplace (saves snapshot) or [A]ppend ${newCount} task(s)? (r/a/Enter):${ANSI.reset}`;
+  }
   const clippedTitle = truncate(mode.taskTitle, Math.max(10, Math.floor(cols * 0.35)));
   return formatBoundedInputPrompt(
     `${ANSI.magenta}Stone time (HH:MM) for "${clippedTitle}":${ANSI.reset} `,
@@ -890,7 +895,9 @@ function renderFooter(
   }
 
   let hints: string;
-  if (ui.inputMode.kind === 'confirm-quit') {
+  if (ui.inputMode.kind === 'triage-finish') {
+    hints = 'r: replace (archive snapshot) · a/Enter: append · u: undo triage';
+  } else if (ui.inputMode.kind === 'confirm-quit') {
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
   } else if (ui.showLater) {
     hints = ui.searchQuery

@@ -50,6 +50,7 @@ export const EN_MESSAGES = {
   'status.redid': 'Redid action.',
   'status.exportedAgenda': 'Exported Agenda ({count} task(s)) → {path}',
   'status.clearedDone': 'Cleared {count} completed task(s) from Agenda.',
+  'status.removedFromAgenda': 'Removed "{title}" from Agenda.',
   'status.noDoneToClear': 'No completed tasks in Agenda to clear.',
   'status.loadedFile': 'Loaded {count} task(s) from "{source}" into {phase}.',
   'status.openedSubAgenda': 'Opened sub-agenda: {title}',

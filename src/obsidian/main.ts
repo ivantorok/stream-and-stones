@@ -423,6 +423,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       ['subAgenda.back', 'Return from sub-agenda'],
       ['task.done', 'Mark task done / Reopen'],
       ['agenda.clearDone', 'Clear completed tasks from Agenda'],
+      ['agenda.remove', 'Remove task from Agenda'],
       ['task.toggleStone', 'Toggle Stone at current position'],
       ['task.setStoneTime', 'Set / reschedule Stone time'],
       ['task.quickAdd', 'Quick-add task'],
@@ -607,6 +608,20 @@ export default class StreamAndStonesPlugin extends Plugin {
             ? `Cleared ${cleared} completed task(s) from Agenda.`
             : 'No completed tasks in Agenda to clear.',
         );
+      },
+    });
+
+    this.addCommand({
+      id: 'remove-selected-from-agenda',
+      name: 'Remove selected task from Agenda',
+      callback: async () => {
+        const selectedId = this.controller.getSelectedTaskId();
+        if (!selectedId) {
+          new Notice('Select a task in Agenda first to remove it.');
+          return;
+        }
+        await this.controller.viewModel.removeFromAgenda(selectedId);
+        new Notice('Removed task from Agenda (undo with Mod+Z).');
       },
     });
 

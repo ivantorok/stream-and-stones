@@ -47,6 +47,13 @@ export interface SubAgendaBreadcrumb {
   readonly title: string;
 }
 
+export interface PendingTriagePrompt {
+  readonly baselineCount: number;
+  readonly newCount: number;
+  readonly baselineNowIds: readonly string[];
+  readonly newNowIds: readonly string[];
+}
+
 export interface ObsidianViewSnapshot {
   readonly phase: WorkflowPhase;
   readonly now: Date;
@@ -63,6 +70,7 @@ export interface ObsidianViewSnapshot {
   readonly warnings: readonly string[];
   readonly statusMessage: string | null;
   readonly statusTone: 'info' | 'error';
+  readonly pendingTriagePrompt: PendingTriagePrompt | null;
 }
 
 export type ObsidianSnapshotListener = (snapshot: ObsidianViewSnapshot) => void;
@@ -97,6 +105,9 @@ export class ObsidianViewModel {
   private statusMessage: string | null = null;
   private statusTone: 'info' | 'error' = 'info';
   private subAgendaStack: string[] = [];
+  private triageBaselineNowIds: string[] | null = null;
+  private newTriagedNowIds: string[] = [];
+  private pendingTriagePrompt: PendingTriagePrompt | null = null;
   private lastEmittedMinuteMs: number | null = null;
   private lastEmittedState: EngineState | null = null;
   private cachedDerived: {
@@ -122,6 +133,7 @@ export class ObsidianViewModel {
     readonly warnings: readonly string[];
     readonly statusMessage: string | null;
     readonly statusTone: 'info' | 'error';
+    readonly pendingTriagePrompt: PendingTriagePrompt | null;
     readonly snapshot: ObsidianViewSnapshot;
   } | null = null;
 
@@ -266,7 +278,8 @@ export class ObsidianViewModel {
       cached.canRedo === canRedo &&
       cached.warnings === this.warnings &&
       cached.statusMessage === this.statusMessage &&
-      cached.statusTone === this.statusTone
+      cached.statusTone === this.statusTone &&
+      cached.pendingTriagePrompt === this.pendingTriagePrompt
     ) {
       return cached.snapshot;
     }
@@ -364,6 +377,7 @@ export class ObsidianViewModel {
       warnings: this.warnings,
       statusMessage: this.statusMessage,
       statusTone: this.statusTone,
+      pendingTriagePrompt: this.pendingTriagePrompt,
     };
 
     this.cachedSnapshot = {
@@ -375,6 +389,7 @@ export class ObsidianViewModel {
       warnings: this.warnings,
       statusMessage: this.statusMessage,
       statusTone: this.statusTone,
+      pendingTriagePrompt: this.pendingTriagePrompt,
       snapshot,
     };
 
@@ -416,7 +431,38 @@ export class ObsidianViewModel {
     return task;
   }
 
+  private initTriageTracking(): void {
+    if (this.triageBaselineNowIds === null) {
+      this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+      this.newTriagedNowIds = [];
+      this.pendingTriagePrompt = null;
+    }
+  }
+
+  private checkTriageFinishedPrompt(): void {
+    if (
+      this.engine.state.triageQueue.length === 0 &&
+      this.triageBaselineNowIds !== null &&
+      this.triageBaselineNowIds.length > 0 &&
+      this.newTriagedNowIds.length > 0
+    ) {
+      this.pendingTriagePrompt = {
+        baselineCount: this.triageBaselineNowIds.length,
+        newCount: this.newTriagedNowIds.length,
+        baselineNowIds: [...this.triageBaselineNowIds],
+        newNowIds: [...this.newTriagedNowIds],
+      };
+    } else if (this.engine.state.triageQueue.length === 0) {
+      this.pendingTriagePrompt = null;
+      this.triageBaselineNowIds = null;
+      this.newTriagedNowIds = [];
+    }
+  }
+
   async finishDump(): Promise<void> {
+    this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+    this.newTriagedNowIds = [];
+    this.pendingTriagePrompt = null;
     let emitted = false;
     await this.engine.finishDump(() => {
       emitted = true;
@@ -441,6 +487,11 @@ export class ObsidianViewModel {
     if (phase !== 'agenda') {
       this.subAgendaStack = [];
     }
+    if (phase === 'triage') {
+      this.initTriageTracking();
+    } else {
+      this.pendingTriagePrompt = null;
+    }
     let emitted = false;
     await this.engine.setPhase(phase, () => {
       emitted = true;
@@ -452,18 +503,24 @@ export class ObsidianViewModel {
   }
 
   async triageDecision(decision: 'now' | 'later'): Promise<void> {
+    this.initTriageTracking();
     const topId = this.engine.state.triageQueue[0];
     if (!topId) {
       return;
+    }
+    if (decision === 'now') {
+      this.newTriagedNowIds.push(topId);
     }
     const title = this.engine.state.tasks[topId]?.title ?? topId;
     let emitted = false;
     await this.engine.triageNext(decision, () => {
       emitted = true;
+      this.checkTriageFinishedPrompt();
       this.setStatus(decision === 'now' ? `→ Now: "${title}"` : `← Later: "${title}"`);
       this.emit();
     });
     if (!emitted) {
+      this.checkTriageFinishedPrompt();
       this.setStatus(decision === 'now' ? `→ Now: "${title}"` : `← Later: "${title}"`);
       this.emit();
     }
@@ -481,19 +538,59 @@ export class ObsidianViewModel {
   }
 
   async acceptAllTriage(): Promise<void> {
+    this.initTriageTracking();
     const count = this.engine.state.triageQueue.length;
     if (count === 0) {
       await this.setPhase('agenda');
       return;
     }
+    this.newTriagedNowIds.push(...this.engine.state.triageQueue);
     let emitted = false;
     await this.engine.acceptAllTriage(() => {
       emitted = true;
+      this.checkTriageFinishedPrompt();
       this.setStatus(`Accepted all ${count} item(s) into Now.`);
       this.emit();
     });
     if (!emitted) {
+      this.checkTriageFinishedPrompt();
       this.setStatus(`Accepted all ${count} item(s) into Now.`);
+      this.emit();
+    }
+  }
+
+  async commitTriageChoice(choice: 'replace' | 'append'): Promise<void> {
+    const prompt = this.pendingTriagePrompt;
+    this.pendingTriagePrompt = null;
+    this.triageBaselineNowIds = null;
+    this.newTriagedNowIds = [];
+    if (!prompt) {
+      return;
+    }
+    if (choice === 'replace') {
+      const snapshotPath = await this.engine
+        .createAgendaSnapshot(this.getNow(), prompt.baselineNowIds)
+        .catch(() => null);
+      let emitted = false;
+      await this.engine.replaceAgenda(prompt.newNowIds, () => {
+        emitted = true;
+        this.setStatus(
+          snapshotPath
+            ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).`
+            : `Replaced Agenda with ${prompt.newCount} item(s).`,
+        );
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(
+          snapshotPath
+            ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).`
+            : `Replaced Agenda with ${prompt.newCount} item(s).`,
+        );
+        this.emit();
+      }
+    } else {
+      this.setStatus(`Appended ${prompt.newCount} item(s) to Agenda.`);
       this.emit();
     }
   }
@@ -759,6 +856,22 @@ export class ObsidianViewModel {
     return doneCount;
   }
 
+  async removeFromAgenda(taskId: string): Promise<void> {
+    const subParentId = this.activeSubAgendaParentId;
+    const task = this.engine.state.tasks[taskId];
+    const title = task?.title ?? taskId;
+    let emitted = false;
+    await this.engine.removeFromAgenda(taskId, subParentId, () => {
+      emitted = true;
+      this.setStatus(`Removed "${title}" from Agenda (press Mod+Z to undo).`);
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(`Removed "${title}" from Agenda (press Mod+Z to undo).`);
+      this.emit();
+    }
+  }
+
   async deferToLater(taskId: string): Promise<void> {
     if (!this.engine.state.nowOrder.includes(taskId)) {
       this.setTransientStatus('Subtask is not in root Now agenda (< to return).');
@@ -832,6 +945,7 @@ export class ObsidianViewModel {
       this.setTransientStatus('Nothing to undo.');
       return;
     }
+    this.pendingTriagePrompt = null;
     let emitted = false;
     await this.engine.undo(() => {
       emitted = true;
@@ -849,6 +963,7 @@ export class ObsidianViewModel {
       this.setTransientStatus('Nothing to redo.');
       return;
     }
+    this.pendingTriagePrompt = null;
     let emitted = false;
     await this.engine.redo(() => {
       emitted = true;

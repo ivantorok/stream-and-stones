@@ -93,6 +93,20 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
+  // Pending Triage Replace-vs-Append Prompt captures r/R/a/A/Enter/Escape
+  if (snapshot.pendingTriagePrompt) {
+    if (!mod && !ev.altKey && (key === 'r' || key === 'R')) {
+      ev.preventDefault();
+      host.runAsync(() => host.viewModel.commitTriageChoice('replace'));
+      return;
+    }
+    if (!mod && !ev.altKey && (key === 'a' || key === 'A' || key === 'Enter' || key === 'Escape')) {
+      ev.preventDefault();
+      host.runAsync(() => host.viewModel.commitTriageChoice('append'));
+      return;
+    }
+  }
+
   // Ctrl+d finishes Brain Dump from Normal mode as well (parity with Insert mode & TUI)
   if (
     ev.ctrlKey &&
@@ -682,6 +696,14 @@ function handleAgendaKeyDown(
     host.selectedSlotKey = `task:${task.id}`;
     host.pendingFocusTarget = 'root';
     host.runAsync(() => host.viewModel.setTaskStatus(task.id, nextStatus));
+    return;
+  }
+
+  if (matchesDomAction(host, ev, 'agenda.remove')) {
+    ev.preventDefault();
+    host.selectedSlotKey = null;
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.removeFromAgenda(task.id));
     return;
   }
 

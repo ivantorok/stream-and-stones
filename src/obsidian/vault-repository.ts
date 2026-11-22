@@ -93,6 +93,15 @@ export class ObsidianVaultRepository implements TaskRepository {
     return joinVaultPath(this.tasksFolder, OBSIDIAN_META_FILENAME);
   }
 
+  async listMarkdownFileNames(): Promise<string[]> {
+    return this.vault
+      .getMarkdownFiles()
+      .filter((file) => this.isManagedMarkdownPath(file.path))
+      .map((file) =>
+        file.path.includes('/') ? file.path.slice(file.path.lastIndexOf('/') + 1) : file.path,
+      );
+  }
+
   getLegacyMetaPath(): string {
     return joinVaultPath(this.tasksFolder, LEGACY_OBSIDIAN_META_FILENAME);
   }
