@@ -1,6 +1,8 @@
+import { resolveLinkedTask, toTaskMap } from './graph.js';
 import {
   exportAgendaMarkdown as buildAgendaExportMarkdown,
   extractSingleLayerLinkedTaskIds,
+  getDirectLinkedTaskIds,
   type ExportAgendaOptions,
   type ExtractSingleLayerOptions,
   type SingleLayerLinkResult,
@@ -258,6 +260,115 @@ function rebaseSnapshotAgainstExternal(
     nowOrder,
     laterOrder,
   };
+}
+
+function insertWikilinkLineIntoBody(
+  body: string | undefined,
+  parentTitle: string,
+  newTaskId: string,
+  newTaskTitle: string,
+  allTasks: ReadonlyMap<string, TaskNode>,
+  placement: { readonly afterTaskId?: string | null; readonly beforeTaskId?: string | null },
+): string {
+  const baseBody = body !== undefined && body.length > 0 ? body : `# ${parentTitle}\n`;
+  const newLine = `- [[${newTaskId}|${newTaskTitle}]]`;
+  const hasTrailingNewline = baseBody.endsWith('\n');
+  const lines = baseBody.replace(/\r?\n$/, '').split(/\r?\n/);
+
+  const findLineIndexForTaskId = (targetId: string): number => {
+    for (let i = 0; i < lines.length; i++) {
+      const lineLinks = extractWikilinks(lines[i]!);
+      for (const link of lineLinks) {
+        if (resolveLinkedTask(link, allTasks)?.id === targetId) {
+          return i;
+        }
+      }
+    }
+    return -1;
+  };
+
+  if (placement.afterTaskId) {
+    const idx = findLineIndexForTaskId(placement.afterTaskId);
+    if (idx !== -1) {
+      lines.splice(idx + 1, 0, newLine);
+      return lines.join('\n') + (hasTrailingNewline ? '\n' : '');
+    }
+  }
+  if (placement.beforeTaskId) {
+    const idx = findLineIndexForTaskId(placement.beforeTaskId);
+    if (idx !== -1) {
+      lines.splice(idx, 0, newLine);
+      return lines.join('\n') + (hasTrailingNewline ? '\n' : '');
+    }
+  }
+
+  if (lines.length > 0 && lines[lines.length - 1]!.trim().length > 0 && !lines[lines.length - 1]!.trim().startsWith('- [[')) {
+    lines.push('');
+  }
+  lines.push(newLine);
+  return lines.join('\n') + '\n';
+}
+
+function swapLinkedLinesInBody(
+  body: string | undefined,
+  taskIdA: string,
+  taskIdB: string,
+  allTasks: ReadonlyMap<string, TaskNode>,
+): string | undefined {
+  if (!body) {
+    return body;
+  }
+  const hasTrailingNewline = body.endsWith('\n');
+  const lines = body.replace(/\r?\n$/, '').split(/\r?\n/);
+
+  let idxA = -1;
+  let idxB = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const lineLinks = extractWikilinks(lines[i]!);
+    if (lineLinks.length !== 1) {
+      continue;
+    }
+    const resolvedId = resolveLinkedTask(lineLinks[0]!, allTasks)?.id;
+    if (resolvedId === taskIdA && idxA === -1) {
+      idxA = i;
+    } else if (resolvedId === taskIdB && idxB === -1) {
+      idxB = i;
+    }
+  }
+
+  if (idxA !== -1 && idxB !== -1 && idxA !== idxB) {
+    const temp = lines[idxA]!;
+    lines[idxA] = lines[idxB]!;
+    lines[idxB] = temp;
+    return lines.join('\n') + (hasTrailingNewline ? '\n' : '');
+  }
+
+  // Fallback: swap the first inline wikilink tokens matching taskIdA and taskIdB
+  const matches = Array.from(body.matchAll(/\[\[([^[\]]+)\]\]/g));
+  let matchA: RegExpMatchArray | null = null;
+  let matchB: RegExpMatchArray | null = null;
+  for (const m of matches) {
+    const inner = m[1] ?? '';
+    const target = ((inner.split('|')[0] ?? '').split('#')[0] ?? '').trim();
+    const resolvedId = resolveLinkedTask(target, allTasks)?.id;
+    if (resolvedId === taskIdA && !matchA) {
+      matchA = m;
+    } else if (resolvedId === taskIdB && !matchB) {
+      matchB = m;
+    }
+  }
+  if (matchA && matchB && matchA.index !== undefined && matchB.index !== undefined) {
+    const first = matchA.index < matchB.index ? matchA : matchB;
+    const second = matchA.index < matchB.index ? matchB : matchA;
+    return (
+      body.slice(0, first.index) +
+      second[0] +
+      body.slice(first.index! + first[0].length, second.index) +
+      first[0] +
+      body.slice(second.index! + second[0].length)
+    );
+  }
+  return body;
 }
 
 export function createEmptyState(): EngineState {
@@ -929,6 +1040,209 @@ export class CoreStateMachine {
   ): string {
     const slots = this.getTimeline(currentTime);
     return buildAgendaExportMarkdown({
+      ...options,
+      slots,
+      exportedAt: currentTime,
+    });
+  }
+
+  /**
+   * Computes a single-layer sub-agenda timeline for `parentTaskId` using its direct linked `todo`
+   * subtasks while preserving full-workspace rollup lookups for each subtask.
+   */
+  getSubAgendaTimeline(parentTaskId: string, currentTime: Date): TimelineSlot[] {
+    const parent = this.current.tasks[parentTaskId];
+    if (!parent) {
+      return [];
+    }
+    const allTasks = Object.values(this.current.tasks);
+    const directIds = getDirectLinkedTaskIds(parent, allTasks);
+    const directTasks: TaskNode[] = [];
+    for (const id of directIds) {
+      const child = this.current.tasks[id];
+      if (child) {
+        directTasks.push(child);
+      }
+    }
+    return calculateTimeline(directTasks, currentTime, allTasks);
+  }
+
+  /**
+   * Anchors a subtask as a Stone at its calculated position inside a parent task's sub-agenda.
+   */
+  anchorAtSubAgendaPosition(
+    parentTaskId: string,
+    taskId: string,
+    currentTime: Date,
+  ): EngineState {
+    const existing = this.current.tasks[taskId];
+    if (!existing) {
+      throw new Error(`Task "${taskId}" not found.`);
+    }
+    const slots = this.getSubAgendaTimeline(parentTaskId, currentTime);
+    const slot = slots.find((s) => s.kind === 'task' && s.task.id === taskId);
+    if (!slot || slot.kind !== 'task') {
+      throw new Error(`Task "${taskId}" is not on the active sub-agenda timeline.`);
+    }
+    const dueIso = formatLocalIsoDateTime(slot.start);
+    return this.setAnchored(taskId, true, dueIso);
+  }
+
+  /**
+   * Creates a new flat task file and links it directly into `parentTaskId`'s body/links
+   * so it appears immediately inside that task's sub-agenda.
+   */
+  addSubtaskToParent(
+    parentTaskId: string,
+    rawTitle: string,
+    options: {
+      readonly afterTaskId?: string | null;
+      readonly beforeTaskId?: string | null;
+      readonly duration?: number;
+    } = {},
+    timestamp: Date = new Date(),
+  ): TaskNode {
+    const parent = this.current.tasks[parentTaskId];
+    if (!parent) {
+      throw new Error(`Parent task "${parentTaskId}" not found.`);
+    }
+    const title = rawTitle.trim();
+    if (title.length === 0) {
+      throw new Error('Cannot capture an empty thought.');
+    }
+
+    const id = this.allocateUniqueId(title, timestamp);
+    const body = `# ${title}\n`;
+    const duration =
+      options.duration !== undefined && Number.isFinite(options.duration) && options.duration >= 1
+        ? Math.round(options.duration)
+        : DEFAULT_DURATION_MINUTES;
+    const child: TaskNode = {
+      id,
+      title,
+      status: 'todo',
+      anchored: false,
+      duration,
+      links: extractWikilinks(body),
+      body,
+    };
+
+    const next = cloneState(this.current);
+    next.tasks[id] = child;
+    const allTasksMap = toTaskMap(Object.values(next.tasks));
+    const updatedParent = cloneTaskNode(parent);
+    const updatedBody = insertWikilinkLineIntoBody(
+      updatedParent.body,
+      updatedParent.title,
+      id,
+      title,
+      allTasksMap,
+      options,
+    );
+    updatedParent.body = updatedBody;
+    const extractedLinks = extractWikilinks(updatedBody);
+    updatedParent.links = extractedLinks.length > 0 ? extractedLinks : [...updatedParent.links, id];
+    next.tasks[parentTaskId] = updatedParent;
+
+    this.commit(next);
+    return child;
+  }
+
+  /**
+   * Materializes an ephemeral Ghost slot inside a task's sub-agenda by creating a new flat task
+   * with the gap's duration and linking it directly before the jumped subtask.
+   */
+  materializeGhostInSubAgenda(
+    parentTaskId: string,
+    ghost: GhostSlot,
+    rawTitle: string,
+    timestamp: Date = new Date(),
+  ): TaskNode {
+    const title = rawTitle.trim();
+    if (title.length === 0) {
+      throw new Error('Cannot materialize a Ghost slot with an empty title.');
+    }
+    return this.addSubtaskToParent(
+      parentTaskId,
+      title,
+      {
+        beforeTaskId: ghost.beforeLiquidTaskId ?? null,
+        duration: Math.max(1, Math.round(ghost.durationMinutes)),
+      },
+      timestamp,
+    );
+  }
+
+  /**
+   * Reorders a liquid subtask up (-1) or down (+1) among a parent task's direct liquid subtasks,
+   * updating both `parent.links` and the parent's Markdown wikilink order.
+   */
+  reorderSubtaskInParent(
+    parentTaskId: string,
+    taskId: string,
+    delta: -1 | 1,
+  ): EngineState {
+    const parent = this.current.tasks[parentTaskId];
+    if (!parent) {
+      throw new Error(`Parent task "${parentTaskId}" not found.`);
+    }
+    const target = this.current.tasks[taskId];
+    if (!target || target.anchored || target.status !== 'todo') {
+      return this.current;
+    }
+
+    const allTasks = Object.values(this.current.tasks);
+    const allTasksMap = toTaskMap(allTasks);
+    const directIds = getDirectLinkedTaskIds(parent, allTasks);
+    const liquidIds = directIds.filter((id) => {
+      const t = this.current.tasks[id];
+      return t !== undefined && t.status === 'todo' && !t.anchored;
+    });
+    const currentPos = liquidIds.indexOf(taskId);
+    if (currentPos === -1) {
+      return this.current;
+    }
+    const nextPos = currentPos + delta;
+    if (nextPos < 0 || nextPos >= liquidIds.length) {
+      return this.current;
+    }
+    const swapWithId = liquidIds[nextPos]!;
+
+    const updatedParent = cloneTaskNode(parent);
+    const nextBody = swapLinkedLinesInBody(updatedParent.body, taskId, swapWithId, allTasksMap);
+    if (nextBody !== undefined && nextBody !== updatedParent.body) {
+      updatedParent.body = nextBody;
+      updatedParent.links = extractWikilinks(nextBody);
+    } else {
+      const links = [...updatedParent.links];
+      const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);
+      const linkIdxB = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === swapWithId);
+      if (linkIdxA === -1 || linkIdxB === -1) {
+        return this.current;
+      }
+      const tmp = links[linkIdxA]!;
+      links[linkIdxA] = links[linkIdxB]!;
+      links[linkIdxB] = tmp;
+      updatedParent.links = links;
+    }
+
+    const next = cloneState(this.current);
+    next.tasks[parentTaskId] = updatedParent;
+    return this.commit(next);
+  }
+
+  /**
+   * Exports a task's sub-agenda timeline into a standalone Markdown file.
+   */
+  exportSubAgendaMarkdown(
+    parentTaskId: string,
+    currentTime: Date,
+    options?: Omit<ExportAgendaOptions, 'slots' | 'exportedAt'>,
+  ): string {
+    const parent = this.current.tasks[parentTaskId];
+    const slots = this.getSubAgendaTimeline(parentTaskId, currentTime);
+    return buildAgendaExportMarkdown({
+      title: parent?.title,
       ...options,
       slots,
       exportedAt: currentTime,

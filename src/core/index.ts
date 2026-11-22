@@ -101,6 +101,7 @@ export {
 export {
   backspaceAtCursor,
   canReorderLiquidTask,
+  canReorderSubAgendaLiquidTask,
   clampCursor,
   cycleWorkflowPhase,
   deleteAtCursor,

@@ -428,6 +428,15 @@ export function renderLaterDrawer(
     const actions = host.el('div', 'sns-later-actions');
     actions.appendChild(
       host.button(
+        '↳',
+        'sns-icon-btn',
+        'open-sub-agenda',
+        () => host.openSubAgenda(task.id),
+        { title: 'Open as sub-agenda (O / >)', extraAttrs: { 'data-task-id': task.id } },
+      ),
+    );
+    actions.appendChild(
+      host.button(
         '→ Now',
         'sns-ghost-btn',
         'promote',
@@ -674,6 +683,7 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         ['x / Space', 'Mark done'],
         ['d', 'Defer to Later'],
         ['Enter / o', 'Open note / Materialize ghost'],
+        ['O / >  < / BS', 'Open task as sub-agenda / Back'],
         ['E', 'Export Agenda to standalone .md'],
       ],
     },

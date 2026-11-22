@@ -36,6 +36,7 @@ export {
   type ObsidianTaskSlotView,
   type ObsidianTimelineSlotView,
   type ObsidianViewSnapshot,
+  type SubAgendaBreadcrumb,
 } from './view-model.js';
 export { VaultSyncController, type VaultSyncOptions } from './vault-sync.js';
 export {

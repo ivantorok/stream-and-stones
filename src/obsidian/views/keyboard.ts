@@ -1,5 +1,6 @@
 import {
   canReorderLiquidTask,
+  canReorderSubAgendaLiquidTask,
   stepDurationDown,
   stepDurationUp,
 } from '../../core/index.js';
@@ -374,6 +375,12 @@ function handleLaterKeyDown(
   if (key === 'o' && host.onOpenTask) {
     ev.preventDefault();
     host.runAsync(async () => host.onOpenTask!(selected.id));
+    return;
+  }
+
+  if (key === 'O' || key === '>') {
+    ev.preventDefault();
+    host.openSubAgenda(selected.id);
   }
 }
 
@@ -457,6 +464,12 @@ function handleTriageKeyDown(
     return;
   }
 
+  if ((key === 'O' || key === '>') && snapshot.triageCard) {
+    ev.preventDefault();
+    host.openSubAgenda(snapshot.triageCard.id);
+    return;
+  }
+
   if (key === 'Enter' && !snapshot.triageCard) {
     ev.preventDefault();
     host.switchToPhase('agenda');
@@ -471,11 +484,24 @@ function handleAgendaKeyDown(
   const key = ev.key;
   const timeline = snapshot.timeline;
 
-  if (key === 'Escape' && host.searchQuery.length > 0) {
+  if (key === 'Escape') {
+    if (host.searchQuery.length > 0) {
+      ev.preventDefault();
+      host.searchQuery = '';
+      host.pendingFocusTarget = 'root';
+      host.renderSnapshot(snapshot);
+      return;
+    }
+    if (snapshot.activeSubAgendaParentId) {
+      ev.preventDefault();
+      host.closeSubAgenda();
+      return;
+    }
+  }
+
+  if ((key === '<' || key === 'Backspace') && snapshot.activeSubAgendaParentId) {
     ev.preventDefault();
-    host.searchQuery = '';
-    host.pendingFocusTarget = 'root';
-    host.renderSnapshot(snapshot);
+    host.closeSubAgenda();
     return;
   }
 
@@ -569,9 +595,19 @@ function handleAgendaKeyDown(
 
   const task = selected.task;
 
+  const canReorder = (delta: -1 | 1): boolean =>
+    snapshot.activeSubAgendaParentId
+      ? canReorderSubAgendaLiquidTask(
+          host.viewModel.engine.state,
+          snapshot.activeSubAgendaParentId,
+          task.id,
+          delta,
+        )
+      : canReorderLiquidTask(host.viewModel.engine.state, task.id, delta);
+
   if (key === 'J' || (key === 'ArrowDown' && ev.shiftKey)) {
     ev.preventDefault();
-    if (!selected.anchored && canReorderLiquidTask(host.viewModel.engine.state, task.id, 1)) {
+    if (!selected.anchored && canReorder(1)) {
       host.selectedSlotKey = `task:${task.id}`;
       host.pendingFocusTarget = 'root';
     }
@@ -581,7 +617,7 @@ function handleAgendaKeyDown(
 
   if (key === 'K' || (key === 'ArrowUp' && ev.shiftKey)) {
     ev.preventDefault();
-    if (!selected.anchored && canReorderLiquidTask(host.viewModel.engine.state, task.id, -1)) {
+    if (!selected.anchored && canReorder(-1)) {
       host.selectedSlotKey = `task:${task.id}`;
       host.pendingFocusTarget = 'root';
     }
@@ -646,6 +682,12 @@ function handleAgendaKeyDown(
     host.selectedSlotKey = null;
     host.pendingFocusTarget = 'root';
     host.runAsync(() => host.viewModel.deferToLater(task.id));
+    return;
+  }
+
+  if (key === 'O' || key === '>') {
+    ev.preventDefault();
+    host.openSubAgenda(task.id);
     return;
   }
 

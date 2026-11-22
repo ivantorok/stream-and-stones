@@ -82,20 +82,92 @@ export function renderAgendaPhase(
 ): DomElement {
   const section = host.el('div', 'sns-agenda-section', undefined, { 'data-role': 'agenda-view' });
 
-  if (snapshot.timeline.length === 0) {
-    const emptyWrap = host.el('div', 'sns-empty-state');
-    emptyWrap.appendChild(host.el('div', 'sns-empty', 'Stream is clear.'));
-    emptyWrap.appendChild(
+  if (snapshot.subAgendaTrail.length > 0) {
+    const bar = host.el('div', 'sns-sub-agenda-bar', undefined, { 'data-role': 'sub-agenda-bar' });
+    bar.appendChild(
       host.button(
-        'Capture a thought',
-        'sns-ghost-btn is-accent',
-        'phase-dump',
+        '← Back',
+        'sns-ghost-btn sns-btn-compact',
+        'sub-agenda-back',
         () => {
-          host.switchToPhase('dump');
+          host.closeSubAgenda();
         },
-        { title: 'Switch to Brain Dump (1)' },
+        { title: 'Return to parent agenda (< / Backspace)' },
       ),
     );
+    const trail = host.el('div', 'sns-sub-agenda-trail');
+    trail.appendChild(
+      host.button(
+        'Agenda',
+        'sns-breadcrumb-btn',
+        'sub-agenda-root',
+        () => {
+          host.clearInlineEditors();
+          host.selectedIndex = 0;
+          host.selectedSlotKey = null;
+          host.pendingFocusTarget = 'root';
+          host.viewModel.jumpToSubAgendaDepth(0);
+        },
+        { title: 'Return to root Agenda' },
+      ),
+    );
+    for (let i = 0; i < snapshot.subAgendaTrail.length; i++) {
+      const crumb = snapshot.subAgendaTrail[i]!;
+      trail.appendChild(host.el('span', 'sns-breadcrumb-sep', '›'));
+      if (i === snapshot.subAgendaTrail.length - 1) {
+        trail.appendChild(host.el('span', 'sns-breadcrumb-current', crumb.title));
+      } else {
+        const depth = i + 1;
+        trail.appendChild(
+          host.button(
+            crumb.title,
+            'sns-breadcrumb-btn',
+            'sub-agenda-jump',
+            () => {
+              host.clearInlineEditors();
+              host.selectedIndex = 0;
+              host.selectedSlotKey = null;
+              host.pendingFocusTarget = 'root';
+              host.viewModel.jumpToSubAgendaDepth(depth);
+            },
+            { extraAttrs: { 'data-depth': String(depth) } },
+          ),
+        );
+      }
+    }
+    bar.appendChild(trail);
+    section.appendChild(bar);
+  }
+
+  if (snapshot.timeline.length === 0) {
+    const emptyWrap = host.el('div', 'sns-empty-state');
+    if (snapshot.activeSubAgendaParentId) {
+      emptyWrap.appendChild(host.el('div', 'sns-empty', 'No linked subtasks yet.'));
+      emptyWrap.appendChild(
+        host.button(
+          'Add subtask',
+          'sns-ghost-btn is-accent',
+          'sub-agenda-add',
+          () => {
+            host.openAppendEditor(host.viewModel.getSnapshot());
+          },
+          { title: 'Add linked subtask (a)' },
+        ),
+      );
+    } else {
+      emptyWrap.appendChild(host.el('div', 'sns-empty', 'Stream is clear.'));
+      emptyWrap.appendChild(
+        host.button(
+          'Capture a thought',
+          'sns-ghost-btn is-accent',
+          'phase-dump',
+          () => {
+            host.switchToPhase('dump');
+          },
+          { title: 'Switch to Brain Dump (1)' },
+        ),
+      );
+    }
     section.appendChild(emptyWrap);
     return section;
   }
@@ -362,6 +434,18 @@ export function renderTaskCard(
           title: slot.anchored
             ? 'Unanchor back to Liquid (s)'
             : 'Anchor as Stone at current position (s)',
+          extraAttrs: { 'data-task-id': slot.task.id },
+        },
+      ),
+    );
+    actions.appendChild(
+      host.button(
+        '↳',
+        'sns-icon-btn',
+        'open-sub-agenda',
+        () => host.openSubAgenda(slot.task.id),
+        {
+          title: 'Open as sub-agenda (O / >)',
           extraAttrs: { 'data-task-id': slot.task.id },
         },
       ),

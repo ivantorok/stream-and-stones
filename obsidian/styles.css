@@ -774,6 +774,52 @@
   flex-shrink: 0;
 }
 
+/* Sub-agenda Breadcrumb Bar */
+.sns-sub-agenda-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: 0.85em;
+  flex-wrap: wrap;
+}
+
+.sns-sub-agenda-trail {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sns-root button.sns-breadcrumb-btn {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: inherit;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.sns-root button.sns-breadcrumb-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.sns-breadcrumb-sep {
+  color: var(--text-faint);
+}
+
+.sns-breadcrumb-current {
+  color: var(--text-normal);
+  font-weight: 600;
+  padding: 2px 4px;
+}
+
 /* Later Drawer */
 .sns-later-drawer {
   margin-top: 8px;

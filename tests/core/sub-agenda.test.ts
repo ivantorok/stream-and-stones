@@ -1,0 +1,187 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
+import { formatTimeline, type TaskNode } from '../../src/core/index.js';
+import { BrowserMemoryVault } from '../../src/demo/browser-vault.js';
+import {
+  DEFAULT_OBSIDIAN_SETTINGS,
+  StreamAndStonesPluginController,
+} from '../../src/obsidian/index.js';
+import { renderTui, stripAnsi, TuiController } from '../../src/tui/index.js';
+
+function at(hour: number, minute: number): Date {
+  return new Date(2026, 10, 22, hour, minute, 0, 0);
+}
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
+  it('supports nested single-layer sub-agendas, subtask quick-add, reordering, stone anchoring, ghost materialization, and returning to parent in TUI', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-sub-agenda-'));
+    tempDirs.push(dir);
+
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    const project = await engine.captureThought('Launch v2', at(17, 23));
+    const subA = await engine.captureThought('Write Docs', at(17, 23));
+    const subB = await engine.captureThought('Record Video', at(17, 23));
+    const grandChild = await engine.captureThought('Trim Audio', at(17, 23));
+    await engine.updateTaskBody(subB.id, `# Record Video\n\n- [[${grandChild.id}|Trim Audio]]\n`);
+    await engine.updateTaskBody(
+      project.id,
+      `# Launch v2\n\n- [[${subA.id}|Write Docs]]\n- [[${subB.id}|Record Video]]\n`,
+    );
+    await engine.finishDump();
+    await engine.triageNext('now'); // Launch v2 -> Now
+    await engine.triageNext('later'); // subA
+    await engine.triageNext('later'); // subB
+    await engine.triageNext('later'); // grandChild
+
+    const openedFiles: string[] = [];
+    const controller = new TuiController(engine, dir, () => at(17, 23), {
+      onOpenTaskFile: (filePath) => {
+        openedFiles.push(filePath);
+      },
+    });
+
+    // 'o' still opens the task file for editing
+    await controller.handleKey({ sequence: 'o' });
+    expect(openedFiles.length).toBe(1);
+    expect(openedFiles[0]).toContain(`${project.id}.md`);
+
+    // '>' opens the task as a single-layer sub-agenda (shows subA and subB, NOT grandChild directly,
+    // while subB's rollup duration still includes grandChild = 60m!)
+    await controller.handleKey({ sequence: '>' });
+    expect(controller.getActiveSubAgendaParentId()).toBe(project.id);
+    const subSlots = controller.getTimeline();
+    expect(formatTimeline(subSlots)).toBe(
+      [
+        '17:23 - 17:53 [TASK] Write Docs (30m)',
+        '17:53 - 18:53 [TASK] Record Video (60m)',
+      ].join('\n'),
+    );
+
+    // Breadcrumb renders in TUI
+    const screen = stripAnsi(
+      renderTui(engine.state, controller.ui, subSlots, at(17, 23), engine.canUndo, engine.canRedo),
+    );
+    expect(screen).toContain('Agenda › Launch v2');
+
+    // Reorder subtask down ('J'): swaps Write Docs and Record Video in parent's body/links
+    await controller.handleKey({ sequence: 'J' });
+    expect(formatTimeline(controller.getTimeline())).toBe(
+      [
+        '17:23 - 18:23 [TASK] Record Video (60m)',
+        '18:23 - 18:53 [TASK] Write Docs (30m)',
+      ].join('\n'),
+    );
+
+    // Quick-add ('a') inside sub-agenda creates flat .md subtask AND links it into Launch v2
+    await controller.handleKey({ sequence: 'a' });
+    for (const ch of 'Publish Post') {
+      await controller.handleKey({ sequence: ch });
+    }
+    await controller.handleKey({ name: 'return' });
+    expect(controller.getTimeline().map((s) => (s.kind === 'task' ? s.task.title : 'ghost'))).toEqual([
+      'Record Video',
+      'Write Docs',
+      'Publish Post',
+    ]);
+
+    // Drill one level deeper into Record Video ('g' -> index 0, 'O' -> open sub-agenda)
+    await controller.handleKey({ sequence: 'g' });
+    await controller.handleKey({ sequence: 'O' });
+    expect(controller.getActiveSubAgendaParentId()).toBe(subB.id);
+    expect(controller.getTimeline().map((s) => (s.kind === 'task' ? s.task.title : 'ghost'))).toEqual([
+      'Trim Audio',
+    ]);
+
+    // '<' pops back one level to Launch v2; Backspace pops back to root Agenda
+    await controller.handleKey({ sequence: '<' });
+    expect(controller.getActiveSubAgendaParentId()).toBe(project.id);
+    await controller.handleKey({ name: 'backspace' });
+    expect(controller.getActiveSubAgendaParentId()).toBeNull();
+    // Root agenda still intact!
+    expect(engine.state.nowOrder).toEqual([project.id]);
+  });
+
+  it('supports opening tasks as sub-agendas in Obsidian ViewModel with stone anchoring, ghost materialization, and breadcrumb trail', async () => {
+    const vault = new BrowserMemoryVault();
+    let savedSettings = { ...DEFAULT_OBSIDIAN_SETTINGS };
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => savedSettings,
+      saveSettings: async (next) => {
+        savedSettings = next;
+      },
+      nowFn: () => at(17, 23),
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    await controller.load();
+    const vm = controller.viewModel;
+
+    const parent = (await vm.submitDumpLine('Quarterly Review')) as TaskNode;
+    const prep = (await vm.submitDumpLine('Gather Metrics')) as TaskNode;
+    const sync = (await vm.submitDumpLine('Leadership Sync')) as TaskNode;
+    const follow = (await vm.submitDumpLine('Send Summary')) as TaskNode;
+
+    await vm.updateTaskBody(
+      parent.id,
+      `# Quarterly Review\n\n- [[${prep.id}]]\n- [[${sync.id}]]\n- [[${follow.id}]]\n`,
+    );
+    await vm.finishDump();
+    await vm.triageDecision('now'); // parent
+    await vm.triageDecision('later');
+    await vm.triageDecision('later');
+    await vm.triageDecision('later');
+
+    // Open Quarterly Review as sub-agenda
+    await vm.openSubAgenda(parent.id);
+    expect(vm.getSnapshot().activeSubAgendaParentId).toBe(parent.id);
+    expect(vm.getSnapshot().subAgendaTrail).toEqual([
+      { id: parent.id, title: 'Quarterly Review' },
+    ]);
+
+    // Anchor Leadership Sync at 18:00 inside sub-agenda -> creates 7m Ghost before it!
+    await vm.anchorStone(sync.id, '18:00');
+    const subSnap = vm.getSnapshot();
+    expect(subSnap.timeline.map((s) => s.kind)).toEqual(['task', 'ghost', 'task', 'task']);
+
+    // Materialize the Ghost directly inside the sub-agenda -> creates flat task & links it into parent!
+    const ghostSlot = subSnap.timeline[1]!;
+    expect(ghostSlot.kind).toBe('ghost');
+    if (ghostSlot.kind === 'ghost') {
+      const filled = await vm.materializeGhost(ghostSlot.ghost, 'Check Slides');
+      expect(filled.duration).toBe(7);
+      expect(controller.engine.state.tasks[parent.id]?.links).toContain(filled.id);
+    }
+
+    // Export sub-agenda to standalone Markdown
+    const subExport = vm.exportAgendaMarkdown();
+    expect(subExport).toContain('# Quarterly Review');
+    expect(subExport).toContain(`[[${prep.id}|Gather Metrics]]`);
+    expect(subExport).toContain('[[check-slides|Check Slides]]');
+
+    // Jump back to root Agenda
+    vm.jumpToSubAgendaDepth(0);
+    expect(vm.getSnapshot().activeSubAgendaParentId).toBeNull();
+    expect(vm.getSnapshot().timeline.map((s) => (s.kind === 'task' ? s.task.id : 'ghost'))).toEqual([
+      parent.id,
+    ]);
+
+    controller.unload();
+  });
+});

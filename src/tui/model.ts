@@ -55,6 +55,8 @@ export interface TuiUiState {
   statusMessage: string | null;
   statusTone: 'info' | 'error';
   workspaceDir: string;
+  /** Stack of parent task IDs when drilling into tasks as sub-agendas. */
+  subAgendaStack: string[];
 }
 
 export function createInitialUiState(workspaceDir: string): TuiUiState {
@@ -74,6 +76,7 @@ export function createInitialUiState(workspaceDir: string): TuiUiState {
     statusMessage: null,
     statusTone: 'info',
     workspaceDir,
+    subAgendaStack: [],
   };
 }
 

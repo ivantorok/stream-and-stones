@@ -133,6 +133,10 @@ export class PersistentEngine {
     return this.machine.getTimeline(currentTime);
   }
 
+  getSubAgendaTimeline(parentTaskId: string, currentTime: Date): TimelineSlot[] {
+    return this.machine.getSubAgendaTimeline(parentTaskId, currentTime);
+  }
+
   private async persistDiff(prev: EngineState, next: EngineState): Promise<void> {
     if (prev === next) {
       return;
@@ -237,6 +241,56 @@ export class PersistentEngine {
 
   async anchorAtCurrentPosition(taskId: string, currentTime: Date): Promise<EngineState> {
     return this.run(() => this.machine.anchorAtCurrentPosition(taskId, currentTime));
+  }
+
+  async anchorAtSubAgendaPosition(
+    parentTaskId: string,
+    taskId: string,
+    currentTime: Date,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.anchorAtSubAgendaPosition(parentTaskId, taskId, currentTime));
+  }
+
+  async addSubtaskToParent(
+    parentTaskId: string,
+    rawTitle: string,
+    options: {
+      readonly afterTaskId?: string | null;
+      readonly beforeTaskId?: string | null;
+      readonly duration?: number;
+    } = {},
+    timestamp: Date = new Date(),
+  ): Promise<TaskNode> {
+    return this.run(() =>
+      this.machine.addSubtaskToParent(parentTaskId, rawTitle, options, timestamp),
+    );
+  }
+
+  async materializeGhostInSubAgenda(
+    parentTaskId: string,
+    ghost: GhostSlot,
+    rawTitle: string,
+    timestamp: Date = new Date(),
+  ): Promise<TaskNode> {
+    return this.run(() =>
+      this.machine.materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp),
+    );
+  }
+
+  async reorderSubtaskInParent(
+    parentTaskId: string,
+    taskId: string,
+    delta: -1 | 1,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.reorderSubtaskInParent(parentTaskId, taskId, delta));
+  }
+
+  exportSubAgendaMarkdown(
+    parentTaskId: string,
+    currentTime: Date,
+    options?: Omit<ExportAgendaOptions, 'slots' | 'exportedAt'>,
+  ): string {
+    return this.machine.exportSubAgendaMarkdown(parentTaskId, currentTime, options);
   }
 
   async setStatus(taskId: string, status: 'todo' | 'done'): Promise<EngineState> {

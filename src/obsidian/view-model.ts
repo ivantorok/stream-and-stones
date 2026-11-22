@@ -1,4 +1,5 @@
 import {
+  canReorderSubAgendaLiquidTask,
   floorToMinute,
   formatHHMM,
   formatQuickAddStatus,
@@ -41,6 +42,11 @@ export interface ObsidianGhostSlotView {
 
 export type ObsidianTimelineSlotView = ObsidianTaskSlotView | ObsidianGhostSlotView;
 
+export interface SubAgendaBreadcrumb {
+  readonly id: string;
+  readonly title: string;
+}
+
 export interface ObsidianViewSnapshot {
   readonly phase: WorkflowPhase;
   readonly now: Date;
@@ -50,6 +56,8 @@ export interface ObsidianViewSnapshot {
   readonly triageUpcoming: readonly TaskNode[];
   readonly timeline: readonly ObsidianTimelineSlotView[];
   readonly laterTasks: readonly TaskNode[];
+  readonly subAgendaTrail: readonly SubAgendaBreadcrumb[];
+  readonly activeSubAgendaParentId: string | null;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   readonly warnings: readonly string[];
@@ -88,11 +96,13 @@ export class ObsidianViewModel {
   private warnings: readonly string[];
   private statusMessage: string | null = null;
   private statusTone: 'info' | 'error' = 'info';
+  private subAgendaStack: string[] = [];
   private lastEmittedMinuteMs: number | null = null;
   private lastEmittedState: EngineState | null = null;
   private cachedDerived: {
     readonly state: EngineState;
     readonly minuteMs: number;
+    readonly subAgendaKey: string;
     readonly now: Date;
     readonly nowFormatted: string;
     readonly triageCard: TaskNode | null;
@@ -100,10 +110,13 @@ export class ObsidianViewModel {
     readonly triageUpcoming: readonly TaskNode[];
     readonly timeline: readonly ObsidianTimelineSlotView[];
     readonly laterTasks: readonly TaskNode[];
+    readonly subAgendaTrail: readonly SubAgendaBreadcrumb[];
+    readonly activeSubAgendaParentId: string | null;
   } | null = null;
   private cachedSnapshot: {
     readonly state: EngineState;
     readonly minuteMs: number;
+    readonly subAgendaKey: string;
     readonly canUndo: boolean;
     readonly canRedo: boolean;
     readonly warnings: readonly string[];
@@ -164,12 +177,80 @@ export class ObsidianViewModel {
     this.emit();
   }
 
+  private pruneSubAgendaStack(state: EngineState = this.engine.state): void {
+    while (
+      this.subAgendaStack.length > 0 &&
+      !state.tasks[this.subAgendaStack[this.subAgendaStack.length - 1]!]
+    ) {
+      this.subAgendaStack.pop();
+    }
+  }
+
+  get activeSubAgendaParentId(): string | null {
+    this.pruneSubAgendaStack();
+    return this.subAgendaStack.length > 0
+      ? this.subAgendaStack[this.subAgendaStack.length - 1]!
+      : null;
+  }
+
+  async openSubAgenda(taskId: string): Promise<void> {
+    const task = this.engine.state.tasks[taskId];
+    if (!task) {
+      return;
+    }
+    const existingIdx = this.subAgendaStack.indexOf(taskId);
+    if (existingIdx !== -1) {
+      this.subAgendaStack = this.subAgendaStack.slice(0, existingIdx + 1);
+    } else {
+      this.subAgendaStack = [...this.subAgendaStack, taskId];
+    }
+    if (this.engine.state.phase !== 'agenda') {
+      await this.engine.setPhase('agenda');
+    }
+    this.setStatus(t('status.openedSubAgenda', { title: task.title }));
+    this.emit();
+  }
+
+  closeSubAgenda(): boolean {
+    this.pruneSubAgendaStack();
+    if (this.subAgendaStack.length === 0) {
+      return false;
+    }
+    this.subAgendaStack = this.subAgendaStack.slice(0, -1);
+    const parentId = this.activeSubAgendaParentId;
+    const target = parentId
+      ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
+      : t('phase.agenda');
+    this.setStatus(t('status.closedSubAgenda', { target }));
+    this.emit();
+    return true;
+  }
+
+  jumpToSubAgendaDepth(depth: number): void {
+    this.pruneSubAgendaStack();
+    const clamped = Math.max(0, Math.min(this.subAgendaStack.length, Math.floor(depth)));
+    if (clamped === this.subAgendaStack.length) {
+      return;
+    }
+    this.subAgendaStack = this.subAgendaStack.slice(0, clamped);
+    const parentId = this.activeSubAgendaParentId;
+    const target = parentId
+      ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
+      : t('phase.agenda');
+    this.setStatus(t('status.closedSubAgenda', { target }));
+    this.emit();
+  }
+
   getNow(): Date {
     return floorToMinute(this.nowFn());
   }
 
   getSnapshot(): ObsidianViewSnapshot {
     const state = this.engine.state;
+    this.pruneSubAgendaStack(state);
+    const subAgendaKey = this.subAgendaStack.join('\0');
+    const activeSubAgendaParentId =
+      this.subAgendaStack.length > 0 ? this.subAgendaStack[this.subAgendaStack.length - 1]! : null;
     const now = this.getNow();
     const minuteMs = now.getTime();
     const canUndo = this.engine.canUndo;
@@ -180,6 +261,7 @@ export class ObsidianViewModel {
       cached !== null &&
       cached.state === state &&
       cached.minuteMs === minuteMs &&
+      cached.subAgendaKey === subAgendaKey &&
       cached.canUndo === canUndo &&
       cached.canRedo === canRedo &&
       cached.warnings === this.warnings &&
@@ -190,8 +272,15 @@ export class ObsidianViewModel {
     }
 
     let derived = this.cachedDerived;
-    if (derived === null || derived.state !== state || derived.minuteMs !== minuteMs) {
-      const rawSlots = this.engine.getTimeline(now);
+    if (
+      derived === null ||
+      derived.state !== state ||
+      derived.minuteMs !== minuteMs ||
+      derived.subAgendaKey !== subAgendaKey
+    ) {
+      const rawSlots = activeSubAgendaParentId
+        ? this.engine.getSubAgendaTimeline(activeSubAgendaParentId, now)
+        : this.engine.getTimeline(now);
 
       const timeline: ObsidianTimelineSlotView[] = rawSlots.map((slot) => {
         if (slot.kind === 'ghost') {
@@ -237,9 +326,15 @@ export class ObsidianViewModel {
         }
       }
 
+      const subAgendaTrail: SubAgendaBreadcrumb[] = this.subAgendaStack.map((id) => ({
+        id,
+        title: state.tasks[id]?.title ?? id,
+      }));
+
       derived = {
         state,
         minuteMs,
+        subAgendaKey,
         now,
         nowFormatted: formatHHMM(now),
         triageCard,
@@ -247,6 +342,8 @@ export class ObsidianViewModel {
         triageUpcoming,
         timeline,
         laterTasks,
+        subAgendaTrail,
+        activeSubAgendaParentId,
       };
       this.cachedDerived = derived;
     }
@@ -260,6 +357,8 @@ export class ObsidianViewModel {
       triageUpcoming: derived.triageUpcoming,
       timeline: derived.timeline,
       laterTasks: derived.laterTasks,
+      subAgendaTrail: derived.subAgendaTrail,
+      activeSubAgendaParentId: derived.activeSubAgendaParentId,
       canUndo,
       canRedo,
       warnings: this.warnings,
@@ -270,6 +369,7 @@ export class ObsidianViewModel {
     this.cachedSnapshot = {
       state,
       minuteMs,
+      subAgendaKey,
       canUndo,
       canRedo,
       warnings: this.warnings,
@@ -320,6 +420,9 @@ export class ObsidianViewModel {
   }
 
   async setPhase(phase: WorkflowPhase): Promise<void> {
+    if (phase !== 'agenda') {
+      this.subAgendaStack = [];
+    }
     await this.engine.setPhase(phase);
     this.emit();
   }
@@ -365,6 +468,21 @@ export class ObsidianViewModel {
     if (trimmed.length === 0) {
       return null;
     }
+    const subParentId = placement.target === 'now-after' ? this.activeSubAgendaParentId : null;
+    if (subParentId && placement.target === 'now-after') {
+      const child = await this.engine.addSubtaskToParent(
+        subParentId,
+        trimmed,
+        {
+          afterTaskId: placement.afterTaskId,
+          beforeTaskId: placement.beforeTaskId,
+        },
+        this.nowFn(),
+      );
+      this.setStatus(t('status.addedSubtask', { title: child.title }));
+      this.emit();
+      return child;
+    }
     const task = await this.engine.insertThought(trimmed, placement, this.nowFn());
     this.setStatus(formatQuickAddStatus(task.title, placement));
     this.emit();
@@ -381,6 +499,19 @@ export class ObsidianViewModel {
       this.setTransientStatus(
         'Stones are ordered chronologically by due time (press S to reschedule or s to unanchor).',
       );
+      return;
+    }
+    const subParentId = this.activeSubAgendaParentId;
+    if (subParentId) {
+      if (!canReorderSubAgendaLiquidTask(state, subParentId, taskId, delta)) {
+        this.setTransientStatus(
+          delta < 0 ? 'Already at top of sub-agenda.' : 'Already at bottom of sub-agenda.',
+        );
+        return;
+      }
+      await this.engine.reorderSubtaskInParent(subParentId, taskId, delta);
+      this.setStatus(`Moved "${target.title}" ${delta > 0 ? 'down' : 'up'}.`);
+      this.emit();
       return;
     }
     const targetNowIndex = getLiquidReorderTargetIndex(state, taskId, delta);
@@ -416,7 +547,12 @@ export class ObsidianViewModel {
 
   async anchorStoneAtCurrentPosition(taskId: string): Promise<void> {
     try {
-      await this.engine.anchorAtCurrentPosition(taskId, this.getNow());
+      const subParentId = this.activeSubAgendaParentId;
+      if (subParentId) {
+        await this.engine.anchorAtSubAgendaPosition(subParentId, taskId, this.getNow());
+      } else {
+        await this.engine.anchorAtCurrentPosition(taskId, this.getNow());
+      }
       const updated = this.engine.state.tasks[taskId];
       const title = updated?.title ?? taskId;
       const hhmm = updated?.due ? updated.due.slice(11, 16) : '';
@@ -434,9 +570,11 @@ export class ObsidianViewModel {
       const now = this.getNow();
       let refDate = referenceDate;
       if (!refDate) {
-        const slot = this.engine
-          .getTimeline(now)
-          .find((s) => s.kind === 'task' && s.task.id === taskId);
+        const subParentId = this.activeSubAgendaParentId;
+        const slots = subParentId
+          ? this.engine.getSubAgendaTimeline(subParentId, now)
+          : this.engine.getTimeline(now);
+        const slot = slots.find((s) => s.kind === 'task' && s.task.id === taskId);
         refDate = slot?.kind === 'task' ? slot.start : now;
       }
       const dueIso = parseDueInput(rawDueInput, refDate);
@@ -459,7 +597,10 @@ export class ObsidianViewModel {
   }
 
   async materializeGhost(ghost: GhostSlot, rawTitle: string): Promise<TaskNode> {
-    const task = await this.engine.materializeGhost(ghost, rawTitle, this.nowFn());
+    const subParentId = this.activeSubAgendaParentId;
+    const task = subParentId
+      ? await this.engine.materializeGhostInSubAgenda(subParentId, ghost, rawTitle, this.nowFn())
+      : await this.engine.materializeGhost(ghost, rawTitle, this.nowFn());
     this.setStatus(`Materialized Ghost (${task.duration}m) → "${task.title}".`);
     this.emit();
     return task;
@@ -538,6 +679,7 @@ export class ObsidianViewModel {
     targetPhase: 'triage' | 'agenda',
     sourceLabel?: string,
   ): Promise<SingleLayerLinkResult> {
+    this.subAgendaStack = [];
     const result = await this.engine.loadFromLinkFile(markdown, targetPhase);
     const phaseLabel = targetPhase === 'triage' ? 'Triage' : 'Agenda';
     const unresolvedNote =
@@ -556,10 +698,18 @@ export class ObsidianViewModel {
   }
 
   /**
-   * Generates standalone Markdown for the current Agenda timeline so it can be saved
-   * and reloaded later into Triage or Agenda.
+   * Generates standalone Markdown for the current Agenda (or active Sub-agenda) timeline
+   * so it can be saved and reloaded later into Triage or Agenda.
    */
   exportAgendaMarkdown(title?: string): string {
+    const subParentId = this.activeSubAgendaParentId;
+    if (subParentId) {
+      return this.engine.exportSubAgendaMarkdown(
+        subParentId,
+        this.getNow(),
+        title ? { title } : undefined,
+      );
+    }
     return this.engine.exportAgendaMarkdown(this.getNow(), title ? { title } : undefined);
   }
 

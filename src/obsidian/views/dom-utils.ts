@@ -64,6 +64,7 @@ export interface RendererDomRefs {
   keyhintsEl: DomElement | null;
   lastRenderedPhase: WorkflowPhase | null;
   lastRenderedState: EngineState | null;
+  lastRenderedSubAgendaParentId: string | null;
   lastRenderedLaterOpen: boolean;
   lastRenderedHelpOpen: boolean;
   lastRenderedStatusMessage: string | null;
@@ -97,6 +98,7 @@ export function createEmptyDomRefs(): RendererDomRefs {
     keyhintsEl: null,
     lastRenderedPhase: null,
     lastRenderedState: null,
+    lastRenderedSubAgendaParentId: null,
     lastRenderedLaterOpen: false,
     lastRenderedHelpOpen: false,
     lastRenderedStatusMessage: null,
@@ -177,6 +179,8 @@ export interface RendererHost {
   openGhostEditor(slot: ObsidianGhostSlotView): void;
   openSearchEditor(): void;
   openAppendEditor(snapshot?: ObsidianViewSnapshot): void;
+  openSubAgenda(taskId: string): void;
+  closeSubAgenda(): void;
   toggleLaterDrawer(snapshot?: ObsidianViewSnapshot): void;
   toggleHelpOverlay(snapshot?: ObsidianViewSnapshot): void;
   clearInlineEditors(): void;

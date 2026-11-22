@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import {
   backspaceAtCursor,
+  canReorderSubAgendaLiquidTask,
   clampCursor,
   cycleWorkflowPhase,
   deleteAtCursor,
@@ -161,6 +162,7 @@ export class TuiController {
   private cachedTimeline: {
     readonly state: EngineState;
     readonly minuteMs: number;
+    readonly subAgendaParentId: string | null;
     readonly slots: TimelineSlot[];
   } | null = null;
 
@@ -181,20 +183,77 @@ export class TuiController {
     return floorToMinute(this.nowFn());
   }
 
+  getActiveSubAgendaParentId(): string | null {
+    const tasks = this.engine.state.tasks;
+    // Prune any stack entries whose tasks were deleted on disk/undo
+    while (
+      this.ui.subAgendaStack.length > 0 &&
+      !tasks[this.ui.subAgendaStack[this.ui.subAgendaStack.length - 1]!]
+    ) {
+      this.ui.subAgendaStack.pop();
+    }
+    return this.ui.subAgendaStack.length > 0
+      ? this.ui.subAgendaStack[this.ui.subAgendaStack.length - 1]!
+      : null;
+  }
+
+  async openTaskAsSubAgenda(taskId: string): Promise<void> {
+    const task = this.engine.state.tasks[taskId];
+    if (!task) {
+      return;
+    }
+    const currentParent = this.getActiveSubAgendaParentId();
+    if (currentParent === taskId) {
+      return;
+    }
+    const existingIdx = this.ui.subAgendaStack.indexOf(taskId);
+    if (existingIdx !== -1) {
+      this.ui.subAgendaStack.splice(existingIdx + 1);
+    } else {
+      this.ui.subAgendaStack.push(taskId);
+    }
+    this.ui.showLater = false;
+    this.ui.searchQuery = '';
+    this.ui.selectedIndex = 0;
+    if (this.engine.state.phase !== 'agenda') {
+      await this.engine.setPhase('agenda');
+    }
+    this.setStatus(t('status.openedSubAgenda', { title: task.title }));
+  }
+
+  closeSubAgenda(): boolean {
+    if (this.ui.subAgendaStack.length === 0) {
+      return false;
+    }
+    this.ui.subAgendaStack.pop();
+    this.ui.searchQuery = '';
+    this.ui.selectedIndex = 0;
+    const parentId = this.getActiveSubAgendaParentId();
+    const targetTitle = parentId
+      ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
+      : t('phase.agenda');
+    this.setStatus(t('status.closedSubAgenda', { target: targetTitle }));
+    return true;
+  }
+
   getTimeline(): TimelineSlot[] {
     const state = this.engine.state;
     const now = this.getNow();
     const minuteMs = now.getTime();
+    const subAgendaParentId = this.getActiveSubAgendaParentId();
     let slots: TimelineSlot[];
     if (
       this.cachedTimeline !== null &&
       this.cachedTimeline.state === state &&
-      this.cachedTimeline.minuteMs === minuteMs
+      this.cachedTimeline.minuteMs === minuteMs &&
+      this.cachedTimeline.subAgendaParentId === subAgendaParentId
     ) {
       slots = this.cachedTimeline.slots;
     } else {
-      slots = this.engine.getTimeline(now);
-      this.cachedTimeline = { state, minuteMs, slots };
+      slots = subAgendaParentId
+        ? this.engine.getSubAgendaTimeline(subAgendaParentId, now)
+        : this.engine.getTimeline(now);
+      this.cachedTimeline = { state, minuteMs, subAgendaParentId, slots };
     }
     clampUiSelection(this.ui, state, slots);
     return slots;
@@ -306,6 +365,9 @@ export class TuiController {
   }
 
   private openAppendPrompt(): void {
+    const subParentId = !this.ui.showLater && this.engine.state.phase === 'agenda'
+      ? this.getActiveSubAgendaParentId()
+      : null;
     const laterIds = this.ui.showLater ? getActiveLaterTaskIds(this.engine.state) : [];
     const selectedLaterTaskId = laterIds[this.ui.laterSelectedIndex] ?? null;
     const timeline = this.ui.showLater || this.engine.state.phase === 'triage' ? [] : this.getTimeline();
@@ -322,7 +384,7 @@ export class TuiController {
       buffer: '',
       cursor: 0,
       placement: resolved.placement,
-      promptLabel: resolved.promptLabel,
+      promptLabel: subParentId ? t('quickAdd.subAgenda.label') : resolved.promptLabel,
     };
   }
 
@@ -377,6 +439,9 @@ export class TuiController {
   private async switchToPhase(phase: WorkflowPhase): Promise<void> {
     this.ui.showLater = false;
     this.ui.searchQuery = '';
+    if (phase !== 'agenda') {
+      this.ui.subAgendaStack.length = 0;
+    }
     if (phase === 'dump') {
       this.ui.dumpEditing = true;
     }
@@ -622,23 +687,44 @@ export class TuiController {
             this.setStatus('Empty thought ignored.');
             return 'continue';
           }
-          const task = await this.engine.insertThought(value, mode.placement, this.nowFn());
-          if (mode.placement.target === 'now-after') {
-            const nextSlots = this.getTimeline();
-            const insertedIdx = nextSlots.findIndex(
-              (s) => s.kind === 'task' && s.task.id === task.id,
+          const subParentId =
+            mode.placement.target === 'now-after' ? this.getActiveSubAgendaParentId() : null;
+          if (subParentId) {
+            const placement = mode.placement as {
+              readonly target: 'now-after';
+              readonly afterTaskId?: string | null;
+              readonly beforeTaskId?: string | null;
+            };
+            const child = await this.engine.addSubtaskToParent(
+              subParentId,
+              value,
+              {
+                afterTaskId: placement.afterTaskId,
+                beforeTaskId: placement.beforeTaskId,
+              },
+              this.nowFn(),
             );
-            if (insertedIdx !== -1) {
-              this.ui.selectedIndex = insertedIdx;
+            this.followTaskInTimeline(child.id);
+            this.setStatus(t('status.addedSubtask', { title: child.title }));
+          } else {
+            const task = await this.engine.insertThought(value, mode.placement, this.nowFn());
+            if (mode.placement.target === 'now-after') {
+              const nextSlots = this.getTimeline();
+              const insertedIdx = nextSlots.findIndex(
+                (s) => s.kind === 'task' && s.task.id === task.id,
+              );
+              if (insertedIdx !== -1) {
+                this.ui.selectedIndex = insertedIdx;
+              }
+            } else if (mode.placement.target === 'later-after') {
+              const laterIds = getActiveLaterTaskIds(this.engine.state);
+              const insertedIdx = laterIds.indexOf(task.id);
+              if (insertedIdx !== -1) {
+                this.ui.laterSelectedIndex = insertedIdx;
+              }
             }
-          } else if (mode.placement.target === 'later-after') {
-            const laterIds = getActiveLaterTaskIds(this.engine.state);
-            const insertedIdx = laterIds.indexOf(task.id);
-            if (insertedIdx !== -1) {
-              this.ui.laterSelectedIndex = insertedIdx;
-            }
+            this.setStatus(formatQuickAddStatus(task.title, mode.placement));
           }
-          this.setStatus(formatQuickAddStatus(task.title, mode.placement));
         } else if (mode.kind === 'materialize') {
           if (value.length === 0) {
             this.setStatus('Empty title ignored.');
@@ -651,7 +737,15 @@ export class TuiController {
               slot.beforeLiquidTaskId === mode.ghost.beforeLiquidTaskId,
           );
           const ghostToMaterialize = freshGhost?.kind === 'ghost' ? freshGhost : mode.ghost;
-          const task = await this.engine.materializeGhost(ghostToMaterialize, value, this.nowFn());
+          const subParentId = this.getActiveSubAgendaParentId();
+          const task = subParentId
+            ? await this.engine.materializeGhostInSubAgenda(
+                subParentId,
+                ghostToMaterialize,
+                value,
+                this.nowFn(),
+              )
+            : await this.engine.materializeGhost(ghostToMaterialize, value, this.nowFn());
           this.followTaskInTimeline(task.id);
           this.setStatus(`Materialized Ghost (${task.duration}m) → "${task.title}".`);
         } else if (mode.kind === 'anchor') {
@@ -680,7 +774,10 @@ export class TuiController {
           const now = this.getNow();
           const slots = this.getTimeline();
           const taskCount = slots.filter((s) => s.kind === 'task').length;
-          const markdown = this.engine.exportAgendaMarkdown(now);
+          const subParentId = this.getActiveSubAgendaParentId();
+          const markdown = subParentId
+            ? this.engine.exportSubAgendaMarkdown(subParentId, now)
+            : this.engine.exportAgendaMarkdown(now);
           const writtenPath = await this.writeMarkdownFile(targetPath, markdown);
           this.setStatus(
             t('status.exportedAgenda', { count: taskCount, path: writtenPath }),
@@ -692,6 +789,7 @@ export class TuiController {
           }
           const { content } = await this.readMarkdownFile(value);
           const result = await this.engine.loadFromLinkFile(content, mode.targetPhase);
+          this.ui.subAgendaStack.length = 0;
           this.ui.showLater = false;
           this.ui.searchQuery = '';
           this.ui.selectedIndex = 0;
@@ -782,6 +880,13 @@ export class TuiController {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         await this.openTaskInEditor(topId);
+      }
+      return 'continue';
+    }
+    if (seq === 'O' || seq === '>') {
+      const topId = this.engine.state.triageQueue[0];
+      if (topId) {
+        await this.openTaskAsSubAgenda(topId);
       }
       return 'continue';
     }
@@ -950,9 +1055,18 @@ export class TuiController {
       await this.switchToPhase('triage');
       return 'continue';
     }
-    if (key.name === 'escape' && this.ui.searchQuery.length > 0) {
-      this.ui.searchQuery = '';
-      this.setStatus('Search cleared.');
+    if (key.name === 'escape') {
+      if (this.ui.searchQuery.length > 0) {
+        this.ui.searchQuery = '';
+        this.setStatus('Search cleared.');
+        return 'continue';
+      }
+      if (this.closeSubAgenda()) {
+        return 'continue';
+      }
+    }
+    if ((seq === '<' || key.name === 'backspace') && this.ui.subAgendaStack.length > 0) {
+      this.closeSubAgenda();
       return 'continue';
     }
     if (seq === 'u' && !key.ctrl) {
@@ -1128,12 +1242,17 @@ export class TuiController {
     }
 
     if (seq === 's') {
+      const subParentId = this.getActiveSubAgendaParentId();
       if (task.anchored) {
         await this.engine.setAnchored(task.id, false);
         this.followTaskInTimeline(task.id);
         this.setStatus(`Unanchored "${task.title}" back to Liquid.`);
       } else {
-        await this.engine.anchorAtCurrentPosition(task.id, this.getNow());
+        if (subParentId) {
+          await this.engine.anchorAtSubAgendaPosition(subParentId, task.id, this.getNow());
+        } else {
+          await this.engine.anchorAtCurrentPosition(task.id, this.getNow());
+        }
         this.followTaskInTimeline(task.id);
         const persistedDue = this.engine.state.tasks[task.id]?.due;
         const hhmm = persistedDue ? persistedDue.slice(11, 16) : formatHHMM(selected.start);
@@ -1149,6 +1268,11 @@ export class TuiController {
         buffer: task.title,
         cursor: task.title.length,
       };
+      return 'continue';
+    }
+
+    if (seq === 'O' || seq === '>') {
+      await this.openTaskAsSubAgenda(task.id);
       return 'continue';
     }
 
@@ -1198,6 +1322,22 @@ export class TuiController {
 
   private async reorderLiquidRelative(taskId: string, delta: -1 | 1): Promise<void> {
     const state: EngineState = this.engine.state;
+    const subParentId = this.getActiveSubAgendaParentId();
+    if (subParentId) {
+      if (!canReorderSubAgendaLiquidTask(state, subParentId, taskId, delta)) {
+        this.setStatus(
+          delta < 0 ? 'Already at top of sub-agenda.' : 'Already at bottom of sub-agenda.',
+        );
+        return;
+      }
+      await this.engine.reorderSubtaskInParent(subParentId, taskId, delta);
+      this.followTaskInTimeline(taskId);
+      this.setStatus(
+        `Moved "${state.tasks[taskId]?.title ?? taskId}" ${delta > 0 ? 'down' : 'up'}.`,
+      );
+      return;
+    }
+
     const targetNowIndex = getLiquidReorderTargetIndex(state, taskId, delta);
     if (targetNowIndex === null) {
       this.setStatus(
@@ -1345,6 +1485,11 @@ export class TuiController {
 
     if (seq === 'o') {
       await this.openTaskInEditor(selectedId);
+      return 'continue';
+    }
+
+    if (seq === 'O' || seq === '>') {
+      await this.openTaskAsSubAgenda(selectedId);
       return 'continue';
     }
 

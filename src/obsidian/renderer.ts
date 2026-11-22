@@ -317,6 +317,8 @@ export class StreamAndStonesViewRenderer {
       openGhostEditor: (slot) => self.openGhostEditor(slot),
       openSearchEditor: () => self.openSearchEditor(),
       openAppendEditor: (snap) => self.openAppendEditor(snap),
+      openSubAgenda: (taskId) => self.openSubAgenda(taskId),
+      closeSubAgenda: () => self.closeSubAgenda(),
       toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
       toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
       clearInlineEditors: () => self.clearInlineEditors(),
@@ -665,6 +667,25 @@ export class StreamAndStonesViewRenderer {
     this.render(this.viewModel.getSnapshot());
   }
 
+  private openSubAgenda(taskId: string): void {
+    this.laterDrawerOpen = false;
+    this.searchQuery = '';
+    this.clearInlineEditors();
+    this.selectedIndex = 0;
+    this.selectedSlotKey = null;
+    this.pendingFocusTarget = 'root';
+    this.runAsync(() => this.viewModel.openSubAgenda(taskId));
+  }
+
+  private closeSubAgenda(): void {
+    this.searchQuery = '';
+    this.clearInlineEditors();
+    this.selectedIndex = 0;
+    this.selectedSlotKey = null;
+    this.pendingFocusTarget = 'root';
+    this.viewModel.closeSubAgenda();
+  }
+
   private openAppendEditor(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
     this.clearInlineEditors();
     const resolved = resolveContextualQuickAdd({
@@ -675,7 +696,10 @@ export class StreamAndStonesViewRenderer {
       selectedIndex: this.selectedIndex,
     });
     this.appendPlacement = resolved.placement;
-    this.appendPlaceholder = resolved.placeholder;
+    this.appendPlaceholder =
+      !this.laterDrawerOpen && snapshot.activeSubAgendaParentId
+        ? 'Add subtask to sub-agenda…'
+        : resolved.placeholder;
     this.appendOpen = true;
     this.appendDraft = '';
     this.pendingFocusTarget = 'append';
@@ -701,6 +725,7 @@ export class StreamAndStonesViewRenderer {
     const sameChrome =
       this.dom.rootEl !== null &&
       snapshot.phase === this.dom.lastRenderedPhase &&
+      snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId &&
       this.laterDrawerOpen === this.dom.lastRenderedLaterOpen &&
       this.helpOpen === this.dom.lastRenderedHelpOpen;
 
@@ -940,6 +965,7 @@ export class StreamAndStonesViewRenderer {
 
     this.dom.lastRenderedPhase = snapshot.phase;
     this.dom.lastRenderedState = engineState;
+    this.dom.lastRenderedSubAgendaParentId = snapshot.activeSubAgendaParentId;
     this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
     this.dom.lastRenderedHelpOpen = this.helpOpen;
     this.dom.lastRenderedStatusMessage = snapshot.statusMessage;

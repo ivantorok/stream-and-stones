@@ -1,4 +1,5 @@
 import { t, type Translator } from './i18n.js';
+import { getDirectLinkedTaskIds } from './list-file.js';
 import type { EngineState, QuickAddPlacement, WorkflowPhase } from './state.js';
 
 /**
@@ -386,6 +387,33 @@ export function canReorderLiquidTask(
   delta: -1 | 1,
 ): boolean {
   return getLiquidReorderTargetIndex(state, taskId, delta) !== null;
+}
+
+/**
+ * Returns whether a liquid task can be reordered inside a parent task's sub-agenda.
+ */
+export function canReorderSubAgendaLiquidTask(
+  state: EngineState,
+  parentTaskId: string,
+  taskId: string,
+  delta: -1 | 1,
+): boolean {
+  const parent = state.tasks[parentTaskId];
+  const target = state.tasks[taskId];
+  if (!parent || !target || target.anchored || target.status !== 'todo') {
+    return false;
+  }
+  const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks));
+  const liquidIds = directIds.filter((id) => {
+    const task = state.tasks[id];
+    return task !== undefined && task.status === 'todo' && !task.anchored;
+  });
+  const currentPos = liquidIds.indexOf(taskId);
+  if (currentPos === -1) {
+    return false;
+  }
+  const nextPos = currentPos + delta;
+  return nextPos >= 0 && nextPos < liquidIds.length;
 }
 
 /**

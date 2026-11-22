@@ -394,10 +394,24 @@ function renderAgendaPhase(
   cols: number,
   bodyBudget: number,
 ): string[] {
-  const lines: string[] = ui.showInspector && bodyBudget < 10 ? [] : [''];
+  const lines: string[] = [];
+  if (ui.subAgendaStack.length > 0) {
+    const trail = ui.subAgendaStack
+      .map((id) => state.tasks[id]?.title ?? id)
+      .join(' › ');
+    lines.push(
+      `${ANSI.cyan}${ANSI.bold}${truncate(`Agenda › ${trail}`, cols - 14)}${ANSI.reset}  ${ANSI.gray}(<: back)${ANSI.reset}`,
+    );
+  } else if (!(ui.showInspector && bodyBudget < 10)) {
+    lines.push('');
+  }
 
   if (slots.length === 0) {
-    lines.push(`${ANSI.gray}${truncate('Stream is clear. [1] Dump · [a] Append · [L] Later', cols)}${ANSI.reset}`);
+    const emptyMsg =
+      ui.subAgendaStack.length > 0
+        ? 'No linked subtasks yet. [a] Add subtask · [<] Back to parent'
+        : 'Stream is clear. [1] Dump · [a] Append · [L] Later';
+    lines.push(`${ANSI.gray}${truncate(emptyMsg, cols)}${ANSI.reset}`);
     return lines;
   }
 
@@ -596,6 +610,7 @@ function renderHelpOverlay(cols: number, bodyBudget: number, ui: TuiUiState): st
       '+ / -       Step duration',
       's / S       Toggle Stone / Time',
       'r / i / o   Rename/Inspect/Edit',
+      'O / >  <    Sub-agenda / Back',
       'm / Enter   Fill Ghost / Open',
       'x / Space   Mark done',
       'd / l       Defer / Promote',
@@ -649,6 +664,7 @@ function renderHelpOverlay(cols: number, bodyBudget: number, ui: TuiUiState): st
       '  + / - (] / [)  Step duration up / down (Checkpoint v1 UX scale)',
       '  s / S          Toggle Stone at current position / Set Stone time',
       '  r / i / o      Rename / Task inspector / Open .md in $EDITOR',
+      '  O / >  < / BS  Open task as sub-agenda / Return to parent agenda',
       '  m / Enter      Materialize Ghost (or open/inspect task)',
       '  x / Space / d  Mark done / Defer to Later (l: promote in Later)',
       '  E / f / F      Export Agenda (.md) / Load file → Agenda or Triage',
@@ -829,9 +845,13 @@ function renderFooter(
     } else if (selected?.kind === 'ghost') {
       hints = 'm/Enter: fill gap · j/k: nav · /: find · a: add · u: undo · ?: keys · q: quit';
     } else if (selected?.kind === 'task' && selected.anchored) {
-      hints = 'j/k: nav · +/-: dur · S: time · s: liquid · o: edit · x: done · d: later · ?: keys';
+      hints = ui.subAgendaStack.length > 0
+        ? 'j/k: nav · +/-: dur · S: time · >: sub · <: back · o: edit · x: done · ?: keys'
+        : 'j/k: nav · +/-: dur · S: time · s: liquid · >: sub · o: edit · x: done · ?: keys';
     } else {
-      hints = 'j/k: nav · J/K: move · +/-: dur · s: stone · o: edit · x: done · d: later · ?: keys';
+      hints = ui.subAgendaStack.length > 0
+        ? 'j/k: nav · J/K: move · a: sub · >: open sub · <: back · o: edit · x: done · ?: keys'
+        : 'j/k: nav · J/K: move · +/-: dur · s: stone · >: sub · o: edit · x: done · ?: keys';
     }
   }
 
