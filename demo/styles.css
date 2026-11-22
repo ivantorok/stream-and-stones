@@ -391,6 +391,14 @@
 }
 
 /* Quick Append Inline Bar */
+.sns-quick-append-wrap {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  flex-shrink: 0;
+  width: 100%;
+}
+
 .sns-quick-append {
   display: flex;
   align-items: center;
@@ -400,6 +408,102 @@
   border: 1px solid var(--interactive-accent);
   background: var(--background-secondary);
   flex-shrink: 0;
+  position: relative;
+}
+
+.sns-fuzzy-suggester {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  border-radius: 7px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  max-height: 200px;
+  overflow-y: auto;
+  z-index: 100;
+}
+
+.sns-fuzzy-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: 0.88em;
+  color: var(--text-normal);
+  border-bottom: 1px solid var(--background-modifier-border-focus);
+}
+
+.sns-fuzzy-item:last-child {
+  border-bottom: none;
+}
+
+.sns-fuzzy-item.is-selected {
+  background: var(--background-modifier-hover);
+  color: var(--text-accent);
+}
+
+.sns-fuzzy-badge {
+  font-size: 0.75em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--background-modifier-border);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.sns-fuzzy-badge.is-agenda {
+  color: var(--interactive-accent);
+  border: 1px solid var(--interactive-accent);
+}
+
+.sns-fuzzy-badge.is-done {
+  text-decoration: line-through;
+  opacity: 0.7;
+}
+
+.sns-fuzzy-status {
+  font-family: var(--font-monospace);
+  font-weight: bold;
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+
+.sns-fuzzy-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sns-fuzzy-title.is-done {
+  text-decoration: line-through;
+  opacity: 0.7;
+}
+
+.sns-triage-prompt-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  border: 1px solid var(--interactive-accent);
+}
+
+.sns-triage-prompt-msg {
+  font-size: 0.9em;
+  color: var(--text-normal);
+}
+
+.sns-triage-prompt-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .sns-root input.sns-inline-input {
@@ -557,7 +661,23 @@
   box-sizing: border-box;
   overflow: hidden;
   contain: layout style;
-  transition: background-color 100ms ease, border-color 100ms ease;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 120ms ease-out, background-color 100ms ease, border-color 100ms ease;
+}
+
+.sns-slot-card.is-dragging {
+  will-change: transform;
+  transition: none;
+}
+
+.sns-slot-card.swipe-right-active {
+  border-color: var(--color-green);
+}
+
+.sns-slot-card.swipe-left-active {
+  border-color: var(--color-red, var(--text-error));
 }
 
 .sns-slot-card::before {
@@ -789,13 +909,15 @@
     padding: 4px 0 2px;
     border-top: 1px solid var(--background-modifier-border);
     justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 4px;
+    flex-wrap: nowrap;
+    gap: 6px;
   }
 
   .sns-slot-card.is-selected .sns-slot-actions button.sns-icon-btn {
-    min-width: 36px;
-    min-height: 34px;
+    min-width: 44px;
+    min-height: 38px;
+    padding: 4px 6px;
+    font-size: 1.05em;
   }
 
   .sns-slot-card.is-selected:not(.is-editing) .sns-slot-duration {
@@ -830,13 +952,15 @@ body.is-mobile .sns-slot-card.is-selected .sns-slot-actions {
   padding: 4px 0 2px;
   border-top: 1px solid var(--background-modifier-border);
   justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-wrap: nowrap;
+  gap: 6px;
 }
 
 body.is-mobile .sns-slot-card.is-selected .sns-slot-actions button.sns-icon-btn {
-  min-width: 36px;
-  min-height: 34px;
+  min-width: 44px;
+  min-height: 38px;
+  padding: 4px 6px;
+  font-size: 1.05em;
 }
 
 body.is-mobile .sns-slot-card.is-selected:not(.is-editing) .sns-slot-duration {
@@ -1242,14 +1366,16 @@ body.is-phone:not(.is-hidden-nav) .sns-help-backdrop {
 
   body.is-mobile .sns-slot-card.is-selected .sns-slot-actions,
   .sns-slot-card.is-selected .sns-slot-actions {
-    gap: 2px;
+    gap: 6px;
+    flex-wrap: nowrap;
   }
 
   body.is-mobile .sns-slot-card.is-selected .sns-slot-actions button.sns-icon-btn,
   .sns-slot-card.is-selected .sns-slot-actions button.sns-icon-btn {
-    min-width: 33px;
-    min-height: 34px;
-    padding: 3px 4px;
+    min-width: 44px;
+    min-height: 38px;
+    padding: 4px 6px;
+    font-size: 1.05em;
   }
 
   .sns-slot-card.is-editing .sns-slot-main {

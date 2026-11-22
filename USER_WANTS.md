@@ -12,4 +12,3 @@ for mobile:
 1. performance
 
 use git
-

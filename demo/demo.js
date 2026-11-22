@@ -1016,6 +1016,103 @@
     return slots;
   }
 
+  // src/core/fuzzy.ts
+  function fuzzyScore(target, query) {
+    const needle = query.trim().toLowerCase();
+    if (needle.length === 0) {
+      return { score: 0, matches: true };
+    }
+    const haystack = target.toLowerCase();
+    if (haystack === needle) {
+      return { score: 1e3, matches: true };
+    }
+    if (haystack.startsWith(needle)) {
+      return { score: 600 + needle.length * 10, matches: true };
+    }
+    const subIdx = haystack.indexOf(needle);
+    if (subIdx !== -1) {
+      const boundaryBonus = subIdx === 0 || " -_/.".includes(haystack[subIdx - 1] ?? "") ? 150 : 0;
+      return {
+        score: Math.max(10, 400 + boundaryBonus + needle.length * 8 - subIdx * 2),
+        matches: true
+      };
+    }
+    let hIdx = 0;
+    let score = 0;
+    let consecutive = 0;
+    for (let nIdx = 0; nIdx < needle.length; nIdx++) {
+      const char = needle[nIdx];
+      let found = false;
+      while (hIdx < haystack.length) {
+        const hChar = haystack[hIdx];
+        if (hChar === char) {
+          found = true;
+          let charScore = 10;
+          if (hIdx === 0 || " -_/.".includes(haystack[hIdx - 1] ?? "")) {
+            charScore += 40;
+          }
+          charScore += consecutive * 20;
+          consecutive++;
+          score += charScore;
+          hIdx++;
+          break;
+        }
+        consecutive = 0;
+        hIdx++;
+      }
+      if (!found) {
+        return { score: 0, matches: false };
+      }
+    }
+    return { score: Math.max(1, score), matches: true };
+  }
+  function fuzzySearchTasks(tasks, query, state, options) {
+    const q = query.trim().toLowerCase();
+    const limit = options?.limit ?? 10;
+    const excludeSet = options?.excludeIds ? new Set(options.excludeIds) : null;
+    const nowSet = new Set(state?.nowOrder ?? []);
+    const triageSet = new Set(state?.triageQueue ?? []);
+    const laterSet = new Set(state?.laterOrder ?? []);
+    const results = [];
+    for (const task of tasks) {
+      if (excludeSet?.has(task.id)) {
+        continue;
+      }
+      if (!q) {
+        results.push({
+          task,
+          score: 0,
+          inAgenda: nowSet.has(task.id),
+          inTriage: triageSet.has(task.id),
+          inLater: laterSet.has(task.id)
+        });
+        continue;
+      }
+      const titleScore = fuzzyScore(task.title, q);
+      const idScore = fuzzyScore(task.id, q);
+      if (titleScore.matches || idScore.matches) {
+        const best = Math.max(titleScore.score * 1.2, idScore.score);
+        results.push({
+          task,
+          score: Math.round(best),
+          inAgenda: nowSet.has(task.id),
+          inTriage: triageSet.has(task.id),
+          inLater: laterSet.has(task.id)
+        });
+      }
+    }
+    results.sort((a, b) => {
+      if (b.score !== a.score) {
+        return b.score - a.score;
+      }
+      if (a.task.status !== b.task.status) {
+        return a.task.status === "todo" ? -1 : 1;
+      }
+      return a.task.title.localeCompare(b.task.title);
+    });
+    return results.slice(0, limit);
+  }
+
   // src/core/ports.ts
   function isValidPhase(value) {
     return value === "dump" || value === "triage" || value === "agenda";
@@ -1599,6 +1696,106 @@
      */
     appendThought(rawTitle, timestamp = /* @__PURE__ */ new Date(), placement = { target: "triage-next" }) {
       return this.insertThought(rawTitle, placement, timestamp);
+    }
+    /**
+     * Re-adds an existing task into Triage or Agenda at the specified placement position
+     * without creating a duplicate task note. Optionally reopens completed tasks.
+     */
+    readdExistingTask(taskId, placement = { target: "triage-next" }, options) {
+      const existing = this.current.tasks[taskId];
+      if (!existing) {
+        throw new Error(`Task "${taskId}" not found.`);
+      }
+      const next = cloneState(this.current);
+      const reopen = options?.reopen ?? true;
+      if (reopen && existing.status === "done") {
+        next.tasks[taskId] = {
+          ...cloneTaskNode(existing),
+          status: "todo"
+        };
+      }
+      next.triageQueue = next.triageQueue.filter((id) => id !== taskId);
+      next.nowOrder = next.nowOrder.filter((id) => id !== taskId);
+      next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
+      if (placement.target === "triage-next") {
+        if (next.triageQueue.length === 0) {
+          next.triageQueue.push(taskId);
+        } else {
+          next.triageQueue.splice(1, 0, taskId);
+        }
+      } else if (placement.target === "triage-end") {
+        next.triageQueue.push(taskId);
+      } else if (placement.target === "now-after") {
+        if (placement.afterTaskId) {
+          const idx = next.nowOrder.indexOf(placement.afterTaskId);
+          if (idx !== -1) {
+            next.nowOrder.splice(idx + 1, 0, taskId);
+          } else {
+            next.nowOrder.push(taskId);
+          }
+        } else if (placement.beforeTaskId) {
+          const idx = next.nowOrder.indexOf(placement.beforeTaskId);
+          if (idx !== -1) {
+            next.nowOrder.splice(idx, 0, taskId);
+          } else {
+            next.nowOrder.push(taskId);
+          }
+        } else {
+          next.nowOrder.push(taskId);
+        }
+      } else {
+        if (placement.afterTaskId) {
+          const idx = next.laterOrder.indexOf(placement.afterTaskId);
+          if (idx !== -1) {
+            next.laterOrder.splice(idx + 1, 0, taskId);
+          } else {
+            next.laterOrder.push(taskId);
+          }
+        } else {
+          next.laterOrder.push(taskId);
+        }
+      }
+      return this.commit(next);
+    }
+    /**
+     * Links an existing task into a parent task's sub-agenda body & links.
+     * Optionally reopens completed tasks.
+     */
+    addExistingSubtaskToParent(parentTaskId, childTaskId, options) {
+      const parent = this.current.tasks[parentTaskId];
+      if (!parent) {
+        throw new Error(`Parent task "${parentTaskId}" not found.`);
+      }
+      const child = this.current.tasks[childTaskId];
+      if (!child) {
+        throw new Error(`Child task "${childTaskId}" not found.`);
+      }
+      const next = cloneState(this.current);
+      const reopen = options?.reopen ?? true;
+      if (reopen && child.status === "done") {
+        next.tasks[childTaskId] = {
+          ...cloneTaskNode(child),
+          status: "todo"
+        };
+      }
+      const allTasksMap = toTaskMap(Object.values(next.tasks));
+      const updatedParent = cloneTaskNode(parent);
+      const updatedBody = insertWikilinkLineIntoBody(
+        updatedParent.body,
+        updatedParent.title,
+        childTaskId,
+        child.title,
+        allTasksMap,
+        {
+          afterTaskId: options?.afterTaskId,
+          beforeTaskId: options?.beforeTaskId
+        }
+      );
+      updatedParent.body = updatedBody;
+      const extractedLinks = extractWikilinks(updatedBody);
+      updatedParent.links = extractedLinks.length > 0 ? extractedLinks : [childTaskId];
+      next.tasks[parentTaskId] = updatedParent;
+      return this.commit(next);
     }
     /**
      * Phase 2 (Triage): Swipe right -> Now, swipe left -> Later.
@@ -2312,7 +2509,10 @@
     touchEdgeGuardPx: 24,
     dragStartSlopPx: 6,
     twoTapTitleOpen: true,
-    tapTitleAction: "open-edit"
+    tapTitleAction: "open-edit",
+    agendaSwipeRightAction: "done",
+    agendaSwipeLeftAction: "remove",
+    agendaLongPressAction: "menu"
   };
   var KEY_ALIASES = {
     esc: "Escape",
@@ -2545,7 +2745,33 @@
         defaults.dragStartSlopPx
       ),
       twoTapTitleOpen: typeof r.twoTapTitleOpen === "boolean" ? r.twoTapTitleOpen : defaults.twoTapTitleOpen,
-      tapTitleAction: isOneOf(r.tapTitleAction, ["open-edit", "open-sub-agenda"]) ? r.tapTitleAction : defaults.tapTitleAction
+      tapTitleAction: isOneOf(r.tapTitleAction, ["open-edit", "open-sub-agenda"]) ? r.tapTitleAction : defaults.tapTitleAction,
+      agendaSwipeRightAction: isOneOf(r.agendaSwipeRightAction, [
+        "done",
+        "remove",
+        "defer",
+        "toggle-stone",
+        "open-sub-agenda",
+        "menu",
+        "none"
+      ]) ? r.agendaSwipeRightAction : defaults.agendaSwipeRightAction,
+      agendaSwipeLeftAction: isOneOf(r.agendaSwipeLeftAction, [
+        "done",
+        "remove",
+        "defer",
+        "toggle-stone",
+        "open-sub-agenda",
+        "menu",
+        "none"
+      ]) ? r.agendaSwipeLeftAction : defaults.agendaSwipeLeftAction,
+      agendaLongPressAction: isOneOf(r.agendaLongPressAction, [
+        "menu",
+        "done",
+        "toggle-stone",
+        "rename",
+        "open-sub-agenda",
+        "none"
+      ]) ? r.agendaLongPressAction : defaults.agendaLongPressAction
     };
   }
 
@@ -2961,6 +3187,9 @@
     return nextPos >= 0 && nextPos < liquidIds.length;
   }
   function formatDurationBadge(ownDurationMinutes, rollupDurationMinutes, linkedTodoCount) {
+    if (rollupDurationMinutes === 0) {
+      return "";
+    }
     if (linkedTodoCount > 0 && rollupDurationMinutes !== ownDurationMinutes) {
       return `${rollupDurationMinutes}m (${ownDurationMinutes}m + ${linkedTodoCount})`;
     }
@@ -3200,6 +3429,15 @@
     }
     async appendThought(rawTitle, timestamp = /* @__PURE__ */ new Date(), placement = { target: "triage-next" }, onMutated) {
       return this.run(() => this.machine.appendThought(rawTitle, timestamp, placement), onMutated);
+    }
+    async readdExistingTask(taskId, placement = { target: "triage-next" }, options, onMutated) {
+      return this.run(() => this.machine.readdExistingTask(taskId, placement, options), onMutated);
+    }
+    async addExistingSubtaskToParent(parentTaskId, childTaskId, options, onMutated) {
+      return this.run(
+        () => this.machine.addExistingSubtaskToParent(parentTaskId, childTaskId, options),
+        onMutated
+      );
     }
     async finishDump(onMutated) {
       return this.run(() => this.machine.finishDump(), onMutated);
@@ -4184,6 +4422,48 @@
       }
       return task;
     }
+    async readdExistingTask(taskId, placement = { target: "triage-next" }, options) {
+      const task = this.engine.state.tasks[taskId];
+      if (!task) {
+        return null;
+      }
+      const subParentId = placement.target === "now-after" ? this.activeSubAgendaParentId : null;
+      if (subParentId && placement.target === "now-after") {
+        let emitted2 = false;
+        await this.engine.addExistingSubtaskToParent(
+          subParentId,
+          taskId,
+          {
+            afterTaskId: placement.afterTaskId,
+            beforeTaskId: placement.beforeTaskId,
+            reopen: options?.reopen
+          },
+          () => {
+            emitted2 = true;
+            this.setStatus(`Re-added "${task.title}" to sub-agenda.`);
+            this.emit();
+          }
+        );
+        if (!emitted2) {
+          this.setStatus(`Re-added "${task.title}" to sub-agenda.`);
+          this.emit();
+        }
+        return this.engine.state.tasks[taskId] ?? task;
+      }
+      let emitted = false;
+      await this.engine.readdExistingTask(taskId, placement, options, () => {
+        emitted = true;
+        const targetLabel = placement.target === "now-after" ? "Agenda" : placement.target === "later-after" ? "Later" : "Triage";
+        this.setStatus(`Re-added "${task.title}" to ${targetLabel}.`);
+        this.emit();
+      });
+      if (!emitted) {
+        const targetLabel = placement.target === "now-after" ? "Agenda" : placement.target === "later-after" ? "Later" : "Triage";
+        this.setStatus(`Re-added "${task.title}" to ${targetLabel}.`);
+        this.emit();
+      }
+      return this.engine.state.tasks[taskId] ?? task;
+    }
     async reorderLiquid(taskId, delta) {
       const state = this.engine.state;
       const target = state.tasks[taskId];
@@ -4764,6 +5044,25 @@
     const doc = globalThis.document;
     return Boolean(doc?.body?.classList?.contains?.("is-mobile"));
   }
+  function isClientXAtScreenEdge(clientX, edgeGuardPx) {
+    if (edgeGuardPx <= 0) {
+      return false;
+    }
+    if (clientX <= edgeGuardPx) {
+      return true;
+    }
+    const viewportWidth = typeof globalThis.innerWidth === "number" && globalThis.innerWidth > 0 ? globalThis.innerWidth : null;
+    if (viewportWidth !== null && clientX >= viewportWidth - edgeGuardPx) {
+      return true;
+    }
+    return false;
+  }
+  function isTouchEdgeGesture(ev, edgeGuardPx) {
+    if (ev.pointerType !== "touch") {
+      return false;
+    }
+    return isClientXAtScreenEdge(ev.clientX, edgeGuardPx);
+  }
   function handleInlineInputEditShortcuts(ev, input, setDraft) {
     const lower = ev.key.toLowerCase();
     const isCtrlEdit = Boolean(
@@ -4851,7 +5150,7 @@
       ev.preventDefault();
       ev.stopPropagation();
       if (!btn.disabled && !isDisposed()) {
-        onClick();
+        onClick(ev);
       }
     });
     return btn;
@@ -5654,6 +5953,61 @@
     section.appendChild(list);
     return section;
   }
+  function executeAgendaGestureAction(host, slot, reorder, action, pos) {
+    switch (action) {
+      case "done": {
+        const nextStatus = slot.task.status === "done" ? "todo" : "done";
+        host.clearInlineEditors();
+        host.selectedSlotKey = `task:${slot.task.id}`;
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.setTaskStatus(slot.task.id, nextStatus));
+        break;
+      }
+      case "remove": {
+        host.clearInlineEditors();
+        host.selectedSlotKey = null;
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.removeFromAgenda(slot.task.id));
+        break;
+      }
+      case "defer": {
+        const inRootNowOrder = reorder.inRootNowOrder ?? host.viewModel.engine.state.nowOrder.includes(slot.task.id);
+        if (inRootNowOrder) {
+          host.clearInlineEditors();
+          host.selectedSlotKey = null;
+          host.pendingFocusTarget = "root";
+          host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
+        }
+        break;
+      }
+      case "toggle-stone": {
+        host.clearInlineEditors();
+        host.selectedSlotKey = `task:${slot.task.id}`;
+        host.pendingFocusTarget = "root";
+        if (slot.anchored) {
+          host.runAsync(() => host.viewModel.unanchorStone(slot.task.id));
+        } else {
+          host.runAsync(() => host.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
+        }
+        break;
+      }
+      case "rename": {
+        host.openRenameEditor(slot);
+        break;
+      }
+      case "open-sub-agenda": {
+        host.openSubAgenda(slot.task.id);
+        break;
+      }
+      case "menu": {
+        host.openTaskMenu(slot, pos);
+        break;
+      }
+      case "none":
+      default:
+        break;
+    }
+  }
   function renderTaskCard(host, slot, index, isSelected, reorder, focusTargets) {
     const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
     const isDone = slot.task.status === "done";
@@ -5674,7 +6028,28 @@
       "data-anchored": String(slot.anchored),
       "data-selected": String(isSelected)
     });
-    card.addEventListener("click", () => {
+    let activePointerId = null;
+    let activeTouchAllowed = false;
+    let startX = 0;
+    let startY = 0;
+    let lastClientX = 0;
+    let lastClientY = 0;
+    let dragLock = "pending";
+    let longPressTriggered = false;
+    let horizontalDragCommitted = false;
+    let longPressTimer = null;
+    const clearLongPress = () => {
+      if (longPressTimer !== null) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+    card.addEventListener("click", (ev) => {
+      if (longPressTriggered || horizontalDragCommitted) {
+        ev.stopPropagation?.();
+        ev.preventDefault?.();
+        return;
+      }
       if (!host.disposed && !isEditing && (host.selectedIndex !== index || host.hasOpenInlineEditor())) {
         host.selectSlotAt(index, host.viewModel.getSnapshot());
       }
@@ -5696,6 +6071,9 @@
     timeBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
+      if (longPressTriggered || horizontalDragCommitted) {
+        return;
+      }
       if (host.disposed || host.mouse.timeClickAction === "none") {
         return;
       }
@@ -5738,6 +6116,9 @@
       titleBtn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        if (longPressTriggered || horizontalDragCommitted) {
+          return;
+        }
         const wasSelected = !host.laterDrawerOpen && host.selectedIndex === index;
         host.selectSlotAt(index, host.viewModel.getSnapshot());
         if (isCoarseTouchDevice()) {
@@ -5813,6 +6194,95 @@
       host.dom.activeInlineInputEl = input;
       focusTargets.set("anchor", input);
       actions.appendChild(form);
+    } else if (isCoarseTouchDevice()) {
+      if (!slot.anchored) {
+        actions.appendChild(
+          host.button(
+            "\u2191",
+            "sns-icon-btn",
+            "move-up",
+            () => {
+              host.clearInlineEditors();
+              host.selectedSlotKey = `task:${slot.task.id}`;
+              host.pendingFocusTarget = "root";
+              host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, -1));
+            },
+            {
+              disabled: !reorder.canMoveUp,
+              title: "Move up (K)",
+              extraAttrs: { "data-task-id": slot.task.id }
+            }
+          )
+        );
+        actions.appendChild(
+          host.button(
+            "\u2193",
+            "sns-icon-btn",
+            "move-down",
+            () => {
+              host.clearInlineEditors();
+              host.selectedSlotKey = `task:${slot.task.id}`;
+              host.pendingFocusTarget = "root";
+              host.runAsync(() => host.viewModel.reorderLiquid(slot.task.id, 1));
+            },
+            {
+              disabled: !reorder.canMoveDown,
+              title: "Move down (J)",
+              extraAttrs: { "data-task-id": slot.task.id }
+            }
+          )
+        );
+      }
+      actions.appendChild(
+        host.button(
+          "\u2212",
+          "sns-icon-btn",
+          "dur-down",
+          () => {
+            const hadEditor = host.hasOpenInlineEditor();
+            host.clearInlineEditors();
+            if (hadEditor || stepDurationDown(slot.task.duration) !== slot.task.duration) {
+              host.selectedSlotKey = `task:${slot.task.id}`;
+              host.pendingFocusTarget = "root";
+            }
+            host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "down"));
+          },
+          { title: "Shorter (-)", extraAttrs: { "data-task-id": slot.task.id } }
+        )
+      );
+      actions.appendChild(
+        host.button(
+          "+",
+          "sns-icon-btn",
+          "dur-up",
+          () => {
+            const hadEditor = host.hasOpenInlineEditor();
+            host.clearInlineEditors();
+            if (hadEditor || stepDurationUp(slot.task.duration) !== slot.task.duration) {
+              host.selectedSlotKey = `task:${slot.task.id}`;
+              host.pendingFocusTarget = "root";
+            }
+            host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "up"));
+          },
+          { title: "Longer (+)", extraAttrs: { "data-task-id": slot.task.id } }
+        )
+      );
+      actions.appendChild(
+        host.button(
+          "\xB7\xB7\xB7",
+          "sns-icon-btn",
+          "task-menu",
+          (ev) => {
+            const mouseEv = ev;
+            const pos = typeof mouseEv?.clientX === "number" && typeof mouseEv?.clientY === "number" ? { x: mouseEv.clientX, y: mouseEv.clientY } : void 0;
+            host.openTaskMenu(slot, pos);
+          },
+          {
+            title: "Task actions menu (\u2026)",
+            extraAttrs: { "data-task-id": slot.task.id, "data-action": "task-menu" }
+          }
+        )
+      );
     } else {
       const nextStatus = isDone ? "todo" : "done";
       actions.appendChild(
@@ -5980,8 +6450,173 @@
           }
         )
       );
+      actions.appendChild(
+        host.button(
+          "\xB7\xB7\xB7",
+          "sns-icon-btn",
+          "task-menu",
+          (ev) => {
+            const mouseEv = ev;
+            const pos = typeof mouseEv?.clientX === "number" && typeof mouseEv?.clientY === "number" ? { x: mouseEv.clientX, y: mouseEv.clientY } : void 0;
+            host.openTaskMenu(slot, pos);
+          },
+          {
+            title: "Task actions menu (\u2026)",
+            extraAttrs: { "data-task-id": slot.task.id, "data-action": "task-menu" }
+          }
+        )
+      );
     }
     card.appendChild(actions);
+    card.addEventListener(
+      "touchstart",
+      (ev) => {
+        if (isEditing) {
+          activeTouchAllowed = false;
+          return;
+        }
+        const firstTouch = ev.touches && ev.touches.length > 0 ? ev.touches[0] : null;
+        if (firstTouch && isClientXAtScreenEdge(firstTouch.clientX, host.mobile.touchEdgeGuardPx)) {
+          activeTouchAllowed = false;
+          return;
+        }
+        activeTouchAllowed = true;
+      }
+    );
+    card.addEventListener(
+      "touchmove",
+      (ev) => {
+        if (!activeTouchAllowed) {
+          return;
+        }
+        if (dragLock === "horizontal") {
+          ev.stopPropagation?.();
+          ev.preventDefault?.();
+        }
+      }
+    );
+    card.addEventListener("touchend", () => {
+      activeTouchAllowed = false;
+    });
+    card.addEventListener("touchcancel", () => {
+      activeTouchAllowed = false;
+      clearLongPress();
+    });
+    card.addEventListener("pointerdown", (ev) => {
+      if (isEditing || activePointerId !== null) {
+        return;
+      }
+      if (ev.button !== void 0 && ev.button !== 0) {
+        return;
+      }
+      const target = ev.target;
+      if (target && typeof target.closest === "function" && (target.closest(".sns-slot-actions") || target.closest("input") || target.closest("form"))) {
+        return;
+      }
+      if (isTouchEdgeGesture(ev, host.mobile.touchEdgeGuardPx)) {
+        return;
+      }
+      activePointerId = ev.pointerId;
+      startX = ev.clientX;
+      startY = typeof ev.clientY === "number" ? ev.clientY : 0;
+      lastClientX = startX;
+      lastClientY = startY;
+      dragLock = "pending";
+      longPressTriggered = false;
+      horizontalDragCommitted = false;
+      clearLongPress();
+      longPressTimer = setTimeout(() => {
+        longPressTimer = null;
+        if (activePointerId !== null && dragLock === "pending" && !host.disposed) {
+          longPressTriggered = true;
+          executeAgendaGestureAction(
+            host,
+            slot,
+            reorder,
+            host.mobile.agendaLongPressAction,
+            { x: lastClientX, y: lastClientY }
+          );
+        }
+      }, 400);
+    });
+    card.addEventListener("pointermove", (ev) => {
+      if (activePointerId === null || ev.pointerId !== activePointerId) {
+        return;
+      }
+      lastClientX = ev.clientX;
+      lastClientY = typeof ev.clientY === "number" ? ev.clientY : lastClientY;
+      const dx = ev.clientX - startX;
+      const dy = (typeof ev.clientY === "number" ? ev.clientY : startY) - startY;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      if (absX > host.mobile.dragStartSlopPx || absY > host.mobile.dragStartSlopPx) {
+        clearLongPress();
+      }
+      if (dragLock === "pending") {
+        const slop = host.mobile.dragStartSlopPx;
+        if (absX < slop && absY < slop) {
+          return;
+        }
+        if (absY >= absX) {
+          dragLock = "vertical";
+          activePointerId = null;
+          return;
+        }
+        dragLock = "horizontal";
+        card.classList.add("is-dragging");
+        card.setPointerCapture?.(ev.pointerId);
+      }
+      if (dragLock === "horizontal") {
+        card.style.transform = `translate3d(${dx}px, 0, 0)`;
+        card.classList.toggle("swipe-right-active", dx >= host.swipeThresholdPx);
+        card.classList.toggle("swipe-left-active", dx <= -host.swipeThresholdPx);
+      }
+    });
+    const finishCardDrag = (ev, cancelled) => {
+      clearLongPress();
+      if (activePointerId === null || ev.pointerId !== activePointerId) {
+        return;
+      }
+      const wasHorizontal = dragLock === "horizontal";
+      const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
+      const pointerId = activePointerId;
+      activePointerId = null;
+      dragLock = "pending";
+      if (wasHorizontal) {
+        card.releasePointerCapture?.(pointerId);
+        card.classList.remove("is-dragging", "swipe-right-active", "swipe-left-active");
+        card.style.transform = "";
+        if (!cancelled) {
+          if (deltaX >= host.swipeThresholdPx && host.mobile.agendaSwipeRightAction !== "none") {
+            horizontalDragCommitted = true;
+            executeAgendaGestureAction(
+              host,
+              slot,
+              reorder,
+              host.mobile.agendaSwipeRightAction,
+              { x: ev.clientX, y: ev.clientY }
+            );
+          } else if (deltaX <= -host.swipeThresholdPx && host.mobile.agendaSwipeLeftAction !== "none") {
+            horizontalDragCommitted = true;
+            executeAgendaGestureAction(
+              host,
+              slot,
+              reorder,
+              host.mobile.agendaSwipeLeftAction,
+              { x: ev.clientX, y: ev.clientY }
+            );
+          }
+        }
+      }
+    };
+    card.addEventListener("pointerup", (ev) => finishCardDrag(ev, false));
+    card.addEventListener("pointercancel", (ev) => finishCardDrag(ev, true));
+    card.addEventListener("lostpointercapture", (ev) => {
+      if (ev.target && ev.target !== card) {
+        return;
+      }
+      finishCardDrag(ev, true);
+    });
     return card;
   }
   function renderInlineAnchorForm(host, task) {
@@ -6365,12 +7000,97 @@
     input.type = "text";
     input.placeholder = host.appendPlaceholder;
     input.value = host.appendDraft;
+    const suggester = host.el("div", "sns-fuzzy-suggester", void 0, {
+      "data-role": "fuzzy-suggester"
+    });
+    suggester.style.display = "none";
+    let matches = [];
+    let itemEls = [];
+    let selectedIdx = 0;
+    const updateSelection = (newIdx) => {
+      const total = 1 + matches.length;
+      selectedIdx = Math.max(0, Math.min(total - 1, newIdx));
+      for (let i = 0; i < itemEls.length; i++) {
+        const it = itemEls[i];
+        if (i === selectedIdx) {
+          it.classList?.add("is-selected");
+        } else {
+          it.classList?.remove("is-selected");
+        }
+      }
+    };
+    const renderSuggester = () => {
+      clearElement(suggester);
+      itemEls = [];
+      const q = (input.value ?? "").trim();
+      if (!q) {
+        matches = [];
+        suggester.style.display = "none";
+        return;
+      }
+      const allTasks = Object.values(host.viewModel.engine.state.tasks);
+      matches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, { limit: 5 });
+      suggester.style.display = "flex";
+      const createItem = host.el(
+        "div",
+        `sns-fuzzy-item${selectedIdx === 0 ? " is-selected" : ""}`,
+        void 0,
+        { "data-index": "0", "data-action": "create-new" }
+      );
+      createItem.appendChild(host.el("span", "sns-fuzzy-status", "+"));
+      createItem.appendChild(host.el("span", "sns-fuzzy-title", `Create new: "${q}"`));
+      createItem.appendChild(host.el("span", "sns-fuzzy-badge", "New"));
+      createItem.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        selectedIdx = 0;
+        commit();
+      });
+      itemEls.push(createItem);
+      suggester.appendChild(createItem);
+      for (let i = 0; i < matches.length; i++) {
+        const m = matches[i];
+        const idx = i + 1;
+        const isSelected = selectedIdx === idx;
+        const item = host.el(
+          "div",
+          `sns-fuzzy-item${isSelected ? " is-selected" : ""}`,
+          void 0,
+          { "data-index": String(idx), "data-task-id": m.task.id }
+        );
+        const statusIcon = m.task.status === "done" ? "\u2713" : "\u25CB";
+        const statusClass = `sns-fuzzy-status${m.task.status === "done" ? " is-done" : ""}`;
+        item.appendChild(host.el("span", statusClass, `[${statusIcon}]`));
+        const titleClass = `sns-fuzzy-title${m.task.status === "done" ? " is-done" : ""}`;
+        item.appendChild(host.el("span", titleClass, m.task.title));
+        let queueLabel = "Vault";
+        let badgeClass = "sns-fuzzy-badge";
+        if (m.inAgenda) {
+          queueLabel = "Agenda";
+          badgeClass += " is-agenda";
+        } else if (m.inTriage) {
+          queueLabel = "Triage";
+        } else if (m.inLater) {
+          queueLabel = "Later";
+        }
+        item.appendChild(host.el("span", badgeClass, queueLabel));
+        item.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          selectedIdx = idx;
+          commit();
+        });
+        itemEls.push(item);
+        suggester.appendChild(item);
+      }
+    };
     const commit = () => {
       const value = input.value ?? "";
       const placement = host.appendPlacement;
+      const targetMatch = selectedIdx > 0 ? matches[selectedIdx - 1] : void 0;
       host.appendDraft = "";
       input.value = "";
-      if (value.trim().length === 0) {
+      if (value.trim().length === 0 && !targetMatch) {
         host.appendOpen = false;
         host.pendingFocusTarget = "root";
         host.renderSnapshot(host.viewModel.getSnapshot());
@@ -6378,26 +7098,49 @@
       }
       host.appendOpen = false;
       host.pendingFocusTarget = "root";
-      host.runAsync(async () => {
-        const created = await host.viewModel.appendThought(value, placement);
-        if (!created || host.disposed) {
-          return;
-        }
-        const fresh = host.viewModel.getSnapshot();
-        if (placement.target === "now-after") {
-          const insertedIdx = fresh.timeline.findIndex(
-            (slot) => slot.kind === "task" && slot.task.id === created.id
-          );
-          if (insertedIdx !== -1) {
-            host.selectSlotAt(insertedIdx, fresh);
+      if (targetMatch) {
+        host.runAsync(async () => {
+          const readded = await host.viewModel.readdExistingTask(targetMatch.task.id, placement);
+          if (!readded || host.disposed) {
+            return;
           }
-        } else if (placement.target === "later-after") {
-          const insertedIdx = fresh.laterTasks.findIndex((t2) => t2.id === created.id);
-          if (insertedIdx !== -1) {
-            host.selectLaterAt(insertedIdx, fresh);
+          const fresh = host.viewModel.getSnapshot();
+          if (placement.target === "now-after") {
+            const insertedIdx = fresh.timeline.findIndex(
+              (slot) => slot.kind === "task" && slot.task.id === readded.id
+            );
+            if (insertedIdx !== -1) {
+              host.selectSlotAt(insertedIdx, fresh);
+            }
+          } else if (placement.target === "later-after") {
+            const insertedIdx = fresh.laterTasks.findIndex((t2) => t2.id === readded.id);
+            if (insertedIdx !== -1) {
+              host.selectLaterAt(insertedIdx, fresh);
+            }
           }
-        }
-      });
+        });
+      } else {
+        host.runAsync(async () => {
+          const created = await host.viewModel.appendThought(value, placement);
+          if (!created || host.disposed) {
+            return;
+          }
+          const fresh = host.viewModel.getSnapshot();
+          if (placement.target === "now-after") {
+            const insertedIdx = fresh.timeline.findIndex(
+              (slot) => slot.kind === "task" && slot.task.id === created.id
+            );
+            if (insertedIdx !== -1) {
+              host.selectSlotAt(insertedIdx, fresh);
+            }
+          } else if (placement.target === "later-after") {
+            const insertedIdx = fresh.laterTasks.findIndex((t2) => t2.id === created.id);
+            if (insertedIdx !== -1) {
+              host.selectLaterAt(insertedIdx, fresh);
+            }
+          }
+        });
+      }
     };
     const cancel = () => {
       host.appendOpen = false;
@@ -6407,6 +7150,8 @@
     };
     input.addEventListener("input", () => {
       host.appendDraft = input.value ?? "";
+      selectedIdx = 0;
+      renderSuggester();
     });
     input.addEventListener("keydown", (ev) => {
       const altPhase = getAltPhaseShortcut(ev);
@@ -6414,6 +7159,18 @@
         ev.preventDefault();
         ev.stopPropagation();
         host.switchToPhase(altPhase);
+        return;
+      }
+      if (ev.key === "ArrowDown" || ev.ctrlKey && ev.key === "n") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        updateSelection(selectedIdx + 1);
+        return;
+      }
+      if (ev.key === "ArrowUp" || ev.ctrlKey && ev.key === "p") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        updateSelection(selectedIdx - 1);
         return;
       }
       if (ev.key === "Enter") {
@@ -6427,6 +7184,8 @@
       } else {
         handleInlineInputEditShortcuts(ev, input, (value) => {
           host.appendDraft = value;
+          selectedIdx = 0;
+          renderSuggester();
         });
       }
     });
@@ -6435,6 +7194,10 @@
       host.button("Add", "sns-btn-primary sns-btn-compact", "triage-append", commit)
     );
     bar.appendChild(host.button("\xD7", "sns-ghost-icon", "append-cancel", cancel));
+    bar.appendChild(suggester);
+    if (host.appendDraft) {
+      renderSuggester();
+    }
     return { bar, input };
   }
   function renderSearchBar(host) {
@@ -7070,25 +7833,6 @@
   }
 
   // src/obsidian/views/phase-triage.ts
-  function isClientXAtScreenEdge(clientX, edgeGuardPx) {
-    if (edgeGuardPx <= 0) {
-      return false;
-    }
-    if (clientX <= edgeGuardPx) {
-      return true;
-    }
-    const viewportWidth = typeof globalThis.innerWidth === "number" && globalThis.innerWidth > 0 ? globalThis.innerWidth : null;
-    if (viewportWidth !== null && clientX >= viewportWidth - edgeGuardPx) {
-      return true;
-    }
-    return false;
-  }
-  function isTouchEdgeGesture(ev, edgeGuardPx) {
-    if (ev.pointerType !== "touch") {
-      return false;
-    }
-    return isClientXAtScreenEdge(ev.clientX, edgeGuardPx);
-  }
   function renderTriagePhase(host, snapshot, focusTargets) {
     const section = host.el("div", "sns-triage-section", void 0, { "data-role": "triage-view" });
     if (!snapshot.triageCard) {
@@ -7397,6 +8141,7 @@
       this.mouse = sanitizeMouseControls(options.mouse, DEFAULT_MOUSE_CONTROLS);
       this.onOpenTask = options.onOpenTask;
       this.onExportAgenda = options.onExportAgenda;
+      this.onShowTaskMenu = options.onShowTaskMenu;
       this.host = this.createHostBridge();
       this.container.addEventListener("keydown", this.boundKeyDown);
       this.unsubscribe = this.viewModel.subscribe((snapshot) => {
@@ -7413,6 +8158,7 @@
     mobile;
     onOpenTask;
     onExportAgenda;
+    onShowTaskMenu;
     disposed = false;
     hasRenderedOnce = false;
     // Local transient UI state preserved across ViewModel ticks/updates
@@ -7644,6 +8390,7 @@
         openAnchorEditor: (slot) => self.openAnchorEditor(slot),
         openRenameEditor: (slot) => self.openRenameEditor(slot),
         openRenameEditorForTask: (task, selectAgendaSlot) => self.openRenameEditorForTask(task, selectAgendaSlot),
+        openTaskMenu: (slot, pos) => self.openTaskMenu(slot, pos),
         openGhostEditor: (slot) => self.openGhostEditor(slot),
         openSearchEditor: () => self.openSearchEditor(),
         openAppendEditor: (snap) => self.openAppendEditor(snap),
@@ -7973,6 +8720,97 @@
     }
     openRenameEditor(slot) {
       this.openRenameEditorForTask(slot.task, true);
+    }
+    openTaskMenu(slot, pos) {
+      const isDone = slot.task.status === "done";
+      const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(slot.task.id);
+      const actions = [
+        {
+          id: "toggle-done",
+          label: isDone ? "Reopen task" : "Mark done",
+          icon: isDone ? "rotate-ccw" : "check",
+          action: () => {
+            this.clearInlineEditors();
+            this.selectedSlotKey = `task:${slot.task.id}`;
+            this.pendingFocusTarget = "root";
+            this.runAsync(() => this.viewModel.setTaskStatus(slot.task.id, isDone ? "todo" : "done"));
+          }
+        },
+        {
+          id: "toggle-stone",
+          label: slot.anchored ? "Unanchor back to liquid" : "Anchor as Stone",
+          icon: slot.anchored ? "sun" : "anchor",
+          action: () => {
+            this.clearInlineEditors();
+            this.selectedSlotKey = `task:${slot.task.id}`;
+            this.pendingFocusTarget = "root";
+            if (slot.anchored) {
+              this.runAsync(() => this.viewModel.unanchorStone(slot.task.id));
+            } else {
+              this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
+            }
+          }
+        },
+        {
+          id: "set-stone-time",
+          label: "Set Stone time\u2026",
+          icon: "clock",
+          action: () => {
+            this.openAnchorEditor(slot);
+          }
+        },
+        {
+          id: "open-sub-agenda",
+          label: "Open sub-agenda",
+          icon: "folder-tree",
+          action: () => {
+            this.openSubAgenda(slot.task.id);
+          }
+        },
+        {
+          id: "rename",
+          label: "Rename\u2026",
+          icon: "pencil",
+          action: () => {
+            this.openRenameEditor(slot);
+          }
+        },
+        ...this.onOpenTask ? [
+          {
+            id: "open-note",
+            label: "Open note",
+            icon: "file-text",
+            action: () => {
+              this.runAsync(async () => this.onOpenTask(slot.task.id));
+            }
+          }
+        ] : [],
+        ...inRootNowOrder ? [
+          {
+            id: "defer",
+            label: "Defer to Later",
+            icon: "clock-forward",
+            action: () => {
+              this.clearInlineEditors();
+              this.selectedSlotKey = null;
+              this.pendingFocusTarget = "root";
+              this.runAsync(() => this.viewModel.deferToLater(slot.task.id));
+            }
+          }
+        ] : [],
+        {
+          id: "remove",
+          label: "Remove from Agenda",
+          icon: "trash",
+          action: () => {
+            this.clearInlineEditors();
+            this.selectedSlotKey = null;
+            this.pendingFocusTarget = "root";
+            this.runAsync(() => this.viewModel.removeFromAgenda(slot.task.id));
+          }
+        }
+      ];
+      this.onShowTaskMenu?.(slot.task, pos, actions);
     }
     openGhostEditor(slot) {
       const key = ghostKey(slot.ghost);

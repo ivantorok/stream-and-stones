@@ -426,6 +426,9 @@ export function formatDurationBadge(
   rollupDurationMinutes: number,
   linkedTodoCount: number,
 ): string {
+  if (rollupDurationMinutes === 0) {
+    return '';
+  }
   if (linkedTodoCount > 0 && rollupDurationMinutes !== ownDurationMinutes) {
     return `${rollupDurationMinutes}m (${ownDurationMinutes}m + ${linkedTodoCount})`;
   }
