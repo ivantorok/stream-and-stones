@@ -468,7 +468,77 @@ try {
     agendaInfo.overflowViolations.length === 0,
     `Card layout overflow detected: ${JSON.stringify(agendaInfo.overflowViolations)}`,
   );
-  pass('6. Live Electron CSS & layout invariants', 'transparent title button, 0 card overflows');
+
+  // Verify pinned header/footer layout when Agenda overflows the viewport (scrolls strictly inside .sns-body)
+  const scrollPinCheck = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    const root = document.querySelector('.sns-root');
+    const viewContent = root.closest('.view-content');
+    const body = root.querySelector('.sns-body');
+    const header = root.querySelector('.sns-header');
+    const footer = root.querySelector('.sns-footer');
+    const headerBefore = header.getBoundingClientRect();
+    const footerBefore = footer.getBoundingClientRect();
+    const contentBefore = viewContent ? viewContent.getBoundingClientRect() : null;
+
+    // Temporarily add 25 tasks so Agenda definitely overflows the desktop pane, then Undo all 25
+    const addedCount = 25;
+    for (let i = 1; i <= addedCount; i++) {
+      await vm.appendThought('Scroll pin check ' + i, { target: 'now-after', afterTaskId: null });
+    }
+    await new Promise((r) => setTimeout(r, 80));
+
+    const rootAfterAdd = document.querySelector('.sns-root');
+    const bodyAfterAdd = rootAfterAdd.querySelector('.sns-body');
+    const headerMid = rootAfterAdd.querySelector('.sns-header').getBoundingClientRect();
+    const footerMid = rootAfterAdd.querySelector('.sns-footer').getBoundingClientRect();
+    const contentMid = rootAfterAdd.closest('.view-content')?.getBoundingClientRect() ?? null;
+
+    // Jump selection to the bottom item ('G') and move up/down
+    rootAfterAdd.dispatchEvent(new KeyboardEvent('keydown', { key: 'G', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    const headerAfterScroll = rootAfterAdd.querySelector('.sns-header').getBoundingClientRect();
+    const footerAfterScroll = rootAfterAdd.querySelector('.sns-footer').getBoundingClientRect();
+    const metrics = {
+      bodyScrollHeight: bodyAfterAdd.scrollHeight,
+      bodyClientHeight: bodyAfterAdd.clientHeight,
+      bodyScrollTop: bodyAfterAdd.scrollTop,
+      rootScrollTop: rootAfterAdd.scrollTop,
+      viewContentScrollTop: viewContent ? viewContent.scrollTop : 0,
+      headerTopShiftPx: Math.abs(headerAfterScroll.top - headerBefore.top),
+      footerTopShiftPx: Math.abs(footerAfterScroll.top - footerBefore.top),
+      footerBottomShiftPx: Math.abs(footerAfterScroll.bottom - footerBefore.bottom),
+      footerMidBottomShiftPx: Math.abs(footerMid.bottom - footerBefore.bottom),
+      headerMidTopShiftPx: Math.abs(headerMid.top - headerBefore.top),
+      contentBeforeBottom: contentBefore?.bottom ?? null,
+      contentMidBottom: contentMid?.bottom ?? null,
+      footerBefore: { top: footerBefore.top, bottom: footerBefore.bottom, height: footerBefore.height },
+      footerMid: { top: footerMid.top, bottom: footerMid.bottom, height: footerMid.height },
+      footerAfterScroll: { top: footerAfterScroll.top, bottom: footerAfterScroll.bottom, height: footerAfterScroll.height },
+    };
+
+    for (let i = 0; i < addedCount; i++) {
+      await vm.undo();
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    return JSON.stringify(metrics);
+  `);
+  assert(
+    scrollPinCheck.bodyScrollHeight > scrollPinCheck.bodyClientHeight &&
+      scrollPinCheck.bodyScrollTop > 0 &&
+      scrollPinCheck.rootScrollTop === 0 &&
+      scrollPinCheck.viewContentScrollTop === 0 &&
+      scrollPinCheck.headerTopShiftPx <= 1.5 &&
+      scrollPinCheck.footerTopShiftPx <= 1.5 &&
+      scrollPinCheck.footerBottomShiftPx <= 1.5,
+    `Pinned header/footer degraded when scrolling overflowing Agenda: ${JSON.stringify(scrollPinCheck)}`,
+  );
+  pass(
+    '6. Live Electron CSS & layout invariants',
+    `transparent title button, 0 card overflows, pinned header/footer on overflow scroll (body.scrollTop=${Math.round(scrollPinCheck.bodyScrollTop)}px)`,
+  );
 
   if (opts.screenshotsDir) {
     obs(['dev:screenshot', `path=${resolve(opts.screenshotsDir, 'live-03-agenda.png')}`]);

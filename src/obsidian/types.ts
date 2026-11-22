@@ -151,6 +151,7 @@ export interface DomElement {
   selectionEnd?: number | null;
   scrollTop?: number;
   readonly scrollHeight?: number;
+  readonly clientHeight?: number;
   readonly isConnected?: boolean;
   appendChild<T extends DomElement>(node: T): T;
   removeChild<T extends DomElement>(child: T): T;
@@ -159,10 +160,11 @@ export interface DomElement {
   getAttribute(name: string): string | null;
   addEventListener(type: string, listener: (event: any) => void): void;
   removeEventListener(type: string, listener: (event: any) => void): void;
-  focus?(): void;
+  focus?(options?: { preventScroll?: boolean }): void;
   blur?(): void;
   setSelectionRange?(start: number, end: number): void;
   contains?(other: DomElement | null): boolean;
+  getBoundingClientRect?(): { readonly top: number; readonly bottom: number; readonly height: number };
   scrollIntoView?(options?: { block?: 'nearest' | 'center' | 'start' | 'end' }): void;
   setPointerCapture?(pointerId: number): void;
   releasePointerCapture?(pointerId: number): void;

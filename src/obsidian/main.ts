@@ -69,6 +69,7 @@ class StreamAndStonesItemView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    this.contentEl.classList?.add('sns-view-content');
     const container = this.contentEl as unknown as DomElement;
     const doc = this.contentEl.ownerDocument as unknown as DomDocument;
     this.renderer = this.controller.mountView(container, doc);
@@ -84,6 +85,7 @@ class StreamAndStonesItemView extends ItemView {
       this.controller.unmountView(this.renderer);
       this.renderer = null;
     }
+    this.contentEl.classList?.remove('sns-view-content');
   }
 }
 

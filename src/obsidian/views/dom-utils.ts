@@ -199,6 +199,46 @@ export function clearElement(el: DomElement): void {
   }
 }
 
+/**
+ * Scrolls `target` into view strictly inside `container` by updating only `container.scrollTop`.
+ * Unlike `Element.scrollIntoView()`, this never walks up the ancestor chain to scroll `.sns-root`,
+ * Obsidian's `.view-content`, or the workspace viewport — keeping the header and footer solidly pinned.
+ * Falls back to `scrollIntoView({ block: 'nearest' })` in headless mock DOMs without layout geometry.
+ */
+export function scrollElementIntoContainer(
+  container: DomElement | null,
+  target: DomElement | null | undefined,
+  options: { alignTopIfTaller?: boolean } = {},
+): void {
+  if (!target) {
+    return;
+  }
+  if (
+    container &&
+    typeof container.getBoundingClientRect === 'function' &&
+    typeof target.getBoundingClientRect === 'function' &&
+    typeof container.scrollTop === 'number' &&
+    typeof container.clientHeight === 'number' &&
+    container.clientHeight > 0
+  ) {
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    if (containerRect.height > 0 && targetRect.height > 0) {
+      if (targetRect.top < containerRect.top) {
+        container.scrollTop = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top));
+      } else if (targetRect.bottom > containerRect.bottom) {
+        const delta =
+          options.alignTopIfTaller && targetRect.height > containerRect.height
+            ? targetRect.top - containerRect.top
+            : targetRect.bottom - containerRect.bottom;
+        container.scrollTop = Math.max(0, container.scrollTop + delta);
+      }
+      return;
+    }
+  }
+  target.scrollIntoView?.({ block: 'nearest' });
+}
+
 export function ghostKey(ghost: GhostSlot): string {
   return `${ghost.beforeStoneTaskId}:${ghost.beforeLiquidTaskId ?? ''}`;
 }

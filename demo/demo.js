@@ -3888,6 +3888,25 @@
       el.removeChild(el.firstChild);
     }
   }
+  function scrollElementIntoContainer(container, target, options = {}) {
+    if (!target) {
+      return;
+    }
+    if (container && typeof container.getBoundingClientRect === "function" && typeof target.getBoundingClientRect === "function" && typeof container.scrollTop === "number" && typeof container.clientHeight === "number" && container.clientHeight > 0) {
+      const containerRect = container.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      if (containerRect.height > 0 && targetRect.height > 0) {
+        if (targetRect.top < containerRect.top) {
+          container.scrollTop = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top));
+        } else if (targetRect.bottom > containerRect.bottom) {
+          const delta = options.alignTopIfTaller && targetRect.height > containerRect.height ? targetRect.top - containerRect.top : targetRect.bottom - containerRect.bottom;
+          container.scrollTop = Math.max(0, container.scrollTop + delta);
+        }
+        return;
+      }
+    }
+    target.scrollIntoView?.({ block: "nearest" });
+  }
   function ghostKey(ghost) {
     return `${ghost.beforeStoneTaskId}:${ghost.beforeLiquidTaskId ?? ""}`;
   }
@@ -6651,14 +6670,14 @@
         return;
       }
       if (this.dom.activeInlineInputEl && this.dom.activeInlineInputEl.isConnected !== false) {
-        this.dom.activeInlineInputEl.focus?.();
+        this.dom.activeInlineInputEl.focus?.({ preventScroll: true });
         return;
       }
       if (this.dom.lastRenderedPhase === "dump" && !this.dumpNormalMode && !this.helpOpen && !this.laterDrawerOpen && this.dom.dumpInputEl && this.dom.dumpInputEl.isConnected !== false) {
-        this.dom.dumpInputEl.focus?.();
+        this.dom.dumpInputEl.focus?.({ preventScroll: true });
         return;
       }
-      this.dom.rootEl?.focus?.();
+      this.dom.rootEl?.focus?.({ preventScroll: true });
     }
     switchToPhase(phase) {
       this.laterDrawerOpen = false;
@@ -6818,9 +6837,9 @@
         }
         nextCard.classList.add("is-selected");
         nextCard.setAttribute("data-selected", "true");
-        nextCard.scrollIntoView?.({ block: "nearest" });
+        scrollElementIntoContainer(this.dom.bodyEl, nextCard);
         refreshKeyhintsInPlace(this.host, snapshot);
-        this.dom.rootEl?.focus?.();
+        this.dom.rootEl?.focus?.({ preventScroll: true });
         return;
       }
       this.pendingFocusTarget = "root";
@@ -6850,8 +6869,8 @@
         }
         nextRow.classList.add("is-selected");
         nextRow.setAttribute("data-selected", "true");
-        nextRow.scrollIntoView?.({ block: "nearest" });
-        this.dom.rootEl?.focus?.();
+        scrollElementIntoContainer(this.dom.bodyEl, nextRow);
+        this.dom.rootEl?.focus?.({ preventScroll: true });
         return;
       }
       this.pendingFocusTarget = "root";
@@ -7126,12 +7145,12 @@
       const target = this.pendingFocusTarget;
       this.pendingFocusTarget = null;
       if (this.laterDrawerOpen && !wasLaterOpen) {
-        this.dom.laterDrawerEl?.scrollIntoView?.({ block: "nearest" });
+        scrollElementIntoContainer(body, this.dom.laterDrawerEl, { alignTopIfTaller: true });
       } else if (target !== null) {
         if (this.laterDrawerOpen) {
-          this.dom.laterItemEls[this.laterSelectedIndex]?.scrollIntoView?.({ block: "nearest" });
+          scrollElementIntoContainer(body, this.dom.laterItemEls[this.laterSelectedIndex]);
         } else if (snapshot.phase === "agenda") {
-          this.dom.slotCardEls[this.selectedIndex]?.scrollIntoView?.({ block: "nearest" });
+          scrollElementIntoContainer(body, this.dom.slotCardEls[this.selectedIndex]);
         }
       }
       let resolvedFocusKey = null;
@@ -7149,7 +7168,7 @@
       if (resolvedFocusKey) {
         const focusEl = focusTargets.get(resolvedFocusKey) ?? focusTargets.get("root");
         if (focusEl) {
-          focusEl.focus?.();
+          focusEl.focus?.({ preventScroll: true });
           if (preservedFocusKey === resolvedFocusKey && preservedSelStart !== null && preservedSelEnd !== null && typeof focusEl.setSelectionRange === "function") {
             try {
               focusEl.setSelectionRange(preservedSelStart, preservedSelEnd);

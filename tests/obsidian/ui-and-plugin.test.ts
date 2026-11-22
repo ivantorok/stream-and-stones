@@ -2235,4 +2235,69 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('scrolls long Agenda/Later selections strictly inside .sns-body without triggering ancestor scrollIntoView or focus scroll', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000, swipeThresholdPx: 60 }),
+      saveSettings: async () => {},
+      nowFn: () => at(17, 23),
+      idGenerator: () => `2026-11-19-1723-p50${String(++seq).padStart(2, '0')}-item`,
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // Seed 15 tasks so the Agenda overflows a 300px viewport
+    for (let i = 1; i <= 15; i++) {
+      await controller.viewModel.submitDumpLine(`Overflow Task ${i}`);
+    }
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+
+    const rootEl = container.queryOne((el) => el.classList.contains('sns-root'));
+    const bodyEl = container.queryOne((el) => el.classList.contains('sns-body'));
+    const cards = container.queryAll((el) => el.classList.contains('sns-slot-card'));
+    expect(cards).toHaveLength(15);
+
+    // Simulate real browser geometry on .sns-body (viewport 100..400, height 300) and each 48px card
+    (bodyEl as any).clientHeight = 300;
+    bodyEl.scrollTop = 0;
+    (bodyEl as any).getBoundingClientRect = () => ({ top: 100, bottom: 400, height: 300 });
+
+    const scrollIntoViewSpy = vi.fn();
+    cards.forEach((card, idx) => {
+      (card as any).scrollIntoView = scrollIntoViewSpy;
+      (card as any).getBoundingClientRect = () => {
+        const top = 100 + idx * 48 - bodyEl.scrollTop;
+        return { top, bottom: top + 48, height: 48 };
+      };
+    });
+
+    const focusSpy = vi.spyOn(rootEl, 'focus');
+
+    // Jump to last item ('G') — below visible area (card 14 bottom is 100 + 15*48 = 820 > 400)
+    container.dispatch('keydown', { key: 'G', target: container });
+    expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+    expect(bodyEl.scrollTop).toBe(420); // 820 - 400
+    expect(rootEl.scrollTop).toBe(0);
+    expect(container.scrollTop).toBe(0);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // Jump back to top ('g') — above visible area
+    container.dispatch('keydown', { key: 'g', target: container });
+    expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+    expect(bodyEl.scrollTop).toBe(0);
+    expect(rootEl.scrollTop).toBe(0);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

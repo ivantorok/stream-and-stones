@@ -37,6 +37,7 @@ import {
   createDomKeyedAction,
   createEmptyDomRefs,
   ghostKey,
+  scrollElementIntoContainer,
   slotKey,
   type PendingFocusTarget,
   type RendererDomRefs,
@@ -410,7 +411,7 @@ export class StreamAndStonesViewRenderer {
       return;
     }
     if (this.dom.activeInlineInputEl && this.dom.activeInlineInputEl.isConnected !== false) {
-      this.dom.activeInlineInputEl.focus?.();
+      this.dom.activeInlineInputEl.focus?.({ preventScroll: true });
       return;
     }
     if (
@@ -421,10 +422,10 @@ export class StreamAndStonesViewRenderer {
       this.dom.dumpInputEl &&
       this.dom.dumpInputEl.isConnected !== false
     ) {
-      this.dom.dumpInputEl.focus?.();
+      this.dom.dumpInputEl.focus?.({ preventScroll: true });
       return;
     }
-    this.dom.rootEl?.focus?.();
+    this.dom.rootEl?.focus?.({ preventScroll: true });
   }
 
   private switchToPhase(phase: WorkflowPhase): void {
@@ -615,9 +616,9 @@ export class StreamAndStonesViewRenderer {
       }
       nextCard.classList.add('is-selected');
       nextCard.setAttribute('data-selected', 'true');
-      nextCard.scrollIntoView?.({ block: 'nearest' });
+      scrollElementIntoContainer(this.dom.bodyEl, nextCard);
       refreshKeyhintsInPlace(this.host, snapshot);
-      this.dom.rootEl?.focus?.();
+      this.dom.rootEl?.focus?.({ preventScroll: true });
       return;
     }
 
@@ -651,8 +652,8 @@ export class StreamAndStonesViewRenderer {
       }
       nextRow.classList.add('is-selected');
       nextRow.setAttribute('data-selected', 'true');
-      nextRow.scrollIntoView?.({ block: 'nearest' });
-      this.dom.rootEl?.focus?.();
+      scrollElementIntoContainer(this.dom.bodyEl, nextRow);
+      this.dom.rootEl?.focus?.({ preventScroll: true });
       return;
     }
 
@@ -1038,12 +1039,12 @@ export class StreamAndStonesViewRenderer {
     this.pendingFocusTarget = null;
 
     if (this.laterDrawerOpen && !wasLaterOpen) {
-      this.dom.laterDrawerEl?.scrollIntoView?.({ block: 'nearest' });
+      scrollElementIntoContainer(body, this.dom.laterDrawerEl, { alignTopIfTaller: true });
     } else if (target !== null) {
       if (this.laterDrawerOpen) {
-        this.dom.laterItemEls[this.laterSelectedIndex]?.scrollIntoView?.({ block: 'nearest' });
+        scrollElementIntoContainer(body, this.dom.laterItemEls[this.laterSelectedIndex]);
       } else if (snapshot.phase === 'agenda') {
-        this.dom.slotCardEls[this.selectedIndex]?.scrollIntoView?.({ block: 'nearest' });
+        scrollElementIntoContainer(body, this.dom.slotCardEls[this.selectedIndex]);
       }
     }
 
@@ -1072,7 +1073,7 @@ export class StreamAndStonesViewRenderer {
     if (resolvedFocusKey) {
       const focusEl = focusTargets.get(resolvedFocusKey) ?? focusTargets.get('root');
       if (focusEl) {
-        focusEl.focus?.();
+        focusEl.focus?.({ preventScroll: true });
         if (
           preservedFocusKey === resolvedFocusKey &&
           preservedSelStart !== null &&
