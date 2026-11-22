@@ -19,7 +19,8 @@ import {
 } from '../core/index.js';
 
 export const STREAM_AND_STONES_VIEW_TYPE = 'stream-and-stones-view';
-export const OBSIDIAN_META_FILENAME = '.stream-and-stones.json';
+export const OBSIDIAN_META_FILENAME = 'stream-and-stones.md';
+export const LEGACY_OBSIDIAN_META_FILENAME = '.stream-and-stones.json';
 
 export interface ObsidianPluginSettings {
   /** Vault-relative home folder path storing flat task `.md` files (empty string = vault root). */
@@ -204,6 +205,8 @@ export interface ObsidianDataAdapter {
   exists(normalizedPath: string): Promise<boolean>;
   read(normalizedPath: string): Promise<string>;
   write(normalizedPath: string, data: string): Promise<void>;
+  remove?(normalizedPath: string): Promise<void>;
+  rmdir?(normalizedPath: string, recursive?: boolean): Promise<void>;
 }
 
 export type ObsidianVaultEventName = 'create' | 'modify' | 'delete' | 'rename';

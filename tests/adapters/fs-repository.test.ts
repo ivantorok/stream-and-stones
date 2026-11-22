@@ -42,7 +42,9 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
       .filter((e) => e.isFile() && e.name.endsWith('.md'))
       .map((e) => e.name)
       .sort();
-    expect(mdFiles).toEqual([`${a.id}.md`, `${b.id}.md`, `${meeting.id}.md`].sort());
+    expect(mdFiles).toEqual(
+      [WORKSPACE_META_FILENAME, `${a.id}.md`, `${b.id}.md`, `${meeting.id}.md`].sort(),
+    );
 
     // Verify Checkpoint v1 frontmatter round-trip directly from disk
     const rawA = await readFile(join(tempDir, `${a.id}.md`), 'utf8');
@@ -155,7 +157,8 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     const { warnings } = await engine.reload();
     expect(warnings).toEqual([]);
     expect(engine.state.tasks[initial.id]?.title).toBe('Initial Task (Edited)');
-    expect(engine.state.triageQueue).toEqual(['2026-11-19-1725-sub1-child']);
+    expect(engine.state.tasks['2026-11-19-1725-sub1-child']).toBeDefined();
+    expect(engine.state.triageQueue).toEqual([]);
 
     // Timeline reflects updated own duration (20m) + linked subtask (15m) = 35m rollup
     const slots = engine.getTimeline(at(17, 23));

@@ -418,6 +418,10 @@ export async function runMobileBenchmark(
         await options.vault.delete(exportFile).catch(() => {});
       }
     }
+    const metaFile = options.vault.getAbstractFileByPath(repo.getMetaPath());
+    if (metaFile) {
+      await options.vault.delete(metaFile).catch(() => {});
+    }
     const adapterWithRemove = options.vault.adapter as unknown as {
       remove?: (path: string) => Promise<void>;
       rmdir?: (path: string, recursive?: boolean) => Promise<void>;

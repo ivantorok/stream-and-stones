@@ -904,6 +904,13 @@ export class ObsidianViewModel {
     return this.engine.exportAgendaMarkdown(this.getNow(), title ? { title } : undefined);
   }
 
+  /**
+   * Flushes all queued persistence operations and any pending debounced workspace state writes.
+   */
+  async flush(): Promise<void> {
+    await this.engine.flush();
+  }
+
   async reloadFromVault(
     options: { silentIfUnchanged?: boolean; silentStatusOnSuccess?: boolean } = {},
   ): Promise<void> {

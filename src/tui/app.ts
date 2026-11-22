@@ -41,6 +41,8 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   const repository = new FsTaskRepository(options.workspaceDir);
   const { engine, warnings } = await PersistentEngine.open(repository, {
     defaultDurationMinutes: options.settings?.defaultDurationMinutes,
+    metaDebounceMs: 350,
+    metaMaxWaitMs: 1_000,
   });
 
   let closed = false;
@@ -130,6 +132,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
         return;
       }
       closed = true;
+      void engine.flush();
       clearInterval(timer);
       if (watchDebounce !== null) {
         clearTimeout(watchDebounce);

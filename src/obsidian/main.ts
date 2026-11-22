@@ -85,6 +85,7 @@ class StreamAndStonesItemView extends ItemView {
       this.controller.unmountView(this.renderer);
       this.renderer = null;
     }
+    await this.controller.flush();
     this.contentEl.classList?.remove('sns-view-content');
   }
 }
@@ -485,6 +486,8 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
 export default class StreamAndStonesPlugin extends Plugin {
   public controller!: StreamAndStonesPluginController;
   private visibilityListener: (() => void) | null = null;
+  private pageHideListener: (() => void) | null = null;
+  private blurListener: (() => void) | null = null;
 
   async onload(): Promise<void> {
     this.controller = new StreamAndStonesPluginController({
@@ -506,9 +509,22 @@ export default class StreamAndStonesPlugin extends Plugin {
       this.visibilityListener = () => {
         if (!document.hidden) {
           this.controller?.tickNow();
+        } else {
+          void this.controller?.flush();
         }
       };
       document.addEventListener('visibilitychange', this.visibilityListener);
+    }
+
+    if (typeof window !== 'undefined') {
+      this.pageHideListener = () => {
+        void this.controller?.flush();
+      };
+      this.blurListener = () => {
+        void this.controller?.flush();
+      };
+      window.addEventListener('pagehide', this.pageHideListener);
+      window.addEventListener('blur', this.blurListener);
     }
 
     this.registerView(
@@ -644,6 +660,17 @@ export default class StreamAndStonesPlugin extends Plugin {
       document.removeEventListener('visibilitychange', this.visibilityListener);
       this.visibilityListener = null;
     }
+    if (typeof window !== 'undefined') {
+      if (this.pageHideListener) {
+        window.removeEventListener('pagehide', this.pageHideListener);
+        this.pageHideListener = null;
+      }
+      if (this.blurListener) {
+        window.removeEventListener('blur', this.blurListener);
+        this.blurListener = null;
+      }
+    }
+    void this.controller?.flush();
     this.controller?.unload();
   }
 

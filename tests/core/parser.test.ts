@@ -373,12 +373,22 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     expect(() => parseDueInput('12', ref)).toThrow(/invalid due/i);
     expect(() => parseDueInput('2026-11-22', ref)).toThrow(/invalid due/i);
 
-    // reconcileEngineState never enqueues duplicate task IDs twice
+    // reconcileEngineState never enqueues duplicate task IDs twice and leaves unindexed tasks in state.tasks
     const dupA: TaskNode = { ...parsed, title: 'Canonical Copy' };
     const dupB: TaskNode = { ...parsed, title: 'Conflict Copy' };
-    const reconciled = reconcileEngineState([dupA, dupB], null);
+    const reconciled = reconcileEngineState([dupA, dupB], {
+      version: 1,
+      phase: 'triage',
+      triageQueue: [dupA.id, dupB.id],
+      nowOrder: [],
+      laterOrder: [],
+    });
     expect(reconciled.triageQueue).toEqual([parsed.id]);
     expect(reconciled.tasks[parsed.id]?.title).toBe('Canonical Copy');
+
+    const unindexed = reconcileEngineState([dupA, dupB], null);
+    expect(unindexed.triageQueue).toEqual([]);
+    expect(unindexed.tasks[parsed.id]?.title).toBe('Canonical Copy');
   });
 
   it('follows the exact Checkpoint v1 UX duration stepping scale', () => {

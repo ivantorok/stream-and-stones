@@ -134,6 +134,8 @@ export class StreamAndStonesPluginController {
     const { engine, warnings } = await PersistentEngine.open(repo, {
       idGenerator: this.options.idGenerator,
       defaultDurationMinutes: this._settings.defaultDurationMinutes,
+      metaDebounceMs: 350,
+      metaMaxWaitMs: 1_000,
     });
     if (this.unloaded) {
       return;
@@ -175,6 +177,15 @@ export class StreamAndStonesPluginController {
         this._viewModel.tick();
       }
     }, this._settings.tickIntervalMs);
+  }
+
+  /**
+   * Flushes all queued persistence operations and debounced workspace state writes.
+   */
+  async flush(): Promise<void> {
+    if (this._engine) {
+      await this._engine.flush();
+    }
   }
 
   /**

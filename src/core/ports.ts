@@ -83,16 +83,6 @@ export function reconcileEngineState(
     }
   }
 
-  // Deterministically order any unindexed tasks by ID (which begins with YYYY-MM-DD-HHmm)
-  const unindexed = Object.values(taskRecord)
-    .filter((t) => !assigned.has(t.id) && t.status === 'todo')
-    .sort((a, b) => a.id.localeCompare(b.id));
-
-  for (const task of unindexed) {
-    triageQueue.push(task.id);
-    assigned.add(task.id);
-  }
-
   let phase: WorkflowPhase;
   if (meta && isValidPhase(meta.phase)) {
     phase = meta.phase;

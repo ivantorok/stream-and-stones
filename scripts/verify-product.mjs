@@ -3,7 +3,11 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FsTaskRepository, PersistentEngine } from '../dist/adapters/index.js';
-import { formatTimeline, parseTaskMarkdown } from '../dist/core/index.js';
+import {
+  formatTimeline,
+  parseTaskMarkdown,
+  WORKSPACE_META_FILENAME,
+} from '../dist/core/index.js';
 import { TuiController } from '../dist/tui/index.js';
 
 const GREEN = '\x1b[32m';
@@ -67,7 +71,9 @@ async function run() {
 
       const entries = await readdir(workDir, { withFileTypes: true });
       const subfolders = entries.filter((e) => e.isDirectory());
-      const mdFiles = entries.filter((e) => e.isFile() && e.name.endsWith('.md'));
+      const mdFiles = entries.filter(
+        (e) => e.isFile() && e.name.endsWith('.md') && e.name !== WORKSPACE_META_FILENAME,
+      );
 
       assert(subfolders.length === 0, `Expected 0 subfolders, found ${subfolders.length}`);
       assert(mdFiles.length === 4, `Expected 4 flat .md files, found ${mdFiles.length}`);
@@ -124,7 +130,9 @@ async function run() {
       await engine.undo();
       const slotsAfterUndo = engine.getTimeline(baseNow);
       assert(slotsAfterUndo.some((s) => s.kind === 'ghost'), 'Undo should restore Ghost gap');
-      const mdFiles = (await readdir(workDir)).filter((f) => f.endsWith('.md'));
+      const mdFiles = (await readdir(workDir)).filter(
+        (f) => f.endsWith('.md') && f !== WORKSPACE_META_FILENAME,
+      );
       assert(mdFiles.length === 4, `Undo should remove materialized .md file (got ${mdFiles.length})`);
       return 'Undo removed materialized .md file and restored the 7m Ghost gap.';
     });

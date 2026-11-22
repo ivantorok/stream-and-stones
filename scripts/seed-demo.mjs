@@ -6,6 +6,8 @@ import {
   formatHHMM,
   formatLocalIsoDate,
   serializeTaskMarkdown,
+  serializeWorkspaceMetaMarkdown,
+  WORKSPACE_META_FILENAME,
 } from '../dist/core/index.js';
 import { DEMO_SCENARIOS } from '../dist/demo/scenarios.js';
 
@@ -35,8 +37,8 @@ for (const rawTask of scenario.tasks) {
 }
 
 await writeFile(
-  resolve(targetDir, '.stream-and-stones.json'),
-  JSON.stringify(scenario.meta, null, 2) + '\n',
+  resolve(targetDir, WORKSPACE_META_FILENAME),
+  serializeWorkspaceMetaMarkdown(scenario.meta),
   'utf8',
 );
 

@@ -14,7 +14,16 @@ import {
   type TaskRepository,
   type TimelineSlot,
   type WorkflowPhase,
+  type WorkspaceMeta,
 } from '../core/index.js';
+
+export interface PersistentEngineOptions
+  extends Omit<CoreStateMachineOptions, 'initialState'> {
+  /** Debounce window in milliseconds for coalescing rapid ordering-only workspace meta writes (0 = immediate). */
+  readonly metaDebounceMs?: number;
+  /** Maximum wait time in milliseconds before forcing a pending debounced workspace meta write. */
+  readonly metaMaxWaitMs?: number;
+}
 
 export interface OpenPersistentEngineResult {
   readonly engine: PersistentEngine;
@@ -58,17 +67,27 @@ export class PersistentEngine {
   private mutationGeneration = 0;
   private hasPersistedMeta: boolean;
   private _machine: CoreStateMachine;
-  private readonly machineOptions: Omit<CoreStateMachineOptions, 'initialState'>;
+  private readonly machineOptions: PersistentEngineOptions;
+  private readonly metaDebounceMs: number;
+  private readonly metaMaxWaitMs: number;
+  private metaDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private metaMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingMetaToWrite: WorkspaceMeta | null = null;
 
   constructor(
     machine: CoreStateMachine,
     public readonly repository: TaskRepository,
-    machineOptions: Omit<CoreStateMachineOptions, 'initialState'> = {},
+    options: PersistentEngineOptions = {},
     hasPersistedMeta = false,
   ) {
     this._machine = machine;
-    this.machineOptions = machineOptions;
+    this.machineOptions = options;
     this.hasPersistedMeta = hasPersistedMeta;
+    this.metaDebounceMs = Math.max(0, options.metaDebounceMs ?? 0);
+    this.metaMaxWaitMs = Math.max(
+      0,
+      options.metaMaxWaitMs ?? (this.metaDebounceMs > 0 ? 1_000 : 0),
+    );
   }
 
   get machine(): CoreStateMachine {
@@ -77,7 +96,7 @@ export class PersistentEngine {
 
   static async open(
     repository: TaskRepository,
-    options: Omit<CoreStateMachineOptions, 'initialState'> = {},
+    options: PersistentEngineOptions = {},
   ): Promise<OpenPersistentEngineResult> {
     const [{ tasks, warnings }, meta] = await Promise.all([
       repository.loadTasks(),
@@ -95,7 +114,7 @@ export class PersistentEngine {
    */
   async reload(): Promise<ReloadPersistentEngineResult> {
     while (true) {
-      await this.writeQueue;
+      await this.flush();
       const gen = this.mutationGeneration;
       const prevState = this._machine.state;
       const [{ tasks, warnings }, meta] = await Promise.all([
@@ -160,6 +179,23 @@ export class PersistentEngine {
       !areStringArraysEqual(prev.laterOrder, next.laterOrder);
     const meta = metaChanged ? this.machine.getWorkspaceMeta() : null;
 
+    if (
+      meta !== null &&
+      modified.length === 0 &&
+      removedIds.length === 0 &&
+      this.hasPersistedMeta &&
+      this.metaDebounceMs > 0
+    ) {
+      // Rapid ordering-only burst: coalesce workspace meta writes via trailing debounce
+      this.pendingMetaToWrite = meta;
+      this.scheduleDebouncedMetaWrite();
+      return;
+    }
+
+    // Discrete task action or cold first write: cancel debounced timer and persist immediately
+    this.cancelDebouncedMetaTimers();
+    this.pendingMetaToWrite = null;
+
     const task = async (): Promise<void> => {
       if (modified.length === 1 && removedIds.length === 0 && meta === null) {
         await this.repository.saveTask(modified[0]!);
@@ -217,10 +253,55 @@ export class PersistentEngine {
     await nextQueued;
   }
 
+  private scheduleDebouncedMetaWrite(): void {
+    if (this.metaDebounceTimer !== null) {
+      clearTimeout(this.metaDebounceTimer);
+    }
+    this.metaDebounceTimer = setTimeout(() => {
+      this.metaDebounceTimer = null;
+      this.flushPendingDebouncedMeta();
+    }, this.metaDebounceMs);
+
+    if (this.metaMaxWaitTimer === null && this.metaMaxWaitMs > 0) {
+      this.metaMaxWaitTimer = setTimeout(() => {
+        this.metaMaxWaitTimer = null;
+        this.flushPendingDebouncedMeta();
+      }, this.metaMaxWaitMs);
+    }
+  }
+
+  private cancelDebouncedMetaTimers(): void {
+    if (this.metaDebounceTimer !== null) {
+      clearTimeout(this.metaDebounceTimer);
+      this.metaDebounceTimer = null;
+    }
+    if (this.metaMaxWaitTimer !== null) {
+      clearTimeout(this.metaMaxWaitTimer);
+      this.metaMaxWaitTimer = null;
+    }
+  }
+
+  private flushPendingDebouncedMeta(): void {
+    this.cancelDebouncedMetaTimers();
+    const meta = this.pendingMetaToWrite;
+    if (meta === null) {
+      return;
+    }
+    this.pendingMetaToWrite = null;
+    const writeTask = async (): Promise<void> => {
+      await this.repository.saveWorkspaceMeta(meta);
+      this.hasPersistedMeta = true;
+    };
+    const nextQueued = this.writeQueue.then(writeTask, writeTask);
+    this.writeQueue = nextQueued.catch(() => {});
+  }
+
   /**
-   * Waits for all queued persistence operations to settle on disk/Vault.
+   * Waits for all queued persistence operations and any pending debounced
+   * workspace metadata writes to settle on disk/Vault.
    */
   async flush(): Promise<void> {
+    this.flushPendingDebouncedMeta();
     await this.writeQueue;
   }
 

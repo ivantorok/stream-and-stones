@@ -1,14 +1,21 @@
 import {
   isAgendaExportMarkdown,
+  isWorkspaceMetaMarkdown,
+  LEGACY_WORKSPACE_META_FILENAME,
+  parseLegacyWorkspaceMetaJson,
   parseTaskMarkdown,
+  parseWorkspaceMetaMarkdown,
   serializeTaskMarkdown,
+  serializeWorkspaceMetaMarkdown,
   toFilename,
+  WORKSPACE_META_FILENAME,
   type LoadTasksResult,
   type TaskNode,
   type TaskRepository,
   type WorkspaceMeta,
 } from '../core/index.js';
 import {
+  LEGACY_OBSIDIAN_META_FILENAME,
   OBSIDIAN_META_FILENAME,
   type ObsidianTAbstractFile,
   type ObsidianTFile,
@@ -40,43 +47,6 @@ export function isDirectChildInFolder(filePath: string, folder: string): boolean
 
 function isTFile(file: ObsidianTAbstractFile | null): file is ObsidianTFile {
   return file !== null && 'extension' in file;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
-function parseWorkspaceMeta(raw: string): WorkspaceMeta | null {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) {
-      return null;
-    }
-    const phase = parsed.phase;
-    if (phase !== 'dump' && phase !== 'triage' && phase !== 'agenda') {
-      return null;
-    }
-    if (
-      !isStringArray(parsed.triageQueue) ||
-      !isStringArray(parsed.nowOrder) ||
-      !isStringArray(parsed.laterOrder)
-    ) {
-      return null;
-    }
-    return {
-      version: 1,
-      phase,
-      triageQueue: [...parsed.triageQueue],
-      nowOrder: [...parsed.nowOrder],
-      laterOrder: [...parsed.laterOrder],
-    };
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -121,6 +91,10 @@ export class ObsidianVaultRepository implements TaskRepository {
 
   getMetaPath(): string {
     return joinVaultPath(this.tasksFolder, OBSIDIAN_META_FILENAME);
+  }
+
+  getLegacyMetaPath(): string {
+    return joinVaultPath(this.tasksFolder, LEGACY_OBSIDIAN_META_FILENAME);
   }
 
   isManagedMarkdownPath(path: string): boolean {
@@ -277,7 +251,7 @@ export class ObsidianVaultRepository implements TaskRepository {
               }
               return cached.task ? { task: cached.task, path: file.path } : { path: file.path };
             }
-            if (isAgendaExportMarkdown(content)) {
+            if (isWorkspaceMetaMarkdown(content) || isAgendaExportMarkdown(content)) {
               this.parsedCache.set(file.path, {
                 raw: content,
                 task: null,
@@ -381,20 +355,48 @@ export class ObsidianVaultRepository implements TaskRepository {
   async loadWorkspaceMeta(): Promise<WorkspaceMeta | null> {
     const metaPath = this.getMetaPath();
     const exists = await this.vault.adapter.exists(metaPath);
-    if (!exists) {
-      return null;
+    if (exists) {
+      const raw = await this.vault.adapter.read(metaPath);
+      const parsed = parseWorkspaceMetaMarkdown(raw);
+      if (parsed) {
+        return parsed;
+      }
     }
-    const raw = await this.vault.adapter.read(metaPath);
-    return parseWorkspaceMeta(raw);
+
+    const legacyMetaPath = this.getLegacyMetaPath();
+    const legacyExists = await this.vault.adapter.exists(legacyMetaPath);
+    if (legacyExists) {
+      const legacyRaw = await this.vault.adapter.read(legacyMetaPath);
+      return parseLegacyWorkspaceMetaJson(legacyRaw);
+    }
+
+    return null;
   }
 
   async saveWorkspaceMeta(meta: WorkspaceMeta): Promise<void> {
     await this.ensureFolderExists();
     const metaPath = this.getMetaPath();
-    const json = JSON.stringify(meta, null, 2) + '\n';
+    const markdown = serializeWorkspaceMetaMarkdown(meta);
     await this.withSelfWriteGuard(metaPath, async () => {
-      await this.vault.adapter.write(metaPath, json);
+      await this.vault.adapter.write(metaPath, markdown);
     });
+    this.parsedCache.set(metaPath, {
+      raw: markdown,
+      task: null,
+    });
+
+    // One-time migration: delete legacy .stream-and-stones.json if present
+    const legacyMetaPath = this.getLegacyMetaPath();
+    try {
+      const legacyExists = await this.vault.adapter.exists(legacyMetaPath);
+      if (legacyExists && this.vault.adapter.remove) {
+        await this.withSelfWriteGuard(legacyMetaPath, async () => {
+          await this.vault.adapter.remove!(legacyMetaPath);
+        });
+      }
+    } catch {
+      // Ignore migration cleanup error
+    }
   }
 
   private async ensureParentFoldersForPath(vaultPath: string): Promise<void> {

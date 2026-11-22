@@ -151,9 +151,10 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
       [machine.state.tasks[t1.id]!, extraTask],
       meta,
     );
-    // t2 was missing from disk so it is pruned; external unindexed note enters triageQueue
+    // t2 was missing from disk so it is pruned; external unindexed note quietly stays in state.tasks without auto-ingest
     expect(rehydrated.state.nowOrder).toEqual([t1.id]);
-    expect(rehydrated.state.triageQueue).toEqual([extraTask.id]);
+    expect(rehydrated.state.triageQueue).toEqual([]);
+    expect(rehydrated.state.tasks[extraTask.id]).toBeDefined();
     expect(rehydrated.state.phase).toBe('agenda');
   });
 

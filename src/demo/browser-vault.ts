@@ -68,6 +68,31 @@ export class BrowserMemoryVault implements ObsidianVault {
         this.setFileContent(clean, data);
         this.notifyChange();
       },
+      remove: async (normalizedPath: string): Promise<void> => {
+        const clean = normalizePath(normalizedPath);
+        this.files.delete(clean);
+        this.stats.delete(clean);
+        this.notifyChange();
+      },
+      rmdir: async (normalizedPath: string, recursive = true): Promise<void> => {
+        const clean = normalizePath(normalizedPath);
+        this.folders.delete(clean);
+        if (recursive) {
+          const prefix = `${clean}/`;
+          for (const key of [...this.files.keys()]) {
+            if (key.startsWith(prefix) || key === clean) {
+              this.files.delete(key);
+              this.stats.delete(key);
+            }
+          }
+          for (const f of [...this.folders]) {
+            if (f.startsWith(prefix)) {
+              this.folders.delete(f);
+            }
+          }
+        }
+        this.notifyChange();
+      },
     };
   }
 

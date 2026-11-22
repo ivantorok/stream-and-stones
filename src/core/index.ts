@@ -143,6 +143,16 @@ export {
 } from './i18n.js';
 
 export {
+  isWorkspaceMetaMarkdown,
+  LEGACY_WORKSPACE_META_FILENAME,
+  parseLegacyWorkspaceMetaJson,
+  parseWorkspaceMetaMarkdown,
+  serializeWorkspaceMetaMarkdown,
+  WORKSPACE_META_FILENAME,
+  WORKSPACE_META_FRONTMATTER_TYPE,
+} from './workspace-meta-file.js';
+
+export {
   backspaceAtCursor,
   canReorderLiquidTask,
   canReorderSubAgendaLiquidTask,

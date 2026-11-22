@@ -2,53 +2,22 @@ import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/pro
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   isAgendaExportMarkdown,
+  isWorkspaceMetaMarkdown,
+  LEGACY_WORKSPACE_META_FILENAME,
+  parseLegacyWorkspaceMetaJson,
   parseTaskMarkdown,
+  parseWorkspaceMetaMarkdown,
   serializeTaskMarkdown,
+  serializeWorkspaceMetaMarkdown,
   toFilename,
+  WORKSPACE_META_FILENAME,
   type LoadTasksResult,
   type TaskNode,
   type TaskRepository,
   type WorkspaceMeta,
 } from '../core/index.js';
 
-export const WORKSPACE_META_FILENAME = '.stream-and-stones.json';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
-function parseWorkspaceMeta(raw: string): WorkspaceMeta | null {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) {
-      return null;
-    }
-    const phase = parsed.phase;
-    if (phase !== 'dump' && phase !== 'triage' && phase !== 'agenda') {
-      return null;
-    }
-    if (
-      !isStringArray(parsed.triageQueue) ||
-      !isStringArray(parsed.nowOrder) ||
-      !isStringArray(parsed.laterOrder)
-    ) {
-      return null;
-    }
-    return {
-      version: 1,
-      phase,
-      triageQueue: [...parsed.triageQueue],
-      nowOrder: [...parsed.nowOrder],
-      laterOrder: [...parsed.laterOrder],
-    };
-  } catch {
-    return null;
-  }
-}
+export { WORKSPACE_META_FILENAME, LEGACY_WORKSPACE_META_FILENAME };
 
 /**
  * Direct File IO adapter implementing the Checkpoint v1 flat Markdown rules:
@@ -98,7 +67,7 @@ export class FsTaskRepository implements TaskRepository {
     for (const filename of filenames) {
       checkedAny = true;
       const fullPath = join(this.rootDir, filename);
-      if (filename === WORKSPACE_META_FILENAME) {
+      if (filename === WORKSPACE_META_FILENAME || filename === LEGACY_WORKSPACE_META_FILENAME) {
         if (this.lastMetaRaw === null) {
           return false;
         }
@@ -163,6 +132,10 @@ export class FsTaskRepository implements TaskRepository {
     return join(this.rootDir, WORKSPACE_META_FILENAME);
   }
 
+  getLegacyMetaFilePath(): string {
+    return join(this.rootDir, LEGACY_WORKSPACE_META_FILENAME);
+  }
+
   async loadTasks(): Promise<LoadTasksResult> {
     await this.ensureRootDir();
     const entries = await readdir(this.rootDir, { withFileTypes: true });
@@ -193,7 +166,7 @@ export class FsTaskRepository implements TaskRepository {
             if (cached && cached.raw === content) {
               return cached.task ? { task: cached.task, name: entry.name } : { name: entry.name };
             }
-            if (isAgendaExportMarkdown(content)) {
+            if (isWorkspaceMetaMarkdown(content) || isAgendaExportMarkdown(content)) {
               this.parsedCache.set(entry.name, { raw: content, task: null });
               return { name: entry.name };
             }
@@ -274,10 +247,25 @@ export class FsTaskRepository implements TaskRepository {
   }
 
   async loadWorkspaceMeta(): Promise<WorkspaceMeta | null> {
+    // 1. Try reading the plain Markdown workspace state note (stream-and-stones.md)
     try {
       const raw = await readFile(this.getMetaFilePath(), 'utf8');
       this.lastMetaRaw = raw;
-      return parseWorkspaceMeta(raw);
+      const parsed = parseWorkspaceMetaMarkdown(raw);
+      if (parsed) {
+        return parsed;
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw err;
+      }
+    }
+
+    // 2. Fall back to legacy .stream-and-stones.json if present
+    try {
+      const legacyRaw = await readFile(this.getLegacyMetaFilePath(), 'utf8');
+      this.lastMetaRaw = legacyRaw;
+      return parseLegacyWorkspaceMetaJson(legacyRaw);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         this.lastMetaRaw = null;
@@ -288,11 +276,20 @@ export class FsTaskRepository implements TaskRepository {
   }
 
   async saveWorkspaceMeta(meta: WorkspaceMeta): Promise<void> {
-    const json = JSON.stringify(meta, null, 2) + '\n';
+    const markdown = serializeWorkspaceMetaMarkdown(meta);
     await this.withSelfWriteGuard(WORKSPACE_META_FILENAME, async () => {
-      await this.writeFileAtomic(this.getMetaFilePath(), json);
+      await this.writeFileAtomic(this.getMetaFilePath(), markdown);
     });
-    this.lastMetaRaw = json;
+    this.lastMetaRaw = markdown;
+
+    // One-time migration: delete legacy .stream-and-stones.json if it exists
+    try {
+      await this.withSelfWriteGuard(LEGACY_WORKSPACE_META_FILENAME, async () => {
+        await unlink(this.getLegacyMetaFilePath()).catch(() => {});
+      });
+    } catch {
+      // Ignore migration cleanup error
+    }
   }
 
   /**

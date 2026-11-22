@@ -237,7 +237,7 @@ try {
   const createdFiles = obs(['files', `folder=${tempFolder}`, 'ext=md'])
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(Boolean);
+    .filter((f) => Boolean(f) && !f.endsWith('stream-and-stones.md'));
   assert(createdFiles.length === 5, `Expected 5 flat .md files, got ${createdFiles.length}`);
 
   const sampleContent = obs(['read', `path=${createdFiles[0]}`]);
@@ -625,7 +625,7 @@ try {
   const filesAfterMaterialize = obs(['files', `folder=${tempFolder}`, 'ext=md'])
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter(Boolean);
+    .filter((f) => Boolean(f) && !f.endsWith('stream-and-stones.md'));
   assert(filesAfterMaterialize.length === 6, `Expected 6 .md files after Ghost materialization, got ${filesAfterMaterialize.length}`);
 
   if (opts.screenshotsDir) {
@@ -645,7 +645,7 @@ try {
   const filesAfterUndo = obs(['files', `folder=${tempFolder}`, 'ext=md'])
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter(Boolean);
+    .filter((f) => Boolean(f) && !f.endsWith('stream-and-stones.md'));
   assert(filesAfterUndo.length === 5, `Expected 5 .md files after Undo, got ${filesAfterUndo.length}`);
   pass('8. 1-Click Ghost materialization + Undo sync', '5 → 6 → 5 flat .md files, Ghost restored');
 

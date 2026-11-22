@@ -1,4 +1,9 @@
-import { serializeTaskMarkdown, type TaskNode, type WorkspaceMeta } from '../core/index.js';
+import {
+  serializeTaskMarkdown,
+  serializeWorkspaceMetaMarkdown,
+  type TaskNode,
+  type WorkspaceMeta,
+} from '../core/index.js';
 import { OBSIDIAN_META_FILENAME } from '../obsidian/types.js';
 import { joinVaultPath } from '../obsidian/vault-repository.js';
 import type { BrowserMemoryVault } from './browser-vault.js';
@@ -244,5 +249,5 @@ export async function seedBrowserVault(
   }
 
   const metaPath = joinVaultPath(tasksFolder, OBSIDIAN_META_FILENAME);
-  await vault.adapter.write(metaPath, JSON.stringify(scenario.meta, null, 2) + '\n');
+  await vault.adapter.write(metaPath, serializeWorkspaceMetaMarkdown(scenario.meta));
 }
