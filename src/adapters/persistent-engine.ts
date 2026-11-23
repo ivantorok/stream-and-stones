@@ -602,9 +602,10 @@ export class PersistentEngine {
     targetPhase: 'triage' | 'agenda',
     options?: { readonly includeDone?: boolean },
     onMutated?: (state: EngineState) => void,
+    currentTime: Date = new Date(),
   ): Promise<EngineState> {
     if (targetPhase === 'agenda' && this.state.nowOrder.length > 0) {
-      await this.createAgendaSnapshot().catch(() => null);
+      await this.createAgendaSnapshot(currentTime).catch(() => null);
     }
     return this.run(
       () => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase, options),
@@ -617,9 +618,10 @@ export class PersistentEngine {
     targetPhase: 'triage' | 'agenda',
     options?: ExtractSingleLayerOptions,
     onMutated?: (result: SingleLayerLinkResult) => void,
+    currentTime: Date = new Date(),
   ): Promise<SingleLayerLinkResult> {
     if (targetPhase === 'agenda' && this.state.nowOrder.length > 0) {
-      await this.createAgendaSnapshot().catch(() => null);
+      await this.createAgendaSnapshot(currentTime).catch(() => null);
     }
     return this.run(() => this.machine.loadFromLinkFile(markdown, targetPhase, options), onMutated);
   }

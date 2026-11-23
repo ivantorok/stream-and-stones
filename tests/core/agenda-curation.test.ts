@@ -214,7 +214,7 @@ describe('063: User-controlled Agenda curation, triage prompt, snapshots, and do
         '# Day 2 Focus',
         `- [[${target1.id}|New Target 1]]`,
       ].join('\n');
-      await engine.loadFromLinkFile(linkFileMd1, 'agenda');
+      await engine.loadFromLinkFile(linkFileMd1, 'agenda', undefined, undefined, at(8, 10));
 
       let files = await repo.listMarkdownFileNames();
       expect(files).toContain('agenda-2026-11-22.md');
@@ -227,7 +227,7 @@ describe('063: User-controlled Agenda curation, triage prompt, snapshots, and do
         '# Day 3 Focus',
         `- [[${target2.id}|New Target 2]]`,
       ].join('\n');
-      await engine.loadFromLinkFile(linkFileMd2, 'agenda');
+      await engine.loadFromLinkFile(linkFileMd2, 'agenda', undefined, undefined, at(8, 15));
 
       files = await repo.listMarkdownFileNames();
       expect(files).toContain('agenda-2026-11-22-1.md');
