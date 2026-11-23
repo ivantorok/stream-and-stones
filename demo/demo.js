@@ -67,18 +67,70 @@
   function pad2(value) {
     return String(value).padStart(2, "0");
   }
-  function getDateParts(date, _options) {
-    return {
-      year: date.getFullYear(),
-      month: date.getMonth() + 1,
-      day: date.getDate(),
-      hours: date.getHours(),
-      minutes: date.getMinutes()
-    };
+  var ianaFormatterCache = /* @__PURE__ */ new Map();
+  function getIanaFormatter(tz) {
+    let fmt = ianaFormatterCache.get(tz);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+        hour: "numeric",
+        minute: "numeric",
+        hour12: false
+      });
+      ianaFormatterCache.set(tz, fmt);
+    }
+    return fmt;
+  }
+  function getDateParts(date, options) {
+    const tz = options?.timeZone;
+    if (!tz || tz === "local") {
+      return {
+        year: date.getFullYear(),
+        month: date.getMonth() + 1,
+        day: date.getDate(),
+        hours: date.getHours(),
+        minutes: date.getMinutes()
+      };
+    }
+    const fmt = getIanaFormatter(tz);
+    const partsArr = fmt.formatToParts(date);
+    let year = 0;
+    let month = 0;
+    let day = 0;
+    let hours = 0;
+    let minutes = 0;
+    for (const p of partsArr) {
+      switch (p.type) {
+        case "year":
+          year = Number(p.value);
+          break;
+        case "month":
+          month = Number(p.value);
+          break;
+        case "day":
+          day = Number(p.value);
+          break;
+        case "hour":
+          hours = Number(p.value) % 24;
+          break;
+        case "minute":
+          minutes = Number(p.value);
+          break;
+      }
+    }
+    return { year, month, day, hours, minutes };
   }
   function floorToMinute(date, options) {
-    const parts = getDateParts(date, options);
-    return new Date(parts.year, parts.month - 1, parts.day, parts.hours, parts.minutes, 0, 0);
+    const tz = options?.timeZone;
+    if (!tz || tz === "local") {
+      const parts = getDateParts(date);
+      return new Date(parts.year, parts.month - 1, parts.day, parts.hours, parts.minutes, 0, 0);
+    }
+    const ms = date.getTime();
+    return new Date(ms - ms % 6e4);
   }
   function formatHHMM(date, options) {
     const parts = getDateParts(date, options);
@@ -3543,18 +3595,18 @@
     async materializeGhost(ghost, rawTitle, timestamp = /* @__PURE__ */ new Date(), onMutated) {
       return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp), onMutated);
     }
-    async loadTaskIdsIntoPhase(taskIds, targetPhase, options, onMutated) {
+    async loadTaskIdsIntoPhase(taskIds, targetPhase, options, onMutated, currentTime = /* @__PURE__ */ new Date()) {
       if (targetPhase === "agenda" && this.state.nowOrder.length > 0) {
-        await this.createAgendaSnapshot().catch(() => null);
+        await this.createAgendaSnapshot(currentTime).catch(() => null);
       }
       return this.run(
         () => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase, options),
         onMutated
       );
     }
-    async loadFromLinkFile(markdown, targetPhase, options, onMutated) {
+    async loadFromLinkFile(markdown, targetPhase, options, onMutated, currentTime = /* @__PURE__ */ new Date()) {
       if (targetPhase === "agenda" && this.state.nowOrder.length > 0) {
-        await this.createAgendaSnapshot().catch(() => null);
+        await this.createAgendaSnapshot(currentTime).catch(() => null);
       }
       return this.run(() => this.machine.loadFromLinkFile(markdown, targetPhase, options), onMutated);
     }
