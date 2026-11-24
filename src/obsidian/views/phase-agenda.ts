@@ -213,6 +213,17 @@ export function renderAgendaPhase(
           { title: `Switch to Brain Dump (${k('phase.dump')})` },
         ),
       );
+      emptyWrap.appendChild(
+        host.button(
+          '+ Quick-add task',
+          'sns-ghost-btn',
+          'agenda-empty-add',
+          () => {
+            host.openAppendEditor(host.viewModel.getSnapshot());
+          },
+          { title: `Quick-add task (${k('task.quickAdd')})` },
+        ),
+      );
     }
     section.appendChild(emptyWrap);
     return section;
@@ -258,6 +269,21 @@ export function renderAgendaPhase(
   }
 
   section.appendChild(list);
+
+  const addWrap = host.el('div', 'sns-agenda-add-wrap');
+  addWrap.appendChild(
+    host.button(
+      '+ Quick-add task',
+      'sns-ghost-btn sns-agenda-add-btn',
+      'agenda-quick-add',
+      () => {
+        host.openAppendEditor(host.viewModel.getSnapshot());
+      },
+      { title: `Quick-add task (${k('task.quickAdd')})` },
+    ),
+  );
+  section.appendChild(addWrap);
+
   return section;
 }
 
@@ -312,6 +338,19 @@ function executeAgendaGestureAction(
     }
     case 'open-sub-agenda': {
       host.openSubAgenda(slot.task.id);
+      break;
+    }
+    case 'quick-add': {
+      host.clearInlineEditors();
+      host.selectedSlotKey = `task:${slot.task.id}`;
+      const fresh = host.viewModel.getSnapshot();
+      const idx = fresh.timeline.findIndex(
+        (s) => s.kind === 'task' && s.task.id === slot.task.id,
+      );
+      if (idx !== -1) {
+        host.selectSlotAt(idx, fresh);
+      }
+      host.openAppendEditor(fresh);
       break;
     }
     case 'menu': {

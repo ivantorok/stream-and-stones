@@ -193,6 +193,7 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
   });
   input.type = 'text';
   input.placeholder = host.appendPlaceholder;
+  input.setAttribute('placeholder', host.appendPlaceholder);
   input.value = host.appendDraft;
 
   const suggester = host.el('div', 'sns-fuzzy-suggester', undefined, {

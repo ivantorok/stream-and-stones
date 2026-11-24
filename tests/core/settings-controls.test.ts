@@ -112,6 +112,17 @@ describe('Custom UI/UX control & workspace settings (Core, TUI, Obsidian Desktop
     expect(sanitized.mobile.twoTapTitleOpen).toBe(false);
     expect(sanitized.mobile.tapTitleAction).toBe('open-sub-agenda');
 
+    const sanitizedWithQuickAdd = sanitizeCoreSettings({
+      mobile: {
+        agendaSwipeRightAction: 'quick-add',
+        agendaSwipeLeftAction: 'quick-add',
+        agendaLongPressAction: 'quick-add',
+      },
+    });
+    expect(sanitizedWithQuickAdd.mobile.agendaSwipeRightAction).toBe('quick-add');
+    expect(sanitizedWithQuickAdd.mobile.agendaSwipeLeftAction).toBe('quick-add');
+    expect(sanitizedWithQuickAdd.mobile.agendaLongPressAction).toBe('quick-add');
+
     // Obsidian backward compatibility: legacy top-level swipeThresholdPx syncs into mobile.swipeThresholdPx
     const obsLegacy = sanitizeObsidianSettings({ tasksFolder: '/Notes/', swipeThresholdPx: 110 });
     expect(obsLegacy.tasksFolder).toBe('Notes');

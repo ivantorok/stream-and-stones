@@ -133,6 +133,7 @@ export type MobileAgendaSwipeAction =
   | 'toggle-stone'
   | 'open-sub-agenda'
   | 'menu'
+  | 'quick-add'
   | 'none';
 
 export type MobileAgendaLongPressAction =
@@ -141,6 +142,7 @@ export type MobileAgendaLongPressAction =
   | 'toggle-stone'
   | 'rename'
   | 'open-sub-agenda'
+  | 'quick-add'
   | 'none';
 
 export interface MobileGestureSettings {
@@ -593,6 +595,7 @@ export function sanitizeMobileGestures(
       'toggle-stone',
       'open-sub-agenda',
       'menu',
+      'quick-add',
       'none',
     ])
       ? r.agendaSwipeRightAction
@@ -604,6 +607,7 @@ export function sanitizeMobileGestures(
       'toggle-stone',
       'open-sub-agenda',
       'menu',
+      'quick-add',
       'none',
     ])
       ? r.agendaSwipeLeftAction
@@ -614,6 +618,7 @@ export function sanitizeMobileGestures(
       'toggle-stone',
       'rename',
       'open-sub-agenda',
+      'quick-add',
       'none',
     ])
       ? r.agendaLongPressAction

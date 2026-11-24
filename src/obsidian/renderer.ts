@@ -806,6 +806,32 @@ export class StreamAndStonesViewRenderer {
         },
       },
       {
+        id: 'quick-add',
+        label: 'Add task below…',
+        icon: 'plus',
+        action: () => {
+          this.clearInlineEditors();
+          this.selectedSlotKey = `task:${slot.task.id}`;
+          const fresh = this.viewModel.getSnapshot();
+          const idx = fresh.timeline.findIndex(
+            (s) => s.kind === 'task' && s.task.id === slot.task.id,
+          );
+          if (idx !== -1) {
+            this.selectSlotAt(idx, fresh);
+          }
+          this.openAppendEditor(fresh);
+        },
+      },
+      {
+        id: 'add-subtask',
+        label: 'Add linked subtask…',
+        icon: 'plus-circle',
+        action: () => {
+          this.openSubAgenda(slot.task.id);
+          this.openAppendEditor(this.viewModel.getSnapshot());
+        },
+      },
+      {
         id: 'rename',
         label: 'Rename…',
         icon: 'pencil',

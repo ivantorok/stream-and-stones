@@ -2307,4 +2307,100 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('supports touch-friendly quick-add in Triage & Agenda and card menu actions without requiring a keyboard', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let seq = 0;
+    let menuActionsReceived: Array<{ id: string; label: string }> = [];
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        tickIntervalMs: 60_000,
+        mobile: {
+          agendaLongPressAction: 'quick-add',
+        },
+      }),
+      saveSettings: async () => {},
+      nowFn: () => at(17, 23),
+      idGenerator: () => `2026-11-19-1723-p68${String(++seq).padStart(2, '0')}-item`,
+      onShowTaskMenu: (_task, _pos, actions) => {
+        menuActionsReceived = actions.map((a) => ({ id: a.id, label: a.label }));
+      },
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // 1. In Brain Dump: add 1 task then transition to Triage
+    await controller.viewModel.submitDumpLine('First Triage Task');
+    await controller.viewModel.finishDump();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+
+    // 2. Triage has the '+ Add' button
+    const triageAddBtn = container.queryOne((el) => el.getAttribute('data-action') === 'triage-add');
+    expect(triageAddBtn).not.toBeNull();
+    expect(triageAddBtn.queryOne((el) => el.tagName === 'SPAN').textContent).toBe('+ Add');
+
+    // Clicking '+ Add' opens the quick-append bar
+    triageAddBtn!.dispatch('click');
+    await flushMicrotasks();
+
+    const appendBar = container.queryOne((el) => el.getAttribute('data-role') === 'append-bar');
+    expect(appendBar).not.toBeNull();
+    const appendInput = container.queryOne((el) => el.getAttribute('data-role') === 'append-input');
+    expect(appendInput).not.toBeNull();
+    expect((appendInput as any).placeholder).toContain('Triage');
+
+    // Type a thought and click 'Add' button
+    appendInput!.value = 'Second Triage Task';
+    appendInput!.dispatch('input');
+    const submitBtn = container.queryOne((el) => el.getAttribute('data-action') === 'triage-append');
+    expect(submitBtn).not.toBeNull();
+    submitBtn!.dispatch('click');
+    await flushMicrotasks();
+
+    // Verify task was added to Triage queue
+    expect(controller.viewModel.getSnapshot().triageCount).toBe(2);
+
+    // 3. Move to Agenda
+    await controller.viewModel.acceptAllTriage();
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+
+    // 4. Agenda has '+ Quick-add task' at the bottom
+    const agendaAddBtn = container.queryOne((el) => el.getAttribute('data-action') === 'agenda-quick-add');
+    expect(agendaAddBtn).not.toBeNull();
+    expect(agendaAddBtn?.textContent).toContain('+ Quick-add task');
+
+    // Clicking '+ Quick-add task' opens append bar in Agenda
+    agendaAddBtn!.dispatch('click');
+    await flushMicrotasks();
+    const agendaAppendInput = container.queryOne((el) => el.getAttribute('data-role') === 'append-input');
+    expect(agendaAppendInput).not.toBeNull();
+
+    // Cancel append bar via '×' button
+    const cancelBtn = container.queryOne((el) => el.getAttribute('data-action') === 'append-cancel');
+    expect(cancelBtn).not.toBeNull();
+    cancelBtn!.dispatch('click');
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'append-bar')).toHaveLength(0);
+
+    // 5. Check Local Menu on Agenda card exposes 'quick-add' and 'add-subtask'
+    const card = container.queryOne((el) => el.classList.contains('sns-slot-card'));
+    expect(card).not.toBeNull();
+    card!.dispatch('click');
+    const menuBtn = container.queryOne((el) => el.getAttribute('data-action') === 'task-menu');
+    if (menuBtn) {
+      menuBtn.dispatch('click');
+      expect(menuActionsReceived.some((a) => a.id === 'quick-add')).toBe(true);
+      expect(menuActionsReceived.some((a) => a.id === 'add-subtask')).toBe(true);
+    }
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

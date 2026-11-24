@@ -2805,6 +2805,7 @@
         "toggle-stone",
         "open-sub-agenda",
         "menu",
+        "quick-add",
         "none"
       ]) ? r.agendaSwipeRightAction : defaults.agendaSwipeRightAction,
       agendaSwipeLeftAction: isOneOf(r.agendaSwipeLeftAction, [
@@ -2814,6 +2815,7 @@
         "toggle-stone",
         "open-sub-agenda",
         "menu",
+        "quick-add",
         "none"
       ]) ? r.agendaSwipeLeftAction : defaults.agendaSwipeLeftAction,
       agendaLongPressAction: isOneOf(r.agendaLongPressAction, [
@@ -2822,6 +2824,7 @@
         "toggle-stone",
         "rename",
         "open-sub-agenda",
+        "quick-add",
         "none"
       ]) ? r.agendaLongPressAction : defaults.agendaLongPressAction
     };
@@ -5961,6 +5964,17 @@
             { title: `Switch to Brain Dump (${k("phase.dump")})` }
           )
         );
+        emptyWrap.appendChild(
+          host.button(
+            "+ Quick-add task",
+            "sns-ghost-btn",
+            "agenda-empty-add",
+            () => {
+              host.openAppendEditor(host.viewModel.getSnapshot());
+            },
+            { title: `Quick-add task (${k("task.quickAdd")})` }
+          )
+        );
       }
       section.appendChild(emptyWrap);
       return section;
@@ -6003,6 +6017,19 @@
       list.appendChild(cardEl);
     }
     section.appendChild(list);
+    const addWrap = host.el("div", "sns-agenda-add-wrap");
+    addWrap.appendChild(
+      host.button(
+        "+ Quick-add task",
+        "sns-ghost-btn sns-agenda-add-btn",
+        "agenda-quick-add",
+        () => {
+          host.openAppendEditor(host.viewModel.getSnapshot());
+        },
+        { title: `Quick-add task (${k("task.quickAdd")})` }
+      )
+    );
+    section.appendChild(addWrap);
     return section;
   }
   function executeAgendaGestureAction(host, slot, reorder, action, pos) {
@@ -6049,6 +6076,19 @@
       }
       case "open-sub-agenda": {
         host.openSubAgenda(slot.task.id);
+        break;
+      }
+      case "quick-add": {
+        host.clearInlineEditors();
+        host.selectedSlotKey = `task:${slot.task.id}`;
+        const fresh = host.viewModel.getSnapshot();
+        const idx = fresh.timeline.findIndex(
+          (s) => s.kind === "task" && s.task.id === slot.task.id
+        );
+        if (idx !== -1) {
+          host.selectSlotAt(idx, fresh);
+        }
+        host.openAppendEditor(fresh);
         break;
       }
       case "menu": {
@@ -7051,6 +7091,7 @@
     });
     input.type = "text";
     input.placeholder = host.appendPlaceholder;
+    input.setAttribute("placeholder", host.appendPlaceholder);
     input.value = host.appendDraft;
     const suggester = host.el("div", "sns-fuzzy-suggester", void 0, {
       "data-role": "fuzzy-suggester"
@@ -7901,6 +7942,17 @@
           { title: `Switch to Agenda (${formatActionKeyLabel(host.keybindings, "phase.agenda", 1)} / Enter)` }
         )
       );
+      emptyWrap.appendChild(
+        host.button(
+          "+ Quick-add thought",
+          "sns-ghost-btn",
+          "triage-empty-add",
+          () => {
+            host.openAppendEditor(host.viewModel.getSnapshot());
+          },
+          { title: `Quick-add thought (${formatActionKeyLabel(host.keybindings, "task.quickAdd", 1)})` }
+        )
+      );
       section.appendChild(emptyWrap);
       return section;
     }
@@ -7931,6 +7983,17 @@
           host.clearInlineEditors();
           host.pendingFocusTarget = "root";
           host.runAsync(() => host.viewModel.acceptAllTriage());
+        }
+      )
+    );
+    controls.appendChild(
+      host.renderKeyedAction(
+        formatActionKeyLabel(host.keybindings, "task.quickAdd", 1),
+        "+ Add",
+        "sns-ghost-btn sns-btn-add",
+        "triage-add",
+        () => {
+          host.openAppendEditor(host.viewModel.getSnapshot());
         }
       )
     );
@@ -8817,6 +8880,32 @@
           icon: "folder-tree",
           action: () => {
             this.openSubAgenda(slot.task.id);
+          }
+        },
+        {
+          id: "quick-add",
+          label: "Add task below\u2026",
+          icon: "plus",
+          action: () => {
+            this.clearInlineEditors();
+            this.selectedSlotKey = `task:${slot.task.id}`;
+            const fresh = this.viewModel.getSnapshot();
+            const idx = fresh.timeline.findIndex(
+              (s) => s.kind === "task" && s.task.id === slot.task.id
+            );
+            if (idx !== -1) {
+              this.selectSlotAt(idx, fresh);
+            }
+            this.openAppendEditor(fresh);
+          }
+        },
+        {
+          id: "add-subtask",
+          label: "Add linked subtask\u2026",
+          icon: "plus-circle",
+          action: () => {
+            this.openSubAgenda(slot.task.id);
+            this.openAppendEditor(this.viewModel.getSnapshot());
           }
         },
         {

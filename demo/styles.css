@@ -636,6 +636,30 @@
   color: var(--color-green);
 }
 
+.sns-root button.sns-btn-add:hover:not(:disabled) {
+  color: var(--interactive-accent);
+}
+
+.sns-agenda-add-wrap,
+.sns-triage-add-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 0 6px;
+  width: 100%;
+}
+
+.sns-agenda-add-btn,
+.sns-triage-add-btn {
+  font-size: 0.88em;
+  opacity: 0.75;
+}
+
+.sns-agenda-add-btn:hover,
+.sns-triage-add-btn:hover {
+  opacity: 1;
+}
+
 .sns-triage-upcoming {
   width: min(100%, 460px);
   padding-top: 8px;

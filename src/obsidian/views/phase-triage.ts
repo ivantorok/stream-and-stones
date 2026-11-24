@@ -43,6 +43,17 @@ export function renderTriagePhase(
         { title: `Switch to Agenda (${formatActionKeyLabel(host.keybindings, 'phase.agenda', 1)} / Enter)` },
       ),
     );
+    emptyWrap.appendChild(
+      host.button(
+        '+ Quick-add thought',
+        'sns-ghost-btn',
+        'triage-empty-add',
+        () => {
+          host.openAppendEditor(host.viewModel.getSnapshot());
+        },
+        { title: `Quick-add thought (${formatActionKeyLabel(host.keybindings, 'task.quickAdd', 1)})` },
+      ),
+    );
     section.appendChild(emptyWrap);
     return section;
   }
@@ -75,6 +86,17 @@ export function renderTriagePhase(
         host.clearInlineEditors();
         host.pendingFocusTarget = 'root';
         host.runAsync(() => host.viewModel.acceptAllTriage());
+      },
+    ),
+  );
+  controls.appendChild(
+    host.renderKeyedAction(
+      formatActionKeyLabel(host.keybindings, 'task.quickAdd', 1),
+      '+ Add',
+      'sns-ghost-btn sns-btn-add',
+      'triage-add',
+      () => {
+        host.openAppendEditor(host.viewModel.getSnapshot());
       },
     ),
   );

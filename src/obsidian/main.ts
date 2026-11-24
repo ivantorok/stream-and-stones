@@ -453,6 +453,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .addOption('defer', 'Defer to Later')
           .addOption('toggle-stone', 'Anchor / Unanchor Stone')
           .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('quick-add', 'Quick-add task below')
           .addOption('menu', 'Open Local Menu')
           .addOption('none', 'Disabled')
           .setValue(this.controller.settings.mobile.agendaSwipeRightAction)
@@ -476,6 +477,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .addOption('defer', 'Defer to Later')
           .addOption('toggle-stone', 'Anchor / Unanchor Stone')
           .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('quick-add', 'Quick-add task below')
           .addOption('menu', 'Open Local Menu')
           .addOption('none', 'Disabled')
           .setValue(this.controller.settings.mobile.agendaSwipeLeftAction)
@@ -499,6 +501,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .addOption('toggle-stone', 'Anchor / Unanchor Stone')
           .addOption('rename', 'Rename task')
           .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('quick-add', 'Quick-add task below')
           .addOption('none', 'Disabled')
           .setValue(this.controller.settings.mobile.agendaLongPressAction)
           .onChange(async (value) => {
