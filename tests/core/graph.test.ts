@@ -3,6 +3,8 @@ import {
   calculateRollupDuration,
   calculateRollupSummary,
   getReachableTodoDescendants,
+  resolveLinkedTask,
+  toTaskMap,
   type TaskNode,
 } from '../../src/core/index.js';
 
@@ -122,5 +124,45 @@ describe('calculateRollupDuration — BFS graph walker & cycle protection', () =
       'child-b',
       'grandchild',
     ]);
+  });
+
+  describe('resolveLinkedTask — direct ID, stripped ID, and title matching', () => {
+    const taskMap = toTaskMap([
+      makeTask({ id: '2026-11-25-1128-abcd-write-tests', title: 'Write Tests' }),
+      makeTask({ id: 'fix-bug', title: 'Fix Bug' }),
+      makeTask({ id: 'ship-feature', title: 'Ship Feature' }),
+    ]);
+
+    it('resolves directly by task ID', () => {
+      const task = resolveLinkedTask('fix-bug', taskMap);
+      expect(task?.id).toBe('fix-bug');
+      expect(task?.title).toBe('Fix Bug');
+    });
+
+    it('resolves by stripped ID with path and .md extension', () => {
+      const task = resolveLinkedTask('StreamAndStones/fix-bug.md', taskMap);
+      expect(task?.id).toBe('fix-bug');
+    });
+
+    it('resolves by exact task title (case-insensitive)', () => {
+      const task = resolveLinkedTask('Write Tests', taskMap);
+      expect(task?.id).toBe('2026-11-25-1128-abcd-write-tests');
+
+      const lowercase = resolveLinkedTask('write tests', taskMap);
+      expect(lowercase?.id).toBe('2026-11-25-1128-abcd-write-tests');
+    });
+
+    it('resolves by title with path or .md extension', () => {
+      const withExt = resolveLinkedTask('Ship Feature.md', taskMap);
+      expect(withExt?.id).toBe('ship-feature');
+
+      const withPath = resolveLinkedTask('Notes/Ship Feature.md', taskMap);
+      expect(withPath?.id).toBe('ship-feature');
+    });
+
+    it('returns undefined for non-matching links', () => {
+      expect(resolveLinkedTask('non-existent', taskMap)).toBeUndefined();
+      expect(resolveLinkedTask('', taskMap)).toBeUndefined();
+    });
   });
 });

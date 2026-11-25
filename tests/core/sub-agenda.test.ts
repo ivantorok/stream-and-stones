@@ -235,4 +235,52 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
     expect(controller.ui.selectedIndex).toBe(1);
     expect(first.id).toBe('first-task');
   });
+
+  it('opens sub-agenda from body with checkbox-prefixed wikilinks (- [ ] [[id]]) and title-based wikilinks', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-checkbox-links-'));
+    tempDirs.push(dir);
+
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    const parent = await engine.captureThought('Sprint Plan', at(17, 23));
+    const taskA = await engine.captureThought('Write Tests', at(17, 23));
+    const taskB = await engine.captureThought('Fix Bug', at(17, 23));
+    const taskC = await engine.captureThought('Ship Feature', at(17, 23));
+
+    // User writes body with checkbox-prefixed wikilinks (the reported kanban scenario)
+    await engine.updateTaskBody(
+      parent.id,
+      `# Sprint Plan\n\n- [ ] [[${taskA.id}|Write Tests]]\n- [x] [[${taskB.id}]]\n- [ ] [[Ship Feature]]\n`,
+    );
+
+    // Mark taskB as done to match the [x] checkbox
+    await engine.setStatus(taskB.id, 'done');
+
+    await engine.finishDump();
+    await engine.triageNext('now'); // parent -> Now
+    await engine.triageNext('later'); // taskA
+    await engine.triageNext('later'); // taskB
+    await engine.triageNext('later'); // taskC
+
+    // Open as sub-agenda: all three linked tasks should appear
+    // taskA via id, taskB via id, taskC via TITLE-based resolution
+    const subSlots = engine.getSubAgendaTimeline(parent.id, at(17, 23));
+    const subTaskTitles = subSlots
+      .filter((s) => s.kind === 'task')
+      .map((s) => (s as { kind: 'task'; task: TaskNode }).task.title);
+
+    expect(subTaskTitles).toContain('Write Tests');
+    expect(subTaskTitles).toContain('Fix Bug');
+    expect(subTaskTitles).toContain('Ship Feature');
+
+    // Also verify via TUI controller
+    const controller = new TuiController(engine, dir, () => at(17, 23));
+    await controller.handleKey({ sequence: '>' });
+    expect(controller.getActiveSubAgendaParentId()).toBe(parent.id);
+    const timeline = controller.getTimeline();
+    expect(timeline.filter((s) => s.kind === 'task').length).toBe(3);
+  });
 });

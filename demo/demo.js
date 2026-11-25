@@ -285,7 +285,23 @@
     if (candidate.toLowerCase().endsWith(".md")) {
       candidate = candidate.slice(0, -3);
     }
-    return candidate.length > 0 && candidate !== link ? taskMap.get(candidate) : void 0;
+    if (candidate.length > 0 && candidate !== link) {
+      const byStrippedId = taskMap.get(candidate);
+      if (byStrippedId) {
+        return byStrippedId;
+      }
+    }
+    const lowerLink = link.trim().toLowerCase();
+    const lowerCandidate = candidate.trim().toLowerCase();
+    if (lowerLink.length > 0 || lowerCandidate.length > 0) {
+      for (const task of taskMap.values()) {
+        const lowerTitle = task.title.toLowerCase();
+        if (lowerTitle === lowerLink || lowerCandidate.length > 0 && lowerTitle === lowerCandidate) {
+          return task;
+        }
+      }
+    }
+    return void 0;
   }
   function calculateRollupSummary(rootId, tasks) {
     const taskMap = toTaskMap(tasks);
