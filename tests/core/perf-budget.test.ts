@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CoreStateMachine,
+  calculateTimeline,
+  parseTaskMarkdown,
+  serializeTaskMarkdown,
+  type EngineState,
+  type TaskNode,
+} from '../../src/core/index.js';
+
+/**
+ * Coarse performance regression budgets for the mobile-performance priority.
+ * Budgets are deliberately generous (~10-50x typical) so they only trip on
+ * accidental algorithmic regressions (e.g. O(n^2) in a hot path), not on slow CI.
+ */
+const N = 2_000;
+
+function makeTasks(n: number): TaskNode[] {
+  const tasks: TaskNode[] = [];
+  for (let i = 0; i < n; i++) {
+    const anchored = i % 10 === 0;
+    const m = (8 * 60 + i) % 1440;
+    tasks.push({
+      id: `2026-11-28-1200-p${i.toString(36).padStart(4, '0')}-perf`,
+      title: `Task number ${i}`,
+      status: i % 7 === 0 ? 'done' : 'todo',
+      anchored,
+      duration: 5 + (i % 12) * 5,
+      links: [],
+      ...(anchored
+        ? { due: `2026-11-28T${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}:00` }
+        : {}),
+    });
+  }
+  return tasks;
+}
+
+function time(fn: () => void): number {
+  const t0 = performance.now();
+  fn();
+  return performance.now() - t0;
+}
+
+describe('Performance budgets (coarse, local-only)', () => {
+  const tasks = makeTasks(N);
+  const now = new Date('2026-11-28T08:00:00');
+
+  it(`calculateTimeline over ${N} tasks stays within budget`, () => {
+    calculateTimeline(tasks, now); // warm-up
+    expect(time(() => calculateTimeline(tasks, now))).toBeLessThan(500);
+  });
+
+  it(`serialize + parse of ${N} tasks stays within budget`, () => {
+    expect(
+      time(() => {
+        for (const t of tasks) parseTaskMarkdown(serializeTaskMarkdown(t));
+      }),
+    ).toBeLessThan(1_000);
+  });
+
+  it(`state machine getTimeline and edits over ${N} Agenda tasks stay within budget`, () => {
+    const map: Record<string, TaskNode> = {};
+    for (const t of tasks) map[t.id] = t;
+    const state: EngineState = {
+      phase: 'agenda',
+      tasks: map,
+      triageQueue: [],
+      nowOrder: tasks.map((t) => t.id),
+      laterOrder: [],
+    };
+    const machine = new CoreStateMachine({ initialState: state });
+    machine.getTimeline(now); // warm-up
+    expect(time(() => machine.getTimeline(now))).toBeLessThan(500);
+    expect(
+      time(() => {
+        for (let i = 0; i < 20; i++) machine.stepTaskDuration(tasks[i * 3 + 1]!.id, 'up');
+      }),
+    ).toBeLessThan(1_500);
+  });
+});
