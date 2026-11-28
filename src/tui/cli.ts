@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { resolve } from 'node:path';
+import { access } from 'node:fs/promises';
+import { isAbsolute, resolve } from 'node:path';
 import { FsTaskRepository, PersistentEngine } from '../adapters/index.js';
 import { DEFAULT_CORE_SETTINGS, formatLinkFileLoadStatus, formatTimeline } from '../core/index.js';
 import { runTuiApp } from './app.js';
@@ -37,13 +38,36 @@ function printHelp(): void {
   );
 }
 
+async function resolveCliInputPath(inputFile: string): Promise<string> {
+  if (isAbsolute(inputFile)) {
+    return inputFile;
+  }
+  const cwdCandidate = resolve(process.cwd(), inputFile);
+  try {
+    await access(cwdCandidate);
+    return cwdCandidate;
+  } catch {
+    if (!inputFile.endsWith('.md')) {
+      const cwdWithExt = `${cwdCandidate}.md`;
+      try {
+        await access(cwdWithExt);
+        return cwdWithExt;
+      } catch {
+        // Fall through to workspace-relative lookup
+      }
+    }
+    return inputFile;
+  }
+}
+
 async function loadInputFileForCli(
   engine: PersistentEngine,
   repo: FsTaskRepository,
   inputFile: string,
   inputPhase: 'triage' | 'agenda',
 ): Promise<void> {
-  const { resolvedPath, content } = await repo.readMarkdownFile(inputFile);
+  const effectiveInputPath = await resolveCliInputPath(inputFile);
+  const { resolvedPath, content } = await repo.readMarkdownFile(effectiveInputPath);
   const nowForSnapshot = floorToMinute(new Date(), engine.timeOptions);
   const result = await engine.loadFromLinkFile(
     content,
@@ -239,7 +263,10 @@ async function main(): Promise<void> {
     }
     const now = floorToMinute(new Date(), engine.timeOptions);
     const markdown = engine.exportAgendaMarkdown(now);
-    const writtenPath = await repo.writeMarkdownFile(exportAgendaPath, markdown);
+    const resolvedExportPath = isAbsolute(exportAgendaPath)
+      ? exportAgendaPath
+      : resolve(process.cwd(), exportAgendaPath);
+    const writtenPath = await repo.writeMarkdownFile(resolvedExportPath, markdown);
     process.stdout.write(`Exported Agenda → ${writtenPath}\n`);
     return;
   }

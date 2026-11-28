@@ -27,11 +27,155 @@ export interface TextCursorState {
   readonly cursor: number;
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/**
+ * Returns the terminal display cell width (0, 1, or 2) of a Unicode code point
+ * without external dependencies (pure TypeScript).
+ */
+export function codePointDisplayWidth(cp: number): number {
+  if (cp === 0) return 0;
+  if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
+  // Combining diacritical marks, variation selectors, and zero-width joiners
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  ) {
+    return 0;
+  }
+  // East Asian Wide / Fullwidth & standard wide Emoji blocks
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    cp === 0x231a ||
+    cp === 0x231b ||
+    cp === 0x2329 ||
+    cp === 0x232a ||
+    (cp >= 0x23e9 && cp <= 0x23ec) ||
+    cp === 0x23f0 ||
+    cp === 0x23f3 ||
+    (cp >= 0x25fd && cp <= 0x25fe) ||
+    cp === 0x2614 ||
+    cp === 0x2615 ||
+    (cp >= 0x2648 && cp <= 0x2653) ||
+    cp === 0x267f ||
+    cp === 0x2693 ||
+    cp === 0x26a1 ||
+    cp === 0x26aa ||
+    cp === 0x26ab ||
+    cp === 0x26bd ||
+    cp === 0x26be ||
+    cp === 0x26c4 ||
+    cp === 0x26c5 ||
+    cp === 0x26ce ||
+    cp === 0x26d4 ||
+    cp === 0x26ea ||
+    cp === 0x26f2 ||
+    cp === 0x26f3 ||
+    cp === 0x26f5 ||
+    cp === 0x26fa ||
+    cp === 0x26fd ||
+    cp === 0x2705 ||
+    cp === 0x270a ||
+    cp === 0x270b ||
+    cp === 0x2728 ||
+    cp === 0x274c ||
+    cp === 0x274e ||
+    (cp >= 0x2753 && cp <= 0x2755) ||
+    cp === 0x2757 ||
+    (cp >= 0x2795 && cp <= 0x2797) ||
+    cp === 0x27b0 ||
+    cp === 0x27bf ||
+    cp === 0x2b1b ||
+    cp === 0x2b1c ||
+    cp === 0x2b50 ||
+    cp === 0x2b55 ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3040 && cp <= 0xa4cf) ||
+    (cp >= 0xa960 && cp <= 0xa97c) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1f64f) ||
+    (cp >= 0x1f680 && cp <= 0x1f6ff) ||
+    (cp >= 0x1f900 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x2fffd) ||
+    (cp >= 0x30000 && cp <= 0x3fffd)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+export function stringDisplayWidth(text: string): number {
+  let width = 0;
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    width += codePointDisplayWidth(cp);
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return width;
+}
+
 export function clampCursor(text: string, cursor: number): number {
   if (!Number.isFinite(cursor)) {
     return text.length;
   }
-  return Math.max(0, Math.min(text.length, Math.floor(cursor)));
+  let pos = Math.max(0, Math.min(text.length, Math.floor(cursor)));
+  // Never leave cursor stranded mid-UTF-16-surrogate-pair
+  if (
+    pos > 0 &&
+    pos < text.length &&
+    isLowSurrogate(text.charCodeAt(pos)) &&
+    isHighSurrogate(text.charCodeAt(pos - 1))
+  ) {
+    pos--;
+  }
+  return pos;
+}
+
+export function stepCursorLeft(text: string, cursor: number): number {
+  const pos = clampCursor(text, cursor);
+  if (pos === 0) {
+    return 0;
+  }
+  if (
+    pos >= 2 &&
+    isLowSurrogate(text.charCodeAt(pos - 1)) &&
+    isHighSurrogate(text.charCodeAt(pos - 2))
+  ) {
+    return pos - 2;
+  }
+  return pos - 1;
+}
+
+export function stepCursorRight(text: string, cursor: number): number {
+  const pos = clampCursor(text, cursor);
+  if (pos >= text.length) {
+    return text.length;
+  }
+  if (
+    pos + 1 < text.length &&
+    isHighSurrogate(text.charCodeAt(pos)) &&
+    isLowSurrogate(text.charCodeAt(pos + 1))
+  ) {
+    return pos + 2;
+  }
+  return pos + 1;
 }
 
 export function insertAtCursor(text: string, cursor: number, chunk: string): TextCursorState {
@@ -47,9 +191,10 @@ export function backspaceAtCursor(text: string, cursor: number): TextCursorState
   if (pos === 0) {
     return { text, cursor: 0 };
   }
+  const prev = stepCursorLeft(text, pos);
   return {
-    text: text.slice(0, pos - 1) + text.slice(pos),
-    cursor: pos - 1,
+    text: text.slice(0, prev) + text.slice(pos),
+    cursor: prev,
   };
 }
 
@@ -58,8 +203,9 @@ export function deleteAtCursor(text: string, cursor: number): TextCursorState {
   if (pos >= text.length) {
     return { text, cursor: pos };
   }
+  const next = stepCursorRight(text, pos);
   return {
-    text: text.slice(0, pos) + text.slice(pos + 1),
+    text: text.slice(0, pos) + text.slice(next),
     cursor: pos,
   };
 }
@@ -136,33 +282,98 @@ export function sliceVisibleInputWindow(
 ): VisibleInputWindow {
   const width = Math.max(3, Math.floor(maxWidth));
   const pos = clampCursor(text, cursor);
-  const renderedWidth = text.length + (pos === text.length ? 1 : 0);
 
-  if (renderedWidth <= width) {
+  // Split into Unicode codepoint atoms so surrogate pairs are never split and wide CJK/emoji widths stay bounded
+  const atoms: Array<{ start: number; end: number; width: number }> = [];
+  let totalWidth = 0;
+  let cursorAtomIdx = 0;
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    const len = cp > 0xffff ? 2 : 1;
+    const w = codePointDisplayWidth(cp);
+    if (i < pos) {
+      cursorAtomIdx = atoms.length + 1;
+    }
+    atoms.push({ start: i, end: i + len, width: w });
+    totalWidth += w;
+    i += len;
+  }
+  if (pos === 0) {
+    cursorAtomIdx = 0;
+  } else if (pos >= text.length) {
+    cursorAtomIdx = atoms.length;
+  }
+
+  const trailingCursorCell = pos === text.length ? 1 : 0;
+  if (totalWidth + trailingCursorCell <= width) {
     return { visible: text, cursorOffset: pos };
   }
 
-  if (pos < width - 1) {
+  // Compute display width before cursor and from cursor to end
+  let widthBeforeCursor = 0;
+  for (let i = 0; i < cursorAtomIdx; i++) {
+    widthBeforeCursor += atoms[i]!.width;
+  }
+  const cursorCellWidth =
+    cursorAtomIdx < atoms.length ? Math.max(1, atoms[cursorAtomIdx]!.width) : 1;
+  const widthFromCursor = totalWidth - widthBeforeCursor;
+
+  // Case 1: Cursor fits near start (show prefix + trailing `…`)
+  if (widthBeforeCursor + cursorCellWidth <= width - 1) {
+    let used = 0;
+    let endIdx = 0;
+    while (endIdx < atoms.length && used + atoms[endIdx]!.width <= width - 1) {
+      used += atoms[endIdx]!.width;
+      endIdx++;
+    }
+    const sliceEnd = endIdx > 0 ? atoms[endIdx - 1]!.end : 0;
     return {
-      visible: `${text.slice(0, width - 1)}…`,
+      visible: `${text.slice(0, sliceEnd)}…`,
       cursorOffset: pos,
     };
   }
 
-  if (text.length - pos <= width - 2) {
-    const sliceLen = pos === text.length ? Math.max(1, width - 2) : Math.max(1, width - 1);
-    const start = Math.max(0, text.length - sliceLen);
+  // Case 2: Cursor fits near end (show leading `…` + suffix)
+  if (widthFromCursor + trailingCursorCell <= width - 1) {
+    const budget = width - 1 - trailingCursorCell;
+    let used = 0;
+    let startIdx = atoms.length;
+    while (startIdx > 0 && used + atoms[startIdx - 1]!.width <= budget) {
+      startIdx--;
+      used += atoms[startIdx]!.width;
+    }
+    const sliceStart = startIdx < atoms.length ? atoms[startIdx]!.start : text.length;
     return {
-      visible: `…${text.slice(start)}`,
-      cursorOffset: 1 + (pos - start),
+      visible: `…${text.slice(sliceStart)}`,
+      cursorOffset: 1 + (pos - sliceStart),
     };
   }
 
-  const midLen = Math.max(1, width - 2);
-  const start = Math.max(0, Math.min(text.length - midLen, pos - Math.floor(midLen / 2)));
+  // Case 3: Middle slice (`…` + centered atoms around cursor + `…`)
+  const midBudget = Math.max(cursorCellWidth, width - 2);
+  let leftIdx = cursorAtomIdx;
+  let rightIdx = cursorAtomIdx < atoms.length ? cursorAtomIdx + 1 : cursorAtomIdx;
+  let used = cursorAtomIdx < atoms.length ? atoms[cursorAtomIdx]!.width : 0;
+  const targetLeftBudget = Math.floor((midBudget - used) / 2);
+  let leftUsed = 0;
+  while (leftIdx > 0 && leftUsed + atoms[leftIdx - 1]!.width <= targetLeftBudget) {
+    leftIdx--;
+    leftUsed += atoms[leftIdx]!.width;
+    used += atoms[leftIdx]!.width;
+  }
+  while (rightIdx < atoms.length && used + atoms[rightIdx]!.width <= midBudget) {
+    used += atoms[rightIdx]!.width;
+    rightIdx++;
+  }
+  while (leftIdx > 0 && used + atoms[leftIdx - 1]!.width <= midBudget) {
+    leftIdx--;
+    used += atoms[leftIdx]!.width;
+  }
+  const sliceStart = leftIdx < atoms.length ? atoms[leftIdx]!.start : text.length;
+  const sliceEnd = rightIdx > 0 ? atoms[rightIdx - 1]!.end : sliceStart;
   return {
-    visible: `…${text.slice(start, start + midLen)}…`,
-    cursorOffset: 1 + (pos - start),
+    visible: `…${text.slice(sliceStart, sliceEnd)}…`,
+    cursorOffset: 1 + (pos - sliceStart),
   };
 }
 

@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import {
+  ALL_CONTROL_ACTION_IDS,
   formatActionKeyLabel,
   formatLinkFileLoadStatus,
   backspaceAtCursor,
@@ -28,6 +29,8 @@ import {
   resolveNextSearchMatchIndex,
   sanitizeCoreSettings,
   sortMarkdownFileCandidates,
+  stepCursorLeft,
+  stepCursorRight,
   t,
   type ControlActionId,
   type CoreSettings,
@@ -83,6 +86,18 @@ const TUI_NAMED_KEY_MAP: Readonly<Record<string, string>> = {
   pagedown: 'PageDown',
   home: 'Home',
   end: 'End',
+  f1: 'F1',
+  f2: 'F2',
+  f3: 'F3',
+  f4: 'F4',
+  f5: 'F5',
+  f6: 'F6',
+  f7: 'F7',
+  f8: 'F8',
+  f9: 'F9',
+  f10: 'F10',
+  f11: 'F11',
+  f12: 'F12',
 };
 
 export function normalizeTuiKeyEvent(key: KeyEvent): NormalizedKeyInput {
@@ -100,8 +115,12 @@ export function normalizeTuiKeyEvent(key: KeyEvent): NormalizedKeyInput {
     };
   }
   if (key.ctrl || key.meta) {
+    let rawKey = key.name ?? key.sequence ?? '';
+    if (key.meta && !key.name && rawKey.startsWith('\x1b') && rawKey.length > 1) {
+      rawKey = rawKey.slice(1);
+    }
     return {
-      key: key.name ?? key.sequence ?? '',
+      key: rawKey === ' ' ? 'Space' : rawKey,
       ctrl: Boolean(key.ctrl),
       alt: Boolean(key.meta),
       meta: false,
@@ -172,10 +191,10 @@ function applyTextEditKey(
     return { text, cursor: moveCursorWordRight(text, pos) };
   }
   if (key.name === 'left' && !key.ctrl && !key.meta) {
-    return { text, cursor: Math.max(0, pos - 1) };
+    return { text, cursor: stepCursorLeft(text, pos) };
   }
   if (key.name === 'right' && !key.ctrl && !key.meta) {
-    return { text, cursor: Math.min(text.length, pos + 1) };
+    return { text, cursor: stepCursorRight(text, pos) };
   }
   if (key.name === 'home' || (key.ctrl && key.name === 'a')) {
     return { text, cursor: 0 };
@@ -498,6 +517,9 @@ export class TuiController {
       return;
     }
     const filePath = this.resolveTaskFilePath(taskId);
+    // Flush any debounced workspace meta writes before launching blocking $EDITOR so
+    // stream-and-stones.md is up-to-date on disk and reloadWorkspace() cannot overwrite external edits.
+    await this.engine.flush();
     await this.onOpenTaskFile(filePath);
     await this.reloadWorkspace();
   }
@@ -581,6 +603,30 @@ export class TuiController {
     this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
   }
 
+  private reconcileSubAgendaStack(): void {
+    if (this.engine.state.phase !== 'agenda') {
+      this.ui.subAgendaStack.length = 0;
+      return;
+    }
+    const missingIdx = this.ui.subAgendaStack.findIndex((id) => !this.engine.state.tasks[id]);
+    if (missingIdx !== -1) {
+      this.ui.subAgendaStack.splice(missingIdx);
+    }
+  }
+
+  private hasCustomActionBindingForKey(key: KeyEvent): boolean {
+    const normalized = normalizeTuiKeyEvent(key);
+    for (const action of ALL_CONTROL_ACTION_IDS) {
+      if (action === 'phase.dump' || action === 'phase.triage' || action === 'phase.agenda') {
+        continue;
+      }
+      if (matchesControlAction(normalized, this.keybindings, action)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private async performUndo(): Promise<void> {
     if (!this.engine.canUndo) {
       this.setStatus('Nothing to undo.');
@@ -588,6 +634,7 @@ export class TuiController {
     }
     const prevPhase = this.engine.state.phase;
     await this.engine.undo();
+    this.reconcileSubAgendaStack();
     if (prevPhase !== 'dump' && this.engine.state.phase === 'dump') {
       this.ui.dumpEditing = true;
     }
@@ -601,6 +648,7 @@ export class TuiController {
     }
     const prevPhase = this.engine.state.phase;
     await this.engine.redo();
+    this.reconcileSubAgendaStack();
     if (prevPhase !== 'dump' && this.engine.state.phase === 'dump') {
       this.ui.dumpEditing = true;
     }
@@ -665,9 +713,10 @@ export class TuiController {
       return this.handlePromptKey(key);
     }
 
-    // Global Alt+1/2/3 direct phase jump (works everywhere, including while typing in Brain Dump)
+    // Global Alt+1/2/3 direct phase jump (works everywhere, including while typing in Brain Dump,
+    // unless the user explicitly bound Alt+1/2/3 to another action).
     const altPhase = getAltPhaseShortcut(key);
-    if (altPhase) {
+    if (altPhase && !this.hasCustomActionBindingForKey(key)) {
       await this.switchToPhase(altPhase);
       return 'continue';
     }
@@ -717,7 +766,8 @@ export class TuiController {
     if (key.ctrl && key.name === 'd') {
       this.ui.dumpBuffer = '';
       this.ui.dumpCursor = 0;
-      this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+      this.triageBaselineNowIds =
+        this.engine.state.triageQueue.length > 0 ? [...this.engine.state.nowOrder] : null;
       await this.engine.finishDump();
       this.setStatus(
         this.engine.state.phase === 'triage'
@@ -737,7 +787,8 @@ export class TuiController {
       }
 
       if (trimmed.toLowerCase() === 'done') {
-        this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+        this.triageBaselineNowIds =
+          this.engine.state.triageQueue.length > 0 ? [...this.engine.state.nowOrder] : null;
         await this.engine.finishDump();
         this.setStatus(
           this.engine.state.phase === 'triage'
@@ -772,25 +823,7 @@ export class TuiController {
       this.ui.showHelp = true;
       return 'continue';
     }
-    if (
-      this.matchesAction(key, 'phase.dump') ||
-      seq === 'i' ||
-      seq === 'a' ||
-      key.name === 'return' ||
-      key.name === 'enter'
-    ) {
-      this.ui.dumpEditing = true;
-      this.setStatus('Insert mode — write a thought and press Enter.');
-      return 'continue';
-    }
-    if (seq === 'I') {
-      this.ui.dumpCursor = 0;
-      this.ui.dumpEditing = true;
-      this.setStatus('Insert mode — write a thought and press Enter.');
-      return 'continue';
-    }
-    if (seq === 'A') {
-      this.ui.dumpCursor = this.ui.dumpBuffer.length;
+    if (this.matchesAction(key, 'phase.dump')) {
       this.ui.dumpEditing = true;
       this.setStatus('Insert mode — write a thought and press Enter.');
       return 'continue';
@@ -805,7 +838,8 @@ export class TuiController {
     }
     if (key.name === 'escape' || (key.ctrl && key.name === 'd')) {
       this.ui.dumpEditing = true;
-      this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+      this.triageBaselineNowIds =
+        this.engine.state.triageQueue.length > 0 ? [...this.engine.state.nowOrder] : null;
       await this.engine.finishDump();
       this.setStatus(
         this.engine.state.phase === 'triage'
@@ -841,6 +875,24 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'agenda.export')) {
       this.openExportAgendaPrompt();
+      return 'continue';
+    }
+    // Vim insert-mode fallbacks (checked after configured actions so custom bindings are never shadowed)
+    if (seq === 'i' || seq === 'a' || key.name === 'return' || key.name === 'enter') {
+      this.ui.dumpEditing = true;
+      this.setStatus('Insert mode — write a thought and press Enter.');
+      return 'continue';
+    }
+    if (seq === 'I') {
+      this.ui.dumpCursor = 0;
+      this.ui.dumpEditing = true;
+      this.setStatus('Insert mode — write a thought and press Enter.');
+      return 'continue';
+    }
+    if (seq === 'A') {
+      this.ui.dumpCursor = this.ui.dumpBuffer.length;
+      this.ui.dumpEditing = true;
+      this.setStatus('Insert mode — write a thought and press Enter.');
       return 'continue';
     }
 
@@ -962,7 +1014,7 @@ export class TuiController {
         };
         return 'continue';
       }
-      if (key.name === 'tab' && matches.length > 0) {
+      if (key.name === 'tab' && !key.shift && matches.length > 0) {
         const idx = Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, matches.length - 1));
         const chosen = matches[idx]!.name;
         this.ui.inputMode = {
@@ -988,7 +1040,6 @@ export class TuiController {
             this.jumpToSearchMatch(1, true);
           }
         } else if (mode.kind === 'append') {
-          const selectedIdx = mode.selectedMatchIndex ?? 0;
           const subParentId =
             mode.placement.target === 'now-after' ? this.getActiveSubAgendaParentId() : null;
           const allTasks = Object.values(this.engine.state.tasks);
@@ -999,6 +1050,7 @@ export class TuiController {
                   excludeIds: subParentId ? [subParentId] : undefined,
                 })
               : [];
+          const selectedIdx = Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, matches.length));
           const targetMatch = selectedIdx > 0 ? matches[selectedIdx - 1] : undefined;
 
           if (value.length === 0 && !targetMatch) {
@@ -1188,11 +1240,12 @@ export class TuiController {
     const edited = applyTextEditKey(mode.buffer, mode.cursor, key);
     if (edited) {
       if (mode.kind === 'append' || mode.kind === 'load-file') {
+        const textChanged = edited.text !== mode.buffer;
         this.ui.inputMode = {
           ...mode,
           buffer: edited.text,
           cursor: edited.cursor,
-          selectedMatchIndex: 0,
+          selectedMatchIndex: textChanged ? 0 : (mode.selectedMatchIndex ?? 0),
         };
       } else {
         this.ui.inputMode = {
@@ -1292,16 +1345,16 @@ export class TuiController {
       return 'continue';
     }
     if (this.matchesAction(key, 'triage.acceptAll')) {
-      this.initTriageTracking();
       const count = this.engine.state.triageQueue.length;
       if (count > 0) {
+        this.initTriageTracking();
         await this.engine.acceptAllTriage();
         this.checkTriageFinishedPrompt();
         if (this.ui.inputMode.kind !== 'triage-finish') {
           this.setStatus(`Accepted all ${count} item(s) into Now.`);
         }
       } else {
-        await this.engine.setPhase('agenda');
+        await this.switchToPhase('agenda');
       }
       return 'continue';
     }
@@ -1735,11 +1788,30 @@ export class TuiController {
   }
 
   reconcileUiAfterReload(changed = false): void {
+    this.reconcileSubAgendaStack();
     const mode = this.ui.inputMode;
     if (mode.kind === 'rename' || mode.kind === 'anchor') {
       const task = this.engine.state.tasks[mode.taskId];
       if (!task) {
         this.ui.inputMode = { kind: 'none' };
+      }
+    } else if (mode.kind === 'append') {
+      const q = mode.buffer.trim();
+      const subParentId =
+        mode.placement.target === 'now-after' ? this.getActiveSubAgendaParentId() : null;
+      const matches =
+        q.length > 0
+          ? fuzzySearchTasks(Object.values(this.engine.state.tasks), q, this.engine.state, {
+              limit: 5,
+              excludeIds: subParentId ? [subParentId] : undefined,
+            })
+          : [];
+      const clampedIdx = Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, matches.length));
+      if (clampedIdx !== (mode.selectedMatchIndex ?? 0)) {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: clampedIdx,
+        };
       }
     } else if (mode.kind === 'triage-finish') {
       const tasks = this.engine.state.tasks;

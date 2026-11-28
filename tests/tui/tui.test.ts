@@ -8,6 +8,7 @@ import {
   DEFAULT_CORE_SETTINGS,
   formatTimeline,
   parseWorkspaceMetaMarkdown,
+  stringDisplayWidth,
   WORKSPACE_META_FILENAME,
 } from '../../src/core/index.js';
 import {
@@ -2002,5 +2003,210 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       ),
     );
     expect(promptFrame).toContain('z: undo triage');
+  });
+
+  it('prevents Quick-Add reload crash, bounds narrow Stone prompts & short/narrow panes, handles CJK/emoji safely, clears stale sub-agenda/triage baseline, supports F1/Alt+punct/custom bindings, and flushes before editor (089)', async () => {
+    const dir = tempDir;
+
+    const repo = new FsTaskRepository(dir);
+    let seq = 0;
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => `t${++seq}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'x'}`,
+      metaDebounceMs: 500,
+    });
+    const a1 = await engine.captureThought('Alpha One', at(10, 0));
+    const a2 = await engine.captureThought('Alpha Two', at(10, 1));
+    const a3 = await engine.captureThought('Alpha Three', at(10, 2));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    await engine.flush();
+
+    let metaBeforeEditor = '';
+    const controller = new TuiController(engine, dir, () => at(10, 5), {
+      onOpenTaskFile: async () => {
+        metaBeforeEditor = await readFile(join(dir, 'stream-and-stones.md'), 'utf8');
+      },
+    });
+
+    // 1. Quick-Add fuzzy match index out-of-bounds after external file deletion MUST NOT crash renderTui or create duplicate
+    await press(controller, { sequence: 'a' });
+    for (const ch of 'Alpha') {
+      await press(controller, { sequence: ch });
+    }
+    await press(controller, { name: 'down' });
+    await press(controller, { name: 'down' });
+    await press(controller, { name: 'down' }); // selectedMatchIndex = 3
+    // Cursor-only ArrowLeft keeps selectedMatchIndex = 3
+    await press(controller, { name: 'left' });
+    expect(controller.ui.inputMode.kind === 'append' && controller.ui.inputMode.selectedMatchIndex).toBe(3);
+
+    // Externally delete a2 and a3 so only 1 match remains
+    await rm(repo.getTaskFilePath(a2.id));
+    await rm(repo.getTaskFilePath(a3.id));
+    const reloadRes = await engine.reload();
+    controller.reconcileUiAfterReload(reloadRes.changed);
+    const safeFrame = renderTui(
+      engine.state,
+      controller.ui,
+      controller.getTimeline(),
+      controller.getNow(),
+      engine.canUndo,
+      engine.canRedo,
+      { cols: 80, rows: 24 },
+    );
+    expect(stripAnsi(safeFrame)).toContain('Re-add: "Alpha One"');
+    // Pressing Enter re-adds clamped Alpha One instead of creating a brand-new "Alpha" task
+    const countBeforeEnter = Object.keys(engine.state.tasks).length;
+    await press(controller, { name: 'return' });
+    expect(Object.keys(engine.state.tasks).length).toBe(countBeforeEnter);
+
+    // 2. Stone time prompt at 40, 44, and 46 cols keeps both "10:05" input AND inverse cursor visible
+    await engine.updateTaskTitle(a1.id, 'Quarterly planning meeting');
+    await press(controller, { sequence: 'S', shift: true });
+    for (const narrowCols of [40, 44, 46]) {
+      const frame = renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: narrowCols, rows: 20 },
+      );
+      expect(frame).toContain('\x1b[7m'); // inverse cursor preserved!
+      expect(stripAnsi(frame)).toContain('10:05');
+      for (const line of frame.split('\n')) {
+        expect(stringDisplayWidth(stripAnsi(line))).toBeLessThanOrEqual(narrowCols);
+      }
+    }
+    await press(controller, { name: 'escape' });
+
+    // 3. Short & narrow panes: Agenda rows=6 shows task; Later rows=7 shows task; cols=32 stays <= 32 cols; rows=5 emits 5 lines
+    const shortAgenda = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 6 },
+      ),
+    );
+    expect(shortAgenda).toContain('Quarterly planning meeting');
+
+    const ultraShort = renderTui(
+      engine.state,
+      controller.ui,
+      controller.getTimeline(),
+      controller.getNow(),
+      engine.canUndo,
+      engine.canRedo,
+      { cols: 32, rows: 5 },
+    );
+    expect(ultraShort.split('\n')).toHaveLength(5);
+    for (const line of ultraShort.split('\n')) {
+      expect(stringDisplayWidth(stripAnsi(line))).toBeLessThanOrEqual(32);
+    }
+
+    // 4. Emoji surrogate pair safety in Brain Dump & CJK Triage box width + Triage rows=12 action row visibility
+    await press(controller, { sequence: '1' });
+    await press(controller, { sequence: '🚀' });
+    expect(controller.ui.dumpBuffer).toBe('🚀');
+    await press(controller, { name: 'backspace' });
+    expect(controller.ui.dumpBuffer).toBe(''); // NOT lone high surrogate "\uD83D"!
+
+    const cjkTask = await engine.captureThought('日本語の長いタスクタイトルを確認するためのテストケースです', at(10, 6));
+    await press(controller, { name: 'escape' });
+    await press(controller, { sequence: '2' }); // Triage
+    const cjkTriageFrame = renderTui(
+      engine.state,
+      controller.ui,
+      controller.getTimeline(),
+      controller.getNow(),
+      engine.canUndo,
+      engine.canRedo,
+      { cols: 40, rows: 12 },
+    );
+    const plainTriageLines = stripAnsi(cjkTriageFrame).split('\n');
+    for (const line of plainTriageLines) {
+      expect(stringDisplayWidth(line)).toBeLessThanOrEqual(40);
+    }
+    // Action row must NOT be clipped off at rows=12!
+    expect(plainTriageLines.join('\n')).toContain('Later');
+    expect(plainTriageLines.join('\n')).toContain('Now');
+
+    // 5. Undo out of Sub-Agenda opened from Triage clears ui.subAgendaStack cleanly
+    await press(controller, { sequence: 'O', shift: true });
+    expect(controller.getActiveSubAgendaParentId()).toBe(cjkTask.id);
+    await press(controller, { sequence: 'u' });
+    expect(engine.state.phase).toBe('triage');
+    expect(controller.getActiveSubAgendaParentId()).toBeNull();
+
+    // 6. finishDump() & triage.acceptAll with empty triage queue do NOT leak stale triageBaselineNowIds
+    await press(controller, { sequence: 'h' }); // defer cjkTask to Later -> Triage is empty, lands in Agenda
+    await press(controller, { sequence: '1' }); // Dump
+    await press(controller, { name: 'd', ctrl: true }); // finishDump with empty Triage -> Agenda
+    const directAgenda = await engine.insertThought('Direct Agenda Task', { target: 'now-after' }, at(10, 7));
+    await press(controller, { sequence: '2' }); // Triage (empty)
+    await press(controller, { sequence: 'A', shift: true }); // acceptAll on empty Triage -> Agenda
+    await press(controller, { sequence: '2' }); // Triage again
+    await engine.insertThought('Triaged To Later', { target: 'triage-next' }, at(10, 8));
+    await press(controller, { sequence: 'h' }); // send to Later (0 new Now tasks!)
+    expect(controller.ui.inputMode.kind).toBe('none'); // NO false Replace-vs-Append prompt!
+    expect(engine.state.nowOrder).toContain(directAgenda.id);
+
+    // 7. Pre-editor flush: debounced ordering edit is flushed to stream-and-stones.md BEFORE $EDITOR launches
+    await press(controller, { sequence: 'K', shift: true }); // triggers debounced meta write
+    await press(controller, { sequence: 'o' }); // opens editor -> flushes first!
+    expect(metaBeforeEditor).toContain(directAgenda.id);
+
+    // 8. Custom keybindings: F1 (help), Alt+/ (search), Alt+1 rebound to Later, Dump Normal 'a' -> Agenda, '/' -> openSubAgenda
+    const customSettings = {
+      ...DEFAULT_CORE_SETTINGS,
+      keybindings: {
+        ...DEFAULT_CORE_SETTINGS.keybindings,
+        'overlay.help': ['F1'],
+        'view.search': ['Alt+/'],
+        'drawer.later': ['Alt+1'],
+        'phase.agenda': ['a'],
+        'task.openSubAgenda': ['/'],
+      },
+    };
+    const customCtrl = new TuiController(engine, dir, () => at(10, 9), { settings: customSettings });
+    await press(customCtrl, { name: 'f1', sequence: '\x1bOP' });
+    expect(customCtrl.ui.showHelp).toBe(true);
+    await press(customCtrl, { name: 'escape' });
+
+    await press(customCtrl, { sequence: '\x1b/', meta: true });
+    expect(customCtrl.ui.inputMode.kind).toBe('search');
+    await press(customCtrl, { name: 'escape' });
+
+    // Rebound Alt+1 opens Later instead of jumping to Brain Dump
+    await press(customCtrl, { name: '1', sequence: '\x1b1', meta: true });
+    expect(customCtrl.ui.showLater).toBe(true);
+    await press(customCtrl, { name: 'escape' });
+
+    // Brain Dump Normal mode respects custom phase.agenda='a' (not shadowed by Vim 'a' insert entry)
+    await engine.setPhase('dump');
+    customCtrl.ui.dumpEditing = false;
+    await press(customCtrl, { sequence: 'a' });
+    expect(engine.state.phase).toBe('agenda');
+
+    // Footer sub-agenda keyhint displays '/' instead of empty string when bound to '/'
+    const slashFooter = stripAnsi(
+      renderTui(
+        engine.state,
+        customCtrl.ui,
+        customCtrl.getTimeline(),
+        customCtrl.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 120, rows: 24 },
+        customCtrl.settings.keybindings,
+      ),
+    );
+    expect(slashFooter).toContain('/: sub');
+    expect(slashFooter).toContain('F1: keys');
   });
 });

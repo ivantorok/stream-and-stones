@@ -100,30 +100,36 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
     if (closed || externalEditActive) {
       return;
     }
-    const now = controller.getNow();
-    const minuteMs = now.getTime();
-    const state = engine.state;
-    const slots = controller.getTimeline();
-    const cols = stdout.columns || 100;
-    const rows = stdout.rows || 30;
-    const frame = renderTui(
-      state,
-      controller.ui,
-      slots,
-      now,
-      engine.canUndo,
-      engine.canRedo,
-      { cols, rows },
-      controller.settings.keybindings,
-      controller.timeOptions,
-    );
-    lastDrawnMinuteMs = minuteMs;
-    lastDrawnState = state;
-    if (!force && frame === lastFrame) {
-      return;
+    try {
+      const now = controller.getNow();
+      const minuteMs = now.getTime();
+      const state = engine.state;
+      const slots = controller.getTimeline();
+      const cols = stdout.columns || 100;
+      const rows = stdout.rows || 30;
+      const frame = renderTui(
+        state,
+        controller.ui,
+        slots,
+        now,
+        engine.canUndo,
+        engine.canRedo,
+        { cols, rows },
+        controller.settings.keybindings,
+        controller.timeOptions,
+      );
+      lastDrawnMinuteMs = minuteMs;
+      lastDrawnState = state;
+      if (!force && frame === lastFrame) {
+        return;
+      }
+      lastFrame = frame;
+      stdout.write(formatSynchronizedFrame(frame));
+    } catch (err) {
+      // Never let a transient render error escape timer/resize and strand the terminal in raw mode
+      controller.ui.statusMessage = err instanceof Error ? err.message : String(err);
+      controller.ui.statusTone = 'error';
     }
-    lastFrame = frame;
-    stdout.write(formatSynchronizedFrame(frame));
   };
 
   let processing = Promise.resolve();
@@ -145,6 +151,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       stdout.off('resize', onResize);
       process.off('SIGINT', onSignal);
       process.off('SIGTERM', onSignal);
+      process.off('SIGHUP', onSignal);
       if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
         stdin.setRawMode(false);
       }
@@ -299,6 +306,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
     stdout.on('resize', onResize);
     process.on('SIGINT', onSignal);
     process.on('SIGTERM', onSignal);
+    process.on('SIGHUP', onSignal);
 
     stdout.write(ENTER_ALT_SCREEN);
     draw(true);

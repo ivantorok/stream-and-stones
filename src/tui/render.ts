@@ -1,11 +1,14 @@
 import {
   calculateRollupSummary,
+  codePointDisplayWidth,
   DEFAULT_KEYBINDINGS,
   formatActionKeyLabel,
   formatDurationBadge,
+  formatKeySpecCompact,
   fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
   sliceVisibleInputWindow,
+  stringDisplayWidth,
   toTaskMap,
   type ControlActionId,
   type EngineState,
@@ -45,24 +48,38 @@ export function stripAnsi(text: string): string {
 }
 
 function visibleLength(text: string): number {
-  return stripAnsi(text).length;
+  return stringDisplayWidth(stripAnsi(text));
 }
 
 function truncate(text: string, maxLen: number): string {
   if (maxLen <= 0) {
     return '';
   }
-  if (text.length <= maxLen) {
+  if (stringDisplayWidth(text) <= maxLen) {
     return text;
   }
   if (maxLen === 1) {
     return '…';
   }
-  return text.slice(0, maxLen - 1) + '…';
+  const budget = maxLen - 1;
+  let width = 0;
+  let out = '';
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    const len = cp > 0xffff ? 2 : 1;
+    const w = codePointDisplayWidth(cp);
+    if (width + w > budget) {
+      break;
+    }
+    out += text.slice(i, i + len);
+    width += w;
+    i += len;
+  }
+  return out + '…';
 }
 
 function horizontalRule(cols: number): string {
-  return `${ANSI.gray}${'─'.repeat(Math.max(10, cols))}${ANSI.reset}`;
+  return `${ANSI.gray}${'─'.repeat(Math.max(1, cols))}${ANSI.reset}`;
 }
 
 function renderHeader(
@@ -141,7 +158,7 @@ function renderHeader(
       titleLine = `${chosenLeft}${' '.repeat(compactGap)}${compactRight}`;
     } else {
       const clippedLeft = truncate(stripAnsi(chosenLeft), Math.max(1, remaining));
-      const compactGap = Math.max(1, cols - clippedLeft.length - visibleLength(compactRight));
+      const compactGap = Math.max(1, cols - visibleLength(clippedLeft) - visibleLength(compactRight));
       titleLine = `${clippedLeft}${' '.repeat(compactGap)}${compactRight}`;
     }
   }
@@ -158,8 +175,14 @@ function centerLine(text: string, cols: number): string {
 function renderTextWithCursor(text: string, cursor: number, maxWidth: number): string {
   const { visible, cursorOffset } = sliceVisibleInputWindow(text, cursor, maxWidth);
   const before = visible.slice(0, cursorOffset);
-  const atCursor = cursorOffset < visible.length ? visible[cursorOffset]! : ' ';
-  const after = cursorOffset < visible.length ? visible.slice(cursorOffset + 1) : '';
+  let atCursor = ' ';
+  let after = '';
+  if (cursorOffset < visible.length) {
+    const cp = visible.codePointAt(cursorOffset)!;
+    const cpLen = cp > 0xffff ? 2 : 1;
+    atCursor = visible.slice(cursorOffset, cursorOffset + cpLen);
+    after = visible.slice(cursorOffset + cpLen);
+  }
   return `${before}${ANSI.inverse}${atCursor}${ANSI.reset}${after}`;
 }
 
@@ -242,8 +265,8 @@ function renderTriagePhase(
 
   const topId = queue[0]!;
   const task = state.tasks[topId];
-  const cardWidth = Math.min(Math.max(36, cols - 8), 72);
-  const border = '─'.repeat(cardWidth - 2);
+  const cardWidth = Math.min(cols, Math.max(Math.min(36, cols), cols - 8), 72);
+  const border = '─'.repeat(Math.max(2, cardWidth - 2));
 
   const needsTaskMap = Boolean(task && (ui.showInspector || task.links.length > 0));
   const taskMap = needsTaskMap ? toTaskMap(Object.values(state.tasks)) : null;
@@ -270,7 +293,7 @@ function renderTriagePhase(
   const innerWidth = Math.max(10, cardWidth - 4);
   const maxTitleLines = Math.max(
     1,
-    Math.min(4, bodyBudget - lines.length - inspectorLines.length - 4 + 1),
+    Math.min(4, bodyBudget - lines.length - inspectorLines.length - 4),
   );
   const wrappedTitleLines = wrapSelectedAgendaLine(
     '',
@@ -280,7 +303,7 @@ function renderTriagePhase(
   );
   lines.push(`┌${border}┐`);
   for (const titleLine of wrappedTitleLines) {
-    lines.push(`│ ${ANSI.bold}${titleLine.padEnd(innerWidth)}${ANSI.reset} │`);
+    lines.push(`│ ${ANSI.bold}${padVisibleRight(titleLine, innerWidth)}${ANSI.reset} │`);
   }
   lines.push(`└${border}┘`);
   lines.push('');
@@ -454,6 +477,30 @@ function buildAgendaTaskParts(
   };
 }
 
+function takeByDisplayWidth(text: string, maxCols: number): { head: string; tail: string } {
+  let width = 0;
+  let splitIdx = 0;
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    const len = cp > 0xffff ? 2 : 1;
+    const w = codePointDisplayWidth(cp);
+    if (width + w > maxCols) {
+      if (splitIdx === 0) {
+        // Always advance at least one code point so wrapping terminates even on ultra-narrow widths
+        splitIdx = i + len;
+      }
+      break;
+    }
+    width += w;
+    splitIdx = i + len;
+    i += len;
+  }
+  return {
+    head: text.slice(0, splitIdx),
+    tail: text.slice(splitIdx),
+  };
+}
+
 function wrapSelectedAgendaLine(
   prefix: string,
   titleAndDur: string,
@@ -461,35 +508,47 @@ function wrapSelectedAgendaLine(
   maxLines: number,
 ): string[] {
   const full = `${prefix}${titleAndDur}`;
-  if (full.length <= maxWidth || maxLines <= 1) {
+  if (stringDisplayWidth(full) <= maxWidth || maxLines <= 1) {
     return [truncate(full, maxWidth)];
   }
-  const indent = ' '.repeat(Math.min(prefix.length, Math.max(2, maxWidth - 10)));
+  const prefixWidth = stringDisplayWidth(prefix);
+  const indentWidth = Math.min(prefixWidth, Math.max(2, maxWidth - 10));
+  const indent = ' '.repeat(indentWidth);
   const lines: string[] = [];
   let current = prefix;
+  let currentWidth = prefixWidth;
   const words = titleAndDur.trim().split(/\s+/).filter(Boolean);
 
   for (const word of words) {
-    const minLen = lines.length === 0 ? prefix.length : indent.length;
-    const sep = current.length > minLen ? ' ' : '';
-    if (current.length + sep.length + word.length <= maxWidth) {
+    const minWidth = lines.length === 0 ? prefixWidth : indentWidth;
+    const sep = currentWidth > minWidth ? ' ' : '';
+    const wordWidth = stringDisplayWidth(word);
+    if (currentWidth + sep.length + wordWidth <= maxWidth) {
       current += sep + word;
+      currentWidth += sep.length + wordWidth;
       continue;
     }
-    if (current.length > minLen) {
+    if (currentWidth > minWidth) {
       lines.push(current);
       current = indent;
+      currentWidth = indentWidth;
     }
     let rem = word;
-    while (rem.length > maxWidth - current.length) {
-      const avail = Math.max(1, maxWidth - current.length);
-      lines.push(current + rem.slice(0, avail));
-      rem = rem.slice(avail);
+    while (stringDisplayWidth(rem) > maxWidth - currentWidth) {
+      const avail = Math.max(1, maxWidth - currentWidth);
+      const { head, tail } = takeByDisplayWidth(rem, avail);
+      lines.push(current + head);
+      rem = tail;
       current = indent;
+      currentWidth = indentWidth;
     }
-    current += (current.length > indent.length ? ' ' : '') + rem;
+    if (rem.length > 0) {
+      const remSep = currentWidth > indentWidth ? ' ' : '';
+      current += remSep + rem;
+      currentWidth += remSep.length + stringDisplayWidth(rem);
+    }
   }
-  if (current.length > (lines.length === 0 ? 0 : indent.length) || lines.length === 0) {
+  if (currentWidth > (lines.length === 0 ? 0 : indentWidth) || lines.length === 0) {
     lines.push(current);
   }
   if (lines.length > maxLines) {
@@ -521,7 +580,7 @@ function renderAgendaPhase(
     lines.push(
       `${ANSI.cyan}${ANSI.bold}${truncate(`Agenda › ${trail}`, Math.max(10, cols - backHint.length - 3))}${ANSI.reset}  ${ANSI.gray}${backHint}${ANSI.reset}`,
     );
-  } else if (!(ui.showInspector && bodyBudget < 10)) {
+  } else if (bodyBudget >= 2 && !(ui.showInspector && bodyBudget < 10)) {
     lines.push('');
   }
 
@@ -633,7 +692,7 @@ function renderLaterDrawer(
 ): string[] {
   const laterIds = getActiveLaterTaskIds(state);
   const lines: string[] =
-    ui.showInspector && bodyBudget < 10
+    bodyBudget < 3 || (ui.showInspector && bodyBudget < 10)
       ? [`${ANSI.bold}${ANSI.magenta}Later (${laterIds.length})${ANSI.reset}`]
       : [`${ANSI.bold}${ANSI.magenta}Later (${laterIds.length})${ANSI.reset}`, ''];
 
@@ -884,19 +943,26 @@ function formatBoundedInputPrompt(
   hintText: string,
   cols: number,
 ): string {
-  const prefixLen = visibleLength(prefixAnsi);
+  const minInputCols = Math.min(6, Math.max(3, Math.floor(cols * 0.25)));
+  let safePrefix = prefixAnsi;
+  let prefixLen = visibleLength(safePrefix);
+  if (prefixLen + minInputCols > cols) {
+    const clippedPlain = truncate(stripAnsi(prefixAnsi).trimEnd(), Math.max(1, cols - minInputCols - 1));
+    safePrefix = `${clippedPlain} `;
+    prefixLen = visibleLength(safePrefix);
+  }
   const fullHint = `  ${ANSI.gray}${hintText}${ANSI.reset}`;
-  const fullHintLen = 2 + hintText.length;
+  const fullHintLen = 2 + stringDisplayWidth(hintText);
 
   // Keep cursor visible at its exact offset; drop optional hint when space gets tight
-  const renderedBufWidth = buffer.length + (cursor >= buffer.length ? 1 : 0);
+  const renderedBufWidth = stringDisplayWidth(buffer) + (cursor >= buffer.length ? 1 : 0);
   const includeHint = prefixLen + renderedBufWidth + fullHintLen <= cols;
   const suffix = includeHint ? fullHint : '';
   const suffixLen = includeHint ? fullHintLen : 0;
-  const maxWidth = Math.max(4, cols - prefixLen - suffixLen);
+  const maxWidth = Math.max(3, cols - prefixLen - suffixLen);
   const renderedInput = renderTextWithCursor(buffer, cursor, maxWidth);
 
-  const composed = `${prefixAnsi}${renderedInput}${suffix}`;
+  const composed = `${safePrefix}${renderedInput}${suffix}`;
   return visibleLength(composed) <= cols ? composed : truncate(stripAnsi(composed), cols);
 }
 
@@ -1053,9 +1119,16 @@ function renderPrompt(
     const chosen = full.length <= cols ? full : truncate(compact, cols);
     return `${ANSI.yellow}${chosen}${ANSI.reset}`;
   }
-  const clippedTitle = truncate(mode.taskTitle, Math.max(10, Math.floor(cols * 0.35)));
+  const compactAnchor = cols < 54;
+  const anchorLabel = compactAnchor ? 'Stone (HH:MM) "' : 'Stone time (HH:MM) for "';
+  const anchorFixedLen = anchorLabel.length + 3; // closing `": `
+  const maxAnchorTitleCols = Math.max(
+    4,
+    Math.min(Math.floor(cols * 0.35), cols - anchorFixedLen - 10),
+  );
+  const clippedTitle = truncate(mode.taskTitle, maxAnchorTitleCols);
   return formatBoundedInputPrompt(
-    `${ANSI.magenta}Stone time (HH:MM) for "${clippedTitle}":${ANSI.reset} `,
+    `${ANSI.magenta}${anchorLabel}${clippedTitle}":${ANSI.reset} `,
     mode.buffer,
     mode.cursor,
     '(Enter: set · Esc: cancel)',
@@ -1076,7 +1149,9 @@ function renderFooter(
   const navPair = `${k('nav.down')}/${k('nav.up')}`;
   const movePair = `${k('task.reorderDown')}/${k('task.reorderUp')}`;
   const durPair = `${k('task.durationUp')}/${k('task.durationDown')}`;
-  const subOpenKey = k('task.openSubAgenda', 2).split('/').pop() ?? k('task.openSubAgenda');
+  const openSubSpecs = keybindings['task.openSubAgenda'];
+  const preferredSubSpec = openSubSpecs[Math.min(1, openSubSpecs.length - 1)] ?? openSubSpecs[0];
+  const subOpenKey = preferredSubSpec ? formatKeySpecCompact(preferredSubSpec) : k('task.openSubAgenda');
   const subBackKey = k('subAgenda.back');
 
   const appendMatches = getAppendPromptFuzzyMatches(state, ui);
@@ -1108,15 +1183,15 @@ function renderFooter(
       hints = 'Type .md path · Enter: load · Esc: cancel';
     }
   } else if (ui.inputMode.kind === 'append') {
-    const selectedIdx = ui.inputMode.selectedMatchIndex ?? 0;
     const q = ui.inputMode.buffer.trim();
     const matches = appendMatches;
+    const selectedIdx = Math.max(0, Math.min(ui.inputMode.selectedMatchIndex ?? 0, matches.length));
     const totalChoices = 1 + matches.length;
     if (matches.length > 0) {
-      const choiceLabel =
-        selectedIdx === 0
-          ? `Create new: "${truncate(q, 20)}"`
-          : `Re-add: "${truncate(matches[selectedIdx - 1]!.task.title, 20)}" (${matches[selectedIdx - 1]!.task.status})`;
+      const chosenMatch = selectedIdx > 0 ? matches[selectedIdx - 1] : undefined;
+      const choiceLabel = chosenMatch
+        ? `Re-add: "${truncate(chosenMatch.task.title, 20)}" (${chosenMatch.task.status})`
+        : `Create new: "${truncate(q, 20)}"`;
       hints = `[${selectedIdx + 1}/${totalChoices}] ${choiceLabel} · ↓/↑ or ^n/^p: choose · Enter: confirm · Esc: cancel`;
     } else {
       hints = 'Enter: create · ^w/^u: edit · Esc: cancel';
@@ -1171,14 +1246,17 @@ export function renderTui(
   timeOptions?: TimeFormatOptions,
 ): string {
   clampUiSelection(ui, state, slots);
-  const cols = Math.max(40, viewport.cols);
+  const cols = Math.max(20, viewport.cols);
 
   const header = renderHeader(state, ui, now, canUndo, canRedo, cols, keybindings, timeOptions);
   const footer = renderFooter(state, ui, slots, cols, keybindings);
-  const bodyBudget = Math.max(1, viewport.rows - header.length - footer.length);
+  const totalRows = Math.max(1, viewport.rows);
+  const bodyBudget = Math.max(0, totalRows - header.length - footer.length);
 
   let body: string[];
-  if (ui.showHelp) {
+  if (bodyBudget === 0) {
+    body = [];
+  } else if (ui.showHelp) {
     body = renderHelpOverlay(cols, bodyBudget, ui, keybindings);
   } else if (ui.showLater) {
     body = renderLaterDrawer(state, ui, cols, bodyBudget);
@@ -1195,5 +1273,6 @@ export function renderTui(
     clippedBody.push('');
   }
 
-  return [...header, ...clippedBody, ...footer].join('\n');
+  const allLines = [...header, ...clippedBody, ...footer];
+  return (allLines.length > totalRows ? allLines.slice(0, totalRows) : allLines).join('\n');
 }

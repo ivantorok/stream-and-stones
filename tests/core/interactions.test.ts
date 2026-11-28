@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   backspaceAtCursor,
   canReorderLiquidTask,
+  clampCursor,
   CoreStateMachine,
   cycleWorkflowPhase,
   deleteAtCursor,
@@ -21,6 +22,9 @@ import {
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
   sliceVisibleInputWindow,
+  stepCursorLeft,
+  stepCursorRight,
+  stringDisplayWidth,
 } from '../../src/core/index.js';
 
 describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () => {
@@ -185,6 +189,26 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
       expect(renderedCols).toBeLessThanOrEqual(12);
       expect(win.cursorOffset).toBeGreaterThanOrEqual(0);
       expect(win.cursorOffset).toBeLessThanOrEqual(win.visible.length);
+    }
+
+    // Surrogate-pair emoji & wide CJK safety (089)
+    const emojiStr = 'a🚀b'; // 'a'(0), '🚀'(1..2), 'b'(3)
+    expect(stringDisplayWidth(emojiStr)).toBe(4);
+    expect(stringDisplayWidth('日本語')).toBe(6);
+    expect(clampCursor(emojiStr, 2)).toBe(1); // snaps out of mid-surrogate
+    expect(stepCursorLeft(emojiStr, 3)).toBe(1);
+    expect(stepCursorRight(emojiStr, 1)).toBe(3);
+    expect(backspaceAtCursor('🚀', 2)).toEqual({ text: '', cursor: 0 });
+    expect(deleteAtCursor('🚀x', 0)).toEqual({ text: 'x', cursor: 0 });
+
+    const cjkLong = '日本語の長いタスクタイトル確認🚀テスト';
+    for (let pos = 0; pos <= cjkLong.length; ) {
+      const win = sliceVisibleInputWindow(cjkLong, pos, 12);
+      const cols =
+        stringDisplayWidth(win.visible) + (win.cursorOffset === win.visible.length ? 1 : 0);
+      expect(cols).toBeLessThanOrEqual(12);
+      if (pos === cjkLong.length) break;
+      pos = stepCursorRight(cjkLong, pos);
     }
   });
 });
