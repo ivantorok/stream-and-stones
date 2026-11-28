@@ -256,19 +256,6 @@ function renderTriagePhase(
       : `${task?.duration ?? 30}m`;
   const stoneLabel = task?.anchored ? '  ·  [STONE]' : '';
   lines.push(`${ANSI.gray}${truncate(`1 / ${queue.length}  ·  ${durLabel}${stoneLabel}`, cols)}${ANSI.reset}`);
-  lines.push(`┌${border}┐`);
-  lines.push(`│ ${ANSI.bold}${truncate(task?.title ?? topId, cardWidth - 4).padEnd(cardWidth - 4)}${ANSI.reset} │`);
-  lines.push(`└${border}┘`);
-  lines.push('');
-  const laterKey = k('triage.later');
-  const allKey = k('triage.acceptAll');
-  const nowKey = k('triage.now');
-  const actionRow =
-    cols >= 56
-      ? `  ${ANSI.magenta}[${laterKey}] ← Later${ANSI.reset}      ${ANSI.cyan}[${allKey}] All (${queue.length})${ANSI.reset}      ${ANSI.green}Now → [${nowKey}]${ANSI.reset}`
-      : `${ANSI.magenta}[${laterKey}] Later${ANSI.reset}  ${ANSI.cyan}[${allKey}] All(${queue.length})${ANSI.reset}  ${ANSI.green}Now [${nowKey}]${ANSI.reset}`;
-  lines.push(visibleLength(actionRow) <= cols ? actionRow : truncate(stripAnsi(actionRow), cols));
-
   const inspectorLines =
     ui.showInspector && task && taskMap
       ? renderTaskInspector(
@@ -279,6 +266,31 @@ function renderTriagePhase(
           summary?.descendants,
         )
       : [];
+  const innerWidth = Math.max(10, cardWidth - 4);
+  const maxTitleLines = Math.max(
+    1,
+    Math.min(4, bodyBudget - lines.length - inspectorLines.length - 4 + 1),
+  );
+  const wrappedTitleLines = wrapSelectedAgendaLine(
+    '',
+    task?.title ?? topId,
+    innerWidth,
+    maxTitleLines,
+  );
+  lines.push(`┌${border}┐`);
+  for (const titleLine of wrappedTitleLines) {
+    lines.push(`│ ${ANSI.bold}${titleLine.padEnd(innerWidth)}${ANSI.reset} │`);
+  }
+  lines.push(`└${border}┘`);
+  lines.push('');
+  const laterKey = k('triage.later');
+  const allKey = k('triage.acceptAll');
+  const nowKey = k('triage.now');
+  const actionRow =
+    cols >= 56
+      ? `  ${ANSI.magenta}[${laterKey}] ← Later${ANSI.reset}      ${ANSI.cyan}[${allKey}] All (${queue.length})${ANSI.reset}      ${ANSI.green}Now → [${nowKey}]${ANSI.reset}`
+      : `${ANSI.magenta}[${laterKey}] Later${ANSI.reset}  ${ANSI.cyan}[${allKey}] All(${queue.length})${ANSI.reset}  ${ANSI.green}Now [${nowKey}]${ANSI.reset}`;
+  lines.push(visibleLength(actionRow) <= cols ? actionRow : truncate(stripAnsi(actionRow), cols));
 
   if (queue.length > 1) {
     const remainingForUpcoming =
@@ -649,7 +661,31 @@ function renderLaterDrawer(
       : [];
 
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
-  const window = computeScrollWindow(laterIds.length, ui.laterSelectedIndex, listBudget);
+  const maxTextWidth = Math.max(10, cols - 4);
+  const selectedWrapped = selectedLaterTask
+    ? (() => {
+        const stonePrefix = selectedLaterTask.anchored ? '[STONE] ' : '';
+        const durLabel = selectedLaterSummary
+          ? formatDurationBadge(
+              selectedLaterTask.duration,
+              selectedLaterSummary.rollupMinutes,
+              selectedLaterSummary.linkedTodoCount,
+            )
+          : `${selectedLaterTask.duration}m`;
+        return wrapSelectedAgendaLine(
+          stonePrefix,
+          `${selectedLaterTask.title} (${durLabel})`,
+          maxTextWidth,
+          listBudget,
+        );
+      })()
+    : null;
+  const extraSelectedLines = selectedWrapped ? Math.max(0, selectedWrapped.length - 1) : 0;
+  const window = computeScrollWindow(
+    laterIds.length,
+    ui.laterSelectedIndex,
+    Math.max(1, listBudget - extraSelectedLines),
+  );
   const needle = ui.searchQuery.trim().toLowerCase();
 
   if (window.hiddenAbove > 0) {
@@ -670,11 +706,18 @@ function renderLaterDrawer(
           : calculateRollupSummary(task.id, taskMap);
       durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
     }
-    const text = truncate(`${stoneTag}${task.title} (${durLabel})`, cols - 4);
+    const rawLine = `${stoneTag}${task.title} (${durLabel})`;
     const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);
     if (isSelected) {
-      lines.push(`${pointer} ${ANSI.inverse}${ANSI.magenta}${text}${ANSI.reset}`);
-    } else if (isMatch) {
+      const wrapped = selectedWrapped ?? [truncate(rawLine, maxTextWidth)];
+      for (let lineIdx = 0; lineIdx < wrapped.length; lineIdx++) {
+        const lead = lineIdx === 0 ? pointer : ' ';
+        lines.push(`${lead} ${ANSI.inverse}${ANSI.magenta}${wrapped[lineIdx]!}${ANSI.reset}`);
+      }
+      continue;
+    }
+    const text = truncate(rawLine, maxTextWidth);
+    if (isMatch) {
       lines.push(`${pointer} ${ANSI.yellow}${text}${ANSI.reset}`);
     } else {
       lines.push(`${pointer} ${text}`);

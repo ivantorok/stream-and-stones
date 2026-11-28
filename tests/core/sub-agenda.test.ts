@@ -282,5 +282,32 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
     expect(controller.getActiveSubAgendaParentId()).toBe(parent.id);
     const timeline = controller.getTimeline();
     expect(timeline.filter((s) => s.kind === 'task').length).toBe(3);
+
+    // Completing taskC ('Ship Feature', linked by title) synchronizes its checkbox in parent.body (- [ ] -> - [x])
+    await engine.setStatus(taskC.id, 'done');
+    expect(engine.state.tasks[parent.id]?.body).toContain('- [x] [[Ship Feature]]');
+
+    // Reopening taskB ('Fix Bug') unchecks its checkbox in parent.body (- [x] -> - [ ])
+    await engine.setStatus(taskB.id, 'todo');
+    expect(engine.state.tasks[parent.id]?.body).toContain(`- [ ] [[${taskB.id}]]`);
+
+    // Quick-adding a subtask into a checkbox-styled parent body preserves checkbox formatting without blank-line gaps
+    const taskD = await engine.addSubtaskToParent(
+      parent.id,
+      'Update Changelog',
+      { afterTaskId: taskC.id },
+      at(17, 23),
+    );
+    expect(engine.state.tasks[parent.id]?.body).toBe(
+      [
+        '# Sprint Plan',
+        '',
+        `- [ ] [[${taskA.id}|Write Tests]]`,
+        `- [ ] [[${taskB.id}]]`,
+        '- [x] [[Ship Feature]]',
+        `- [ ] [[${taskD.id}|Update Changelog]]`,
+        '',
+      ].join('\n'),
+    );
   });
 });

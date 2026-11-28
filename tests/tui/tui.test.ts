@@ -1409,5 +1409,72 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(selectedFrame).toContain('részt venni');
     expect(selectedFrame).toContain('heti terveket? (30m)');
     expect(selectedFrame).toContain('10:26 [TASK]  Evening wrapup (30m)');
+
+    // Deferring tasks to Later and opening the Later drawer ('L') also wraps the selected Later task title
+    await press(controller, { sequence: 'd' }); // defer longTitle task
+    await press(controller, { sequence: 'g' });
+    await press(controller, { sequence: 'd' }); // defer Short first task
+    await press(controller, { sequence: 'L' });
+    controller.ui.laterSelectedIndex = 1; // select Short first task so longTitle at index 0 is unselected
+    const laterUnselectedFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 48, rows: 16 },
+      ),
+    );
+    expect(laterUnselectedFrame).not.toContain('heti terveket? (30m)');
+
+    await press(controller, { sequence: 'k' }); // select longTitle at index 0 in Later drawer
+    expect(controller.ui.laterSelectedIndex).toBe(0);
+    const laterSelectedFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 48, rows: 16 },
+      ),
+    );
+    const laterLines = laterSelectedFrame.split('\n');
+    expect(laterLines).toHaveLength(16);
+    for (const line of laterLines) {
+      expect(line.length).toBeLessThanOrEqual(48);
+    }
+    expect(laterSelectedFrame).toContain('Jó lesz ma Ilkás');
+    expect(laterSelectedFrame).toContain('heti terveket? (30m)');
+    expect(laterSelectedFrame).toContain('Short first task (30m)');
+
+    // Also verify Triage focus card wraps long titles across lines inside the box at 48 cols
+    await press(controller, { sequence: 'L' }); // close Later
+    await press(controller, { sequence: '1' });
+    await typeText(controller, longTitle);
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'tab' }); // switch to Phase 2 Triage
+    const triageWrappedFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 48, rows: 16 },
+      ),
+    );
+    const triageLines = triageWrappedFrame.split('\n');
+    expect(triageLines).toHaveLength(16);
+    for (const line of triageLines) {
+      expect(line.length).toBeLessThanOrEqual(48);
+    }
+    expect(triageWrappedFrame).toContain('Jó lesz ma Ilkás');
+    expect(triageWrappedFrame).toContain('megbeszélni a heti');
+    expect(triageWrappedFrame).toContain('terveket?');
   });
 });

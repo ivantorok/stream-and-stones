@@ -496,14 +496,42 @@ try {
     const selectedWs = longBtnSelected ? getComputedStyle(longBtnSelected).whiteSpace : '';
     const selectedHeight = Math.round(longBtnSelected?.getBoundingClientRect().height ?? 0);
 
-    await vm.undo();
+    // Defer to Later and verify Later drawer selected title wrapping
+    await vm.deferToLater(created.id);
+    await new Promise((r) => setTimeout(r, 60));
+    document.querySelector('.sns-root [data-action="toggle-later"]')?.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const firstLaterRow = document.querySelector('.sns-root .sns-later-item');
+    firstLaterRow?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const laterLongRow = document.querySelector('.sns-root .sns-later-item[data-task-id="' + created.id + '"]');
+    const laterLongBtnUnselected = laterLongRow?.querySelector('button.sns-slot-title');
+    const laterUnselectedWs = laterLongBtnUnselected ? getComputedStyle(laterLongBtnUnselected).whiteSpace : '';
+    laterLongRow?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const laterLongBtnSelected = document.querySelector('.sns-root .sns-later-item[data-task-id="' + created.id + '"] button.sns-slot-title');
+    const laterSelectedWs = laterLongBtnSelected ? getComputedStyle(laterLongBtnSelected).whiteSpace : '';
+    document.querySelector('.sns-root [data-action="close-later"]')?.click();
+    await new Promise((r) => setTimeout(r, 60));
+
+    await vm.undo(); // undo deferToLater
+    await vm.undo(); // undo appendThought
     await new Promise((r) => setTimeout(r, 80));
-    return JSON.stringify({ unselectedWs, unselectedHeight, selectedWs, selectedHeight });
+    return JSON.stringify({
+      unselectedWs,
+      unselectedHeight,
+      selectedWs,
+      selectedHeight,
+      laterUnselectedWs,
+      laterSelectedWs,
+    });
   `);
   assert(
     desktopWrapCheck.unselectedWs === 'nowrap' &&
       desktopWrapCheck.selectedWs === 'normal' &&
-      desktopWrapCheck.selectedHeight > desktopWrapCheck.unselectedHeight + 10,
+      desktopWrapCheck.selectedHeight > desktopWrapCheck.unselectedHeight + 10 &&
+      desktopWrapCheck.laterUnselectedWs === 'nowrap' &&
+      desktopWrapCheck.laterSelectedWs === 'normal',
     `Desktop selected title wrapping check failed: ${JSON.stringify(desktopWrapCheck)}`,
   );
 
@@ -658,6 +686,12 @@ try {
     await new Promise((r) => setTimeout(r, 80));
 
     const subTitles = [...document.querySelectorAll('.sns-root .sns-slot-title')].map((el) => el.textContent);
+    const laterChildId = vm.engine.state.laterOrder[1];
+    await vm.setTaskStatus(laterChildId, 'done');
+    await new Promise((r) => setTimeout(r, 60));
+    const syncedParentBody = vm.engine.state.tasks[firstId]?.body ?? '';
+    await vm.undo(); // undo setTaskStatus
+    await new Promise((r) => setTimeout(r, 60));
     document.querySelector('.sns-root [data-action="sub-agenda-back"]')?.click();
     await new Promise((r) => setTimeout(r, 80));
     await vm.undo(); // restore firstId body
@@ -676,12 +710,13 @@ try {
     await plugin.controller.updateSettings({ timeZone: prevTz });
     await new Promise((r) => setTimeout(r, 80));
 
-    return JSON.stringify({ laterTitle, subTitles, tokyoClock, expectedTokyo });
+    return JSON.stringify({ laterTitle, subTitles, syncedParentBody, tokyoClock, expectedTokyo });
   `);
   assert(
     subAgendaAndTzCheck.subTitles.includes(subAgendaAndTzCheck.laterTitle) &&
+      subAgendaAndTzCheck.syncedParentBody.includes('- [x] [[' + subAgendaAndTzCheck.laterTitle + ']]') &&
       subAgendaAndTzCheck.tokyoClock === subAgendaAndTzCheck.expectedTokyo,
-    `069 Sub-Agenda checkbox/title match or 070 IANA timezone check failed: ${JSON.stringify(subAgendaAndTzCheck)}`,
+    `069/073 Sub-Agenda checkbox/title match or 070 IANA timezone check failed: ${JSON.stringify(subAgendaAndTzCheck)}`,
   );
 
   // 8. 1-Click Ghost Materialization in real DOM + Undo deletes .md file and restores Ghost

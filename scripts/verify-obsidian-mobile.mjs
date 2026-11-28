@@ -643,7 +643,45 @@ try {
     const longActionsBelowTitle = Boolean(
       longActionsRect && longTitleRect && longActionsRect.top >= longTitleRect.bottom - 1,
     );
-    await plugin.controller.viewModel.undo();
+
+    // Defer to Later and verify mobile Later drawer selected title wrapping & bottom action row
+    await plugin.controller.viewModel.deferToLater(longTask.id);
+    await new Promise((r) => setTimeout(r, 60));
+    document.querySelector('.sns-root [data-action="toggle-later"]')?.click();
+    await new Promise((r) => setTimeout(r, 60));
+    document.querySelector('.sns-root .sns-later-item')?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const laterLongRow = document.querySelector(
+      '.sns-root .sns-later-item[data-task-id="' + longTask.id + '"]',
+    );
+    const laterLongUnselectedBtn = laterLongRow?.querySelector('button.sns-slot-title');
+    const laterLongUnselectedWs = laterLongUnselectedBtn
+      ? getComputedStyle(laterLongUnselectedBtn).whiteSpace
+      : '';
+    laterLongRow?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const laterLongSelectedRow = document.querySelector(
+      '.sns-root .sns-later-item[data-task-id="' + longTask.id + '"]',
+    );
+    const laterLongSelectedBtn = laterLongSelectedRow?.querySelector('button.sns-slot-title');
+    const laterLongSelectedWs = laterLongSelectedBtn
+      ? getComputedStyle(laterLongSelectedBtn).whiteSpace
+      : '';
+    const laterLongSelectedH = Math.round(
+      laterLongSelectedBtn?.getBoundingClientRect().height ?? 0,
+    );
+    const laterActionsRect = laterLongSelectedRow
+      ?.querySelector('.sns-later-actions')
+      ?.getBoundingClientRect();
+    const laterTitleRect = laterLongSelectedBtn?.getBoundingClientRect();
+    const laterActionsBelowTitle = Boolean(
+      laterActionsRect && laterTitleRect && laterActionsRect.top >= laterTitleRect.bottom - 1,
+    );
+    document.querySelector('.sns-root [data-action="close-later"]')?.click();
+    await new Promise((r) => setTimeout(r, 60));
+
+    await plugin.controller.viewModel.undo(); // undo deferToLater
+    await plugin.controller.viewModel.undo(); // undo appendThought
     await new Promise((r) => setTimeout(r, 100));
 
     const firstCard = document.querySelector('.sns-root .sns-slot-card');
@@ -667,6 +705,10 @@ try {
       longSelectedWs,
       longSelectedH,
       longActionsBelowTitle,
+      laterLongUnselectedWs,
+      laterLongSelectedWs,
+      laterLongSelectedH,
+      laterActionsBelowTitle,
       minBtnWidth,
       minBtnHeight,
       actionsBelowTitle,
@@ -695,6 +737,10 @@ try {
       agendaTouchAudit.longSelectedWs === 'normal' &&
       agendaTouchAudit.longSelectedH > agendaTouchAudit.longUnselectedH + 10 &&
       agendaTouchAudit.longActionsBelowTitle &&
+      agendaTouchAudit.laterLongUnselectedWs === 'nowrap' &&
+      agendaTouchAudit.laterLongSelectedWs === 'normal' &&
+      agendaTouchAudit.laterLongSelectedH > agendaTouchAudit.longUnselectedH + 10 &&
+      agendaTouchAudit.laterActionsBelowTitle &&
       agendaTouchAudit.minBtnWidth >= 44 &&
       agendaTouchAudit.minBtnHeight >= 38 &&
       agendaTouchAudit.actionsBelowTitle &&

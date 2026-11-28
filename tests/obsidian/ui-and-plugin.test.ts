@@ -2450,6 +2450,21 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(cards[1]!.getAttribute('data-selected')).toBe('true');
     expect(cards[1]!.byAction('open-task').textContent).toBe(longTitle);
 
+    // Deferring card 1 and another task to Later and selecting it in Later drawer preserves full title & selection class
+    const firstId = controller.engine.state.nowOrder[0]!;
+    const secondId = controller.engine.state.nowOrder[1]!;
+    await controller.viewModel.deferToLater(firstId);
+    await controller.viewModel.deferToLater(secondId);
+    container.byAction('toggle-later').dispatch('click');
+    const laterItems = container.queryAll((el) => el.classList.contains('sns-later-item'));
+    expect(laterItems).toHaveLength(2);
+    expect(laterItems[0]!.classList.contains('is-selected')).toBe(true);
+    expect(laterItems[1]!.classList.contains('is-selected')).toBe(false);
+    laterItems[1]!.dispatch('click');
+    expect(laterItems[0]!.classList.contains('is-selected')).toBe(false);
+    expect(laterItems[1]!.classList.contains('is-selected')).toBe(true);
+    expect(laterItems[1]!.byAction('open-task').textContent).toBe(longTitle);
+
     controller.unmountView(mounted);
     controller.unload();
   });

@@ -977,6 +977,14 @@
   .sns-later-item {
     min-height: 44px;
     box-sizing: border-box;
+    flex-wrap: wrap;
+  }
+
+  .sns-later-item.is-selected:not(.is-editing) .sns-later-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+    padding-top: 4px;
+    border-top: 1px solid var(--background-modifier-border);
   }
 
   .sns-later-actions button.sns-ghost-btn,
@@ -1020,6 +1028,14 @@ body.is-mobile .sns-slot-card.is-selected:not(.is-editing) .sns-slot-duration {
 body.is-mobile .sns-later-item {
   min-height: 44px;
   box-sizing: border-box;
+  flex-wrap: wrap;
+}
+
+body.is-mobile .sns-later-item.is-selected:not(.is-editing) .sns-later-actions {
+  flex: 1 1 100%;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid var(--background-modifier-border);
 }
 
 body.is-mobile .sns-later-actions button.sns-ghost-btn,
@@ -1162,6 +1178,20 @@ body.is-mobile .sns-triage-actions button.sns-ghost-btn {
 
 .sns-later-item.is-selected {
   background: var(--background-secondary);
+  align-items: flex-start;
+}
+
+.sns-later-item.is-selected .sns-badge-stone,
+.sns-later-item.is-selected .sns-slot-duration {
+  padding-top: 3px;
+}
+
+.sns-later-item.is-selected button.sns-slot-title {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sns-later-item.is-selected::before {
@@ -1455,6 +1485,13 @@ body.is-phone:not(.is-hidden-nav) .sns-help-backdrop {
     flex-wrap: wrap;
     gap: 6px 8px;
     padding: 6px 8px 6px 12px;
+  }
+
+  .sns-later-item.is-selected:not(.is-editing) .sns-later-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+    padding-top: 4px;
+    border-top: 1px solid var(--background-modifier-border);
   }
 
   .sns-dump-section {
