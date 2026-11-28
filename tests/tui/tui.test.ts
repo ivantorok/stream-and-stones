@@ -1642,4 +1642,108 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { sequence: 'D', shift: true });
     expect(controller.ui.statusMessage).toBe(`Removed "Subtask Step" from sub-agenda (u to undo).`);
   });
+
+  it('provides a keyboard-first fuzzy Markdown file picker on f/F (agenda-*.md first, arrow/Tab nav, explicit path fallback, and empty-view hints) (079)', async () => {
+    const extDir = await mkdtemp(join(tmpdir(), 'sns-tui-ext-'));
+    try {
+      const repo = new FsTaskRepository(tempDir);
+      const { engine } = await PersistentEngine.open(repo, {
+        idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      });
+      const controller = new TuiController(engine, tempDir, () => at(12, 0));
+
+      const t1 = await engine.captureThought('Morning Focus', at(11, 0));
+      const t2 = await engine.captureThought('Afternoon Review', at(11, 0));
+      await engine.finishDump();
+      await engine.acceptAllTriage();
+
+      // Export Agenda (creates agenda-2026-11-19.md) and create a custom plan file in workspace
+      await press(controller, { sequence: 'E' });
+      await press(controller, { name: 'return' });
+      await writeFile(
+        join(tempDir, 'sprint-notes.md'),
+        `# Sprint Notes\n\n- [[${t2.id}]]\n`,
+        'utf8',
+      );
+      // Create an external file outside workspaceDir
+      const externalPlanPath = join(extDir, 'outside-plan.md');
+      await writeFile(externalPlanPath, `# Outside Plan\n\n- [[${t1.id}]]\n`, 'utf8');
+
+      // Defer both tasks so Agenda is empty -> verify empty Agenda & empty Triage show Load .md hints
+      await engine.deferNowToLater(t1.id);
+      await engine.deferNowToLater(t2.id);
+      const emptyAgendaFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 100, rows: 20 },
+        ),
+      );
+      expect(emptyAgendaFrame).toContain('[f] Load .md');
+
+      await engine.setPhase('triage');
+      const emptyTriageFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 100, rows: 20 },
+        ),
+      );
+      expect(emptyTriageFrame).toContain('[F] Load .md');
+
+      // Press 'f' -> picker populates sorted candidates (agenda-*.md first, stream-and-stones.md excluded)
+      await press(controller, { sequence: 'f' });
+      expect(controller.ui.inputMode.kind).toBe('load-file');
+      if (controller.ui.inputMode.kind === 'load-file') {
+        expect(controller.ui.inputMode.candidates?.[0]).toBe('agenda-2026-11-19.md');
+        expect(controller.ui.inputMode.candidates).not.toContain(WORKSPACE_META_FILENAME);
+      }
+      const pickerFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 100, rows: 20 },
+        ),
+      );
+      expect(pickerFrame).toContain('agenda-2026-11-19.md');
+      expect(pickerFrame).toContain('Tab: fill');
+
+      // 2-keystroke load: Enter with empty buffer loads top candidate (agenda-2026-11-19.md)
+      await press(controller, { name: 'return' });
+      expect(engine.state.phase).toBe('agenda');
+      expect(engine.state.nowOrder).toEqual([t1.id, t2.id]);
+
+      // Fuzzy query + Tab autocomplete + Enter loads sprint-notes.md into Triage via 'F'
+      await press(controller, { sequence: 'F' });
+      await typeText(controller, 'spr');
+      await press(controller, { name: 'tab' });
+      if (controller.ui.inputMode.kind === 'load-file') {
+        expect(controller.ui.inputMode.buffer).toBe('sprint-notes.md');
+      }
+      await press(controller, { name: 'return' });
+      expect(engine.state.phase).toBe('triage');
+      expect(engine.state.triageQueue).toEqual([t2.id]);
+
+      // Explicit absolute path outside workspace still loads verbatim via 'f'
+      await press(controller, { sequence: 'f' });
+      await typeText(controller, externalPlanPath);
+      await press(controller, { name: 'return' });
+      expect(engine.state.phase).toBe('agenda');
+      expect(engine.state.nowOrder).toEqual([t1.id]);
+    } finally {
+      await rm(extDir, { recursive: true, force: true });
+    }
+  });
 });

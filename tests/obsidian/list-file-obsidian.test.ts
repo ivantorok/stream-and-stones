@@ -210,4 +210,44 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
 
     controller.unload();
   });
+
+  it('prefers sibling semi-prepared notes on plain checkboxes and clears stale pendingTriagePrompt on loadInputFile (079)', async () => {
+    const vault = new BrowserMemoryVault();
+    let savedSettings = { ...DEFAULT_OBSIDIAN_SETTINGS };
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => savedSettings,
+      saveSettings: async (next) => {
+        savedSettings = next;
+      },
+      nowFn: () => at(17, 23),
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+    await controller.load();
+
+    // Seed baseline Agenda task + triage a new task to trigger pendingTriagePrompt
+    await controller.quickCapture('Baseline Item');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await controller.viewModel.setPhase('dump');
+    await controller.quickCapture('Triaged Extra');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.triageDecision('now');
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).not.toBeNull();
+
+    // Two notes share the same basename: Archive/Design Doc.md vs Projects/Design Doc.md
+    await vault.create('Archive/Design Doc.md', '# Design Doc\n\nStale archived version.\n');
+    await vault.create('Projects/Design Doc.md', '# Design Doc\n\nActive project sibling version.\n');
+    await vault.create('Projects/Plan.md', '# Project Plan\n\n- [ ] Design Doc\n');
+
+    // Loading Projects/Plan.md prefers sibling Projects/Design Doc.md and clears stale pendingTriagePrompt
+    const loadRes = await controller.loadInputFile('Projects/Plan.md', 'agenda');
+    expect(loadRes.applied).toBe(true);
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
+    expect(controller.engine.state.tasks['design-doc']?.body).toContain(
+      'Active project sibling version.',
+    );
+
+    controller.unload();
+  });
 });

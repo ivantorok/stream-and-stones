@@ -1,5 +1,6 @@
 import type { EngineState } from './state.js';
 import type { TaskNode } from './types.js';
+import { WORKSPACE_META_FILENAME } from './workspace-meta-file.js';
 
 export interface FuzzyScoreResult {
   readonly score: number;
@@ -144,4 +145,107 @@ export function fuzzySearchTasks(
   });
 
   return results.slice(0, limit);
+}
+
+const AGENDA_FILE_BASENAME_REGEX = /^agenda-/i;
+
+export interface MarkdownFileCandidate {
+  readonly name: string;
+  readonly mtimeMs?: number;
+}
+
+export interface FuzzyMarkdownFileMatch {
+  readonly name: string;
+  readonly score: number;
+  readonly isAgendaExport: boolean;
+}
+
+function getFileBasename(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, '/');
+  const slashIdx = normalized.lastIndexOf('/');
+  return slashIdx === -1 ? normalized : normalized.slice(slashIdx + 1);
+}
+
+function stripMdExt(name: string): string {
+  return name.toLowerCase().endsWith('.md') ? name.slice(0, -3) : name;
+}
+
+/**
+ * Orders Markdown files for the Load-File picker: excludes internal workspace state files
+ * (`stream-and-stones.md`) and hidden dotfiles, puts exported/snapshot `agenda-*.md` files first,
+ * then other `.md` files, each group newest-first (ties broken deterministically by name).
+ */
+export function sortMarkdownFileCandidates<T extends MarkdownFileCandidate>(
+  files: readonly T[],
+): T[] {
+  const isAgenda = (f: T): boolean => AGENDA_FILE_BASENAME_REGEX.test(getFileBasename(f.name));
+  return files
+    .filter((f) => {
+      const base = getFileBasename(f.name);
+      return base.length > 0 && !base.startsWith('.') && base !== WORKSPACE_META_FILENAME;
+    })
+    .sort((a, b) => {
+      const agendaDiff = Number(isAgenda(b)) - Number(isAgenda(a));
+      if (agendaDiff !== 0) {
+        return agendaDiff;
+      }
+      const mtimeDiff = (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0);
+      return mtimeDiff !== 0 ? mtimeDiff : a.name.localeCompare(b.name);
+    });
+}
+
+/**
+ * Searches and ranks Markdown filenames against a query string (used by TUI `f` / `F` picker).
+ * When `query` is empty, preserves the input priority order (e.g. `agenda-*.md` newest-first).
+ */
+export function fuzzySearchMarkdownFiles(
+  candidates: readonly string[],
+  query: string,
+  options?: { readonly limit?: number },
+): FuzzyMarkdownFileMatch[] {
+  const q = query.trim().toLowerCase();
+  const limit = options?.limit ?? 20;
+
+  if (!q) {
+    return candidates.slice(0, limit).map((name) => ({
+      name,
+      score: 0,
+      isAgendaExport: AGENDA_FILE_BASENAME_REGEX.test(getFileBasename(name)),
+    }));
+  }
+
+  const scored: Array<FuzzyMarkdownFileMatch & { readonly index: number }> = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const name = candidates[i]!;
+    const base = getFileBasename(name);
+    const stem = stripMdExt(base);
+    const fullScore = fuzzyScore(name, q);
+    const baseScore = fuzzyScore(base, q);
+    const stemScore = fuzzyScore(stem, q);
+    if (fullScore.matches || baseScore.matches || stemScore.matches) {
+      const best = Math.max(stemScore.score * 1.15, baseScore.score * 1.1, fullScore.score);
+      scored.push({
+        name,
+        score: Math.round(best),
+        isAgendaExport: AGENDA_FILE_BASENAME_REGEX.test(base),
+        index: i,
+      });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) {
+      return b.score - a.score;
+    }
+    if (a.isAgendaExport !== b.isAgendaExport) {
+      return a.isAgendaExport ? -1 : 1;
+    }
+    return a.index - b.index;
+  });
+
+  return scored.slice(0, limit).map(({ name, score, isAgendaExport }) => ({
+    name,
+    score,
+    isAgendaExport,
+  }));
 }

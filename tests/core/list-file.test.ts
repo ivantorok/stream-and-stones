@@ -583,4 +583,99 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
     const reloadRes = await engine.reload();
     expect(reloadRes.warnings).toEqual([]);
   });
+
+  it('adopts semi-prepared files from plain checkboxes & source-relative paths and preserves fresh managed-task frontmatter on load (079)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-079-tasks-'));
+    const extDir = await mkdtemp(join(tmpdir(), 'sns-079-ext-'));
+    tempDirs.push(dir, extDir);
+
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo);
+
+    // 1. In-folder semi-prepared note referenced ONLY by a plain `- [ ] Project Brief` checkbox
+    const inFolderSemiPath = join(dir, 'Project Brief.md');
+    await writeFile(
+      inFolderSemiPath,
+      '# Project Brief\n\nExisting notes inside Project Brief.\n',
+      'utf8',
+    );
+    // 2. External sibling semi-prepared note next to extDir/plan.md
+    const siblingSemiPath = join(extDir, 'Sibling Spec.md');
+    await writeFile(siblingSemiPath, '# Sibling Spec\n\nSibling specification details.\n', 'utf8');
+
+    const planPath = join(extDir, 'plan.md');
+    await writeFile(
+      planPath,
+      [
+        '# Sprint Plan',
+        '',
+        '- [ ] Project Brief',
+        '- [ ] [[Sibling Spec]]',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const loadRes = await engine.loadFromLinkFile(
+      await readFile(planPath, 'utf8'),
+      'agenda',
+      { sourcePath: planPath },
+      undefined,
+      at(11, 0),
+    );
+    expect(loadRes.applied).toBe(true);
+    // Project Brief was adopted IN-PLACE (id === 'Project Brief', zero duplicate file)
+    expect(engine.state.tasks['Project Brief']?.body).toContain(
+      'Existing notes inside Project Brief.',
+    );
+    expect(loadRes.taskIds[0]).toBe('Project Brief');
+    // Sibling Spec was adopted from extDir/Sibling Spec.md (body preserved, flat task saved in dir)
+    const siblingTaskId = loadRes.taskIds[1]!;
+    expect(engine.state.tasks[siblingTaskId]?.title).toBe('Sibling Spec');
+    expect(engine.state.tasks[siblingTaskId]?.body).toContain('Sibling specification details.');
+    // Original external sibling file stays untouched
+    expect(await readFile(siblingSemiPath, 'utf8')).toBe(
+      '# Sibling Spec\n\nSibling specification details.\n',
+    );
+
+    // 3. Managed task file externally edited (title, duration, extraFrontmatter + new plain todo)
+    // and immediately loaded into Agenda BEFORE reload() preserves all fresh frontmatter!
+    const parent = await engine.captureThought('Old Parent Title', at(11, 5));
+    const parentPath = repo.getTaskFilePath(parent.id);
+    const freshParentMd = [
+      '---',
+      `id: "${parent.id}"`,
+      'title: "Fresh External Title"',
+      'status: todo',
+      'anchored: false',
+      'duration: 45',
+      'links: []',
+      'priority: urgent',
+      '---',
+      '',
+      '# Fresh External Title',
+      '',
+      '- [ ] Fresh Child Todo',
+      '',
+    ].join('\n');
+    await writeFile(parentPath, freshParentMd, 'utf8');
+
+    const parentLoad = await engine.loadFromLinkFile(
+      freshParentMd,
+      'agenda',
+      { sourcePath: parentPath },
+      undefined,
+      at(11, 10),
+    );
+    expect(parentLoad.applied).toBe(true);
+    expect(engine.state.tasks[parent.id]?.title).toBe('Fresh External Title');
+    expect(engine.state.tasks[parent.id]?.duration).toBe(45);
+    expect(engine.state.tasks[parent.id]?.extraFrontmatter).toEqual(['priority: urgent']);
+
+    const parentOnDisk = parseTaskMarkdown(await readFile(parentPath, 'utf8'));
+    expect(parentOnDisk.title).toBe('Fresh External Title');
+    expect(parentOnDisk.duration).toBe(45);
+    expect(parentOnDisk.extraFrontmatter).toEqual(['priority: urgent']);
+    expect(parentOnDisk.links).toHaveLength(1);
+  });
 });

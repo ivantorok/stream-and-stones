@@ -497,21 +497,41 @@ export class ObsidianVaultRepository implements TaskRepository {
   }
 
   /**
-   * Reads any single Markdown file in the Vault (accepting either a full vault path or a path
-   * relative to `tasksFolder`, with or without `.md`).
+   * Reads any single Markdown file in the Vault (accepting a full vault path, a path relative
+   * to `fromPath`'s folder, a path relative to `tasksFolder`, or an Obsidian shortest-path basename,
+   * with or without `.md`).
    */
-  async readMarkdownFile(rawPath: string): Promise<{ readonly vaultPath: string; readonly content: string }> {
+  async readMarkdownFile(
+    rawPath: string,
+    fromPath?: string,
+  ): Promise<{ readonly vaultPath: string; readonly content: string }> {
     const trimmed = rawPath.trim().replace(/^\/+/, '');
     if (trimmed.length === 0) {
       throw new Error('Markdown file path cannot be empty.');
     }
-    const withExt = trimmed.endsWith('.md') ? trimmed : `${trimmed}.md`;
-    const candidates = [trimmed, withExt];
+    const withExt = trimmed.toLowerCase().endsWith('.md') ? trimmed : `${trimmed}.md`;
+    const candidates: string[] = [trimmed, withExt];
+    if (fromPath) {
+      const cleanFrom = fromPath.trim().replace(/^\/+/, '');
+      const slashIdx = cleanFrom.lastIndexOf('/');
+      if (slashIdx > 0) {
+        const sourceFolder = cleanFrom.slice(0, slashIdx);
+        if (!trimmed.startsWith(`${sourceFolder}/`)) {
+          candidates.push(joinVaultPath(sourceFolder, trimmed));
+          candidates.push(joinVaultPath(sourceFolder, withExt));
+        }
+      }
+    }
     if (this.tasksFolder.length > 0 && !trimmed.startsWith(`${this.tasksFolder}/`)) {
       candidates.push(joinVaultPath(this.tasksFolder, trimmed));
       candidates.push(joinVaultPath(this.tasksFolder, withExt));
     }
+    const seenCandidates = new Set<string>();
     for (const candidate of candidates) {
+      if (seenCandidates.has(candidate)) {
+        continue;
+      }
+      seenCandidates.add(candidate);
       const file = this.vault.getAbstractFileByPath(candidate);
       if (isTFile(file)) {
         const content = await this.vault.read(file);

@@ -3,7 +3,7 @@ import {
   CoreStateMachine,
   diffModifiedTasks,
   diffRemovedTaskIds,
-  extractLinksFromMarkdown,
+  extractDigestCandidateTargets,
   isAgendaExportMarkdown,
   isLinkListMarkdown,
   isWorkspaceMetaMarkdown,
@@ -658,28 +658,30 @@ export class PersistentEngine {
 
   private async collectSemiPreparedFiles(
     markdown: string,
+    sourcePath?: string,
   ): Promise<ReadonlyMap<string, SemiPreparedFileInput> | undefined> {
     const repoWithRead = this.repository as TaskRepository & {
       isManagedMarkdownPath?(path: string): boolean;
       readMarkdownFile?(
         path: string,
+        fromPath?: string,
       ): Promise<{ readonly vaultPath?: string; readonly resolvedPath?: string; readonly content: string }>;
     };
     if (!repoWithRead.readMarkdownFile) {
       return undefined;
     }
-    const { links } = extractLinksFromMarkdown(markdown);
-    if (links.length === 0) {
+    const candidates = extractDigestCandidateTargets(markdown);
+    if (candidates.length === 0) {
       return undefined;
     }
     const taskMap = toTaskMap(Object.values(this.state.tasks));
     const map = new Map<string, SemiPreparedFileInput>();
-    for (const rawLink of links) {
-      if (resolveLinkedTask(rawLink, taskMap)) {
+    for (const rawTarget of candidates) {
+      if (resolveLinkedTask(rawTarget, taskMap)) {
         continue;
       }
       try {
-        const readRes = await repoWithRead.readMarkdownFile(rawLink);
+        const readRes = await repoWithRead.readMarkdownFile(rawTarget, sourcePath);
         if (
           isWorkspaceMetaMarkdown(readRes.content) ||
           isAgendaExportMarkdown(readRes.content) ||
@@ -693,8 +695,8 @@ export class PersistentEngine {
             ? repoWithRead.isManagedMarkdownPath(path)
             : undefined;
         const entry: SemiPreparedFileInput = { content: readRes.content, path, isInTasksFolder };
-        map.set(rawLink, entry);
-        map.set(rawLink.toLowerCase(), entry);
+        map.set(rawTarget, entry);
+        map.set(rawTarget.toLowerCase(), entry);
       } catch {
         // File does not exist on disk/Vault yet; will be materialized if it is a todo/subtask link.
       }
@@ -751,7 +753,7 @@ export class PersistentEngine {
     }
 
     const sourceMarkdown = freshMarkdown ?? serializeTaskMarkdown(existingParent);
-    const semiPreparedFiles = await this.collectSemiPreparedFiles(sourceMarkdown);
+    const semiPreparedFiles = await this.collectSemiPreparedFiles(sourceMarkdown, taskPath);
 
     const prev = this.machine.state;
     const result = this.machine.digestSubAgenda(parentTaskId, {
@@ -809,7 +811,7 @@ export class PersistentEngine {
     const semiPreparedFiles =
       options?.semiPreparedFiles ??
       (!isAgendaExportMarkdown(markdown)
-        ? await this.collectSemiPreparedFiles(markdown)
+        ? await this.collectSemiPreparedFiles(markdown, options?.sourcePath)
         : undefined);
     const effectiveOptions: LoadFromLinkFileOptions = {
       ...options,

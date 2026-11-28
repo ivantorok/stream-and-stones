@@ -314,6 +314,31 @@ function rebaseSnapshotAgainstExternal(
 
 const CHECKBOX_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/;
 const LIST_WIKILINK_LINE_REGEX = /^\s*[-*+]\s+(?:\[[ xX]\]\s+)?\[\[/;
+const BODY_CODE_FENCE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+
+function advanceCodeFenceState(
+  line: string,
+  state: { char: '`' | '~' | null; len: number },
+): boolean {
+  const fenceMatch = BODY_CODE_FENCE_REGEX.exec(line);
+  if (!fenceMatch) {
+    return state.char !== null;
+  }
+  const marker = fenceMatch[1]!;
+  const rest = (fenceMatch[2] ?? '').trim();
+  const ch = marker[0] as '`' | '~';
+  if (state.char === null) {
+    state.char = ch;
+    state.len = marker.length;
+    return true;
+  }
+  if (ch === state.char && marker.length >= state.len && rest.length === 0) {
+    state.char = null;
+    state.len = 0;
+    return true;
+  }
+  return true;
+}
 
 function syncReferencingBodyCheckboxes(
   tasks: Record<string, TaskNode>,
@@ -334,9 +359,13 @@ function syncReferencingBodyCheckboxes(
       continue;
     }
     const parts = candidate.body.split(/(\r?\n)/);
+    const fenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
     let changed = false;
     for (let i = 0; i < parts.length; i += 2) {
       const line = parts[i]!;
+      if (advanceCodeFenceState(line, fenceState)) {
+        continue;
+      }
       const match = line.match(CHECKBOX_LINE_REGEX);
       if (!match) {
         continue;
@@ -412,51 +441,66 @@ function syncReferencingBodyWikilinks(
     }
 
     let changed = false;
-    const updatedBody = candidate.body.replace(
-      /\[\[([^[\]]+)\]\]/g,
-      (fullMatch, inner: string) => {
-        const parts = inner.split('|');
-        const targetPart = parts[0] ?? '';
-        const aliasPart = parts.length > 1 ? parts.slice(1).join('|') : null;
-        const withoutHeading = (targetPart.split('#')[0] ?? '').trim();
-        const headingPart = targetPart.includes('#')
-          ? '#' + targetPart.split('#').slice(1).join('#')
-          : '';
+    const bodyParts = candidate.body.split(/(\r?\n)/);
+    const fenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
+    for (let i = 0; i < bodyParts.length; i += 2) {
+      const line = bodyParts[i]!;
+      if (advanceCodeFenceState(line, fenceState) || !line.includes('[[')) {
+        continue;
+      }
+      const nextLine = line.replace(
+        /\[\[([^[\]]+)\]\]/g,
+        (fullMatch, inner: string) => {
+          const parts = inner.split('|');
+          const targetPart = parts[0] ?? '';
+          const aliasPart = parts.length > 1 ? parts.slice(1).join('|') : null;
+          const withoutHeading = (targetPart.split('#')[0] ?? '').trim();
+          const headingPart = targetPart.includes('#')
+            ? '#' + targetPart.split('#').slice(1).join('#')
+            : '';
 
-        const isOldTitle = withoutHeading.toLowerCase() === lowerOldTitle;
-        const isTargetId =
-          withoutHeading === targetTaskId ||
-          resolveLinkedTask(withoutHeading, allTasksMap!)?.id === targetTaskId;
+          const isOldTitle = withoutHeading.toLowerCase() === lowerOldTitle;
+          const isTargetId =
+            withoutHeading === targetTaskId ||
+            resolveLinkedTask(withoutHeading, allTasksMap!)?.id === targetTaskId;
 
-        if (!isOldTitle && !isTargetId) {
+          if (!isOldTitle && !isTargetId) {
+            return fullMatch;
+          }
+
+          if (isOldTitle) {
+            changed = true;
+            const nextTarget = `${cleanNewTitle}${headingPart}`;
+            const nextAlias =
+              aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle
+                ? `|${aliasPart}`
+                : '';
+            return `[[${nextTarget}${nextAlias}]]`;
+          }
+
+          if (aliasPart !== null && aliasPart.trim().toLowerCase() === lowerOldTitle) {
+            changed = true;
+            return `[[${targetPart}|${cleanNewTitle}]]`;
+          }
+
           return fullMatch;
-        }
-
-        if (isOldTitle) {
-          changed = true;
-          const nextTarget = `${cleanNewTitle}${headingPart}`;
-          const nextAlias =
-            aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle
-              ? `|${aliasPart}`
-              : '';
-          return `[[${nextTarget}${nextAlias}]]`;
-        }
-
-        if (aliasPart !== null && aliasPart.trim().toLowerCase() === lowerOldTitle) {
-          changed = true;
-          return `[[${targetPart}|${cleanNewTitle}]]`;
-        }
-
-        return fullMatch;
-      },
-    );
+        },
+      );
+      bodyParts[i] = nextLine;
+    }
 
     if (changed) {
+      const updatedBody = bodyParts.join('');
       const nextLinks = extractWikilinks(updatedBody);
       tasks[candidate.id] = {
         ...cloneTaskNode(candidate),
         body: updatedBody,
-        links: nextLinks.length > 0 ? nextLinks : candidate.links,
+        links: mergeParentBodyAndHeadLinks(
+          nextLinks,
+          candidate.links.map((l) => (l.trim().toLowerCase() === lowerOldTitle ? cleanNewTitle : l)),
+          allTasksMap,
+          new Set([candidate.id]),
+        ),
       };
     }
   }
@@ -589,6 +633,82 @@ function swapLinkedLinesInBody(
     );
   }
   return body;
+}
+
+function mergeParentBodyAndHeadLinks(
+  bodyLinks: readonly string[],
+  preservedHeadLinks: readonly string[],
+  allTasksMap: ReadonlyMap<string, TaskNode>,
+  excludeIds?: ReadonlySet<string>,
+): string[] {
+  const merged: string[] = [];
+  const seenRaw = new Set<string>();
+  const seenResolvedIds = new Set<string>();
+  const append = (rawLink: string): void => {
+    const resolved = resolveLinkedTask(rawLink, allTasksMap);
+    if (resolved) {
+      if (excludeIds?.has(resolved.id) || seenResolvedIds.has(resolved.id)) {
+        return;
+      }
+      seenResolvedIds.add(resolved.id);
+      seenRaw.add(rawLink);
+      merged.push(rawLink);
+      return;
+    }
+    if (seenRaw.has(rawLink)) {
+      return;
+    }
+    seenRaw.add(rawLink);
+    merged.push(rawLink);
+  };
+  for (const link of bodyLinks) {
+    append(link);
+  }
+  for (const link of preservedHeadLinks) {
+    append(link);
+  }
+  return merged;
+}
+
+function filterBodyLinesOutsideCodeFences(
+  body: string,
+  keepLine: (line: string) => boolean,
+): string {
+  const hasTrailingNewline = body.endsWith('\n');
+  const rawLines = body.replace(/\r?\n$/, '').split(/\r?\n/);
+  let openFenceChar: '`' | '~' | null = null;
+  let openFenceLen = 0;
+  const keptLines: string[] = [];
+
+  for (const line of rawLines) {
+    const fenceMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const rest = (fenceMatch[2] ?? '').trim();
+      const ch = marker[0] as '`' | '~';
+      if (openFenceChar === null) {
+        openFenceChar = ch;
+        openFenceLen = marker.length;
+        keptLines.push(line);
+        continue;
+      }
+      if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
+        openFenceChar = null;
+        openFenceLen = 0;
+        keptLines.push(line);
+        continue;
+      }
+    }
+    if (openFenceChar !== null) {
+      keptLines.push(line);
+      continue;
+    }
+    if (keepLine(line)) {
+      keptLines.push(line);
+    }
+  }
+
+  return keptLines.join('\n') + (hasTrailingNewline ? '\n' : '');
 }
 
 export function createEmptyState(): EngineState {
@@ -1085,7 +1205,12 @@ export class CoreStateMachine {
     );
     updatedParent.body = updatedBody;
     const extractedLinks = extractWikilinks(updatedBody);
-    updatedParent.links = extractedLinks.length > 0 ? extractedLinks : [childTaskId];
+    updatedParent.links = mergeParentBodyAndHeadLinks(
+      extractedLinks,
+      [...updatedParent.links, childTaskId],
+      allTasksMap,
+      new Set([parentTaskId]),
+    );
     next.tasks[parentTaskId] = updatedParent;
 
     return this.commit(next);
@@ -1389,23 +1514,23 @@ export class CoreStateMachine {
         return !resolved || !doneDirectIds.has(resolved.id);
       });
       if (updatedParent.body !== undefined) {
-        const hasTrailingNewline = updatedParent.body.endsWith('\n');
-        const keptLines = updatedParent.body
-          .replace(/\r?\n$/, '')
-          .split(/\r?\n/)
-          .filter((line) => {
-            const lineLinks = extractWikilinks(line);
-            if (lineLinks.length === 0) {
-              return true;
-            }
-            return !lineLinks.every((l) => {
-              const resolved = resolveLinkedTask(l, allTasksMap);
-              return Boolean(resolved && doneDirectIds.has(resolved.id));
-            });
+        updatedParent.body = filterBodyLinesOutsideCodeFences(updatedParent.body, (line) => {
+          const lineLinks = extractWikilinks(line);
+          if (lineLinks.length === 0) {
+            return true;
+          }
+          return !lineLinks.every((l) => {
+            const resolved = resolveLinkedTask(l, allTasksMap);
+            return Boolean(resolved && doneDirectIds.has(resolved.id));
           });
-        updatedParent.body = keptLines.join('\n') + (hasTrailingNewline ? '\n' : '');
+        });
         const bodyLinks = extractWikilinks(updatedParent.body);
-        updatedParent.links = bodyLinks.length > 0 ? bodyLinks : filteredLinks;
+        updatedParent.links = mergeParentBodyAndHeadLinks(
+          bodyLinks,
+          filteredLinks,
+          allTasksMap,
+          doneDirectIds,
+        );
       } else {
         updatedParent.links = filteredLinks;
       }
@@ -1445,27 +1570,31 @@ export class CoreStateMachine {
         const resolved = resolveLinkedTask(rawLink, allTasksMap);
         return !resolved || resolved.id !== targetId;
       });
-      if (filteredLinks.length === updatedParent.links.length) {
+      const hadDirectLink = getDirectLinkedTaskIds(parent, allTasks, {
+        includeDone: true,
+      }).includes(targetId);
+      if (!hadDirectLink && filteredLinks.length === updatedParent.links.length) {
         return this.current;
       }
+      const excluded = new Set([targetId]);
       if (updatedParent.body !== undefined) {
-        const hasTrailingNewline = updatedParent.body.endsWith('\n');
-        const keptLines = updatedParent.body
-          .replace(/\r?\n$/, '')
-          .split(/\r?\n/)
-          .filter((line) => {
-            const lineLinks = extractWikilinks(line);
-            if (lineLinks.length === 0) {
-              return true;
-            }
-            return !lineLinks.some((l) => {
-              const resolved = resolveLinkedTask(l, allTasksMap);
-              return Boolean(resolved && resolved.id === targetId);
-            });
+        updatedParent.body = filterBodyLinesOutsideCodeFences(updatedParent.body, (line) => {
+          const lineLinks = extractWikilinks(line);
+          if (lineLinks.length === 0) {
+            return true;
+          }
+          return !lineLinks.some((l) => {
+            const resolved = resolveLinkedTask(l, allTasksMap);
+            return Boolean(resolved && resolved.id === targetId);
           });
-        updatedParent.body = keptLines.join('\n') + (hasTrailingNewline ? '\n' : '');
+        });
         const bodyLinks = extractWikilinks(updatedParent.body);
-        updatedParent.links = bodyLinks.length > 0 ? bodyLinks : filteredLinks;
+        updatedParent.links = mergeParentBodyAndHeadLinks(
+          bodyLinks,
+          filteredLinks,
+          allTasksMap,
+          excluded,
+        );
       } else {
         updatedParent.links = filteredLinks;
       }
@@ -1622,29 +1751,28 @@ export class CoreStateMachine {
     const digested = this.runLinkFileDigestion(markdown, includeDone, options);
     const createdTaskIds = digested.createdTasks.map((t) => t.id);
 
-    let sourceTaskId: string | null = null;
+    let parsedSourceTask: TaskNode | null = null;
     if (!isAgendaExportMarkdown(markdown)) {
       try {
         const parsedTask = parseTaskMarkdown(markdown);
         if (this.current.tasks[parsedTask.id]) {
-          sourceTaskId = parsedTask.id;
+          parsedSourceTask = parsedTask;
         }
       } catch {
-        sourceTaskId = null;
+        parsedSourceTask = null;
       }
     }
 
     // Non-destructive guard: never wipe the current Agenda/Triage when nothing resolved.
     if (digested.taskIds.length === 0) {
-      if (digested.createdTasks.length > 0 || sourceTaskId) {
+      if (digested.createdTasks.length > 0 || parsedSourceTask) {
         const next = cloneState(this.current);
         for (const created of digested.createdTasks) {
           next.tasks[created.id] = created;
         }
-        if (sourceTaskId && next.tasks[sourceTaskId]) {
-          const existingSource = next.tasks[sourceTaskId]!;
-          next.tasks[sourceTaskId] = {
-            ...cloneTaskNode(existingSource),
+        if (parsedSourceTask && next.tasks[parsedSourceTask.id]) {
+          next.tasks[parsedSourceTask.id] = {
+            ...cloneTaskNode(parsedSourceTask),
             body: digested.updatedBody.replace(/^\r?\n/, ''),
             links: [...digested.headLinks],
           };
@@ -1670,10 +1798,9 @@ export class CoreStateMachine {
     for (const created of digested.createdTasks) {
       next.tasks[created.id] = created;
     }
-    if (sourceTaskId && next.tasks[sourceTaskId]) {
-      const existingSource = next.tasks[sourceTaskId]!;
-      next.tasks[sourceTaskId] = {
-        ...cloneTaskNode(existingSource),
+    if (parsedSourceTask && next.tasks[parsedSourceTask.id]) {
+      next.tasks[parsedSourceTask.id] = {
+        ...cloneTaskNode(parsedSourceTask),
         body: digested.updatedBody.replace(/^\r?\n/, ''),
         links: [...digested.headLinks],
       };
@@ -2018,7 +2145,12 @@ export class CoreStateMachine {
     );
     updatedParent.body = updatedBody;
     const extractedLinks = extractWikilinks(updatedBody);
-    updatedParent.links = extractedLinks.length > 0 ? extractedLinks : [...updatedParent.links, id];
+    updatedParent.links = mergeParentBodyAndHeadLinks(
+      extractedLinks,
+      [...updatedParent.links, id],
+      allTasksMap,
+      new Set([parentTaskId]),
+    );
     next.tasks[parentTaskId] = updatedParent;
 
     this.commit(next);
@@ -2089,7 +2221,12 @@ export class CoreStateMachine {
     const nextBody = swapLinkedLinesInBody(updatedParent.body, taskId, swapWithId, allTasksMap);
     if (nextBody !== undefined && nextBody !== updatedParent.body) {
       updatedParent.body = nextBody;
-      updatedParent.links = extractWikilinks(nextBody);
+      updatedParent.links = mergeParentBodyAndHeadLinks(
+        extractWikilinks(nextBody),
+        updatedParent.links,
+        allTasksMap,
+        new Set([parentTaskId]),
+      );
     } else {
       const links = [...updatedParent.links];
       const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);

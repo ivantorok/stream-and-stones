@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
-import { formatTimeline, parseTaskMarkdown, type TaskNode } from '../../src/core/index.js';
+import { CoreStateMachine, formatTimeline, parseTaskMarkdown, type TaskNode } from '../../src/core/index.js';
 import { BrowserMemoryVault } from '../../src/demo/browser-vault.js';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
@@ -571,5 +571,79 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
     expect(externalDigest.externalSyncOnly).toBe(true);
     expect(engine.state.tasks[parent.id]?.duration).toBe(45);
     expect(engine.machine.undoDepth).toBe(undoDepthBefore);
+  });
+
+  it('preserves head-only links and fenced code blocks across sub-agenda add, reorder, remove, and clearDone (079)', () => {
+    const machine = new CoreStateMachine({
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    const parent = machine.captureThought('Parent Hub', at(15, 0));
+    const bodyA = machine.captureThought('Body A', at(15, 0));
+    const bodyB = machine.captureThought('Body B', at(15, 0));
+    const headOnly = machine.captureThought('Head Only Sub', at(15, 0));
+    const existingExtra = machine.captureThought('Existing Extra', at(15, 0));
+
+    // Parent has body links (Body A, Body B), a fenced code block mentioning Body A, and a head-only link (Head Only Sub)
+    const initialBody = [
+      '# Parent Hub',
+      '',
+      `- [ ] [[${bodyA.id}|Body A]]`,
+      `- [ ] [[${bodyB.id}|Body B]]`,
+      '',
+      '```md',
+      `- [ ] [[${bodyA.id}|Example Inside Code Fence]]`,
+      '```',
+      '',
+    ].join('\n');
+    const seededParent = parseTaskMarkdown(
+      [
+        '---',
+        `id: "${parent.id}"`,
+        'title: "Parent Hub"',
+        'status: todo',
+        'anchored: false',
+        'duration: 30',
+        `links: ["${bodyA.id}", "${bodyB.id}", "${headOnly.id}"]`,
+        '---',
+        '',
+        initialBody,
+      ].join('\n'),
+    );
+    machine.syncExternalState({
+      ...machine.state,
+      tasks: {
+        ...machine.state.tasks,
+        [parent.id]: seededParent,
+      },
+    });
+
+    // 1. Reorder Body B above Body A -> Head Only Sub stays in links
+    machine.reorderSubtaskInParent(parent.id, bodyB.id, -1);
+    expect(machine.state.tasks[parent.id]?.links).toContain(headOnly.id);
+
+    // 2. Add new subtask -> Head Only Sub stays in links
+    const added = machine.addSubtaskToParent(parent.id, 'Fresh Sub', {}, at(15, 5));
+    expect(machine.state.tasks[parent.id]?.links).toContain(headOnly.id);
+    expect(machine.state.tasks[parent.id]?.links).toContain(added.id);
+
+    // 3. Add existing subtask -> Head Only Sub stays in links
+    machine.addExistingSubtaskToParent(parent.id, existingExtra.id);
+    expect(machine.state.tasks[parent.id]?.links).toContain(headOnly.id);
+    expect(machine.state.tasks[parent.id]?.links).toContain(existingExtra.id);
+
+    // 4. Mark Body A done and clearDoneFromAgenda -> Head Only Sub stays, code fence example stays intact!
+    machine.setStatus(bodyA.id, 'done');
+    machine.clearDoneFromAgenda(parent.id);
+    expect(machine.state.tasks[parent.id]?.links).toContain(headOnly.id);
+    expect(machine.state.tasks[parent.id]?.links).not.toContain(bodyA.id);
+    expect(machine.state.tasks[parent.id]?.body).toContain(
+      `- [ ] [[${bodyA.id}|Example Inside Code Fence]]`,
+    );
+
+    // 5. Remove Body B -> Head Only Sub still stays in links
+    machine.removeFromAgenda(bodyB.id, parent.id);
+    expect(machine.state.tasks[parent.id]?.links).toContain(headOnly.id);
+    expect(machine.state.tasks[parent.id]?.links).not.toContain(bodyB.id);
   });
 });

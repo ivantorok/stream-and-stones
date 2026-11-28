@@ -32,6 +32,7 @@ export {
   buildAgendaSnapshotFilename,
   digestMarkdownForTasks,
   exportAgendaMarkdown,
+  extractDigestCandidateTargets,
   extractLinksFromMarkdown,
   extractSingleLayerLinkedTaskIds,
   formatLinkFileLoadStatus,
@@ -58,9 +59,13 @@ export {
 
 export {
   fuzzyScore,
+  fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
+  sortMarkdownFileCandidates,
+  type FuzzyMarkdownFileMatch,
   type FuzzyScoreResult,
   type FuzzyTaskMatch,
+  type MarkdownFileCandidate,
 } from './fuzzy.js';
 
 export {

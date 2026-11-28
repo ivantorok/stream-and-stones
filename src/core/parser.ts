@@ -1,25 +1,50 @@
 import { DEFAULT_DURATION_MINUTES, type TaskNode, type TaskStatus } from './types.js';
 
 const WIKILINK_REGEX = /\[\[([^[\]]+)\]\]/g;
+const CODE_FENCE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
 
 /**
- * Extracts a deduplicated list of wikilink targets from a Markdown body.
+ * Extracts a deduplicated list of wikilink targets from a Markdown body, ignoring fenced code blocks.
  * Supports `[[target]]`, `[[target|alias]]`, `[[target#heading]]`, and `[[target#heading|alias]]`.
  */
 export function extractWikilinks(markdownBody: string): string[] {
   const seen = new Set<string>();
   const links: string[] = [];
+  let openFenceChar: '`' | '~' | null = null;
+  let openFenceLen = 0;
 
-  for (const match of markdownBody.matchAll(WIKILINK_REGEX)) {
-    const raw = match[1];
-    if (!raw) {
+  for (const line of markdownBody.split(/\r?\n/)) {
+    const fenceMatch = CODE_FENCE_REGEX.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const rest = (fenceMatch[2] ?? '').trim();
+      const ch = marker[0] as '`' | '~';
+      if (openFenceChar === null) {
+        openFenceChar = ch;
+        openFenceLen = marker.length;
+        continue;
+      }
+      if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
+        openFenceChar = null;
+        openFenceLen = 0;
+        continue;
+      }
+    }
+    if (openFenceChar !== null || !line.includes('[[')) {
       continue;
     }
-    const withoutAlias = raw.split('|')[0] ?? '';
-    const target = (withoutAlias.split('#')[0] ?? '').trim();
-    if (target.length > 0 && !seen.has(target)) {
-      seen.add(target);
-      links.push(target);
+
+    for (const match of line.matchAll(WIKILINK_REGEX)) {
+      const raw = match[1];
+      if (!raw) {
+        continue;
+      }
+      const withoutAlias = raw.split('|')[0] ?? '';
+      const target = (withoutAlias.split('#')[0] ?? '').trim();
+      if (target.length > 0 && !seen.has(target)) {
+        seen.add(target);
+        links.push(target);
+      }
     }
   }
 

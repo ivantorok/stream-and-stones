@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   CoreStateMachine,
   fuzzyScore,
+  fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
+  sortMarkdownFileCandidates,
   type EngineState,
   type TaskNode,
 } from '../../src/core/index.js';
@@ -178,5 +180,28 @@ describe('Re-add existing tasks (src/core/state.ts)', () => {
     machine.undo();
     expect(machine.state.tasks['parent']?.links).toEqual([]);
     expect(machine.state.tasks['child']?.status).toBe('done');
+  });
+
+  it('sorts and fuzzy-searches Markdown file candidates (excluding stream-and-stones.md and dotfiles, agenda-*.md newest-first) (079)', () => {
+    const sorted = sortMarkdownFileCandidates([
+      { name: 'stream-and-stones.md', mtimeMs: 9999 },
+      { name: '.hidden.md', mtimeMs: 9999 },
+      { name: 'notes.md', mtimeMs: 500 },
+      { name: 'agenda-2026-11-20.md', mtimeMs: 100 },
+      { name: 'agenda-2026-11-28.md', mtimeMs: 300 },
+      { name: 'sprint-plan.md', mtimeMs: 900 },
+    ]);
+    const names = sorted.map((c) => c.name);
+    expect(names).toEqual([
+      'agenda-2026-11-28.md',
+      'agenda-2026-11-20.md',
+      'sprint-plan.md',
+      'notes.md',
+    ]);
+
+    expect(fuzzySearchMarkdownFiles(names, '').map((m) => m.name)).toEqual(names);
+    expect(fuzzySearchMarkdownFiles(names, '28')[0]?.name).toBe('agenda-2026-11-28.md');
+    expect(fuzzySearchMarkdownFiles(names, 'spr')[0]?.name).toBe('sprint-plan.md');
+    expect(fuzzySearchMarkdownFiles(names, 'zzz')).toEqual([]);
   });
 });

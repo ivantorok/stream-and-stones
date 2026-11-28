@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   isAgendaExportMarkdown,
@@ -13,6 +13,7 @@ import {
   toFilename,
   WORKSPACE_META_FILENAME,
   type LoadTasksResult,
+  type MarkdownFileCandidate,
   type TaskNode,
   type TaskRepository,
   type WorkspaceMeta,
@@ -172,6 +173,41 @@ export class FsTaskRepository implements TaskRepository {
     return entries
       .filter((e) => e.isFile() && e.name.endsWith('.md'))
       .map((e) => e.name);
+  }
+
+  /**
+   * Lists direct non-hidden `.md` files in `rootDir` (excluding workspace metadata)
+   * along with their modification timestamps for the TUI fuzzy file picker.
+   */
+  async listMarkdownFilesWithMeta(): Promise<MarkdownFileCandidate[]> {
+    await this.ensureRootDir();
+    const entries = await readdir(this.rootDir, { withFileTypes: true });
+    const names = entries
+      .filter(
+        (e) =>
+          e.isFile() &&
+          e.name.endsWith('.md') &&
+          !e.name.startsWith('.') &&
+          e.name !== WORKSPACE_META_FILENAME,
+      )
+      .map((e) => e.name);
+
+    const results: MarkdownFileCandidate[] = [];
+    for (let offset = 0; offset < names.length; offset += READ_CONCURRENCY) {
+      const batch = names.slice(offset, offset + READ_CONCURRENCY);
+      const batchMeta = await Promise.all(
+        batch.map(async (name): Promise<MarkdownFileCandidate> => {
+          try {
+            const info = await stat(join(this.rootDir, name));
+            return { name, mtimeMs: info.mtimeMs };
+          } catch {
+            return { name, mtimeMs: 0 };
+          }
+        }),
+      );
+      results.push(...batchMeta);
+    }
+    return results;
   }
 
   getLegacyMetaFilePath(): string {
@@ -350,22 +386,49 @@ export class FsTaskRepository implements TaskRepository {
   }
 
   /**
-   * Resolves a user-supplied Markdown file path (relative to `rootDir` or absolute)
-   * and reads its UTF-8 content for single-file Triage/Agenda input.
+   * Resolves a user-supplied Markdown file path (relative to `fromPath`'s directory if provided,
+   * relative to `rootDir`, or absolute) and reads its UTF-8 content for single-file input / digestion.
    */
-  async readMarkdownFile(filePath: string): Promise<{ readonly resolvedPath: string; readonly content: string }> {
-    const resolvedPath = isAbsolute(filePath) ? filePath : resolve(this.rootDir, filePath);
-    try {
-      const content = await readFile(resolvedPath, 'utf8');
-      return { resolvedPath, content };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT' && !resolvedPath.endsWith('.md')) {
-        const withExt = `${resolvedPath}.md`;
-        const content = await readFile(withExt, 'utf8');
-        return { resolvedPath: withExt, content };
+  async readMarkdownFile(
+    filePath: string,
+    fromPath?: string,
+  ): Promise<{ readonly resolvedPath: string; readonly content: string }> {
+    const candidates: string[] = [];
+    const pushWithOptionalExt = (candidate: string): void => {
+      if (!candidates.includes(candidate)) {
+        candidates.push(candidate);
       }
-      throw err;
+      if (!candidate.toLowerCase().endsWith('.md')) {
+        const withExt = `${candidate}.md`;
+        if (!candidates.includes(withExt)) {
+          candidates.push(withExt);
+        }
+      }
+    };
+
+    if (isAbsolute(filePath)) {
+      pushWithOptionalExt(filePath);
+    } else {
+      if (fromPath) {
+        const fromDir = dirname(isAbsolute(fromPath) ? fromPath : resolve(this.rootDir, fromPath));
+        pushWithOptionalExt(resolve(fromDir, filePath));
+      }
+      pushWithOptionalExt(resolve(this.rootDir, filePath));
     }
+
+    let lastErr: unknown;
+    for (const candidate of candidates) {
+      try {
+        const content = await readFile(candidate, 'utf8');
+        return { resolvedPath: candidate, content };
+      } catch (err) {
+        lastErr = err;
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw err;
+        }
+      }
+    }
+    throw lastErr ?? new Error(`Markdown file not found: "${filePath}".`);
   }
 
   /**

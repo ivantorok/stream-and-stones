@@ -3,6 +3,7 @@ import {
   DEFAULT_KEYBINDINGS,
   formatActionKeyLabel,
   formatDurationBadge,
+  fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
   sliceVisibleInputWindow,
   toTaskMap,
@@ -234,7 +235,7 @@ function renderTriagePhase(
   if (queue.length === 0) {
     lines.push(`${ANSI.green}${truncate('Queue clear.', cols)}${ANSI.reset}`);
     lines.push(
-      `${ANSI.gray}${truncate(`[${k('phase.agenda')}] Agenda · [${k('phase.dump')}] Dump · [${k('task.quickAdd')}] Append`, cols)}${ANSI.reset}`,
+      `${ANSI.gray}${truncate(`[${k('phase.agenda')}] Agenda · [${k('phase.dump')}] Dump · [${k('task.quickAdd')}] Append · [${k('triage.loadFile')}] Load .md`, cols)}${ANSI.reset}`,
     );
     return lines;
   }
@@ -526,7 +527,7 @@ function renderAgendaPhase(
     const emptyMsg =
       ui.subAgendaStack.length > 0
         ? `No linked subtasks yet. [${k('task.quickAdd')}] Add subtask · [${backKey}] Back to parent`
-        : `Stream is clear. [${k('phase.dump')}] Dump · [${k('task.quickAdd')}] Append · [${k('drawer.later')}] Later`;
+        : `Stream is clear. [${k('phase.dump')}] Dump · [${k('task.quickAdd')}] Append · [${k('agenda.loadFile')}] Load .md · [${k('drawer.later')}] Later`;
     lines.push(`${ANSI.gray}${truncate(emptyMsg, cols)}${ANSI.reset}`);
     return lines;
   }
@@ -919,12 +920,24 @@ function getAppendPromptFuzzyMatches(
   });
 }
 
+function getLoadFilePromptMatches(
+  ui: TuiUiState,
+): ReturnType<typeof fuzzySearchMarkdownFiles> {
+  if (ui.inputMode.kind !== 'load-file') {
+    return [];
+  }
+  return fuzzySearchMarkdownFiles(ui.inputMode.candidates ?? [], ui.inputMode.buffer, {
+    limit: 20,
+  });
+}
+
 function renderPrompt(
   state: EngineState,
   ui: TuiUiState,
   slots: readonly TimelineSlot[],
   cols: number,
   appendMatches: ReturnType<typeof fuzzySearchTasks>,
+  loadFileMatches: ReturnType<typeof fuzzySearchMarkdownFiles>,
 ): string | null {
   const mode = ui.inputMode;
   if (mode.kind === 'none') {
@@ -1014,11 +1027,19 @@ function renderPrompt(
   }
   if (mode.kind === 'load-file') {
     const targetLabel = mode.targetPhase === 'triage' ? 'Triage' : 'Agenda';
+    const selectedIdx = Math.max(
+      0,
+      Math.min(mode.selectedMatchIndex ?? 0, Math.max(0, loadFileMatches.length - 1)),
+    );
+    const chosen = loadFileMatches[selectedIdx];
+    const hint = chosen
+      ? `(${truncate(chosen.name, 26)} · ↓/↑: choose · Tab: fill · Enter: load)`
+      : '(Enter: load · Esc: cancel)';
     return formatBoundedInputPrompt(
       `${ANSI.cyan}Load file → ${targetLabel}:${ANSI.reset} `,
       mode.buffer,
       mode.cursor,
-      '(Enter: load · Esc: cancel)',
+      hint,
       cols,
     );
   }
@@ -1054,7 +1075,8 @@ function renderFooter(
   const subBackKey = k('subAgenda.back');
 
   const appendMatches = getAppendPromptFuzzyMatches(state, ui);
-  const prompt = renderPrompt(state, ui, slots, cols, appendMatches);
+  const loadFileMatches = getLoadFilePromptMatches(ui);
+  const prompt = renderPrompt(state, ui, slots, cols, appendMatches, loadFileMatches);
   if (prompt) {
     lines.push(prompt);
   } else if (ui.statusMessage) {
@@ -1069,6 +1091,17 @@ function renderFooter(
     hints = 'r: replace (archive snapshot) · a/Enter: append · u: undo triage';
   } else if (ui.inputMode.kind === 'confirm-quit') {
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
+  } else if (ui.inputMode.kind === 'load-file') {
+    const selectedIdx = Math.max(
+      0,
+      Math.min(ui.inputMode.selectedMatchIndex ?? 0, Math.max(0, loadFileMatches.length - 1)),
+    );
+    const chosen = loadFileMatches[selectedIdx];
+    if (chosen) {
+      hints = `[${selectedIdx + 1}/${loadFileMatches.length}] ${truncate(chosen.name, 30)} · ↓/↑ or ^n/^p: choose · Tab: fill · Enter: load · Esc: cancel`;
+    } else {
+      hints = 'Type .md path · Enter: load · Esc: cancel';
+    }
   } else if (ui.inputMode.kind === 'append') {
     const selectedIdx = ui.inputMode.selectedMatchIndex ?? 0;
     const q = ui.inputMode.buffer.trim();

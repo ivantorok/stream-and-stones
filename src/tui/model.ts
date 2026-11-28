@@ -37,6 +37,8 @@ export type InputMode =
       readonly targetPhase: 'triage' | 'agenda';
       readonly buffer: string;
       readonly cursor: number;
+      readonly candidates?: readonly string[];
+      readonly selectedMatchIndex?: number;
     }
   | {
       readonly kind: 'triage-finish';

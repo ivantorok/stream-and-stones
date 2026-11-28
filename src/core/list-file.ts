@@ -961,6 +961,73 @@ export function extractLinksFromMarkdown(markdown: string): ParsedLinkFile {
 }
 
 /**
+ * Extracts all candidate targets from a Markdown file that could reference an existing
+ * semi-prepared `.md` note during boundary digestion: body wikilinks, plain `- [ ] Title` /
+ * `- [x] Title` checkboxes (outside fenced code blocks), and YAML frontmatter `links:`.
+ */
+export function extractDigestCandidateTargets(markdown: string): string[] {
+  const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+  const fmMatch = clean.match(FRONTMATTER_REGEX);
+  const frontmatterLinks =
+    fmMatch && fmMatch[1] !== undefined ? parseFrontmatterMetadata(fmMatch[1]).links : [];
+  const body = fmMatch ? (fmMatch[2] ?? '') : clean;
+
+  const targets: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string): void => {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      targets.push(trimmed);
+    }
+  };
+
+  let openFenceChar: '`' | '~' | null = null;
+  let openFenceLen = 0;
+  for (const line of body.split(/\r?\n/)) {
+    const fenceMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const rest = (fenceMatch[2] ?? '').trim();
+      const ch = marker[0] as '`' | '~';
+      if (openFenceChar === null) {
+        openFenceChar = ch;
+        openFenceLen = marker.length;
+        continue;
+      }
+      if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
+        openFenceChar = null;
+        openFenceLen = 0;
+        continue;
+      }
+    }
+    if (openFenceChar !== null) {
+      continue;
+    }
+
+    const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
+    if (cbMatch && !cbMatch[4]!.includes('[[')) {
+      const todoTitle = cleanPlainTodoText(cbMatch[4]!);
+      if (todoTitle.length > 0) {
+        add(todoTitle);
+      }
+      continue;
+    }
+    if (line.includes('[[')) {
+      for (const link of extractWikilinks(line)) {
+        add(link);
+      }
+    }
+  }
+
+  for (const fmLink of frontmatterLinks) {
+    add(fmLink);
+  }
+
+  return targets;
+}
+
+/**
  * Resolves a single-layer list of task IDs linked from a single Markdown file
  * (including plain `- [ ] Title` todos that match existing tasks as well as wikilinks in body and head).
  * Strictly non-recursive (no iteration into linked files' own links).

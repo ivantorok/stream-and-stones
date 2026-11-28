@@ -400,4 +400,39 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     expect(stepDurationDown(30)).toBe(25);
     expect(stepDurationDown(1)).toBe(1);
   });
+
+  it('ignores wikilinks inside fenced code blocks (``` and ~~~) in extractWikilinks and parseTaskMarkdown (079)', () => {
+    const body = [
+      '# Task with docs',
+      '',
+      '- [ ] [[real-before]]',
+      '```markdown',
+      '- [ ] [[fake-in-backticks]]',
+      '~~~',
+      '[[still-inside-backticks]]',
+      '```',
+      '~~~text',
+      '- [[fake-in-tildes]]',
+      '~~~',
+      'And [[real-after|Alias]].',
+    ].join('\n');
+
+    expect(extractWikilinks(body)).toEqual(['real-before', 'real-after']);
+
+    const md = [
+      '---',
+      'id: "task-code-fence"',
+      'title: "Task with docs"',
+      'status: todo',
+      'anchored: false',
+      'duration: 30',
+      'links: []',
+      '---',
+      '',
+      body,
+      '',
+    ].join('\n');
+    const parsed = parseTaskMarkdown(md);
+    expect(parsed.links).toEqual(['real-before', 'real-after']);
+  });
 });

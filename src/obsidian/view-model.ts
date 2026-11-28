@@ -1108,6 +1108,8 @@ export class ObsidianViewModel {
     );
     if (result.applied !== false) {
       this.subAgendaStack = [];
+      this.pendingTriagePrompt = null;
+      this.triageBaselineNowIds = null;
     }
     const status = formatLinkFileLoadStatus(result, {
       source: result.sourceTitle ?? sourceLabel ?? 'file',
