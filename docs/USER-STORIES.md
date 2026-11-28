@@ -41,7 +41,7 @@ Each story below describes a real everyday goal in plain English, along with exa
 **So that** I see an honest schedule including any small gap before the meeting.
 
 - **Try it:**
-  - *Browser Playground*: Load **Stream & Stones Showcase** (clock at `17:23`). Observe `Review release notes` (30m) from `17:23–17:53`, a yellow dashed **Ghost (7m)** gap from `17:53–18:00`, **`[STONE] Team sync meeting`** from `18:00–18:30`, and `Ship v1 announcement` starting intact at `18:30`.
+  - *Browser Playground*: Load **Stream & Stones Showcase** (clock at `17:23`). Observe `Review release notes` (`30m`) starting at `17:23`, a yellow dashed **Ghost (7m)** gap starting at `17:53`, **`[STONE] Team sync meeting`** (`30m`) starting at `18:00`, and `Ship v1 announcement` starting intact at `18:30`.
   - *TUI / Desktop*: Select a task with `j`/`k`, press `s` to anchor it right at its current timeline position, or press `S` (or click its time badge), type `18:00`, and press `Enter`.
 - **How you know it worked:**
   - The anchored task displays `[STONE]` and `anchored: true` + `due: "...T18:00:00"` in its `.md` file.
@@ -59,7 +59,7 @@ Each story below describes a real everyday goal in plain English, along with exa
   - *Browser Playground*: Click the yellow dashed **Ghost (7m)** card, type `Quick inbox check`, and click **Create** (or press **Enter**).
   - *TUI*: Highlight the `[GHOST]` row with `j`/`k`, press `m` (or `Enter`), type `Quick inbox check`, press `Enter`.
 - **How you know it worked:**
-  - The Ghost disappears and is replaced by `17:53–18:00 Quick inbox check (7m)`.
+  - The Ghost disappears and is replaced by `17:53 Quick inbox check (7m)`.
   - A brand-new flat `.md` file with `duration: 7` appears in the folder.
 
 ---

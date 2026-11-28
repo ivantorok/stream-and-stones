@@ -5982,10 +5982,10 @@
     }
     for (let i = 0; i < snapshot.timeline.length; i++) {
       const slot = snapshot.timeline[i];
-      const nextRange = `${slot.startFormatted} \u2013 ${slot.endFormatted}`;
+      const nextTime = slot.startFormatted;
       const timeEl = dom.slotTimeEls[i];
-      if (timeEl.textContent !== nextRange) {
-        timeEl.textContent = nextRange;
+      if (timeEl.textContent !== nextTime) {
+        timeEl.textContent = nextTime;
       }
       if (slot.kind === "ghost" && slot.durationMinutes !== dom.renderedSlotDurations[i]) {
         dom.renderedSlotDurations[i] = slot.durationMinutes;
@@ -6302,7 +6302,7 @@
     const timeBtn = host.el(
       "button",
       "sns-slot-time",
-      `${slot.startFormatted} \u2013 ${slot.endFormatted}`,
+      slot.startFormatted,
       {
         "data-role": "slot-time",
         "data-action": "reschedule-anchor",
@@ -7015,7 +7015,7 @@
       "data-selected": String(isSelected)
     });
     const main = host.el("div", "sns-slot-main");
-    const ghostTimeEl = host.el("span", "sns-slot-time", `${slot.startFormatted} \u2013 ${slot.endFormatted}`, {
+    const ghostTimeEl = host.el("span", "sns-slot-time", slot.startFormatted, {
       "data-role": "slot-time"
     });
     host.dom.slotTimeEls.push(ghostTimeEl);
@@ -9208,7 +9208,7 @@
               if (renderedIdx !== -1) {
                 const timeEl = this.dom.slotTimeEls[renderedIdx];
                 if (timeEl) {
-                  timeEl.textContent = `${liveGhost.startFormatted} \u2013 ${liveGhost.endFormatted}`;
+                  timeEl.textContent = liveGhost.startFormatted;
                 }
                 const durEl = this.dom.slotDurationEls[renderedIdx];
                 if (durEl) {

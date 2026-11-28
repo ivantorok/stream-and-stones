@@ -1013,7 +1013,7 @@ export class StreamAndStonesViewRenderer {
             if (renderedIdx !== -1) {
               const timeEl = this.dom.slotTimeEls[renderedIdx];
               if (timeEl) {
-                timeEl.textContent = `${liveGhost.startFormatted} – ${liveGhost.endFormatted}`;
+                timeEl.textContent = liveGhost.startFormatted;
               }
               const durEl = this.dom.slotDurationEls[renderedIdx];
               if (durEl) {

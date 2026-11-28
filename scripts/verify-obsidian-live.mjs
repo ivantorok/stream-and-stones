@@ -451,6 +451,10 @@ try {
 
   assert(agendaInfo.slots.length === 4, `Expected 4 timeline slots, got ${agendaInfo.slots.length}`);
   assert(
+    agendaInfo.slots.every((s) => /^\d{2}:\d{2}$/.test(s.time)),
+    `Expected start-time-only (HH:MM) in Agenda view without redundant end time, got ${JSON.stringify(agendaInfo.slots.map((s) => s.time))}`,
+  );
+  assert(
     agendaInfo.slots[1].kind === 'ghost' && agendaInfo.slots[1].duration === '7m',
     `Expected 7m Ghost slot at index 1, got ${JSON.stringify(agendaInfo.slots[1])}`,
   );
@@ -465,6 +469,42 @@ try {
   pass(
     '5. Phase 3 Agenda (Stream, Ghost, Stone & Rollup)',
     agendaInfo.slots.map((s) => `${s.time} ${s.kind === 'ghost' ? 'GHOST' : s.title} [${s.duration}]`).join(' | '),
+  );
+
+  // Verify selected Agenda task wraps full title instead of ellipsis truncation
+  const desktopWrapCheck = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    const longTitle = 'Jó lesz ma Ilkás meetingen részt venni és végigbeszélni a teljes projekt minden apró technikai részletét és ütemezését?';
+    const created = await vm.appendThought(longTitle, { target: 'now-after', afterTaskId: null });
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Select first card so long card is unselected first
+    const firstCard = document.querySelector('.sns-root .sns-slot-card');
+    firstCard?.click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    const longCard = document.querySelector('.sns-root .sns-slot-card[data-task-id="' + created.id + '"]');
+    const longBtnUnselected = longCard?.querySelector('button.sns-slot-title');
+    const unselectedWs = longBtnUnselected ? getComputedStyle(longBtnUnselected).whiteSpace : '';
+    const unselectedHeight = Math.round(longBtnUnselected?.getBoundingClientRect().height ?? 0);
+
+    // Select long card -> title unwraps across lines cleanly
+    longCard?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const longBtnSelected = document.querySelector('.sns-root .sns-slot-card[data-task-id="' + created.id + '"] button.sns-slot-title');
+    const selectedWs = longBtnSelected ? getComputedStyle(longBtnSelected).whiteSpace : '';
+    const selectedHeight = Math.round(longBtnSelected?.getBoundingClientRect().height ?? 0);
+
+    await vm.undo();
+    await new Promise((r) => setTimeout(r, 80));
+    return JSON.stringify({ unselectedWs, unselectedHeight, selectedWs, selectedHeight });
+  `);
+  assert(
+    desktopWrapCheck.unselectedWs === 'nowrap' &&
+      desktopWrapCheck.selectedWs === 'normal' &&
+      desktopWrapCheck.selectedHeight > desktopWrapCheck.unselectedHeight + 10,
+    `Desktop selected title wrapping check failed: ${JSON.stringify(desktopWrapCheck)}`,
   );
 
   assert(

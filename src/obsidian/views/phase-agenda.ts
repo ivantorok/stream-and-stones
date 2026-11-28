@@ -71,10 +71,10 @@ export function updateAgendaClockInPlace(
   }
   for (let i = 0; i < snapshot.timeline.length; i++) {
     const slot = snapshot.timeline[i]!;
-    const nextRange = `${slot.startFormatted} – ${slot.endFormatted}`;
+    const nextTime = slot.startFormatted;
     const timeEl = dom.slotTimeEls[i]!;
-    if (timeEl.textContent !== nextRange) {
-      timeEl.textContent = nextRange;
+    if (timeEl.textContent !== nextTime) {
+      timeEl.textContent = nextTime;
     }
     if (slot.kind === 'ghost' && slot.durationMinutes !== dom.renderedSlotDurations[i]) {
       dom.renderedSlotDurations[i] = slot.durationMinutes;
@@ -434,7 +434,7 @@ export function renderTaskCard(
   const timeBtn = host.el(
     'button',
     'sns-slot-time',
-    `${slot.startFormatted} – ${slot.endFormatted}`,
+    slot.startFormatted,
     {
       'data-role': 'slot-time',
       'data-action': 'reschedule-anchor',
@@ -1224,7 +1224,7 @@ export function renderGhostCard(
   });
 
   const main = host.el('div', 'sns-slot-main');
-  const ghostTimeEl = host.el('span', 'sns-slot-time', `${slot.startFormatted} – ${slot.endFormatted}`, {
+  const ghostTimeEl = host.el('span', 'sns-slot-time', slot.startFormatted, {
     'data-role': 'slot-time',
   });
   host.dom.slotTimeEls.push(ghostTimeEl);

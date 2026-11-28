@@ -724,6 +724,29 @@
   background: var(--background-secondary);
 }
 
+.sns-slot-card.is-selected .sns-slot-main {
+  align-items: flex-start;
+}
+
+.sns-slot-card.is-selected .sns-badge-stone,
+.sns-slot-card.is-selected .sns-badge-done,
+.sns-slot-card.is-selected .sns-slot-duration {
+  padding-top: 3px;
+}
+
+.sns-slot-card.is-selected button.sns-slot-title {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sns-slot-card.is-selected:not(.is-editing) .sns-slot-actions {
+  top: 7px;
+  transform: none;
+}
+
 .sns-slot-card.is-selected::before {
   background: var(--interactive-accent);
 }

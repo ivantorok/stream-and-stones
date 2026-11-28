@@ -52,6 +52,7 @@ You see one card at a time so you never feel overwhelmed by a wall of tasks:
 ### Phase 3: Agenda (Stream & Stones)
 
 Your day calculates itself automatically from the current clock:
+- Each Agenda row keeps visual noise minimal by showing only its **start time** (`HH:MM`) alongside its duration badge (`30m`), keeping narrow screens clean. Selecting any task wraps its full title across lines so long task titles remain completely readable without ellipsis truncation.
 - **Liquid tasks** queue up one after another starting from `now()`.
 - Click **◆** (or press `s`) to anchor a task as a **`[STONE]`** right at its current timeline position (`slot.start`), or press `s` again to turn it back to Liquid. Click the task's time badge (or press `S`) and enter `HH:MM` (like `18:00`) to set or reschedule a Stone's exact time.
 - When the next liquid task doesn't fit before a Stone, it **jumps the entire Stone intact**, leaving a dashed **`Ghost`** gap you can fill with one click.

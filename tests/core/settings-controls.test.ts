@@ -620,9 +620,9 @@ describe('Custom UI/UX control & workspace settings (Core, TUI, Obsidian Desktop
       ),
     );
     expect(screenNy).toContain('09:30');
-    expect(screenNy).toContain('09:30 - 10:00 [TASK]  NY Morning (30m)');
-    expect(screenNy).toContain('10:00 - 10:15 [GHOST] Ghost gap (15m)');
-    expect(screenNy).toContain('10:15 - 10:45 [STONE] NY Stone (30m)');
+    expect(screenNy).toContain('09:30 [TASK]  NY Morning (30m)');
+    expect(screenNy).toContain('10:00 [GHOST] Ghost gap (15m)');
+    expect(screenNy).toContain('10:15 [STONE] NY Stone (30m)');
 
     // Obsidian PluginController + ViewModel with Pacific/Auckland (crosses midnight to 2026-11-23 03:30!)
     const vault = new BrowserMemoryVault();

@@ -635,7 +635,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       currentTime = at(17, 40);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(container.byRole('clock').textContent).toBe('17:40');
-      expect(container.byRole('slot-time').textContent).toBe('17:40 – 18:00');
+      expect(container.byRole('slot-time').textContent).toBe('17:40');
 
       // Reconfigure tasksFolder -> disposes old sync watcher, loads FolderB, rebinds mounted view
       await controller.updateSettings({ tasksFolder: 'FolderB' });
@@ -973,8 +973,8 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       cards[0],
     );
     expect(container.byRole('clock').textContent).toBe('17:27');
-    expect(cards[0]!.byRole('slot-time').textContent).toBe('17:27 – 17:57');
-    expect(cards[1]!.byRole('slot-time').textContent).toBe('17:57 – 18:27');
+    expect(cards[0]!.byRole('slot-time').textContent).toBe('17:27');
+    expect(cards[1]!.byRole('slot-time').textContent).toBe('17:57');
 
     // 4. Desktop search ('/') + 'n' jump + Stone reschedule ('S')
     container.dispatch('keydown', { key: '/', target: container });
@@ -1644,7 +1644,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     const cardsAfterTick = container.queryAll((el) => el.classList.contains('sns-slot-card'));
     expect(cardsAfterTick[1]).toBe(ghostCardBefore); // exact same DOM node preserved!
-    expect(ghostCardBefore.byRole('slot-time').textContent).toBe('17:54 – 18:00');
+    expect(ghostCardBefore.byRole('slot-time').textContent).toBe('17:54');
     expect(ghostCardBefore.byRole('ghost-label').textContent).toBe('6m gap');
     expect(ghostCardBefore.byRole('slot-duration').textContent).toBe('6m');
 
@@ -1946,7 +1946,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       controller.viewModel.tick();
       expect(doc.activeElement).toBe(appendInput);
       const firstCardTime = container.queryAll((el) => el.getAttribute('data-role') === 'slot-time')[0];
-      expect(firstCardTime?.textContent).toBe('17:25 – 17:55');
+      expect(firstCardTime?.textContent).toBe('17:25');
 
       // 5. Clicking another Agenda card while Quick-Add is open closes the stale inline bar cleanly
       const cards = container.queryAll((el) => el.classList.contains('sns-slot-card'));
@@ -2399,6 +2399,56 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       expect(menuActionsReceived.some((a) => a.id === 'quick-add')).toBe(true);
       expect(menuActionsReceived.some((a) => a.id === 'add-subtask')).toBe(true);
     }
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
+
+  it('displays start-time-only (no redundant end time) in Agenda view and exposes full title + selection state for wrapping', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const now = at(9, 26);
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => now,
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const longTitle = 'Jó lesz ma Ilkás meetingen részt venni?';
+    await controller.viewModel.submitDumpLine('Short morning check');
+    await controller.viewModel.submitDumpLine(longTitle);
+    await controller.viewModel.submitDumpLine('Stone standup');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    const stoneId = controller.engine.state.nowOrder[2]!;
+    await controller.viewModel.anchorStone(stoneId, '10:35', now);
+
+    const cards = container.queryAll((el) => el.classList.contains('sns-slot-card'));
+    expect(cards).toHaveLength(4);
+    expect(cards.map((c) => c.byRole('slot-time').textContent)).toEqual([
+      '09:26',
+      '09:56',
+      '10:26',
+      '10:35',
+    ]);
+    for (const card of cards) {
+      expect(card.byRole('slot-time').textContent).not.toMatch(/[–-]/);
+    }
+
+    // Initially card 0 is selected; clicking card 1 selects it in-place with full title preserved
+    expect(cards[0]!.classList.contains('is-selected')).toBe(true);
+    expect(cards[1]!.classList.contains('is-selected')).toBe(false);
+    cards[1]!.dispatch('click');
+    expect(cards[0]!.classList.contains('is-selected')).toBe(false);
+    expect(cards[1]!.classList.contains('is-selected')).toBe(true);
+    expect(cards[1]!.getAttribute('data-selected')).toBe('true');
+    expect(cards[1]!.byAction('open-task').textContent).toBe(longTitle);
 
     controller.unmountView(mounted);
     controller.unload();

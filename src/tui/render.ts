@@ -420,6 +420,72 @@ function renderInspector(
   return renderTaskInspector(taskMap, slot.task, slot.durationMinutes, cols);
 }
 
+function buildAgendaTaskParts(
+  slot: Extract<TimelineSlot, { kind: 'task' }>,
+  timeOptions?: TimeFormatOptions,
+): { prefix: string; titleAndDur: string; isDone: boolean } {
+  const startTime = formatHHMM(slot.start, timeOptions);
+  const isDone = slot.task.status === 'done';
+  const linkedCount = slot.linkedTodoCount ?? 0;
+  const extraRollup =
+    !isDone && slot.durationMinutes > slot.task.duration && linkedCount > 0
+      ? ` · +${slot.durationMinutes - slot.task.duration}m (${linkedCount} links)`
+      : '';
+  const tag = isDone ? '[DONE] ' : slot.anchored ? '[STONE]' : '[TASK] ';
+  return {
+    prefix: `${startTime} ${tag} `,
+    titleAndDur: `${slot.task.title} (${slot.durationMinutes}m${extraRollup})`,
+    isDone,
+  };
+}
+
+function wrapSelectedAgendaLine(
+  prefix: string,
+  titleAndDur: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
+  const full = `${prefix}${titleAndDur}`;
+  if (full.length <= maxWidth || maxLines <= 1) {
+    return [truncate(full, maxWidth)];
+  }
+  const indent = ' '.repeat(Math.min(prefix.length, Math.max(2, maxWidth - 10)));
+  const lines: string[] = [];
+  let current = prefix;
+  const words = titleAndDur.trim().split(/\s+/).filter(Boolean);
+
+  for (const word of words) {
+    const minLen = lines.length === 0 ? prefix.length : indent.length;
+    const sep = current.length > minLen ? ' ' : '';
+    if (current.length + sep.length + word.length <= maxWidth) {
+      current += sep + word;
+      continue;
+    }
+    if (current.length > minLen) {
+      lines.push(current);
+      current = indent;
+    }
+    let rem = word;
+    while (rem.length > maxWidth - current.length) {
+      const avail = Math.max(1, maxWidth - current.length);
+      lines.push(current + rem.slice(0, avail));
+      rem = rem.slice(avail);
+      current = indent;
+    }
+    current += (current.length > indent.length ? ' ' : '') + rem;
+  }
+  if (current.length > (lines.length === 0 ? 0 : indent.length) || lines.length === 0) {
+    lines.push(current);
+  }
+  if (lines.length > maxLines) {
+    const capped = lines.slice(0, maxLines);
+    const lastIdx = maxLines - 1;
+    capped[lastIdx] = truncate(`${capped[lastIdx]!}…`, maxWidth);
+    return capped;
+  }
+  return lines;
+}
+
 function renderAgendaPhase(
   state: EngineState,
   ui: TuiUiState,
@@ -458,7 +524,21 @@ function renderAgendaPhase(
     ? renderInspector(taskMap, slots[ui.selectedIndex], cols, timeOptions)
     : [];
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
-  const window = computeScrollWindow(slots.length, ui.selectedIndex, listBudget);
+  const maxTextWidth = Math.max(10, cols - 4);
+  const selectedSlot = slots[ui.selectedIndex];
+  const selectedWrapped =
+    selectedSlot && selectedSlot.kind === 'task'
+      ? (() => {
+          const parts = buildAgendaTaskParts(selectedSlot, timeOptions);
+          return wrapSelectedAgendaLine(parts.prefix, parts.titleAndDur, maxTextWidth, listBudget);
+        })()
+      : null;
+  const extraSelectedLines = selectedWrapped ? Math.max(0, selectedWrapped.length - 1) : 0;
+  const window = computeScrollWindow(
+    slots.length,
+    ui.selectedIndex,
+    Math.max(1, listBudget - extraSelectedLines),
+  );
   const needle = ui.searchQuery.trim().toLowerCase();
 
   if (window.hiddenAbove > 0) {
@@ -469,41 +549,38 @@ function renderAgendaPhase(
     const slot = slots[i]!;
     const isSelected = i === ui.selectedIndex;
     const pointer = isSelected ? `${ANSI.cyan}▸${ANSI.reset}` : ' ';
-    const range = `${formatHHMM(slot.start, timeOptions)} - ${formatHHMM(slot.end, timeOptions)}`;
+    const startTime = formatHHMM(slot.start, timeOptions);
 
     if (slot.kind === 'ghost') {
-      const label = `${range} [GHOST] Ghost gap (${slot.durationMinutes}m)`;
+      const label = `${startTime} [GHOST] Ghost gap (${slot.durationMinutes}m)`;
       const isGhostMatch = needle.length > 0 && 'ghost gap'.includes(needle);
       const formatted = isSelected
-        ? `${pointer} ${ANSI.inverse}${ANSI.yellow}${truncate(label, cols - 4)}${ANSI.reset}`
+        ? `${pointer} ${ANSI.inverse}${ANSI.yellow}${truncate(label, maxTextWidth)}${ANSI.reset}`
         : isGhostMatch
-          ? `${pointer} ${ANSI.bold}${ANSI.yellow}${truncate(label, cols - 4)}${ANSI.reset}`
-          : `${pointer} ${ANSI.dim}${ANSI.yellow}${truncate(label, cols - 4)}${ANSI.reset}`;
+          ? `${pointer} ${ANSI.bold}${ANSI.yellow}${truncate(label, maxTextWidth)}${ANSI.reset}`
+          : `${pointer} ${ANSI.dim}${ANSI.yellow}${truncate(label, maxTextWidth)}${ANSI.reset}`;
       lines.push(formatted);
       continue;
     }
 
-    const isDone = slot.task.status === 'done';
-    const linkedCount = slot.linkedTodoCount ?? 0;
-    const extraRollup =
-      !isDone && slot.durationMinutes > slot.task.duration && linkedCount > 0
-        ? ` · +${slot.durationMinutes - slot.task.duration}m (${linkedCount} links)`
-        : '';
-    const tag = isDone ? '[DONE] ' : slot.anchored ? '[STONE]' : '[TASK] ';
-    const rawLine = `${range} ${tag} ${slot.task.title} (${slot.durationMinutes}m${extraRollup})`;
-    const clipped = truncate(rawLine, cols - 4);
+    const { prefix, titleAndDur, isDone } = buildAgendaTaskParts(slot, timeOptions);
+    const rawLine = `${prefix}${titleAndDur}`;
     const isMatch = needle.length > 0 && slot.task.title.toLowerCase().includes(needle);
 
     if (isSelected) {
-      if (isDone) {
-        lines.push(
-          `${pointer} ${ANSI.inverse}${ANSI.dim}${ANSI.italic}${ANSI.strikethrough}${clipped}${ANSI.reset}`,
-        );
-      } else {
-        const color = slot.anchored ? ANSI.magenta : ANSI.cyan;
-        lines.push(`${pointer} ${ANSI.inverse}${color}${clipped}${ANSI.reset}`);
+      const wrapped = selectedWrapped ?? [truncate(rawLine, maxTextWidth)];
+      const stylePrefix = isDone
+        ? `${ANSI.inverse}${ANSI.dim}${ANSI.italic}${ANSI.strikethrough}`
+        : `${ANSI.inverse}${slot.anchored ? ANSI.magenta : ANSI.cyan}`;
+      for (let lineIdx = 0; lineIdx < wrapped.length; lineIdx++) {
+        const lead = lineIdx === 0 ? pointer : ' ';
+        lines.push(`${lead} ${stylePrefix}${wrapped[lineIdx]!}${ANSI.reset}`);
       }
-    } else if (isMatch) {
+      continue;
+    }
+
+    const clipped = truncate(rawLine, maxTextWidth);
+    if (isMatch) {
       lines.push(
         `${pointer} ${ANSI.yellow}${isDone ? `${ANSI.italic}${ANSI.strikethrough}` : ''}${clipped}${ANSI.reset}`,
       );

@@ -611,6 +611,41 @@ try {
     await plugin.controller.viewModel.undo(); // restore secondTaskId body
     await new Promise((r) => setTimeout(r, 80));
 
+    const agendaSlotTimes = [...document.querySelectorAll('.sns-root [data-role="slot-time"]')].map(
+      (el) => el.textContent ?? '',
+    );
+
+    // Verify selected long title wraps onto multiple lines on mobile without clipping or overlapping actions
+    const longTask = await plugin.controller.viewModel.appendThought(
+      'Jó lesz ma Ilkás meetingen részt venni és megbeszélni a heti terveket?',
+      { target: 'now-after', afterTaskId: null },
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    // Unselect long card first by clicking first card
+    document.querySelector('.sns-root .sns-slot-card')?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const longCardUnselected = document.querySelector(
+      '.sns-root .sns-slot-card[data-task-id="' + longTask.id + '"] button.sns-slot-title',
+    );
+    const longUnselectedH = Math.round(longCardUnselected?.getBoundingClientRect().height ?? 0);
+    const longUnselectedWs = longCardUnselected ? getComputedStyle(longCardUnselected).whiteSpace : '';
+    // Tap once to select -> title wraps cleanly above action row
+    longCardUnselected?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const longSelectedCard = document.querySelector(
+      '.sns-root .sns-slot-card[data-task-id="' + longTask.id + '"]',
+    );
+    const longSelectedBtn = longSelectedCard?.querySelector('button.sns-slot-title');
+    const longSelectedH = Math.round(longSelectedBtn?.getBoundingClientRect().height ?? 0);
+    const longSelectedWs = longSelectedBtn ? getComputedStyle(longSelectedBtn).whiteSpace : '';
+    const longActionsRect = longSelectedCard?.querySelector('.sns-slot-actions')?.getBoundingClientRect();
+    const longTitleRect = longSelectedBtn?.getBoundingClientRect();
+    const longActionsBelowTitle = Boolean(
+      longActionsRect && longTitleRect && longActionsRect.top >= longTitleRect.bottom - 1,
+    );
+    await plugin.controller.viewModel.undo();
+    await new Promise((r) => setTimeout(r, 100));
+
     const firstCard = document.querySelector('.sns-root .sns-slot-card');
     const firstRect = firstCard?.getBoundingClientRect();
     const firstTaskId = firstCard?.getAttribute('data-task-id');
@@ -626,6 +661,12 @@ try {
       agendaAddInserted,
       checkboxSubMatched: checkboxSubTitles.includes(laterTitle),
       menuStillOpen: Boolean(document.querySelector('.suggestion-bg, .menu')),
+      agendaSlotTimes,
+      longUnselectedWs,
+      longUnselectedH,
+      longSelectedWs,
+      longSelectedH,
+      longActionsBelowTitle,
       minBtnWidth,
       minBtnHeight,
       actionsBelowTitle,
@@ -648,6 +689,12 @@ try {
       agendaTouchAudit.agendaAddInserted &&
       agendaTouchAudit.checkboxSubMatched &&
       !agendaTouchAudit.menuStillOpen &&
+      agendaTouchAudit.agendaSlotTimes.length > 0 &&
+      agendaTouchAudit.agendaSlotTimes.every((t) => /^\d{2}:\d{2}$/.test(t)) &&
+      agendaTouchAudit.longUnselectedWs === 'nowrap' &&
+      agendaTouchAudit.longSelectedWs === 'normal' &&
+      agendaTouchAudit.longSelectedH > agendaTouchAudit.longUnselectedH + 10 &&
+      agendaTouchAudit.longActionsBelowTitle &&
       agendaTouchAudit.minBtnWidth >= 44 &&
       agendaTouchAudit.minBtnHeight >= 38 &&
       agendaTouchAudit.actionsBelowTitle &&

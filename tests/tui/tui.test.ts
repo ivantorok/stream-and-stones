@@ -119,8 +119,8 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       ),
     );
     expect(renderedAgenda).toContain('Stream & Stones');
-    expect(renderedAgenda).toContain('17:53 - 18:00 [GHOST] Ghost gap (7m)');
-    expect(renderedAgenda).toContain('18:00 - 18:30 [STONE] Meeting (30m)');
+    expect(renderedAgenda).toContain('17:53 [GHOST] Ghost gap (7m)');
+    expect(renderedAgenda).toContain('18:00 [STONE] Meeting (30m)');
 
     // Cursor followed Meeting to index 2 after Stone reschedule; move up ('k') to Ghost (index 1) and press 'm'
     expect(controller.ui.selectedIndex).toBe(2);
@@ -1348,5 +1348,66 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { sequence: 'x' }); // toggle back to todo
     expect(engine.state.tasks[triageId]?.status).toBe('todo');
     expect(controller.getTimeline()[0]?.durationMinutes).toBe(30);
+  });
+
+  it('shows start-time-only in TUI Agenda view and wraps selected long task titles without truncating or overflowing viewport', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-0926-wrap${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(9, 26));
+
+    const longTitle = 'Jó lesz ma Ilkás meetingen részt venni és megbeszélni a heti terveket?';
+    await typeText(controller, 'Short first task');
+    await press(controller, { name: 'return' });
+    await typeText(controller, longTitle);
+    await press(controller, { name: 'return' });
+    await typeText(controller, 'Evening wrapup');
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'tab' });
+    await press(controller, { sequence: 'A' });
+
+    // Unselected task 2 at 48 cols is truncated with ellipsis, while start times omit redundant end times
+    controller.ui.selectedIndex = 0;
+    const unselectedFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 48, rows: 16 },
+      ),
+    );
+    expect(unselectedFrame).toContain('09:26 [TASK]  Short first task (30m)');
+    expect(unselectedFrame).toContain('09:56 [TASK]  Jó lesz ma Ilkás');
+    expect(unselectedFrame).not.toContain('09:26 - 09:56');
+    expect(unselectedFrame).not.toContain('részt venni és megbeszélni');
+
+    // Selecting task 2 wraps its full title cleanly across lines within 48 cols and exact 16 rows
+    await press(controller, { sequence: 'j' });
+    expect(controller.ui.selectedIndex).toBe(1);
+    const selectedFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 48, rows: 16 },
+      ),
+    );
+    const lines = selectedFrame.split('\n');
+    expect(lines).toHaveLength(16);
+    for (const line of lines) {
+      expect(line.length).toBeLessThanOrEqual(48);
+    }
+    expect(selectedFrame).toContain('Jó lesz ma Ilkás');
+    expect(selectedFrame).toContain('részt venni');
+    expect(selectedFrame).toContain('heti terveket? (30m)');
+    expect(selectedFrame).toContain('10:26 [TASK]  Evening wrapup (30m)');
   });
 });
