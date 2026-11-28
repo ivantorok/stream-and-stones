@@ -102,6 +102,16 @@ class FakeElement implements DomElement {
     return this.children[0] ?? null;
   }
 
+  get parentElement(): DomElement | null {
+    return this.parent;
+  }
+
+  remove(): void {
+    if (this.parent) {
+      this.parent.removeChild(this);
+    }
+  }
+
   get isConnected(): boolean {
     let cur: FakeElement | null = this;
     while (cur) {
@@ -2796,6 +2806,142 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     loadMenuAction?.action();
     await flushMicrotasks();
     expect(loadedPhases).toEqual(['triage', 'agenda', 'agenda', 'triage', 'agenda', 'agenda']);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
+
+  it('dismisses Triage Replace-vs-Append banner cleanly on Append and Replace, disables buttons to guard double-taps, and prevents stale DOM retention (082)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let currentTime = at(9, 0);
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks' }),
+      saveSettings: async () => {},
+      nowFn: () => currentTime,
+      idGenerator: (() => {
+        let n = 0;
+        return () => `task-${++n}`;
+      })(),
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // 1. Seed two baseline tasks into Agenda
+    await controller.viewModel.submitDumpLine('Task Alpha');
+    await controller.viewModel.submitDumpLine('Task Beta');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await flushMicrotasks();
+
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+    expect(controller.viewModel.getSnapshot().timeline.length).toBe(2);
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'triage-prompt-banner')).toHaveLength(0);
+
+    // 2. Start a second Dump -> Triage cycle to produce newly triaged items alongside baseline items
+    await controller.openPhase('dump');
+    await controller.viewModel.submitDumpLine('Task Gamma');
+    await controller.viewModel.finishDump();
+    await flushMicrotasks();
+
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+    await controller.viewModel.acceptAllTriage();
+    await flushMicrotasks();
+
+    // View is now in Agenda with a pending Triage Replace-vs-Append Prompt
+    expect(controller.viewModel.getSnapshot().phase).toBe('agenda');
+    const prompt = controller.viewModel.getSnapshot().pendingTriagePrompt;
+    expect(prompt).not.toBeNull();
+    expect(prompt?.baselineCount).toBe(2);
+    expect(prompt?.newCount).toBe(1);
+
+    // Banner is rendered in the DOM
+    const bannerEl = container.queryOne((el) => el.getAttribute('data-role') === 'triage-prompt-banner');
+    expect(bannerEl).toBeDefined();
+
+    const appendBtn = container.queryOne((el) => el.getAttribute('data-action') === 'triage-prompt-append');
+    const replaceBtn = container.queryOne((el) => el.getAttribute('data-action') === 'triage-prompt-replace');
+    expect(appendBtn).toBeDefined();
+    expect(replaceBtn).toBeDefined();
+    expect(appendBtn?.disabled).toBeFalsy();
+    expect(replaceBtn?.disabled).toBeFalsy();
+
+    // 3. Click 'Append' -> both buttons must disable immediately, banner must be removed, and status updated
+    appendBtn!.dispatch('click');
+    expect(appendBtn?.disabled).toBe(true);
+    expect(replaceBtn?.disabled).toBe(true);
+
+    await flushMicrotasks();
+
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe('Appended 1 item(s) to Agenda.');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'triage-prompt-banner')).toHaveLength(0);
+    expect(controller.viewModel.getSnapshot().timeline.length).toBe(3);
+
+    // Subsequent tick must NOT resurrect the banner or crash
+    currentTime = at(9, 1);
+    controller.viewModel.tick();
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'triage-prompt-banner')).toHaveLength(0);
+
+    // 4. Test 'Replace' behavior in a fresh Triage cycle
+    await controller.openPhase('dump');
+    await controller.viewModel.submitDumpLine('Task Delta');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await flushMicrotasks();
+
+    const replacePrompt = controller.viewModel.getSnapshot().pendingTriagePrompt;
+    expect(replacePrompt).not.toBeNull();
+    expect(replacePrompt?.baselineCount).toBe(3);
+    expect(replacePrompt?.newCount).toBe(1);
+
+    const replaceBannerEl = container.queryOne((el) => el.getAttribute('data-role') === 'triage-prompt-banner');
+    expect(replaceBannerEl).toBeDefined();
+
+    const newReplaceBtn = container.queryOne((el) => el.getAttribute('data-action') === 'triage-prompt-replace');
+    const newAppendBtn = container.queryOne((el) => el.getAttribute('data-action') === 'triage-prompt-append');
+    expect(newReplaceBtn).toBeDefined();
+    expect(newAppendBtn).toBeDefined();
+
+    newReplaceBtn!.dispatch('click');
+    expect(newReplaceBtn?.disabled).toBe(true);
+    expect(newAppendBtn?.disabled).toBe(true);
+
+    await flushMicrotasks();
+
+    // Prompt is cleared, banner is removed, and timeline contains only the replaced task
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'triage-prompt-banner')).toHaveLength(0);
+    expect(controller.viewModel.getSnapshot().timeline.length).toBe(1);
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain('Replaced Agenda with 1 item(s)');
+
+    // Snapshot archive file was written to vault
+    const files = vault.getMarkdownFiles().map((f) => f.path);
+    expect(files.some((p) => p.includes('agenda-'))).toBe(true);
+
+    // 5. Test keyboard shortcut dismissal ('a' for append, 'r' for replace)
+    await controller.openPhase('dump');
+    await controller.viewModel.submitDumpLine('Task Epsilon');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await flushMicrotasks();
+
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).not.toBeNull();
+    expect(container.queryOne((el) => el.getAttribute('data-role') === 'triage-prompt-banner')).toBeDefined();
+
+    container.dispatch('keydown', { key: 'a', preventDefault: () => {} });
+    await flushMicrotasks();
+
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'triage-prompt-banner')).toHaveLength(0);
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe('Appended 1 item(s) to Agenda.');
 
     controller.unmountView(mounted);
     controller.unload();

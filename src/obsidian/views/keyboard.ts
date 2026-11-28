@@ -97,11 +97,13 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
   if (snapshot.pendingTriagePrompt) {
     if (!mod && !ev.altKey && (key === 'r' || key === 'R')) {
       ev.preventDefault();
+      host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.commitTriageChoice('replace'));
       return;
     }
     if (!mod && !ev.altKey && (key === 'a' || key === 'A' || key === 'Enter' || key === 'Escape')) {
       ev.preventDefault();
+      host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.commitTriageChoice('append'));
       return;
     }

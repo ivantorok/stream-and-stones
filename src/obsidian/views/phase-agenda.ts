@@ -104,6 +104,7 @@ export function renderAgendaPhase(
     const banner = host.el('div', 'sns-triage-prompt-banner', undefined, {
       'data-role': 'triage-prompt-banner',
     });
+    host.dom.triagePromptBannerEl = banner;
     const message = host.el(
       'div',
       'sns-triage-prompt-msg',
@@ -112,30 +113,38 @@ export function renderAgendaPhase(
     banner.appendChild(message);
 
     const btnGroup = host.el('div', 'sns-triage-prompt-actions');
-    btnGroup.appendChild(
-      host.button(
-        'Replace (archive snapshot)',
-        'sns-ghost-btn is-destructive',
-        'triage-prompt-replace',
-        () => {
-          host.runAsync(() => host.viewModel.commitTriageChoice('replace'));
-        },
-        { title: 'Replace existing Agenda with new items (R)' },
-      ),
+    let replaceBtn: DomElement;
+    let appendBtn: DomElement;
+    replaceBtn = host.button(
+      'Replace (archive snapshot)',
+      'sns-ghost-btn is-destructive',
+      'triage-prompt-replace',
+      () => {
+        replaceBtn.disabled = true;
+        appendBtn.disabled = true;
+        host.pendingFocusTarget = 'root';
+        host.runAsync(() => host.viewModel.commitTriageChoice('replace'));
+      },
+      { title: 'Replace existing Agenda with new items (R)' },
     );
-    btnGroup.appendChild(
-      host.button(
-        'Append',
-        'sns-ghost-btn is-accent',
-        'triage-prompt-append',
-        () => {
-          host.runAsync(() => host.viewModel.commitTriageChoice('append'));
-        },
-        { title: 'Append new items to existing Agenda (A / Enter)' },
-      ),
+    appendBtn = host.button(
+      'Append',
+      'sns-ghost-btn is-accent',
+      'triage-prompt-append',
+      () => {
+        replaceBtn.disabled = true;
+        appendBtn.disabled = true;
+        host.pendingFocusTarget = 'root';
+        host.runAsync(() => host.viewModel.commitTriageChoice('append'));
+      },
+      { title: 'Append new items to existing Agenda (A / Enter)' },
     );
+    btnGroup.appendChild(replaceBtn);
+    btnGroup.appendChild(appendBtn);
     banner.appendChild(btnGroup);
     section.appendChild(banner);
+  } else {
+    host.dom.triagePromptBannerEl = null;
   }
 
   if (snapshot.subAgendaTrail.length > 0) {

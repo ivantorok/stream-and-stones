@@ -26,6 +26,7 @@ import type {
   ObsidianTimelineSlotView,
   ObsidianViewModel,
   ObsidianViewSnapshot,
+  PendingTriagePrompt,
 } from '../view-model.js';
 
 export type PendingFocusTarget =
@@ -65,6 +66,7 @@ export interface RendererDomRefs {
   renderedSlotDurations: number[];
   laterItemEls: DomElement[];
   laterDrawerEl: DomElement | null;
+  triagePromptBannerEl: DomElement | null;
   helpDialogEl: DomElement | null;
   keyhintsEl: DomElement | null;
   lastRenderedPhase: WorkflowPhase | null;
@@ -72,6 +74,7 @@ export interface RendererDomRefs {
   lastRenderedSubAgendaParentId: string | null;
   lastRenderedLaterOpen: boolean;
   lastRenderedHelpOpen: boolean;
+  lastRenderedPendingTriagePrompt: PendingTriagePrompt | null;
   lastRenderedStatusMessage: string | null;
   lastRenderedStatusTone: 'info' | 'error';
 }
@@ -99,6 +102,7 @@ export function createEmptyDomRefs(): RendererDomRefs {
     renderedSlotDurations: [],
     laterItemEls: [],
     laterDrawerEl: null,
+    triagePromptBannerEl: null,
     helpDialogEl: null,
     keyhintsEl: null,
     lastRenderedPhase: null,
@@ -106,6 +110,7 @@ export function createEmptyDomRefs(): RendererDomRefs {
     lastRenderedSubAgendaParentId: null,
     lastRenderedLaterOpen: false,
     lastRenderedHelpOpen: false,
+    lastRenderedPendingTriagePrompt: null,
     lastRenderedStatusMessage: null,
     lastRenderedStatusTone: 'info',
   };
@@ -478,4 +483,38 @@ export function safeReleasePointerCapture(el: DomElement, pointerId: number): vo
   } catch {
     // Ignore when pointer capture was not active
   }
+}
+
+/**
+ * Structural equality check for PendingTriagePrompt snapshots.
+ */
+export function arePendingTriagePromptsEqual(
+  a: PendingTriagePrompt | null,
+  b: PendingTriagePrompt | null,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === null || b === null) {
+    return false;
+  }
+  if (
+    a.baselineCount !== b.baselineCount ||
+    a.newCount !== b.newCount ||
+    a.baselineNowIds.length !== b.baselineNowIds.length ||
+    a.newNowIds.length !== b.newNowIds.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.baselineNowIds.length; i++) {
+    if (a.baselineNowIds[i] !== b.baselineNowIds[i]) {
+      return false;
+    }
+  }
+  for (let i = 0; i < a.newNowIds.length; i++) {
+    if (a.newNowIds[i] !== b.newNowIds[i]) {
+      return false;
+    }
+  }
+  return true;
 }

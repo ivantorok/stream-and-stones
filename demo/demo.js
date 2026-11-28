@@ -6687,6 +6687,7 @@
       renderedSlotDurations: [],
       laterItemEls: [],
       laterDrawerEl: null,
+      triagePromptBannerEl: null,
       helpDialogEl: null,
       keyhintsEl: null,
       lastRenderedPhase: null,
@@ -6694,6 +6695,7 @@
       lastRenderedSubAgendaParentId: null,
       lastRenderedLaterOpen: false,
       lastRenderedHelpOpen: false,
+      lastRenderedPendingTriagePrompt: null,
       lastRenderedStatusMessage: null,
       lastRenderedStatusTone: "info"
     };
@@ -6879,6 +6881,28 @@
     } catch {
     }
   }
+  function arePendingTriagePromptsEqual(a, b) {
+    if (a === b) {
+      return true;
+    }
+    if (a === null || b === null) {
+      return false;
+    }
+    if (a.baselineCount !== b.baselineCount || a.newCount !== b.newCount || a.baselineNowIds.length !== b.baselineNowIds.length || a.newNowIds.length !== b.newNowIds.length) {
+      return false;
+    }
+    for (let i = 0; i < a.baselineNowIds.length; i++) {
+      if (a.baselineNowIds[i] !== b.baselineNowIds[i]) {
+        return false;
+      }
+    }
+    for (let i = 0; i < a.newNowIds.length; i++) {
+      if (a.newNowIds[i] !== b.newNowIds[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   // src/obsidian/views/keyboard.ts
   var HALF_PAGE_STEP = 10;
@@ -6944,11 +6968,13 @@
     if (snapshot.pendingTriagePrompt) {
       if (!mod && !ev.altKey && (key === "r" || key === "R")) {
         ev.preventDefault();
+        host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.commitTriageChoice("replace"));
         return;
       }
       if (!mod && !ev.altKey && (key === "a" || key === "A" || key === "Enter" || key === "Escape")) {
         ev.preventDefault();
+        host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.commitTriageChoice("append"));
         return;
       }
@@ -7523,6 +7549,7 @@
       const banner = host.el("div", "sns-triage-prompt-banner", void 0, {
         "data-role": "triage-prompt-banner"
       });
+      host.dom.triagePromptBannerEl = banner;
       const message = host.el(
         "div",
         "sns-triage-prompt-msg",
@@ -7530,30 +7557,38 @@
       );
       banner.appendChild(message);
       const btnGroup = host.el("div", "sns-triage-prompt-actions");
-      btnGroup.appendChild(
-        host.button(
-          "Replace (archive snapshot)",
-          "sns-ghost-btn is-destructive",
-          "triage-prompt-replace",
-          () => {
-            host.runAsync(() => host.viewModel.commitTriageChoice("replace"));
-          },
-          { title: "Replace existing Agenda with new items (R)" }
-        )
+      let replaceBtn;
+      let appendBtn;
+      replaceBtn = host.button(
+        "Replace (archive snapshot)",
+        "sns-ghost-btn is-destructive",
+        "triage-prompt-replace",
+        () => {
+          replaceBtn.disabled = true;
+          appendBtn.disabled = true;
+          host.pendingFocusTarget = "root";
+          host.runAsync(() => host.viewModel.commitTriageChoice("replace"));
+        },
+        { title: "Replace existing Agenda with new items (R)" }
       );
-      btnGroup.appendChild(
-        host.button(
-          "Append",
-          "sns-ghost-btn is-accent",
-          "triage-prompt-append",
-          () => {
-            host.runAsync(() => host.viewModel.commitTriageChoice("append"));
-          },
-          { title: "Append new items to existing Agenda (A / Enter)" }
-        )
+      appendBtn = host.button(
+        "Append",
+        "sns-ghost-btn is-accent",
+        "triage-prompt-append",
+        () => {
+          replaceBtn.disabled = true;
+          appendBtn.disabled = true;
+          host.pendingFocusTarget = "root";
+          host.runAsync(() => host.viewModel.commitTriageChoice("append"));
+        },
+        { title: "Append new items to existing Agenda (A / Enter)" }
       );
+      btnGroup.appendChild(replaceBtn);
+      btnGroup.appendChild(appendBtn);
       banner.appendChild(btnGroup);
       section.appendChild(banner);
+    } else {
+      host.dom.triagePromptBannerEl = null;
     }
     if (snapshot.subAgendaTrail.length > 0) {
       const bar = host.el("div", "sns-sub-agenda-bar", void 0, { "data-role": "sub-agenda-bar" });
@@ -10837,7 +10872,10 @@
         this.dumpNormalMode = false;
       }
       const engineState = this.viewModel.engine.state;
-      const sameChrome = !forceRebuild && this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen && this.helpOpen === this.dom.lastRenderedHelpOpen;
+      const sameChrome = !forceRebuild && this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen && this.helpOpen === this.dom.lastRenderedHelpOpen && arePendingTriagePromptsEqual(
+        this.dom.lastRenderedPendingTriagePrompt,
+        snapshot.pendingTriagePrompt
+      );
       const inlineEditorTargetMissing = this.anchoringTaskId !== null && !snapshot.timeline.some(
         (slot) => slot.kind === "task" && slot.task.id === this.anchoringTaskId
       ) || this.renamingTaskId !== null && !snapshot.timeline.some(
@@ -10889,10 +10927,26 @@
         if (this.dom.clockEl.textContent !== snapshot.nowFormatted) {
           this.dom.clockEl.textContent = snapshot.nowFormatted;
         }
+        if (!snapshot.pendingTriagePrompt && this.dom.triagePromptBannerEl) {
+          if (typeof this.dom.triagePromptBannerEl.remove === "function") {
+            this.dom.triagePromptBannerEl.remove();
+          } else if (this.dom.triagePromptBannerEl.parentElement) {
+            this.dom.triagePromptBannerEl.parentElement.removeChild(this.dom.triagePromptBannerEl);
+          }
+          this.dom.triagePromptBannerEl = null;
+        }
         updateFooterStatusInPlace(this.host, snapshot);
         return;
       }
       if (sameChrome && this.dom.clockEl !== null && engineState === this.dom.lastRenderedState && snapshot.phase === "agenda" && !this.hasOpenInlineEditor() && this.pendingFocusTarget === null && updateAgendaClockInPlace(this.dom, snapshot)) {
+        if (!snapshot.pendingTriagePrompt && this.dom.triagePromptBannerEl) {
+          if (typeof this.dom.triagePromptBannerEl.remove === "function") {
+            this.dom.triagePromptBannerEl.remove();
+          } else if (this.dom.triagePromptBannerEl.parentElement) {
+            this.dom.triagePromptBannerEl.parentElement.removeChild(this.dom.triagePromptBannerEl);
+          }
+          this.dom.triagePromptBannerEl = null;
+        }
         updateFooterStatusInPlace(this.host, snapshot);
         return;
       }
@@ -11002,6 +11056,7 @@
       this.dom.lastRenderedSubAgendaParentId = snapshot.activeSubAgendaParentId;
       this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
       this.dom.lastRenderedHelpOpen = this.helpOpen;
+      this.dom.lastRenderedPendingTriagePrompt = snapshot.pendingTriagePrompt;
       this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
       this.dom.lastRenderedStatusTone = snapshot.statusTone;
       const target = this.pendingFocusTarget;

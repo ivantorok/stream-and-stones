@@ -158,6 +158,8 @@ export interface DomElement {
   readonly isConnected?: boolean;
   appendChild<T extends DomElement>(node: T): T;
   removeChild<T extends DomElement>(child: T): T;
+  remove?(): void;
+  readonly parentElement?: DomElement | null;
   readonly firstChild: DomElement | null;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;

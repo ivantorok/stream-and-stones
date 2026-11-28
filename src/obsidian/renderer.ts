@@ -31,6 +31,7 @@ import type {
   ObsidianViewSnapshot,
 } from './view-model.js';
 import {
+  arePendingTriagePromptsEqual,
   clearElement,
   createDomButton,
   createDomElement,
@@ -997,7 +998,11 @@ export class StreamAndStonesViewRenderer {
       snapshot.phase === this.dom.lastRenderedPhase &&
       snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId &&
       this.laterDrawerOpen === this.dom.lastRenderedLaterOpen &&
-      this.helpOpen === this.dom.lastRenderedHelpOpen;
+      this.helpOpen === this.dom.lastRenderedHelpOpen &&
+      arePendingTriagePromptsEqual(
+        this.dom.lastRenderedPendingTriagePrompt,
+        snapshot.pendingTriagePrompt,
+      );
 
     // Fast path 0: Never tear down an open inline input (quick-add, rename, stone time, ghost, search)
     // due to background clock ticks or VaultSync updates while the user is actively typing.
@@ -1080,6 +1085,14 @@ export class StreamAndStonesViewRenderer {
       if (this.dom.clockEl.textContent !== snapshot.nowFormatted) {
         this.dom.clockEl.textContent = snapshot.nowFormatted;
       }
+      if (!snapshot.pendingTriagePrompt && this.dom.triagePromptBannerEl) {
+        if (typeof this.dom.triagePromptBannerEl.remove === 'function') {
+          this.dom.triagePromptBannerEl.remove();
+        } else if (this.dom.triagePromptBannerEl.parentElement) {
+          this.dom.triagePromptBannerEl.parentElement.removeChild(this.dom.triagePromptBannerEl);
+        }
+        this.dom.triagePromptBannerEl = null;
+      }
       updateFooterStatusInPlace(this.host, snapshot);
       return;
     }
@@ -1095,6 +1108,14 @@ export class StreamAndStonesViewRenderer {
       this.pendingFocusTarget === null &&
       updateAgendaClockInPlace(this.dom, snapshot)
     ) {
+      if (!snapshot.pendingTriagePrompt && this.dom.triagePromptBannerEl) {
+        if (typeof this.dom.triagePromptBannerEl.remove === 'function') {
+          this.dom.triagePromptBannerEl.remove();
+        } else if (this.dom.triagePromptBannerEl.parentElement) {
+          this.dom.triagePromptBannerEl.parentElement.removeChild(this.dom.triagePromptBannerEl);
+        }
+        this.dom.triagePromptBannerEl = null;
+      }
       updateFooterStatusInPlace(this.host, snapshot);
       return;
     }
@@ -1241,6 +1262,7 @@ export class StreamAndStonesViewRenderer {
     this.dom.lastRenderedSubAgendaParentId = snapshot.activeSubAgendaParentId;
     this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
     this.dom.lastRenderedHelpOpen = this.helpOpen;
+    this.dom.lastRenderedPendingTriagePrompt = snapshot.pendingTriagePrompt;
     this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
     this.dom.lastRenderedStatusTone = snapshot.statusTone;
 
