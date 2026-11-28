@@ -1,6 +1,17 @@
-import { resolveLinkedTask, toTaskMap, type TaskCollection } from './graph.js';
+import {
+  buildTaskLinkIndex,
+  resolveLinkedTask,
+  toTaskMap,
+  type TaskCollection,
+} from './graph.js';
 import { t, type Translator } from './i18n.js';
-import { extractWikilinks, parseSemiPreparedTaskMarkdown } from './parser.js';
+import {
+  extractWikilinks,
+  hasWikilink,
+  parseSemiPreparedTaskMarkdown,
+  replaceWikilinks,
+  sanitizeWikilinkAlias,
+} from './parser.js';
 import {
   formatHHMM,
   formatLocalIsoDate,
@@ -245,20 +256,43 @@ const FRONTMATTER_REGEX =
 function stripInlineYamlComment(raw: string): string {
   let inDouble = false;
   let inSingle = false;
+  let tokenStart = true;
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i]!;
-    if (inDouble && ch === '\\' && i + 1 < raw.length) {
-      i++;
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < raw.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = false;
+        tokenStart = false;
+      }
       continue;
     }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-    } else if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-    } else if (ch === '#' && !inDouble && !inSingle) {
-      if (i === 0 || raw[i - 1] === ' ' || raw[i - 1] === '\t') {
-        return raw.slice(0, i).trim();
+    if (inSingle) {
+      if (ch === "'" && raw[i + 1] === "'") {
+        i++;
+        continue;
       }
+      if (ch === "'") {
+        inSingle = false;
+        tokenStart = false;
+      }
+      continue;
+    }
+    if (ch === '"' && tokenStart) {
+      inDouble = true;
+      tokenStart = false;
+    } else if (ch === "'" && tokenStart) {
+      inSingle = true;
+      tokenStart = false;
+    } else if (ch === '#' && (i === 0 || raw[i - 1] === ' ' || raw[i - 1] === '\t')) {
+      return raw.slice(0, i).trim();
+    } else if (ch === '[' || ch === ',') {
+      tokenStart = true;
+    } else if (ch !== ' ' && ch !== '\t') {
+      tokenStart = false;
     }
   }
   return raw.trim();
@@ -276,18 +310,37 @@ function parseInlineYamlArray(raw: string): string[] {
 
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i]!;
-    if (inDouble && ch === '\\' && i + 1 < inner.length) {
-      current += ch + inner[i + 1]!;
-      i++;
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < inner.length) {
+        current += ch + inner[i + 1]!;
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = false;
+      }
+      current += ch;
       continue;
     }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
+    if (inSingle) {
+      if (ch === "'" && inner[i + 1] === "'") {
+        current += "''";
+        i++;
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = false;
+      }
       current += ch;
-    } else if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && current.trim().length === 0) {
+      inDouble = true;
       current += ch;
-    } else if (ch === ',' && !inDouble && !inSingle) {
+    } else if (ch === "'" && current.trim().length === 0) {
+      inSingle = true;
+      current += ch;
+    } else if (ch === ',') {
       const normalized = normalizeFrontmatterLink(current);
       if (normalized.length > 0) {
         items.push(normalized);
@@ -736,7 +789,7 @@ export function digestMarkdownForTasks(
     },
   ): { readonly text: string; readonly modified: boolean } => {
     let modified = false;
-    const nextText = text.replace(/\[\[([^[\]]+)\]\]/g, (fullMatch, inner: string) => {
+    const nextText = replaceWikilinks(text, (fullMatch, inner: string) => {
       const aliasParts = inner.split('|');
       const targetPart = aliasParts[0] ?? '';
       const aliasPart = aliasParts.length > 1 ? aliasParts.slice(1).join('|').trim() : null;
@@ -767,7 +820,7 @@ export function digestMarkdownForTasks(
         const targetResolves = resolveLinkedTask(target, mutableTasks)?.id === resolved.id;
         if (!outcome.adoptedInPlace || !targetResolves) {
           addHeadLink(resolved.id, resolved.id);
-          const upgraded = `[[${resolved.id}${headingPart}|${resolved.title}]]`;
+          const upgraded = `[[${resolved.id}${headingPart}|${sanitizeWikilinkAlias(resolved.title)}]]`;
           if (upgraded !== fullMatch) {
             modified = true;
           }
@@ -821,7 +874,7 @@ export function digestMarkdownForTasks(
       const rest = cbMatch[4]!;
       const isChecked = checkChar.toLowerCase() === 'x';
 
-      if (!/\[\[[^[\]]+\]\]/.test(rest)) {
+      if (!hasWikilink(rest)) {
         const todoTitle = cleanPlainTodoText(rest);
         if (todoTitle.length === 0) {
           continue;
@@ -842,7 +895,7 @@ export function digestMarkdownForTasks(
           : resolved.status === 'done' || isChecked
             ? 'x'
             : ' ';
-        const upgradedLine = `${lead}${effectiveCheck}${mid}[[${resolved.id}|${resolved.title}]]`;
+        const upgradedLine = `${lead}${effectiveCheck}${mid}[[${resolved.id}|${sanitizeWikilinkAlias(resolved.title)}]]`;
         if (parts[i] !== upgradedLine) {
           parts[i] = upgradedLine;
           bodyChanged = true;
@@ -1014,14 +1067,20 @@ export function extractDigestCandidateTargets(markdown: string): string[] {
     }
 
     const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
-    if (cbMatch && !cbMatch[4]!.includes('[[')) {
-      const todoTitle = cleanPlainTodoText(cbMatch[4]!);
-      if (todoTitle.length > 0) {
-        add(todoTitle);
+    if (cbMatch) {
+      if (!hasWikilink(cbMatch[4]!)) {
+        const todoTitle = cleanPlainTodoText(cbMatch[4]!);
+        if (todoTitle.length > 0) {
+          add(todoTitle);
+        }
+      } else {
+        for (const link of extractWikilinks(cbMatch[4]!)) {
+          add(link);
+        }
       }
       continue;
     }
-    if (line.includes('[[')) {
+    if (BULLET_LINE_REGEX.test(line) && line.includes('[[')) {
       for (const link of extractWikilinks(line)) {
         add(link);
       }
@@ -1051,6 +1110,7 @@ export function extractSingleLayerLinkedTaskIds(
   const body = fmMatch ? (fmMatch[2] ?? '') : clean;
   const parsed = extractLinksFromMarkdown(markdown);
   const taskMap = toTaskMap(tasks);
+  const linkIndex = buildTaskLinkIndex(taskMap);
   const taskIds: string[] = [];
   const unresolvedLinks: string[] = [];
   const skippedDoneIds: string[] = [];
@@ -1058,7 +1118,7 @@ export function extractSingleLayerLinkedTaskIds(
   const seenUnresolved = new Set<string>();
 
   const recordCandidate = (rawTarget: string, reportUnresolved: boolean): void => {
-    const resolved = resolveLinkedTask(rawTarget, taskMap);
+    const resolved = resolveLinkedTask(rawTarget, taskMap, linkIndex);
     if (!resolved) {
       if (reportUnresolved && !seenUnresolved.has(rawTarget)) {
         seenUnresolved.add(rawTarget);
@@ -1086,7 +1146,7 @@ export function extractSingleLayerLinkedTaskIds(
       continue;
     }
     const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
-    if (cbMatch && !cbMatch[4]!.includes('[[')) {
+    if (cbMatch && !hasWikilink(cbMatch[4]!)) {
       const todoTitle = cleanPlainTodoText(cbMatch[4]!);
       if (todoTitle.length > 0) {
         recordCandidate(todoTitle, false);
@@ -1123,11 +1183,12 @@ export function getDirectLinkedTaskIds(
   options: { readonly includeDone?: boolean } = {},
 ): string[] {
   const taskMap = toTaskMap(tasks);
+  const linkIndex = buildTaskLinkIndex(taskMap);
   const seen = new Set<string>([parentTask.id]);
   const ids: string[] = [];
 
   const tryAdd = (rawTarget: string): void => {
-    const resolved = resolveLinkedTask(rawTarget, taskMap);
+    const resolved = resolveLinkedTask(rawTarget, taskMap, linkIndex);
     if (!resolved || seen.has(resolved.id)) {
       return;
     }
@@ -1145,7 +1206,7 @@ export function getDirectLinkedTaskIds(
         continue;
       }
       const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
-      if (cbMatch && !cbMatch[4]!.includes('[[')) {
+      if (cbMatch && !hasWikilink(cbMatch[4]!)) {
         const todoTitle = cleanPlainTodoText(cbMatch[4]!);
         if (todoTitle.length > 0) {
           tryAdd(todoTitle);
@@ -1197,7 +1258,7 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
         exportedLinkIds.push(slot.task.id);
       }
       const check = slot.task.status === 'done' ? '- [x] ' : '- [ ] ';
-      const wikilink = `[[${slot.task.id}|${slot.task.title}]]`;
+      const wikilink = `[[${slot.task.id}|${sanitizeWikilinkAlias(slot.task.title)}]]`;
       if (includeScheduleInfo) {
         const range = `${formatHHMM(slot.start, timeOptions)}–${formatHHMM(slot.end, timeOptions)}`;
         const donePrefix = slot.task.status === 'done' ? `${doneTag} ` : '';
@@ -1218,7 +1279,7 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
         exportedLinkIds.push(task.id);
       }
       const check = task.status === 'done' ? '- [x] ' : '- [ ] ';
-      const wikilink = `[[${task.id}|${task.title}]]`;
+      const wikilink = `[[${task.id}|${sanitizeWikilinkAlias(task.title)}]]`;
       if (includeScheduleInfo) {
         const donePrefix = task.status === 'done' ? `${translate('timeline.doneTag')} ` : '';
         const stonePrefix = task.anchored ? `${translate('timeline.stoneTag')} ` : '';

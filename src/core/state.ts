@@ -1,4 +1,4 @@
-import { resolveLinkedTask, toTaskMap } from './graph.js';
+import { buildTaskLinkIndex, resolveLinkedTask, toTaskMap } from './graph.js';
 import {
   digestMarkdownForTasks,
   exportAgendaMarkdown as buildAgendaExportMarkdown,
@@ -12,8 +12,11 @@ import {
 } from './list-file.js';
 import {
   extractWikilinks,
+  findWikilinks,
   parseSemiPreparedTaskMarkdown,
   parseTaskMarkdown,
+  replaceWikilinks,
+  sanitizeWikilinkAlias,
   serializeTaskMarkdown,
 } from './parser.js';
 import {
@@ -407,53 +410,66 @@ function syncReferencingBodyCheckboxes(
   }
 }
 
+function stripPathAndMdSuffix(raw: string): string {
+  let candidate = raw.trim();
+  const slashIdx = candidate.lastIndexOf('/');
+  if (slashIdx !== -1) {
+    candidate = candidate.slice(slashIdx + 1);
+  }
+  if (candidate.toLowerCase().endsWith('.md')) {
+    candidate = candidate.slice(0, -3);
+  }
+  return candidate;
+}
+
 function syncReferencingBodyWikilinks(
   tasks: Record<string, TaskNode>,
   targetTaskId: string,
   oldTitle: string,
   newTitle: string,
+  preRenameTasksMap: ReadonlyMap<string, TaskNode>,
 ): void {
   if (oldTitle === newTitle) {
     return;
   }
   const cleanOldTitle = oldTitle.trim();
   const cleanNewTitle = newTitle.trim();
+  const safeNewAlias = sanitizeWikilinkAlias(cleanNewTitle);
   const lowerOldTitle = cleanOldTitle.toLowerCase();
-  let allTasksMap: ReadonlyMap<string, TaskNode> | null = null;
+  const preRenameLinkIndex = buildTaskLinkIndex(preRenameTasksMap);
+  const postRenameTasksMap = toTaskMap(Object.values(tasks));
 
   for (const candidate of Object.values(tasks)) {
-    if (candidate.id === targetTaskId || !candidate.body || !candidate.body.includes('[[')) {
+    if (candidate.id === targetTaskId) {
       continue;
     }
-    if (!allTasksMap) {
-      allTasksMap = toTaskMap(Object.values(tasks));
-    }
-    const candidateLinks = candidate.links;
+    const hasBodyWikilinks = Boolean(candidate.body && candidate.body.includes('[['));
+    const hasMatchingHeadLink = candidate.links.some((l) => {
+      const stripped = stripPathAndMdSuffix(l);
+      if (l.trim() === targetTaskId || stripped === targetTaskId) {
+        return true;
+      }
+      return resolveLinkedTask(l, preRenameTasksMap, preRenameLinkIndex)?.id === targetTaskId;
+    });
     const mayReference =
-      candidateLinks.some((l) => {
-        const trimmed = l.trim();
-        return (
-          trimmed === targetTaskId ||
-          trimmed.toLowerCase() === lowerOldTitle ||
-          resolveLinkedTask(l, allTasksMap!)?.id === targetTaskId
-        );
-      }) || candidate.body.toLowerCase().includes(lowerOldTitle);
+      hasMatchingHeadLink ||
+      (hasBodyWikilinks && candidate.body!.toLowerCase().includes(lowerOldTitle));
 
     if (!mayReference) {
       continue;
     }
 
-    let changed = false;
-    const bodyParts = candidate.body.split(/(\r?\n)/);
-    const fenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
-    for (let i = 0; i < bodyParts.length; i += 2) {
-      const line = bodyParts[i]!;
-      if (advanceCodeFenceState(line, fenceState) || !line.includes('[[')) {
-        continue;
-      }
-      const nextLine = line.replace(
-        /\[\[([^[\]]+)\]\]/g,
-        (fullMatch, inner: string) => {
+    let bodyChanged = false;
+    let updatedBody = candidate.body;
+    if (hasBodyWikilinks && candidate.body) {
+      const bodyParts = candidate.body.split(/(\r?\n)/);
+      const fenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
+      for (let i = 0; i < bodyParts.length; i += 2) {
+        const line = bodyParts[i]!;
+        if (advanceCodeFenceState(line, fenceState) || !line.includes('[[')) {
+          continue;
+        }
+        const nextLine = replaceWikilinks(line, (fullMatch, inner: string) => {
           const parts = inner.split('|');
           const targetPart = parts[0] ?? '';
           const aliasPart = parts.length > 1 ? parts.slice(1).join('|') : null;
@@ -462,46 +478,77 @@ function syncReferencingBodyWikilinks(
             ? '#' + targetPart.split('#').slice(1).join('#')
             : '';
 
-          const isOldTitle = withoutHeading.toLowerCase() === lowerOldTitle;
-          const isTargetId =
-            withoutHeading === targetTaskId ||
-            resolveLinkedTask(withoutHeading, allTasksMap!)?.id === targetTaskId;
+          const strippedTarget = stripPathAndMdSuffix(withoutHeading);
+          const isDirectIdMatch =
+            withoutHeading === targetTaskId || strippedTarget === targetTaskId;
+          const resolvedBeforeRename = resolveLinkedTask(
+            withoutHeading,
+            preRenameTasksMap,
+            preRenameLinkIndex,
+          );
+          const resolvesToTarget = resolvedBeforeRename?.id === targetTaskId;
 
-          if (!isOldTitle && !isTargetId) {
+          if (!isDirectIdMatch && !resolvesToTarget) {
             return fullMatch;
           }
 
-          if (isOldTitle) {
-            changed = true;
-            const nextTarget = `${cleanNewTitle}${headingPart}`;
-            const nextAlias =
-              aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle
-                ? `|${aliasPart}`
-                : '';
-            return `[[${nextTarget}${nextAlias}]]`;
+          // Direct ID links (including in-place adopted notes whose `id === oldTitle`) must
+          // preserve the file target so Obsidian wikilinks never dangle; update or attach alias.
+          if (isDirectIdMatch) {
+            if (aliasPart !== null && aliasPart.trim().toLowerCase() === lowerOldTitle) {
+              bodyChanged = true;
+              return `[[${targetPart}|${safeNewAlias}]]`;
+            }
+            if (aliasPart === null && withoutHeading.toLowerCase() === lowerOldTitle) {
+              bodyChanged = true;
+              return `[[${targetPart}|${safeNewAlias}]]`;
+            }
+            return fullMatch;
           }
 
-          if (aliasPart !== null && aliasPart.trim().toLowerCase() === lowerOldTitle) {
-            changed = true;
-            return `[[${targetPart}|${cleanNewTitle}]]`;
-          }
-
-          return fullMatch;
-        },
-      );
-      bodyParts[i] = nextLine;
+          // Pure title-based wikilink (e.g. `[[Old Title]]`, `[[Old Title.md]]`) resolved to targetTaskId
+          bodyChanged = true;
+          const nextTarget = `${safeNewAlias}${headingPart}`;
+          const nextAlias =
+            aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle
+              ? `|${aliasPart}`
+              : '';
+          return `[[${nextTarget}${nextAlias}]]`;
+        });
+        bodyParts[i] = nextLine;
+      }
+      if (bodyChanged) {
+        updatedBody = bodyParts.join('');
+      }
     }
 
-    if (changed) {
-      const updatedBody = bodyParts.join('');
-      const nextLinks = extractWikilinks(updatedBody);
+    let headChanged = false;
+    const remappedHeadLinks = candidate.links.map((l) => {
+      const trimmed = l.trim();
+      const stripped = stripPathAndMdSuffix(trimmed);
+      if (trimmed === targetTaskId || stripped === targetTaskId) {
+        return l;
+      }
+      if (resolveLinkedTask(trimmed, preRenameTasksMap, preRenameLinkIndex)?.id === targetTaskId) {
+        headChanged = true;
+        return cleanNewTitle;
+      }
+      return l;
+    });
+
+    if (bodyChanged || headChanged) {
+      const nextBodyLinks = updatedBody ? extractWikilinks(updatedBody) : [];
+      const prevBodySet = new Set(candidate.body ? extractWikilinks(candidate.body) : []);
+      const preservedHead = remappedHeadLinks.filter(
+        (l, idx) => !prevBodySet.has(candidate.links[idx]!),
+      );
       tasks[candidate.id] = {
         ...cloneTaskNode(candidate),
         body: updatedBody,
         links: mergeParentBodyAndHeadLinks(
-          nextLinks,
-          candidate.links.map((l) => (l.trim().toLowerCase() === lowerOldTitle ? cleanNewTitle : l)),
-          allTasksMap,
+          nextBodyLinks,
+          bodyChanged ? remappedHeadLinks : preservedHead,
+          postRenameTasksMap,
           new Set([candidate.id]),
         ),
       };
@@ -575,9 +622,10 @@ function insertWikilinkLineIntoBody(
       ? CHECKBOX_LINE_REGEX.test(lines[anchorIdx]!)
       : hasCheckboxLinkOutsideFence;
   const checkChar = newTaskStatus === 'done' ? 'x' : ' ';
+  const safeAlias = sanitizeWikilinkAlias(newTaskTitle);
   const newLine = useCheckbox
-    ? `- [${checkChar}] [[${newTaskId}|${newTaskTitle}]]`
-    : `- [[${newTaskId}|${newTaskTitle}]]`;
+    ? `- [${checkChar}] [[${newTaskId}|${safeAlias}]]`
+    : `- [[${newTaskId}|${safeAlias}]]`;
 
   if (insertAtIdx !== -1) {
     lines.splice(insertAtIdx, 0, newLine);
@@ -616,10 +664,20 @@ function swapLinkedLinesInBody(
       continue;
     }
     const lineLinks = extractWikilinks(line);
-    if (lineLinks.length !== 1) {
+    if (lineLinks.length === 0) {
       continue;
     }
-    const resolvedId = resolveLinkedTask(lineLinks[0]!, allTasks)?.id;
+    const resolvedTaskIds: string[] = [];
+    for (const rawLink of lineLinks) {
+      const resolvedId = resolveLinkedTask(rawLink, allTasks)?.id;
+      if (resolvedId && !resolvedTaskIds.includes(resolvedId)) {
+        resolvedTaskIds.push(resolvedId);
+      }
+    }
+    if (resolvedTaskIds.length !== 1) {
+      continue;
+    }
+    const resolvedId = resolvedTaskIds[0]!;
     if (resolvedId === taskIdA && idxA === -1) {
       idxA = i;
     } else if (resolvedId === taskIdB && idxB === -1) {
@@ -635,28 +693,39 @@ function swapLinkedLinesInBody(
   }
 
   // Fallback: swap the first inline wikilink tokens outside fenced code blocks matching taskIdA and taskIdB
-  let matchA: { index: number; text: string } | null = null;
-  let matchB: { index: number; text: string } | null = null;
+  // (only when they share a line or neither line is a checkbox line, so checkbox markers never desync).
+  let matchA: { index: number; text: string; lineIndex: number; isCheckbox: boolean } | null = null;
+  let matchB: { index: number; text: string; lineIndex: number; isCheckbox: boolean } | null = null;
   const inlineParts = body.split(/(\r?\n)/);
   const inlineFenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
   let offset = 0;
   for (let i = 0; i < inlineParts.length; i++) {
     const segment = inlineParts[i]!;
     if (i % 2 === 0 && !advanceCodeFenceState(segment, inlineFenceState) && segment.includes('[[')) {
-      for (const m of segment.matchAll(/\[\[([^[\]]+)\]\]/g)) {
-        const inner = m[1] ?? '';
+      const isCb = CHECKBOX_LINE_REGEX.test(segment);
+      for (const m of findWikilinks(segment)) {
+        const inner = m.inner;
         const target = ((inner.split('|')[0] ?? '').split('#')[0] ?? '').trim();
         const resolvedId = resolveLinkedTask(target, allTasks)?.id;
-        if (resolvedId === taskIdA && !matchA && m.index !== undefined) {
-          matchA = { index: offset + m.index, text: m[0] };
-        } else if (resolvedId === taskIdB && !matchB && m.index !== undefined) {
-          matchB = { index: offset + m.index, text: m[0] };
+        if (resolvedId === taskIdA && !matchA) {
+          matchA = { index: offset + m.start, text: m.full, lineIndex: i, isCheckbox: isCb };
+        } else if (resolvedId === taskIdB && !matchB) {
+          matchB = { index: offset + m.start, text: m.full, lineIndex: i, isCheckbox: isCb };
         }
       }
     }
     offset += segment.length;
   }
   if (matchA && matchB) {
+    if (matchA.lineIndex !== matchB.lineIndex && (matchA.isCheckbox || matchB.isCheckbox)) {
+      // Swap whole lines when checkbox lines are involved across different lines
+      const lineIdxA = matchA.lineIndex / 2;
+      const lineIdxB = matchB.lineIndex / 2;
+      const temp = lines[lineIdxA]!;
+      lines[lineIdxA] = lines[lineIdxB]!;
+      lines[lineIdxB] = temp;
+      return lines.join('\n') + (hasTrailingNewline ? '\n' : '');
+    }
     const first = matchA.index < matchB.index ? matchA : matchB;
     const second = matchA.index < matchB.index ? matchB : matchA;
     return (
@@ -1318,6 +1387,12 @@ export class CoreStateMachine {
     if (idx === -1) {
       throw new Error(`Task "${taskId}" is not in the Now agenda.`);
     }
+    const existing = this.current.tasks[taskId];
+    if (existing?.status === 'done') {
+      throw new Error(
+        `Cannot defer completed task "${existing.title}" to Later (reopen or clear it instead).`,
+      );
+    }
     const next = cloneState(this.current);
     next.nowOrder.splice(idx, 1);
     if (!next.laterOrder.includes(taskId)) {
@@ -1359,6 +1434,7 @@ export class CoreStateMachine {
       return this.current;
     }
 
+    const preRenameTasksMap = toTaskMap(Object.values(this.current.tasks));
     const updated = cloneTaskNode(existing);
     updated.title = title;
     if (updated.body !== undefined) {
@@ -1372,14 +1448,21 @@ export class CoreStateMachine {
         updated.body = `# ${title}${lineEnding}${rest}`;
         const nextBodyLinks = extractWikilinks(updated.body);
         if (nextBodyLinks.length > 0 || prevBodyLinks.length > 0) {
-          updated.links = nextBodyLinks;
+          const prevBodySet = new Set(prevBodyLinks);
+          const headOnlyLinks = existing.links.filter((l) => !prevBodySet.has(l));
+          updated.links = mergeParentBodyAndHeadLinks(
+            nextBodyLinks,
+            headOnlyLinks,
+            preRenameTasksMap,
+            new Set([taskId]),
+          );
         }
       }
     }
 
     const next = cloneState(this.current);
     next.tasks[taskId] = updated;
-    syncReferencingBodyWikilinks(next.tasks, taskId, existing.title, title);
+    syncReferencingBodyWikilinks(next.tasks, taskId, existing.title, title, preRenameTasksMap);
     return this.commit(next);
   }
 
@@ -1492,12 +1575,6 @@ export class CoreStateMachine {
       if (next.phase === 'triage' && next.triageQueue.length === 0) {
         next.phase = 'agenda';
       }
-    } else if (
-      !next.nowOrder.includes(taskId) &&
-      !next.laterOrder.includes(taskId) &&
-      !next.triageQueue.includes(taskId)
-    ) {
-      next.nowOrder.push(taskId);
     }
 
     return this.commit(next);
@@ -1994,10 +2071,30 @@ export class CoreStateMachine {
 
     const changed =
       digested.createdTasks.length > 0 || !areTasksEqual(existingParent, updatedParent);
-    const externalSyncOnly =
-      options.freshMarkdown !== undefined &&
+    let proseOnlyLinksDrift = false;
+    if (
+      changed &&
+      options.freshMarkdown === undefined &&
       digested.createdTasks.length === 0 &&
-      !digested.contentChanged;
+      existingParent.body === updatedParent.body
+    ) {
+      const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+      const nextHeadSet = new Set(updatedParent.links);
+      const bodyWikilinksSet = new Set(extractWikilinks(existingParent.body ?? ''));
+      const removedLinks = existingParent.links.filter((l) => !nextHeadSet.has(l));
+      const addedLinks = updatedParent.links.filter((l) => !existingParent.links.includes(l));
+      proseOnlyLinksDrift =
+        addedLinks.length === 0 &&
+        removedLinks.length > 0 &&
+        removedLinks.every(
+          (l) => bodyWikilinksSet.has(l) && !resolveLinkedTask(l, allTasksMap),
+        );
+    }
+    const externalSyncOnly =
+      (options.freshMarkdown !== undefined &&
+        digested.createdTasks.length === 0 &&
+        !digested.contentChanged) ||
+      proseOnlyLinksDrift;
 
     if (changed) {
       const next = cloneState(this.current);
@@ -2244,16 +2341,58 @@ export class CoreStateMachine {
         new Set([parentTaskId]),
       );
     } else {
-      const links = [...updatedParent.links];
-      const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);
-      const linkIdxB = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === swapWithId);
-      if (linkIdxA === -1 || linkIdxB === -1) {
-        return this.current;
+      // Check if one task is in body and the other is head-only: since `getDirectLinkedTaskIds`
+      // always orders body links ahead of head-only links, materialize the head-only link into
+      // the body at the swapped position so the reorder takes effect immediately.
+      const bodyLinkIds = new Set(
+        updatedParent.body
+          ? extractWikilinks(updatedParent.body)
+              .map((l) => resolveLinkedTask(l, allTasksMap)?.id)
+              .filter((id): id is string => Boolean(id))
+          : [],
+      );
+      const taskInBody = bodyLinkIds.has(taskId);
+      const swapInBody = bodyLinkIds.has(swapWithId);
+
+      if (taskInBody !== swapInBody) {
+        const headOnlyId = taskInBody ? swapWithId : taskId;
+        const bodyAnchorId = taskInBody ? taskId : swapWithId;
+        const headOnlyTask = this.current.tasks[headOnlyId];
+        if (headOnlyTask) {
+          // If moving the head-only task UP (`delta < 0`), place it before the body anchor;
+          // if moving the body task DOWN (`delta > 0`), place the head-only task before it too.
+          const placeBefore =
+            (headOnlyId === taskId && delta < 0) || (bodyAnchorId === taskId && delta > 0);
+          updatedParent.body = insertWikilinkLineIntoBody(
+            updatedParent.body,
+            updatedParent.title,
+            headOnlyTask.id,
+            headOnlyTask.title,
+            allTasksMap,
+            placeBefore ? { beforeTaskId: bodyAnchorId } : { afterTaskId: bodyAnchorId },
+            headOnlyTask.status,
+          );
+          updatedParent.links = mergeParentBodyAndHeadLinks(
+            extractWikilinks(updatedParent.body),
+            updatedParent.links,
+            allTasksMap,
+            new Set([parentTaskId]),
+          );
+        } else {
+          return this.current;
+        }
+      } else {
+        const links = [...updatedParent.links];
+        const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);
+        const linkIdxB = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === swapWithId);
+        if (linkIdxA === -1 || linkIdxB === -1) {
+          return this.current;
+        }
+        const tmp = links[linkIdxA]!;
+        links[linkIdxA] = links[linkIdxB]!;
+        links[linkIdxB] = tmp;
+        updatedParent.links = links;
       }
-      const tmp = links[linkIdxA]!;
-      links[linkIdxA] = links[linkIdxB]!;
-      links[linkIdxB] = tmp;
-      updatedParent.links = links;
     }
 
     const next = cloneState(this.current);

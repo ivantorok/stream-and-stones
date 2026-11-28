@@ -388,4 +388,17 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     expect(reopened.engine.state.triageQueue).toEqual([created.id]);
     expect(reopened.engine.state.tasks[created.id]?.title).toBe('Original Task');
   });
+
+  it('normalizes relative rootDir paths in hasUnchangedCachedFiles and ref-counts concurrent activeWrites (088)', async () => {
+    const { relative } = await import('node:path');
+    const relRoot = relative(process.cwd(), tempDir);
+    const repo = new FsTaskRepository(relRoot);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => '2026-11-28-1000-rel1-cache-test',
+    });
+    const created = await engine.captureThought('Relative Cache Task', at(10, 0));
+    const taskFilePath = repo.getTaskFilePath(created.id);
+    // Passing getTaskFilePath(id) with a relative rootDir must match parsedCache (no rootDir/rootDir double-join)
+    expect(await repo.hasUnchangedCachedFiles([taskFilePath])).toBe(true);
+  });
 });

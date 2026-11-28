@@ -77,4 +77,17 @@ describe('Performance budgets (coarse, local-only)', () => {
       }),
     ).toBeLessThan(1_500);
   });
+
+  it(`calculateTimeline over ${N} tasks with unresolved Obsidian wikilinks & title links stays O(N) within budget (088)`, () => {
+    const linkedTasks: TaskNode[] = tasks.map((t, i) => ({
+      ...t,
+      links: [
+        `Daily Note ${i}`,
+        `People/Contact ${i % 50}`,
+        i > 0 && i % 5 === 0 ? `Task number ${i - 1}` : `Unresolved Ref ${i}`,
+      ],
+    }));
+    calculateTimeline(linkedTasks, now); // warm-up
+    expect(time(() => calculateTimeline(linkedTasks, now))).toBeLessThan(500);
+  });
 });

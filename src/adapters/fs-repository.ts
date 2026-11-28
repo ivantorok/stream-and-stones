@@ -40,7 +40,7 @@ interface ParsedFileCacheEntry {
 export class FsTaskRepository implements TaskRepository {
   private readonly idToFilename = new Map<string, string>();
   private readonly parsedCache = new Map<string, ParsedFileCacheEntry>();
-  private readonly activeWrites = new Set<string>();
+  private readonly activeWrites = new Map<string, number>();
   private readonly recentSelfDeletes = new Map<string, number>();
   private lastMetaRaw: string | null = null;
   private legacyMetaCleaned = false;
@@ -49,7 +49,31 @@ export class FsTaskRepository implements TaskRepository {
   constructor(public readonly rootDir: string) {}
 
   isSelfWrite(filename: string): boolean {
-    return this.activeWrites.has(filename);
+    return (this.activeWrites.get(filename) ?? 0) > 0;
+  }
+
+  private normalizeManagedFilename(rawFilename: string): string {
+    const absRoot = resolve(this.rootDir);
+    if (isAbsolute(rawFilename)) {
+      return relative(absRoot, rawFilename);
+    }
+    const relToRoot = relative(absRoot, resolve(rawFilename));
+    if (
+      !relToRoot.startsWith('..') &&
+      !relToRoot.includes('/') &&
+      !relToRoot.includes('\\') &&
+      relToRoot.length > 0
+    ) {
+      return relToRoot;
+    }
+    return rawFilename;
+  }
+
+  cacheParsedTask(rawFilename: string, raw: string, task: TaskNode): void {
+    const filename = this.normalizeManagedFilename(rawFilename);
+    if (!filename.startsWith('..') && !filename.includes('/') && !filename.includes('\\')) {
+      this.parsedCache.set(filename, { raw, task });
+    }
   }
 
   consumeRecentSelfDelete(filename: string, nowMs: number = Date.now()): boolean {
@@ -69,9 +93,7 @@ export class FsTaskRepository implements TaskRepository {
     let checkedAny = false;
     for (const rawFilename of filenames) {
       checkedAny = true;
-      const filename = isAbsolute(rawFilename)
-        ? relative(this.rootDir, rawFilename)
-        : rawFilename;
+      const filename = this.normalizeManagedFilename(rawFilename);
       const fullPath = join(this.rootDir, filename);
       if (filename === WORKSPACE_META_FILENAME || filename === LEGACY_WORKSPACE_META_FILENAME) {
         if (this.lastMetaRaw === null) {
@@ -108,11 +130,16 @@ export class FsTaskRepository implements TaskRepository {
   }
 
   private async withSelfWriteGuard<T>(filename: string, operation: () => Promise<T>): Promise<T> {
-    this.activeWrites.add(filename);
+    this.activeWrites.set(filename, (this.activeWrites.get(filename) ?? 0) + 1);
     try {
       return await operation();
     } finally {
-      this.activeWrites.delete(filename);
+      const nextCount = (this.activeWrites.get(filename) ?? 1) - 1;
+      if (nextCount <= 0) {
+        this.activeWrites.delete(filename);
+      } else {
+        this.activeWrites.set(filename, nextCount);
+      }
     }
   }
 
@@ -458,6 +485,8 @@ export class FsTaskRepository implements TaskRepository {
       await this.withSelfWriteGuard(rel, doWrite);
       if (isAgendaExportMarkdown(content) || isLinkListMarkdown(content)) {
         this.parsedCache.set(rel, { raw: content, task: null });
+      } else {
+        this.parsedCache.delete(rel);
       }
     } else {
       await doWrite();

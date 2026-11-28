@@ -19,9 +19,64 @@ export interface RollupSummary {
   readonly descendants: readonly string[];
 }
 
+interface IndexedTaskEntry {
+  readonly task: TaskNode;
+  readonly order: number;
+}
+
+export interface TaskLinkIndex {
+  readonly byId: ReadonlyMap<string, TaskNode>;
+  readonly byExactTitle: ReadonlyMap<string, IndexedTaskEntry>;
+  readonly byLowerTitle: ReadonlyMap<string, IndexedTaskEntry>;
+}
+
+/**
+ * Builds an O(N) lookup index for `resolveLinkedTask`, avoiding O(N²) linear scans
+ * when resolving title-based links or encountering unresolved Obsidian prose wikilinks.
+ */
+export function buildTaskLinkIndex(taskMap: ReadonlyMap<string, TaskNode>): TaskLinkIndex {
+  const byExactTitle = new Map<string, IndexedTaskEntry>();
+  const byLowerTitle = new Map<string, IndexedTaskEntry>();
+  let order = 0;
+
+  for (const task of taskMap.values()) {
+    const idx = order++;
+    const existingExact = byExactTitle.get(task.title);
+    if (!existingExact || (existingExact.task.status !== 'todo' && task.status === 'todo')) {
+      byExactTitle.set(task.title, { task, order: idx });
+    }
+    const lowerTitle = task.title.toLowerCase();
+    const existingLower = byLowerTitle.get(lowerTitle);
+    if (!existingLower || (existingLower.task.status !== 'todo' && task.status === 'todo')) {
+      byLowerTitle.set(lowerTitle, { task, order: idx });
+    }
+  }
+
+  return {
+    byId: taskMap,
+    byExactTitle,
+    byLowerTitle,
+  };
+}
+
+function pickHigherScoredCandidate(
+  a: IndexedTaskEntry | undefined,
+  b: IndexedTaskEntry | undefined,
+): TaskNode | undefined {
+  if (!a) return b?.task;
+  if (!b) return a.task;
+  const aTodo = a.task.status === 'todo' ? 1 : 0;
+  const bTodo = b.task.status === 'todo' ? 1 : 0;
+  if (aTodo !== bTodo) {
+    return aTodo > bTodo ? a.task : b.task;
+  }
+  return a.order <= b.order ? a.task : b.task;
+}
+
 export function resolveLinkedTask(
   link: string,
   taskMap: ReadonlyMap<string, TaskNode>,
+  linkIndex?: TaskLinkIndex,
 ): TaskNode | undefined {
   const direct = taskMap.get(link);
   if (direct) {
@@ -46,6 +101,26 @@ export function resolveLinkedTask(
   const trimmedCandidate = candidate.trim();
   const lowerLink = trimmedLink.toLowerCase();
   const lowerCandidate = trimmedCandidate.toLowerCase();
+
+  if (linkIndex) {
+    const exactA = trimmedLink.length > 0 ? linkIndex.byExactTitle.get(trimmedLink) : undefined;
+    const exactB =
+      trimmedCandidate.length > 0 && trimmedCandidate !== trimmedLink
+        ? linkIndex.byExactTitle.get(trimmedCandidate)
+        : undefined;
+    const exactMatch = pickHigherScoredCandidate(exactA, exactB);
+    if (exactMatch) {
+      return exactMatch;
+    }
+
+    const ciA = lowerLink.length > 0 ? linkIndex.byLowerTitle.get(lowerLink) : undefined;
+    const ciB =
+      lowerCandidate.length > 0 && lowerCandidate !== lowerLink
+        ? linkIndex.byLowerTitle.get(lowerCandidate)
+        : undefined;
+    return pickHigherScoredCandidate(ciA, ciB);
+  }
+
   if (lowerLink.length > 0 || lowerCandidate.length > 0) {
     let bestTask: TaskNode | undefined;
     let bestScore = 0;
@@ -82,6 +157,7 @@ export function resolveLinkedTask(
 export function calculateRollupSummary(
   rootId: string,
   tasks: TaskCollection,
+  linkIndex?: TaskLinkIndex,
 ): RollupSummary {
   const taskMap = toTaskMap(tasks);
   const root = taskMap.get(rootId);
@@ -93,11 +169,15 @@ export function calculateRollupSummary(
   const visited = new Set<string>([root.id]);
   const descendants: string[] = [];
   const queue: string[] = [...root.links];
+  let activeIndex = linkIndex;
 
   let head = 0;
   while (head < queue.length) {
     const rawLink = queue[head++]!;
-    const node = resolveLinkedTask(rawLink, taskMap);
+    if (!activeIndex && !taskMap.has(rawLink)) {
+      activeIndex = buildTaskLinkIndex(taskMap);
+    }
+    const node = resolveLinkedTask(rawLink, taskMap, activeIndex);
     if (!node) {
       continue;
     }

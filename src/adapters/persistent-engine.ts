@@ -1,5 +1,6 @@
 import {
   buildAgendaSnapshotFilename,
+  buildTaskLinkIndex,
   CoreStateMachine,
   diffModifiedTasks,
   diffRemovedTaskIds,
@@ -77,6 +78,7 @@ function areEngineStatesEqual(a: EngineState, b: EngineState): boolean {
  */
 export class PersistentEngine {
   private writeQueue: Promise<void> = Promise.resolve();
+  private reloadQueue: Promise<unknown> = Promise.resolve();
   private mutationGeneration = 0;
   private hasPersistedMeta: boolean;
   private _machine: CoreStateMachine;
@@ -86,6 +88,14 @@ export class PersistentEngine {
   private metaDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private metaMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingMetaToWrite: WorkspaceMeta | null = null;
+  /**
+   * Tracks pre-existing user Markdown files adopted in-place during digestion so Undo
+   * restores their pre-adoption content instead of unlinking the user's original note.
+   */
+  private readonly adoptedTaskOriginals = new Map<
+    string,
+    { readonly path: string; readonly originalContent?: string }
+  >();
 
   constructor(
     machine: CoreStateMachine,
@@ -126,27 +136,32 @@ export class PersistentEngine {
    * and rebasing local Undo/Redo history.
    */
   async reload(): Promise<ReloadPersistentEngineResult> {
-    while (true) {
-      await this.flush();
-      const gen = this.mutationGeneration;
-      const prevState = this._machine.state;
-      const [{ tasks, warnings }, meta] = await Promise.all([
-        this.repository.loadTasks(),
-        this.repository.loadWorkspaceMeta(),
-      ]);
-      // If a local mutation occurred while reading storage, wait for its write and re-read
-      // so stale disk snapshots can never clobber in-flight user actions.
-      if (this.mutationGeneration !== gen) {
-        continue;
+    const executeReload = async (): Promise<ReloadPersistentEngineResult> => {
+      while (true) {
+        await this.flush();
+        const gen = this.mutationGeneration;
+        const prevState = this._machine.state;
+        const [{ tasks, warnings }, meta] = await Promise.all([
+          this.repository.loadTasks(),
+          this.repository.loadWorkspaceMeta(),
+        ]);
+        // If a local mutation occurred while reading storage, wait for its write and re-read
+        // so stale disk snapshots can never clobber in-flight user actions.
+        if (this.mutationGeneration !== gen) {
+          continue;
+        }
+        this.hasPersistedMeta = meta !== null;
+        const reconciled = reconcileEngineState(tasks, meta);
+        const changed = !areEngineStatesEqual(prevState, reconciled);
+        if (changed) {
+          this._machine.syncExternalState(reconciled);
+        }
+        return { state: this._machine.state, warnings, changed };
       }
-      this.hasPersistedMeta = meta !== null;
-      const reconciled = reconcileEngineState(tasks, meta);
-      const changed = !areEngineStatesEqual(prevState, reconciled);
-      if (changed) {
-        this._machine.syncExternalState(reconciled);
-      }
-      return { state: this._machine.state, warnings, changed };
-    }
+    };
+    const nextReload = this.reloadQueue.then(executeReload, executeReload);
+    this.reloadQueue = nextReload.catch(() => {});
+    return nextReload;
   }
 
   get state(): EngineState {
@@ -225,7 +240,45 @@ export class PersistentEngine {
       this.pendingMetaToWrite = null;
     }
 
+    const ensureAdoptedPathBinding = (taskId: string): void => {
+      const adopted = this.adoptedTaskOriginals.get(taskId);
+      if (!adopted) {
+        return;
+      }
+      const repoWithBind = this.repository as TaskRepository & {
+        bindTaskFilePath?(id: string, filePath: string): void;
+      };
+      repoWithBind.bindTaskFilePath?.(taskId, adopted.path);
+    };
+
+    const removeOrRestoreTask = (removedId: string): Promise<void> | null => {
+      const adopted = this.adoptedTaskOriginals.get(removedId);
+      if (adopted) {
+        // Never unlink a pre-existing user note adopted in-place; restore pre-adoption bytes on Undo.
+        const repoWithWrite = this.repository as TaskRepository & {
+          writeMarkdownFile?(
+            path: string,
+            content: string,
+            options?: { readonly exactPath?: boolean },
+          ): Promise<string>;
+        };
+        if (adopted.originalContent !== undefined && repoWithWrite.writeMarkdownFile) {
+          return repoWithWrite
+            .writeMarkdownFile(adopted.path, adopted.originalContent, { exactPath: true })
+            .then(() => {});
+        }
+        return null;
+      }
+      if (this.repository.deleteTask) {
+        return this.repository.deleteTask(removedId);
+      }
+      return null;
+    };
+
     const task = async (): Promise<void> => {
+      for (const node of modified) {
+        ensureAdoptedPathBinding(node.id);
+      }
       if (modified.length === 1 && removedIds.length === 0 && meta === null) {
         await this.repository.saveTask(modified[0]!);
         return;
@@ -238,9 +291,10 @@ export class PersistentEngine {
         for (let i = 1; i < modified.length; i++) {
           remainingWrites.push(this.repository.saveTask(modified[i]!));
         }
-        if (this.repository.deleteTask) {
-          for (const removedId of removedIds) {
-            remainingWrites.push(this.repository.deleteTask(removedId));
+        for (const removedId of removedIds) {
+          const op = removeOrRestoreTask(removedId);
+          if (op) {
+            remainingWrites.push(op);
           }
         }
         if (meta !== null) {
@@ -260,9 +314,10 @@ export class PersistentEngine {
       for (const node of modified) {
         writes.push(this.repository.saveTask(node));
       }
-      if (this.repository.deleteTask) {
-        for (const removedId of removedIds) {
-          writes.push(this.repository.deleteTask(removedId));
+      for (const removedId of removedIds) {
+        const op = removeOrRestoreTask(removedId);
+        if (op) {
+          writes.push(op);
         }
       }
       if (meta !== null) {
@@ -625,20 +680,42 @@ export class PersistentEngine {
     return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp), onMutated);
   }
 
-  private bindAdoptedTaskPaths(adoptedTaskPaths?: Readonly<Record<string, string>>): void {
+  private bindAdoptedTaskPaths(
+    adoptedTaskPaths?: Readonly<Record<string, string>>,
+    semiPreparedFiles?: ReadonlyMap<string, SemiPreparedFileInput> | Readonly<Record<string, SemiPreparedFileInput>>,
+  ): void {
     if (!adoptedTaskPaths) {
       return;
     }
     const repoWithBind = this.repository as TaskRepository & {
       bindTaskFilePath?(taskId: string, filePath: string): void;
     };
-    if (!repoWithBind.bindTaskFilePath) {
-      return;
-    }
-    for (const [taskId, filePath] of Object.entries(adoptedTaskPaths)) {
-      if (filePath) {
-        repoWithBind.bindTaskFilePath(taskId, filePath);
+    const findOriginalContent = (filePath: string): string | undefined => {
+      if (!semiPreparedFiles) {
+        return undefined;
       }
+      const entries =
+        semiPreparedFiles instanceof Map
+          ? semiPreparedFiles.values()
+          : Object.values(semiPreparedFiles);
+      for (const entry of entries) {
+        if (entry.path === filePath) {
+          return entry.content;
+        }
+      }
+      return undefined;
+    };
+    for (const [taskId, filePath] of Object.entries(adoptedTaskPaths)) {
+      if (!filePath) {
+        continue;
+      }
+      if (!this.adoptedTaskOriginals.has(taskId)) {
+        this.adoptedTaskOriginals.set(taskId, {
+          path: filePath,
+          originalContent: findOriginalContent(filePath),
+        });
+      }
+      repoWithBind.bindTaskFilePath?.(taskId, filePath);
     }
   }
 
@@ -675,9 +752,10 @@ export class PersistentEngine {
       return undefined;
     }
     const taskMap = toTaskMap(Object.values(this.state.tasks));
+    const linkIndex = buildTaskLinkIndex(taskMap);
     const map = new Map<string, SemiPreparedFileInput>();
     for (const rawTarget of candidates) {
-      if (resolveLinkedTask(rawTarget, taskMap)) {
+      if (resolveLinkedTask(rawTarget, taskMap, linkIndex)) {
         continue;
       }
       try {
@@ -716,67 +794,81 @@ export class PersistentEngine {
     currentTime: Date = new Date(),
     onMutated?: (result: DigestSubAgendaResult) => void,
   ): Promise<DigestSubAgendaResult> {
-    // Wait for any in-flight local writes before inspecting disk/Vault so recent edits are never clobbered
-    await this.writeQueue;
+    while (true) {
+      // Wait for any in-flight local writes before inspecting disk/Vault so recent edits are never clobbered
+      await this.writeQueue;
 
-    const existingParent = this.state.tasks[parentTaskId];
-    if (!existingParent) {
-      return {
-        parentTaskId,
-        taskIds: [],
-        createdTaskIds: [],
-        adoptedTaskPaths: {},
-        changed: false,
+      const gen = this.mutationGeneration;
+      const existingParent = this.state.tasks[parentTaskId];
+      if (!existingParent) {
+        return {
+          parentTaskId,
+          taskIds: [],
+          createdTaskIds: [],
+          adoptedTaskPaths: {},
+          changed: false,
+        };
+      }
+
+      let freshMarkdown: string | undefined;
+      const repoWithRead = this.repository as TaskRepository & {
+        hasUnchangedCachedFiles?(paths: Iterable<string>): Promise<boolean>;
+        cacheParsedTask?(path: string, raw: string, task: TaskNode): void;
+        readMarkdownFile?(
+          path: string,
+        ): Promise<{ readonly vaultPath?: string; readonly resolvedPath?: string; readonly content: string }>;
       };
-    }
-
-    let freshMarkdown: string | undefined;
-    const repoWithRead = this.repository as TaskRepository & {
-      hasUnchangedCachedFiles?(paths: Iterable<string>): Promise<boolean>;
-      readMarkdownFile?(
-        path: string,
-      ): Promise<{ readonly vaultPath?: string; readonly resolvedPath?: string; readonly content: string }>;
-    };
-    const taskPath = this.getRepositoryTaskPath(parentTaskId);
-    if (repoWithRead.readMarkdownFile) {
-      const unchangedOnDisk = repoWithRead.hasUnchangedCachedFiles
-        ? await repoWithRead.hasUnchangedCachedFiles([taskPath]).catch(() => false)
-        : false;
-      if (!unchangedOnDisk) {
-        try {
-          const readRes = await repoWithRead.readMarkdownFile(taskPath);
-          freshMarkdown = readRes.content;
-        } catch {
-          freshMarkdown = undefined;
+      const taskPath = this.getRepositoryTaskPath(parentTaskId);
+      if (repoWithRead.readMarkdownFile) {
+        const unchangedOnDisk = repoWithRead.hasUnchangedCachedFiles
+          ? await repoWithRead.hasUnchangedCachedFiles([taskPath]).catch(() => false)
+          : false;
+        if (!unchangedOnDisk) {
+          try {
+            const readRes = await repoWithRead.readMarkdownFile(taskPath);
+            freshMarkdown = readRes.content;
+          } catch {
+            freshMarkdown = undefined;
+          }
         }
       }
-    }
 
-    const sourceMarkdown = freshMarkdown ?? serializeTaskMarkdown(existingParent);
-    const semiPreparedFiles = await this.collectSemiPreparedFiles(sourceMarkdown, taskPath);
+      const sourceMarkdown = freshMarkdown ?? serializeTaskMarkdown(existingParent);
+      const semiPreparedFiles = await this.collectSemiPreparedFiles(sourceMarkdown, taskPath);
 
-    const prev = this.machine.state;
-    const result = this.machine.digestSubAgenda(parentTaskId, {
-      freshMarkdown,
-      semiPreparedFiles,
-      timestamp: currentTime,
-    });
-    this.bindAdoptedTaskPaths(result.adoptedTaskPaths);
+      // Guard against TOCTOU race: if a local mutation ran while we were reading disk/Vault,
+      // wait for its write to land and retry instead of clobbering with pre-mutation markdown.
+      if (this.mutationGeneration !== gen) {
+        continue;
+      }
 
-    if (result.externalSyncOnly) {
-      // Disk already contains the exact external edit; no write-back needed.
+      const prev = this.machine.state;
+      const result = this.machine.digestSubAgenda(parentTaskId, {
+        freshMarkdown,
+        semiPreparedFiles,
+        timestamp: currentTime,
+      });
+      this.bindAdoptedTaskPaths(result.adoptedTaskPaths, semiPreparedFiles);
+
+      if (result.externalSyncOnly) {
+        // Disk already contains the exact external edit; refresh parsedCache so subsequent opens skip I/O.
+        const syncedParent = this.state.tasks[parentTaskId];
+        if (freshMarkdown !== undefined && syncedParent) {
+          repoWithRead.cacheParsedTask?.(taskPath, freshMarkdown, syncedParent);
+        }
+        onMutated?.(result);
+        return result;
+      }
+
+      const next = this.machine.state;
+      if (prev !== next) {
+        this.mutationGeneration++;
+      }
+      const persistPromise = this.persistDiff(prev, next);
       onMutated?.(result);
+      await persistPromise;
       return result;
     }
-
-    const next = this.machine.state;
-    if (prev !== next) {
-      this.mutationGeneration++;
-    }
-    const persistPromise = this.persistDiff(prev, next);
-    onMutated?.(result);
-    await persistPromise;
-    return result;
   }
 
   async loadTaskIdsIntoPhase(
@@ -829,7 +921,7 @@ export class PersistentEngine {
 
     const result = await this.run(() => {
       const r = this.machine.loadFromLinkFile(markdown, targetPhase, effectiveOptions);
-      this.bindAdoptedTaskPaths(r.adoptedTaskPaths);
+      this.bindAdoptedTaskPaths(r.adoptedTaskPaths, effectiveOptions.semiPreparedFiles);
       return r;
     }, onMutated);
 
@@ -842,7 +934,11 @@ export class PersistentEngine {
       result.digestedMarkdown
     ) {
       const repoWithWrite = this.repository as TaskRepository & {
-        writeMarkdownFile?(path: string, content: string): Promise<string>;
+        writeMarkdownFile?(
+          path: string,
+          content: string,
+          writeOptions?: { readonly exactPath?: boolean },
+        ): Promise<string>;
       };
       if (repoWithWrite.writeMarkdownFile) {
         const cleanSource = options.sourcePath.trim().replace(/^\/+/, '');
@@ -851,7 +947,7 @@ export class PersistentEngine {
         );
         if (!isManagedTaskAlreadySaved) {
           await repoWithWrite
-            .writeMarkdownFile(options.sourcePath, result.digestedMarkdown)
+            .writeMarkdownFile(options.sourcePath, result.digestedMarkdown, { exactPath: true })
             .catch(() => {});
         }
       }

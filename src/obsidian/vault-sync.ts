@@ -130,6 +130,13 @@ export class VaultSyncController {
       // Silent background sync guard
     } finally {
       this.isReloading = false;
+      if (
+        !this.disposed &&
+        (this.rerunRequested || this.requiresFullReload || this.pendingPaths.size > 0) &&
+        this.timer === null
+      ) {
+        this.scheduleReload();
+      }
     }
   }
 

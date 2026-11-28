@@ -70,7 +70,7 @@ interface ParsedFileCacheEntry {
 export class ObsidianVaultRepository implements TaskRepository {
   public readonly tasksFolder: string;
   private readonly idToPath = new Map<string, string>();
-  private readonly activeWrites = new Set<string>();
+  private readonly activeWrites = new Map<string, number>();
   private readonly recentSelfDeletes = new Map<string, number>();
   private readonly parsedCache = new Map<string, ParsedFileCacheEntry>();
   private folderExistsVerified = false;
@@ -132,7 +132,7 @@ export class ObsidianVaultRepository implements TaskRepository {
   }
 
   isSelfWrite(path: string): boolean {
-    return this.activeWrites.has(path.replace(/^\/+/, ''));
+    return (this.activeWrites.get(path.replace(/^\/+/, '')) ?? 0) > 0;
   }
 
   /**
@@ -244,13 +244,33 @@ export class ObsidianVaultRepository implements TaskRepository {
     this.folderExistsVerified = true;
   }
 
+  cacheParsedTask(path: string, raw: string, task: TaskNode): void {
+    const clean = path.trim().replace(/^\/+/, '');
+    if (!this.isManagedMarkdownPath(clean) || clean === this.getMetaPath()) {
+      return;
+    }
+    const existing = this.vault.getAbstractFileByPath(clean);
+    const stat = isTFile(existing) ? existing.stat : undefined;
+    this.parsedCache.set(clean, {
+      raw,
+      task,
+      mtime: stat?.mtime,
+      size: stat?.size,
+    });
+  }
+
   private async withSelfWriteGuard<T>(path: string, operation: () => Promise<T>): Promise<T> {
     const clean = path.replace(/^\/+/, '');
-    this.activeWrites.add(clean);
+    this.activeWrites.set(clean, (this.activeWrites.get(clean) ?? 0) + 1);
     try {
       return await operation();
     } finally {
-      this.activeWrites.delete(clean);
+      const nextCount = (this.activeWrites.get(clean) ?? 1) - 1;
+      if (nextCount <= 0) {
+        this.activeWrites.delete(clean);
+      } else {
+        this.activeWrites.set(clean, nextCount);
+      }
     }
   }
 
@@ -576,16 +596,20 @@ export class ObsidianVaultRepository implements TaskRepository {
   /**
    * Writes a standalone Markdown file (such as an exported Agenda) into the Vault with self-write protection.
    */
-  async writeMarkdownFile(rawPath: string, content: string): Promise<string> {
+  async writeMarkdownFile(
+    rawPath: string,
+    content: string,
+    options?: { readonly exactPath?: boolean },
+  ): Promise<string> {
     const trimmed = rawPath.trim().replace(/^\/+/, '');
     if (trimmed.length === 0) {
       throw new Error('Export file path cannot be empty.');
     }
     const normalized = trimmed.endsWith('.md') ? trimmed : `${trimmed}.md`;
     const vaultPath =
+      options?.exactPath ||
       normalized.includes('/') ||
-      this.tasksFolder.length === 0 ||
-      isTFile(this.vault.getAbstractFileByPath(normalized))
+      this.tasksFolder.length === 0
         ? normalized
         : joinVaultPath(this.tasksFolder, normalized);
     await this.ensureParentFoldersForPath(vaultPath);
@@ -597,18 +621,19 @@ export class ObsidianVaultRepository implements TaskRepository {
         await this.vault.create(vaultPath, content);
       }
     });
-    if (
-      this.isManagedMarkdownPath(vaultPath) &&
-      (isAgendaExportMarkdown(content) || isLinkListMarkdown(content))
-    ) {
-      const saved = this.vault.getAbstractFileByPath(vaultPath);
-      const stat = isTFile(saved) ? saved.stat : undefined;
-      this.parsedCache.set(vaultPath, {
-        raw: content,
-        task: null,
-        mtime: stat?.mtime,
-        size: stat?.size,
-      });
+    if (this.isManagedMarkdownPath(vaultPath)) {
+      if (isAgendaExportMarkdown(content) || isLinkListMarkdown(content)) {
+        const saved = this.vault.getAbstractFileByPath(vaultPath);
+        const stat = isTFile(saved) ? saved.stat : undefined;
+        this.parsedCache.set(vaultPath, {
+          raw: content,
+          task: null,
+          mtime: stat?.mtime,
+          size: stat?.size,
+        });
+      } else {
+        this.parsedCache.delete(vaultPath);
+      }
     }
     return vaultPath;
   }

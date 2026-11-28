@@ -1,4 +1,10 @@
-import { calculateRollupSummary, toTaskMap, type TaskCollection } from './graph.js';
+import {
+  buildTaskLinkIndex,
+  calculateRollupSummary,
+  toTaskMap,
+  type TaskCollection,
+  type TaskLinkIndex,
+} from './graph.js';
 import { t, type Translator } from './i18n.js';
 import { formatHHMM, parseTimestampInTimeZone, type TimeFormatOptions } from './time.js';
 import type { GhostSlot, TaskNode, TaskSlot, TimelineSlot } from './types.js';
@@ -98,6 +104,13 @@ export function calculateTimeline(
   //    (it never forces liquid tasks to jump over it or emits a Ghost gap before a finished task).
   const rawStones: Array<{ task: TaskNode; dueMs: number; index: number }> = [];
   const liquidTasks: LiquidEntry[] = [];
+  let linkIndex: TaskLinkIndex | undefined;
+  const getLinkIndex = (): TaskLinkIndex => {
+    if (!linkIndex) {
+      linkIndex = buildTaskLinkIndex(lookupMap);
+    }
+    return linkIndex;
+  };
 
   for (let i = 0; i < tasks.length; i++) {
     const task = tasks[i]!;
@@ -108,7 +121,11 @@ export function calculateTimeline(
       if (task.anchored) {
         parseStoneDueMs(task, timeOptions);
       }
-      const summary = calculateRollupSummary(task.id, lookupMap);
+      const summary = calculateRollupSummary(
+        task.id,
+        lookupMap,
+        task.links.length > 0 ? getLinkIndex() : undefined,
+      );
       liquidTasks.push({
         task,
         durationMinutes: isDone ? 0 : summary.rollupMinutes,
@@ -125,7 +142,11 @@ export function calculateTimeline(
 
   for (const entry of rawStones) {
     const isDone = entry.task.status === 'done';
-    const summary = calculateRollupSummary(entry.task.id, lookupMap);
+    const summary = calculateRollupSummary(
+      entry.task.id,
+      lookupMap,
+      entry.task.links.length > 0 ? getLinkIndex() : undefined,
+    );
     const durationMinutes = isDone ? 0 : summary.rollupMinutes;
     const startMs = Math.max(entry.dueMs, stoneCursorMs);
     const endMs = startMs + durationMinutes * MS_PER_MINUTE;

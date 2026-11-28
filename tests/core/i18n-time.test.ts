@@ -223,9 +223,23 @@ describe('IANA timezone support', () => {
       parseTimestampInTimeZone('2026-11-22T14:00:00Z', { timeZone: 'America/New_York' }),
     ).toBe(Date.parse('2026-11-22T14:00:00Z'));
 
-    // Invalid calendar date (Feb 30) returns NaN
+    // Invalid calendar date (Feb 30) returns NaN in both IANA and local zones
     expect(
       Number.isNaN(parseTimestampInTimeZone('2026-02-30T10:00:00', { timeZone: 'Asia/Tokyo' })),
     ).toBe(true);
+    expect(
+      Number.isNaN(parseTimestampInTimeZone('2026-02-30T10:00:00', { timeZone: 'local' })),
+    ).toBe(true);
+
+    // Fractional seconds with >3 digits still resolve in configured IANA timezone (not host local)
+    expect(
+      parseTimestampInTimeZone('2026-11-22T09:00:00.123456', { timeZone: 'America/New_York' }),
+    ).toBe(Date.parse('2026-11-22T14:00:00.123Z'));
+
+    // floorToMinute floors UTC epoch ms directly without jumping 1h back across DST fall-back
+    const dstInstant = new Date('2026-10-25T01:30:45.678Z');
+    expect(floorToMinute(dstInstant, { timeZone: 'local' }).getTime()).toBe(
+      Date.parse('2026-10-25T01:30:00.000Z'),
+    );
   });
 });

@@ -17,6 +17,7 @@ export {
 } from './types.js';
 
 export {
+  buildTaskLinkIndex,
   calculateRollupDuration,
   calculateRollupSummary,
   getReachableTodoDescendants,
@@ -24,6 +25,7 @@ export {
   toTaskMap,
   type RollupSummary,
   type TaskCollection,
+  type TaskLinkIndex,
 } from './graph.js';
 
 export {
@@ -70,10 +72,15 @@ export {
 
 export {
   extractWikilinks,
+  findWikilinks,
+  hasWikilink,
   parseSemiPreparedTaskMarkdown,
   parseTaskMarkdown,
+  replaceWikilinks,
+  sanitizeWikilinkAlias,
   serializeTaskMarkdown,
   type ParseSemiPreparedTaskOptions,
+  type WikilinkMatch,
 } from './parser.js';
 
 export {
@@ -107,6 +114,7 @@ export {
   formatLocalIsoDate,
   formatLocalIsoDateTime,
   getDateParts,
+  isValidIsoTimestamp,
   isValidTimeZone,
   parseDueInput,
   parseTimestampInTimeZone,

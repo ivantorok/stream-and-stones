@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
-import { CoreStateMachine, formatTimeline, parseTaskMarkdown, type TaskNode } from '../../src/core/index.js';
+import {
+  CoreStateMachine,
+  formatTimeline,
+  parseTaskMarkdown,
+  serializeTaskMarkdown,
+  type TaskNode,
+} from '../../src/core/index.js';
 import { BrowserMemoryVault } from '../../src/demo/browser-vault.js';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
@@ -712,5 +718,162 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
     const bodyAfterInlineReorder = machine.state.tasks[parent.id]!.body!;
     expect(bodyAfterInlineReorder).toContain(fencedExample);
     expect(bodyAfterInlineReorder).toContain(`Run [[${childB.id}]] then [[${childA.id}]] today.`);
+  });
+
+  it('preserves head-only links on rename, keeps adopted-note IDs intact, prevents duplicate-title hijack, keeps reopened subtasks out of root nowOrder, blocks deferring done tasks, and reorders across body/head/checkbox lines (088)', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({
+      idGenerator: (title) => `t${++seq}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    });
+
+    // 1. updateTaskTitle preserves head-only links when default H1 heading matches
+    const hub = machine.captureThought('Parent Hub', at(9, 0));
+    const bodyChild = machine.captureThought('Body Child', at(9, 0));
+    const headOnlyChild = machine.captureThought('Head Only Child', at(9, 0));
+    machine.updateTaskBody(hub.id, `# Parent Hub\n\n- [[${bodyChild.id}|Body Child]]\n`);
+    machine.syncExternalState({
+      ...machine.state,
+      tasks: {
+        ...machine.state.tasks,
+        [hub.id]: {
+          ...machine.state.tasks[hub.id]!,
+          links: [bodyChild.id, headOnlyChild.id],
+        },
+      },
+    });
+    machine.updateTaskTitle(hub.id, 'Parent Hub v2');
+    expect(machine.state.tasks[hub.id]?.links).toContain(bodyChild.id);
+    expect(machine.state.tasks[hub.id]?.links).toContain(headOnlyChild.id);
+
+    // 2. Reordering across body vs head-only subtask actually changes getDirectLinkedTaskIds order
+    machine.reorderSubtaskInParent(hub.id, headOnlyChild.id, -1);
+    const directAfterCrossReorder = machine.getSubAgendaTimeline(hub.id, at(9, 5))
+      .filter((s) => s.kind === 'task')
+      .map((s) => (s as { kind: 'task'; task: { id: string } }).task.id);
+    expect(directAfterCrossReorder).toEqual([headOnlyChild.id, bodyChild.id]);
+
+    // 3. Reopening a completed subtask MUST NOT inject it into root nowOrder
+    machine.finishDump();
+    machine.acceptAllTriage();
+    const rootParent = machine.captureThought('Root Parent', at(9, 10));
+    machine.readdExistingTask(rootParent.id, { target: 'now-after', afterTaskId: null });
+    expect(machine.state.nowOrder).toContain(rootParent.id);
+    const pureSub = machine.addSubtaskToParent(rootParent.id, 'Pure Subtask', {}, at(9, 10));
+    expect(machine.state.nowOrder).not.toContain(pureSub.id);
+    machine.setStatus(pureSub.id, 'done');
+    machine.setStatus(pureSub.id, 'todo');
+    expect(machine.state.nowOrder).not.toContain(pureSub.id);
+
+    // 4. deferNowToLater rejects completed Agenda tasks instead of pushing them into laterOrder
+    machine.setStatus(rootParent.id, 'done');
+    expect(() => machine.deferNowToLater(rootParent.id)).toThrow(/completed/i);
+    expect(machine.state.laterOrder).not.toContain(rootParent.id);
+    machine.setStatus(rootParent.id, 'todo');
+
+    // 5. syncReferencingBodyWikilinks:
+    //    (a) in-place adopted task where id === title keeps file target `[[Project Brief|Q4 Brief]]`
+    //    (b) duplicate-title rename of a done task does NOT hijack link resolving to todo task
+    //    (c) head-only title links update on rename
+    const adoptedTask = {
+      id: 'Project Brief',
+      title: 'Project Brief',
+      status: 'todo' as const,
+      anchored: false,
+      duration: 30,
+      links: [] as string[],
+      body: '# Project Brief\n',
+    };
+    const dupDone = {
+      id: 'dup-done',
+      title: 'Review',
+      status: 'done' as const,
+      anchored: false,
+      duration: 15,
+      links: [] as string[],
+      body: '# Review\n',
+    };
+    const dupTodo = {
+      id: 'dup-todo',
+      title: 'Review',
+      status: 'todo' as const,
+      anchored: false,
+      duration: 20,
+      links: [] as string[],
+      body: '# Review\n',
+    };
+    const headTitleRef = {
+      id: 'head-ref-parent',
+      title: 'Head Ref Parent',
+      status: 'todo' as const,
+      anchored: false,
+      duration: 10,
+      links: ['Project Brief', 'Review'],
+      body: '# Head Ref Parent\n\n- [[Project Brief]]\n- [[Review]]\n',
+    };
+    const headOnlyTitleTarget = {
+      id: 'head-title-target',
+      title: 'Old Head Target',
+      status: 'todo' as const,
+      anchored: false,
+      duration: 10,
+      links: [] as string[],
+      body: '# Old Head Target\n',
+    };
+    const headOnlyRefParent = {
+      id: 'head-only-ref-parent',
+      title: 'Head Only Ref Parent',
+      status: 'todo' as const,
+      anchored: false,
+      duration: 10,
+      links: ['Old Head Target'],
+      body: '# Head Only Ref Parent\n',
+    };
+    machine.syncExternalState({
+      ...machine.state,
+      tasks: {
+        ...machine.state.tasks,
+        [adoptedTask.id]: adoptedTask,
+        [dupDone.id]: dupDone,
+        [dupTodo.id]: dupTodo,
+        [headTitleRef.id]: headTitleRef,
+        [headOnlyTitleTarget.id]: headOnlyTitleTarget,
+        [headOnlyRefParent.id]: headOnlyRefParent,
+      },
+    });
+
+    machine.updateTaskTitle('Project Brief', 'Q4 Brief');
+    expect(machine.state.tasks[headTitleRef.id]?.body).toContain('[[Project Brief|Q4 Brief]]');
+    expect(machine.state.tasks[headTitleRef.id]?.links).toContain('Project Brief');
+
+    machine.updateTaskTitle('dup-done', 'Archived Review');
+    // Link `- [[Review]]` resolved to `dup-todo`, so renaming `dup-done` must NOT hijack it!
+    expect(machine.state.tasks[headTitleRef.id]?.body).toContain('- [[Review]]');
+    expect(machine.state.tasks[headTitleRef.id]?.body).not.toContain('Archived Review');
+
+    machine.updateTaskTitle('head-title-target', 'New Head Target');
+    expect(machine.state.tasks[headOnlyRefParent.id]?.links).toEqual(['New Head Target']);
+
+    // 6. Checkbox line with an extra prose wikilink swaps whole lines (preserving `[x]` / `[ ]`)
+    const cbParent = machine.captureThought('CB Parent', at(9, 20));
+    const subDone = machine.captureThought('Sub Done', at(9, 20));
+    const subTodo = machine.captureThought('Sub Todo', at(9, 20));
+    machine.setStatus(subDone.id, 'done');
+    machine.updateTaskBody(
+      cbParent.id,
+      `# CB Parent\n\n- [x] [[${subDone.id}|Sub Done]] (see [[External Ref]])\n- [ ] [[${subTodo.id}|Sub Todo]]\n`,
+    );
+    machine.reorderSubtaskInParent(cbParent.id, subTodo.id, -1);
+    const cbBody = machine.state.tasks[cbParent.id]?.body ?? '';
+    expect(cbBody).toContain(`- [ ] [[${subTodo.id}|Sub Todo]]\n- [x] [[${subDone.id}|Sub Done]] (see [[External Ref]])`);
+
+    // 7. digestSubAgenda with unresolved prose wikilinks neither re-injects them on serialize nor pushes spurious Undo
+    const proseParent = machine.captureThought('Prose Parent', at(9, 30));
+    machine.updateTaskBody(proseParent.id, '# Prose Parent\n\nSee [[Some Unresolved Note]] for context.\n');
+    const undoBeforeDigest = machine.undoDepth;
+    const digestRes = machine.digestSubAgenda(proseParent.id, { timestamp: at(9, 31) });
+    expect(digestRes.externalSyncOnly).toBe(true);
+    expect(machine.undoDepth).toBe(undoBeforeDigest);
+    expect(machine.state.tasks[proseParent.id]?.links).toEqual([]);
+    expect(serializeTaskMarkdown(machine.state.tasks[proseParent.id]!)).toContain('links: []');
   });
 });

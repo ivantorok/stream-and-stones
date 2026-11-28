@@ -1,7 +1,122 @@
+import { isValidIsoTimestamp } from './time.js';
 import { DEFAULT_DURATION_MINUTES, type TaskNode, type TaskStatus } from './types.js';
 
-const WIKILINK_REGEX = /\[\[([^[\]]+)\]\]/g;
 const CODE_FENCE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+
+export interface WikilinkMatch {
+  readonly start: number;
+  readonly end: number;
+  readonly full: string;
+  readonly inner: string;
+}
+
+/**
+ * Linear-time O(N) wikilink scanner supporting single `[` and `]` inside aliases/targets
+ * (e.g. `[[id|[WIP] Refactor auth]]` and `[[id|Fix [WIP]]]`) without regex backtracking.
+ */
+export function findWikilinks(text: string): WikilinkMatch[] {
+  const matches: WikilinkMatch[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const open = text.indexOf('[[', i);
+    if (open === -1) {
+      break;
+    }
+    let j = open + 2;
+    let bracketDepth = 0;
+    let closedAt = -1;
+    let nestedOpen = -1;
+    while (j < text.length) {
+      const ch = text[j]!;
+      if (ch === '\r' || ch === '\n') {
+        break;
+      }
+      if (ch === '[' && text[j + 1] === '[') {
+        nestedOpen = j;
+        break;
+      }
+      if (ch === '[') {
+        bracketDepth++;
+        j++;
+        continue;
+      }
+      if (ch === ']') {
+        if (bracketDepth > 0) {
+          if (text[j + 1] === ']' && text[j + 2] !== ']') {
+            closedAt = j;
+            break;
+          }
+          bracketDepth--;
+          j++;
+          continue;
+        }
+        if (text[j + 1] === ']') {
+          closedAt = j;
+          break;
+        }
+      }
+      j++;
+    }
+    if (nestedOpen !== -1) {
+      i = nestedOpen;
+      continue;
+    }
+    if (closedAt !== -1 && closedAt > open + 2) {
+      const end = closedAt + 2;
+      matches.push({
+        start: open,
+        end,
+        full: text.slice(open, end),
+        inner: text.slice(open + 2, closedAt),
+      });
+      i = end;
+    } else {
+      i = open + 2;
+    }
+  }
+  return matches;
+}
+
+export function hasWikilink(text: string): boolean {
+  return text.includes('[[') && findWikilinks(text).length > 0;
+}
+
+export function replaceWikilinks(
+  text: string,
+  replacer: (fullMatch: string, inner: string) => string,
+): string {
+  if (!text.includes('[[')) {
+    return text;
+  }
+  const matches = findWikilinks(text);
+  if (matches.length === 0) {
+    return text;
+  }
+  let out = '';
+  let cursor = 0;
+  for (const m of matches) {
+    out += text.slice(cursor, m.start);
+    out += replacer(m.full, m.inner);
+    cursor = m.end;
+  }
+  out += text.slice(cursor);
+  return out;
+}
+
+/**
+ * Formats a `[[target|alias]]` wikilink safely, preserving single `[` / `]` tags like `[WIP]`
+ * while normalizing nested `[[` / `]]` sequences that would prematurely split a wikilink.
+ */
+export function sanitizeWikilinkAlias(alias: string): string {
+  let clean = alias.replace(/[\r\n]+/g, ' ').trim();
+  while (clean.includes('[[')) {
+    clean = clean.replace(/\[\[/g, '[');
+  }
+  while (clean.includes(']]')) {
+    clean = clean.replace(/\]\]/g, ']');
+  }
+  return clean;
+}
 
 /**
  * Extracts a deduplicated list of wikilink targets from a Markdown body, ignoring fenced code blocks.
@@ -37,8 +152,8 @@ export function extractWikilinks(markdownBody: string): string[] {
       continue;
     }
 
-    for (const match of line.matchAll(WIKILINK_REGEX)) {
-      const raw = match[1];
+    for (const match of findWikilinks(line)) {
+      const raw = match.inner;
       if (!raw) {
         continue;
       }
@@ -98,20 +213,43 @@ function unquoteYamlString(raw: string): string {
 function stripInlineComment(raw: string): string {
   let inDouble = false;
   let inSingle = false;
+  let tokenStart = true;
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i]!;
-    if (inDouble && ch === '\\' && i + 1 < raw.length) {
-      i++;
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < raw.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = false;
+        tokenStart = false;
+      }
       continue;
     }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-    } else if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-    } else if (ch === '#' && !inDouble && !inSingle) {
-      if (i === 0 || raw[i - 1] === ' ' || raw[i - 1] === '\t') {
-        return raw.slice(0, i).trim();
+    if (inSingle) {
+      if (ch === "'" && raw[i + 1] === "'") {
+        i++;
+        continue;
       }
+      if (ch === "'") {
+        inSingle = false;
+        tokenStart = false;
+      }
+      continue;
+    }
+    if (ch === '"' && tokenStart) {
+      inDouble = true;
+      tokenStart = false;
+    } else if (ch === "'" && tokenStart) {
+      inSingle = true;
+      tokenStart = false;
+    } else if (ch === '#' && (i === 0 || raw[i - 1] === ' ' || raw[i - 1] === '\t')) {
+      return raw.slice(0, i).trim();
+    } else if (ch === '[' || ch === ',') {
+      tokenStart = true;
+    } else if (ch !== ' ' && ch !== '\t') {
+      tokenStart = false;
     }
   }
   return raw.trim();
@@ -129,18 +267,37 @@ function parseInlineArray(raw: string): string[] {
 
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i]!;
-    if (inDouble && ch === '\\' && i + 1 < inner.length) {
-      current += ch + inner[i + 1]!;
-      i++;
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < inner.length) {
+        current += ch + inner[i + 1]!;
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = false;
+      }
+      current += ch;
       continue;
     }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
+    if (inSingle) {
+      if (ch === "'" && inner[i + 1] === "'") {
+        current += "''";
+        i++;
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = false;
+      }
       current += ch;
-    } else if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && current.trim().length === 0) {
+      inDouble = true;
       current += ch;
-    } else if (ch === ',' && !inDouble && !inSingle) {
+    } else if (ch === "'" && current.trim().length === 0) {
+      inSingle = true;
+      current += ch;
+    } else if (ch === ',') {
       const value = unquoteYamlString(current);
       if (value.length > 0) {
         items.push(value);
@@ -351,7 +508,7 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
     const lowerDue = unquotedDue.toLowerCase();
     if (unquotedDue.length > 0 && lowerDue !== 'null' && lowerDue !== '~') {
       due = unquotedDue;
-      if (Number.isNaN(Date.parse(due))) {
+      if (!isValidIsoTimestamp(due)) {
         throw new Error(`Frontmatter field "due" is not a valid ISO timestamp: "${due}".`);
       }
     }
@@ -511,7 +668,7 @@ export function parseSemiPreparedTaskMarkdown(
         unquotedDue.length > 0 &&
         lowerDue !== 'null' &&
         lowerDue !== '~' &&
-        !Number.isNaN(Date.parse(unquotedDue))
+        isValidIsoTimestamp(unquotedDue)
       ) {
         due = unquotedDue;
       }
@@ -569,9 +726,13 @@ export function serializeTaskMarkdown(task: TaskNode): string {
 
   const body = task.body !== undefined && task.body.length > 0 ? task.body : `# ${task.title}\n`;
   const bodyLinks = extractWikilinks(body);
-  const effectiveLinks = deduplicate(task.links.length > 0 ? task.links : bodyLinks).filter(
-    (link) => link !== task.id,
-  );
+  const rawLinks =
+    task.body === undefined
+      ? task.links.length > 0
+        ? task.links
+        : bodyLinks
+      : task.links;
+  const effectiveLinks = deduplicate(rawLinks).filter((link) => link !== task.id);
 
   const lines: string[] = [
     '---',

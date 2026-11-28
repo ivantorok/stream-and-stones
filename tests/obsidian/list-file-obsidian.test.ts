@@ -250,4 +250,54 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
 
     controller.unload();
   });
+
+  it('does not overwrite unrelated vault-root notes on boundary snapshot / bare export and serializes concurrent reloads safely (088)', async () => {
+    const vault = new BrowserMemoryVault();
+    const vaultRootNote = '# Unrelated Vault Root Agenda\n\nMust NOT be overwritten!\n';
+    await vault.create('agenda-2026-11-22.md', vaultRootNote);
+
+    let savedSettings = { ...DEFAULT_OBSIDIAN_SETTINGS, tasksFolder: 'StreamAndStones', exportFolder: '' };
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => savedSettings,
+      saveSettings: async (next) => {
+        savedSettings = next;
+      },
+      nowFn: () => at(9, 0),
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+    await controller.load();
+
+    await controller.quickCapture('Focus Block');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+
+    // Boundary snapshot writes into StreamAndStones/agenda-2026-11-22.md, NEVER clobbering vault-root agenda-2026-11-22.md
+    const snapPath = await controller.engine.createAgendaSnapshot(new Date(2026, 10, 22, 9, 0));
+    expect(snapPath).toBe('StreamAndStones/agenda-2026-11-22.md');
+    expect(await vault.read(vault.getAbstractFileByPath('agenda-2026-11-22.md') as any)).toBe(
+      vaultRootNote,
+    );
+    expect(vault.getAbstractFileByPath('StreamAndStones/agenda-2026-11-22.md')).not.toBeNull();
+
+    // Default exportAgendaToFile with exportFolder='' also writes into tasksFolder, keeping vault-root note untouched
+    const exportResult = await controller.exportAgendaToFile();
+    expect(exportResult.path.startsWith('StreamAndStones/')).toBe(true);
+    expect(await vault.read(vault.getAbstractFileByPath('agenda-2026-11-22.md') as any)).toBe(
+      vaultRootNote,
+    );
+
+    // Concurrent reloads serialize so an older reload cannot clobber a newer external edit
+    const focusFile = vault.getAbstractFileByPath('StreamAndStones/focus-block.md') as any;
+    const raw1 = (await vault.read(focusFile)).replace('duration: 30', 'duration: 45');
+    await vault.modify(focusFile, raw1);
+    const reloadA = controller.engine.reload();
+    const raw2 = raw1.replace('duration: 45', 'duration: 60');
+    await vault.modify(focusFile, raw2);
+    const reloadB = controller.engine.reload();
+    await Promise.all([reloadA, reloadB]);
+    expect(controller.engine.state.tasks['focus-block']?.duration).toBe(60);
+
+    controller.unload();
+  });
 });

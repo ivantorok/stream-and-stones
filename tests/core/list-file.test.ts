@@ -747,4 +747,60 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
     };
     expect(getDirectLinkedTaskIds(parentNode, [existingFake, existingReal])).toEqual(['real-after']);
   });
+
+  it('restores pre-existing in-place adopted notes on Undo instead of deleting them, and digests [WIP] bracketed titles idempotently (088)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-088-adopt-undo-'));
+    tempDirs.push(dir);
+
+    const originalBrief = '# Project Brief\n\nPre-existing user notes that must NEVER be deleted.\n';
+    const briefPath = join(dir, 'Project Brief.md');
+    await writeFile(briefPath, originalBrief, 'utf8');
+
+    const planPath = join(dir, 'Sprint Plan.md');
+    await writeFile(
+      planPath,
+      ['# Sprint Plan', '', '- [ ] Project Brief', '- [ ] [WIP] Refactor auth', '- [ ] Fix [Bug]', ''].join('\n'),
+      'utf8',
+    );
+
+    let seq = 0;
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => `2026-11-28-1000-x${++seq}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`,
+    });
+
+    const planRaw = await readFile(planPath, 'utf8');
+    const pass1 = await engine.loadFromLinkFile(planRaw, 'agenda', { sourcePath: planPath }, undefined, at(10, 0));
+    expect(pass1.taskIds).toHaveLength(3);
+    expect(pass1.taskIds[0]).toBe('Project Brief');
+    expect(engine.state.tasks['Project Brief']?.body).toContain('Pre-existing user notes');
+
+    // Pass 2 on the digested Sprint Plan MUST be completely idempotent — zero duplicate tasks for `[WIP]` or `Fix [Bug]`!
+    const digestedPlanRaw = await readFile(planPath, 'utf8');
+    expect(digestedPlanRaw).toContain('[WIP] Refactor auth]]');
+    expect(digestedPlanRaw).toContain('Fix [Bug]]]');
+    const taskCountAfterPass1 = Object.keys(engine.state.tasks).length;
+    const pass2 = await engine.loadFromLinkFile(
+      digestedPlanRaw,
+      'agenda',
+      { sourcePath: planPath },
+      undefined,
+      at(10, 5),
+    );
+    expect(pass2.createdTaskIds).toEqual([]);
+    expect(pass2.taskIds).toEqual(pass1.taskIds);
+    expect(Object.keys(engine.state.tasks).length).toBe(taskCountAfterPass1);
+
+    // Undo back past both loads: newly created tasks are removed, while pre-existing `Project Brief.md`
+    // is NEVER deleted — its original pre-adoption Markdown content is restored intact!
+    await engine.undo(); // undo pass2
+    await engine.undo(); // undo pass1
+    const restoredBrief = await readFile(briefPath, 'utf8');
+    expect(restoredBrief).toBe(originalBrief);
+
+    // Redo re-adopts `Project Brief.md` in place cleanly
+    await engine.redo();
+    const readoptedBrief = await readFile(briefPath, 'utf8');
+    expect(parseTaskMarkdown(readoptedBrief).id).toBe('Project Brief');
+  });
 });

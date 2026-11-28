@@ -435,4 +435,45 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     const parsed = parseTaskMarkdown(md);
     expect(parsed.links).toEqual(['real-before', 'real-after']);
   });
+
+  it('handles mid-word apostrophes in unquoted YAML scalars/arrays and rejects impossible calendar due dates (088)', () => {
+    const md = [
+      '---',
+      'id: "yaml-apostrophe-test"',
+      "title: Don't forget # trailing comment",
+      'status: todo',
+      'anchored: false',
+      'duration: 30',
+      "links: [Alice's Note, Bob's Note] # inline comment",
+      '---',
+      '',
+      "# Don't forget",
+      '',
+    ].join('\n');
+    const parsed = parseTaskMarkdown(md);
+    expect(parsed.title).toBe("Don't forget");
+    expect(parsed.links).toEqual(["Alice's Note", "Bob's Note"]);
+
+    // Impossible calendar dates (e.g. Feb 30, Apr 31) must be rejected by both parseTaskMarkdown and parseDueInput
+    const badDueMd = [
+      '---',
+      'id: "bad-feb-30"',
+      'title: "Impossible Stone"',
+      'status: todo',
+      'anchored: true',
+      'due: "2026-02-30T10:00:00"',
+      'duration: 30',
+      'links: []',
+      '---',
+      '# Impossible Stone',
+    ].join('\n');
+    expect(() => parseTaskMarkdown(badDueMd)).toThrow(/due/i);
+    expect(() => parseDueInput('2026-02-30T10:00:00', new Date(2026, 1, 20, 9, 0))).toThrow();
+    expect(() => parseDueInput('2026-04-31T10:00:00', new Date(2026, 3, 20, 9, 0))).toThrow();
+
+    // Bracketed titles inside wikilink aliases extract cleanly without regex failure
+    expect(
+      extractWikilinks('- [ ] [[t1|[WIP] Refactor auth]]\n- [ ] [[t2|Fix [Bug]]]\n[see [[t3]]]\n'),
+    ).toEqual(['t1', 't2', 't3']);
+  });
 });
