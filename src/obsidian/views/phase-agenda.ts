@@ -99,7 +99,7 @@ export function renderAgendaPhase(
   const k = (action: ControlActionId, maxSpecs = 1): string =>
     formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
 
-  if (snapshot.pendingTriagePrompt) {
+  if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId) {
     const prompt = snapshot.pendingTriagePrompt;
     const banner = host.el('div', 'sns-triage-prompt-banner', undefined, {
       'data-role': 'triage-prompt-banner',
@@ -280,6 +280,7 @@ export function renderAgendaPhase(
           canMoveUp: liquidPos > 0,
           canMoveDown: liquidPos !== -1 && liquidPos < totalLiquids - 1,
           inRootNowOrder: nowOrderSet.has(slot.task.id),
+          isSubAgenda: Boolean(snapshot.activeSubAgendaParentId),
         },
         focusTargets,
       );
@@ -350,12 +351,13 @@ function executeAgendaGestureAction(
     case 'defer': {
       const inRootNowOrder =
         reorder.inRootNowOrder ?? host.viewModel.engine.state.nowOrder.includes(slot.task.id);
+      const backKey = formatActionKeyLabel(host.keybindings, 'subAgenda.back', 1);
       if (inRootNowOrder) {
         host.clearInlineEditors();
         host.selectedSlotKey = null;
         host.pendingFocusTarget = 'root';
-        host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
       }
+      host.runAsync(() => host.viewModel.deferToLater(slot.task.id, backKey));
       break;
     }
     case 'toggle-stone': {
@@ -405,7 +407,12 @@ export function renderTaskCard(
   slot: ObsidianTaskSlotView,
   index: number,
   isSelected: boolean,
-  reorder: { canMoveUp: boolean; canMoveDown: boolean; inRootNowOrder?: boolean },
+  reorder: {
+    canMoveUp: boolean;
+    canMoveDown: boolean;
+    inRootNowOrder?: boolean;
+    isSubAgenda?: boolean;
+  },
   focusTargets: Map<string, DomElement>,
 ): DomElement {
   const k = (action: ControlActionId, maxSpecs = 1): string =>
@@ -911,7 +918,9 @@ export function renderTaskCard(
           host.runAsync(() => host.viewModel.removeFromAgenda(slot.task.id));
         },
         {
-          title: `Remove from Agenda (${k('agenda.remove')})`,
+          title: reorder.isSubAgenda
+            ? `Remove from sub-agenda (${k('agenda.remove')})`
+            : `Remove from Agenda (${k('agenda.remove')})`,
           extraAttrs: { 'data-task-id': slot.task.id, 'data-action': 'remove' },
         },
       ),

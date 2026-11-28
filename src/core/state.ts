@@ -328,6 +328,9 @@ function advanceCodeFenceState(
   const rest = (fenceMatch[2] ?? '').trim();
   const ch = marker[0] as '`' | '~';
   if (state.char === null) {
+    if (ch === '`' && rest.includes('`')) {
+      return false;
+    }
     state.char = ch;
     state.len = marker.length;
     return true;
@@ -520,8 +523,13 @@ function insertWikilinkLineIntoBody(
   const lines = baseBody.replace(/\r?\n$/, '').split(/\r?\n/);
 
   const findLineIndexForTaskId = (targetId: string): number => {
+    const fenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
     for (let i = 0; i < lines.length; i++) {
-      const lineLinks = extractWikilinks(lines[i]!);
+      const line = lines[i]!;
+      if (advanceCodeFenceState(line, fenceState)) {
+        continue;
+      }
+      const lineLinks = extractWikilinks(line);
       for (const link of lineLinks) {
         if (resolveLinkedTask(link, allTasks)?.id === targetId) {
           return i;
@@ -548,10 +556,24 @@ function insertWikilinkLineIntoBody(
     }
   }
 
+  let hasCheckboxLinkOutsideFence = false;
+  if (anchorIdx === -1) {
+    const cbFenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
+    for (const line of lines) {
+      if (advanceCodeFenceState(line, cbFenceState)) {
+        continue;
+      }
+      if (CHECKBOX_LINE_REGEX.test(line) && extractWikilinks(line).length > 0) {
+        hasCheckboxLinkOutsideFence = true;
+        break;
+      }
+    }
+  }
+
   const useCheckbox =
     anchorIdx !== -1
       ? CHECKBOX_LINE_REGEX.test(lines[anchorIdx]!)
-      : lines.some((l) => CHECKBOX_LINE_REGEX.test(l) && extractWikilinks(l).length > 0);
+      : hasCheckboxLinkOutsideFence;
   const checkChar = newTaskStatus === 'done' ? 'x' : ' ';
   const newLine = useCheckbox
     ? `- [${checkChar}] [[${newTaskId}|${newTaskTitle}]]`
@@ -587,8 +609,13 @@ function swapLinkedLinesInBody(
 
   let idxA = -1;
   let idxB = -1;
+  const lineFenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
   for (let i = 0; i < lines.length; i++) {
-    const lineLinks = extractWikilinks(lines[i]!);
+    const line = lines[i]!;
+    if (advanceCodeFenceState(line, lineFenceState)) {
+      continue;
+    }
+    const lineLinks = extractWikilinks(line);
     if (lineLinks.length !== 1) {
       continue;
     }
@@ -607,29 +634,37 @@ function swapLinkedLinesInBody(
     return lines.join('\n') + (hasTrailingNewline ? '\n' : '');
   }
 
-  // Fallback: swap the first inline wikilink tokens matching taskIdA and taskIdB
-  const matches = Array.from(body.matchAll(/\[\[([^[\]]+)\]\]/g));
-  let matchA: RegExpMatchArray | null = null;
-  let matchB: RegExpMatchArray | null = null;
-  for (const m of matches) {
-    const inner = m[1] ?? '';
-    const target = ((inner.split('|')[0] ?? '').split('#')[0] ?? '').trim();
-    const resolvedId = resolveLinkedTask(target, allTasks)?.id;
-    if (resolvedId === taskIdA && !matchA) {
-      matchA = m;
-    } else if (resolvedId === taskIdB && !matchB) {
-      matchB = m;
+  // Fallback: swap the first inline wikilink tokens outside fenced code blocks matching taskIdA and taskIdB
+  let matchA: { index: number; text: string } | null = null;
+  let matchB: { index: number; text: string } | null = null;
+  const inlineParts = body.split(/(\r?\n)/);
+  const inlineFenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
+  let offset = 0;
+  for (let i = 0; i < inlineParts.length; i++) {
+    const segment = inlineParts[i]!;
+    if (i % 2 === 0 && !advanceCodeFenceState(segment, inlineFenceState) && segment.includes('[[')) {
+      for (const m of segment.matchAll(/\[\[([^[\]]+)\]\]/g)) {
+        const inner = m[1] ?? '';
+        const target = ((inner.split('|')[0] ?? '').split('#')[0] ?? '').trim();
+        const resolvedId = resolveLinkedTask(target, allTasks)?.id;
+        if (resolvedId === taskIdA && !matchA && m.index !== undefined) {
+          matchA = { index: offset + m.index, text: m[0] };
+        } else if (resolvedId === taskIdB && !matchB && m.index !== undefined) {
+          matchB = { index: offset + m.index, text: m[0] };
+        }
+      }
     }
+    offset += segment.length;
   }
-  if (matchA && matchB && matchA.index !== undefined && matchB.index !== undefined) {
+  if (matchA && matchB) {
     const first = matchA.index < matchB.index ? matchA : matchB;
     const second = matchA.index < matchB.index ? matchB : matchA;
     return (
       body.slice(0, first.index) +
-      second[0] +
-      body.slice(first.index! + first[0].length, second.index) +
-      first[0] +
-      body.slice(second.index! + second[0].length)
+      second.text +
+      body.slice(first.index + first.text.length, second.index) +
+      first.text +
+      body.slice(second.index + second.text.length)
     );
   }
   return body;
@@ -676,30 +711,11 @@ function filterBodyLinesOutsideCodeFences(
 ): string {
   const hasTrailingNewline = body.endsWith('\n');
   const rawLines = body.replace(/\r?\n$/, '').split(/\r?\n/);
-  let openFenceChar: '`' | '~' | null = null;
-  let openFenceLen = 0;
+  const fenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
   const keptLines: string[] = [];
 
   for (const line of rawLines) {
-    const fenceMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      const rest = (fenceMatch[2] ?? '').trim();
-      const ch = marker[0] as '`' | '~';
-      if (openFenceChar === null) {
-        openFenceChar = ch;
-        openFenceLen = marker.length;
-        keptLines.push(line);
-        continue;
-      }
-      if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
-        openFenceChar = null;
-        openFenceLen = 0;
-        keptLines.push(line);
-        continue;
-      }
-    }
-    if (openFenceChar !== null) {
+    if (advanceCodeFenceState(line, fenceState)) {
       keptLines.push(line);
       continue;
     }

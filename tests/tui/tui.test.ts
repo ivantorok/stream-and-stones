@@ -1843,4 +1843,164 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     controller.reconcileUiAfterReload(changedReload.changed);
     expect(controller.ui.inputMode.kind).toBe('none');
   });
+
+  it('uses configured keybindings across TUI status/inspector/help/hints and clears triage baseline on Sub-Agenda open (087)', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo);
+    const controller = new TuiController(engine, tempDir, () => at(10, 0), {
+      settings: {
+        ...DEFAULT_CORE_SETTINGS,
+        homeFolder: tempDir,
+        keybindings: {
+          ...DEFAULT_CORE_SETTINGS.keybindings,
+          'phase.triage': ['F2'],
+          'phase.agenda': ['F3'],
+          'ghost.materialize': ['g', 'Space'],
+          'subAgenda.back': ['B'],
+          'history.undo': ['z'],
+          'task.setStoneTime': ['T'],
+          'task.toggleStone': ['p'],
+          'task.openEdit': ['e'],
+          'drawer.later': ['W'],
+          'app.quit': ['Q'],
+          'overlay.help': ['H'],
+        },
+      },
+    });
+
+    // 1. Brain Dump Normal mode status uses configured phase.triage / phase.agenda
+    await press(controller, { name: 'escape' });
+    expect(controller.ui.statusMessage).toBe(
+      'Normal mode — press F2 (Triage), F3 (Agenda), or i to write.',
+    );
+    // Help overlay Normal-mode line uses configured keys too
+    controller.ui.showHelp = true;
+    const helpFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 45 },
+        controller.settings.keybindings,
+      ),
+    );
+    expect(helpFrame).toContain('Normal mode (then F2/F3/W/Q/H, i to type)');
+    controller.ui.showHelp = false;
+
+    // 2. Seed baseline + Stone (creating a Ghost) + parent/subtask
+    const parent = await engine.captureThought('Parent Hub', at(10, 0));
+    const stone = await engine.captureThought('Noon Stone', at(10, 0));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    await engine.setAnchored(stone.id, true, '2026-11-19T11:30:00');
+    const child = await engine.addSubtaskToParent(parent.id, 'Child Step', {}, at(10, 0));
+
+    // Ghost ephemeral status & Ghost Inspector use configured ghost.materialize ('g or Space')
+    const slots = controller.getTimeline();
+    const ghostIdx = slots.findIndex((s) => s.kind === 'ghost');
+    expect(ghostIdx).toBeGreaterThanOrEqual(0);
+    controller.ui.selectedIndex = ghostIdx;
+    controller.ui.showInspector = true;
+    await press(controller, { sequence: 'D', shift: true });
+    expect(controller.ui.statusMessage).toBe(
+      'Ghost slot is ephemeral — press g or Space to materialize it.',
+    );
+    const ghostFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 30 },
+        controller.settings.keybindings,
+      ),
+    );
+    expect(ghostFrame).toContain('Press g or Space to materialize into a flat .md task file.');
+    controller.ui.showInspector = false;
+
+    // Search hint uses configured ghost.materialize ('g') on Ghost and task.openEdit ('e') on task
+    controller.ui.searchQuery = 'ghost';
+    const searchGhostFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 30 },
+        controller.settings.keybindings,
+      ),
+    );
+    expect(searchGhostFrame).toContain('g: fill');
+    controller.ui.selectedIndex = 0;
+    const searchTaskFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 30 },
+        controller.settings.keybindings,
+      ),
+    );
+    expect(searchTaskFrame).toContain('e: open');
+    controller.ui.searchQuery = '';
+
+    // Reordering a Stone references configured task.setStoneTime ('T') & task.toggleStone ('p')
+    const stoneIdx = controller.getTimeline().findIndex(
+      (s) => s.kind === 'task' && s.task.id === stone.id,
+    );
+    controller.ui.selectedIndex = stoneIdx;
+    await press(controller, { sequence: 'J', shift: true });
+    expect(controller.ui.statusMessage).toBe(
+      'Stones are ordered chronologically by due time (press T to reschedule or p to unanchor).',
+    );
+
+    // Sub-agenda defer & remove reference configured subAgenda.back ('B') and history.undo ('z')
+    await controller.openTaskAsSubAgenda(parent.id);
+    expect(controller.getActiveSubAgendaParentId()).toBe(parent.id);
+    await press(controller, { sequence: 'd' });
+    expect(controller.ui.statusMessage).toBe('Subtask is not in root Now agenda (B to return).');
+    await press(controller, { sequence: 'D', shift: true });
+    expect(controller.ui.statusMessage).toBe(
+      `Removed "${child.title}" from sub-agenda (z to undo).`,
+    );
+    controller.closeSubAgenda();
+
+    // Opening Sub-Agenda from Triage clears triageBaselineNowIds; triage-finish hint uses custom undo ('z')
+    await engine.setPhase('dump');
+    const triA = await engine.captureThought('Triage One', at(10, 5));
+    await engine.captureThought('Triage Two', at(10, 6));
+    await press(controller, { name: 'd', ctrl: true }); // enters Triage with baseline
+    await press(controller, { sequence: 'l' }); // triage One -> Now
+    await controller.openTaskAsSubAgenda(triA.id); // leaves Triage -> clears baseline
+    await press(controller, { sequence: 'F2' }); // re-enter Triage with fresh baseline (including triA)
+    await press(controller, { sequence: 'l' }); // triage Two -> Now -> triggers triage-finish
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+    if (controller.ui.inputMode.kind === 'triage-finish') {
+      expect(controller.ui.inputMode.baselineNowIds).toContain(triA.id);
+      expect(controller.ui.inputMode.newNowIds).toHaveLength(1);
+    }
+    const promptFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 30 },
+        controller.settings.keybindings,
+      ),
+    );
+    expect(promptFrame).toContain('z: undo triage');
+  });
 });

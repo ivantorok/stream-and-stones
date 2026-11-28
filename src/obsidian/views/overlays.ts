@@ -730,12 +730,22 @@ export function getContextualHints(
       { key: k('history.undo'), label: 'undo' },
     ];
   }
+  if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId) {
+    return [
+      { key: 'r', label: 'replace' },
+      { key: 'a/Enter', label: 'append' },
+      { key: k('history.undo'), label: 'undo' },
+    ];
+  }
   const selected = snapshot.timeline[host.selectedIndex];
   if (host.searchQuery) {
     return [
       { key: `${k('view.searchNext')}/${k('view.searchPrev')}`, label: 'match' },
       { key: 'Esc', label: 'clear' },
-      { key: 'Enter', label: 'open' },
+      {
+        key: selected?.kind === 'ghost' ? k('ghost.materialize') : k('task.openEdit'),
+        label: selected?.kind === 'ghost' ? 'fill' : 'open',
+      },
     ];
   }
   if (selected?.kind === 'ghost') {
@@ -910,7 +920,7 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
       title: 'Brain Dump & Triage',
       rows: [
         ['Enter', 'Capture thought (type "done" to finish)'],
-        ['Esc', 'Exit input → Normal mode (then 2/3, i to type)'],
+        ['Esc', `Exit input → Normal mode (then ${k('phase.triage')}/${k('phase.agenda')}, i to type)`],
         ['Esc Esc', 'Finish Dump → Triage / Agenda'],
         [k('triage.later', 2), 'Triage → Later'],
         [k('triage.now', 2), 'Triage → Now'],
@@ -932,7 +942,12 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         [k('task.rename'), 'Rename task'],
         [`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')}`, 'Toggle done / Clear done / Remove'],
         [k('task.defer'), 'Defer to Later'],
-        [k('task.openEdit', 2), 'Open note / Materialize ghost'],
+        [
+          k('task.openEdit', 2) === k('ghost.materialize', 2)
+            ? k('task.openEdit', 2)
+            : `${k('task.openEdit')} / ${k('ghost.materialize', 2)}`,
+          'Open note / Materialize ghost',
+        ],
         [`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`, 'Open task as sub-agenda / Back'],
         [k('agenda.export'), 'Export Agenda to standalone .md'],
         [`${k('agenda.loadFile')} / ${k('triage.loadFile')}`, 'Load .md file → Agenda / Triage'],

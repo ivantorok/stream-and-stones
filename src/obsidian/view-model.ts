@@ -230,6 +230,8 @@ export class ObsidianViewModel {
     } else {
       this.subAgendaStack = [...this.subAgendaStack, taskId];
     }
+    this.pendingTriagePrompt = null;
+    this.triageBaselineNowIds = null;
     if (this.engine.state.phase !== 'agenda') {
       await this.engine.setPhase('agenda');
     }
@@ -723,15 +725,21 @@ export class ObsidianViewModel {
     return this.engine.state.tasks[taskId] ?? task;
   }
 
-  async reorderLiquid(taskId: string, delta: -1 | 1): Promise<void> {
+  async reorderLiquid(
+    taskId: string,
+    delta: -1 | 1,
+    keyLabels?: { readonly setStoneTimeKey?: string; readonly toggleStoneKey?: string },
+  ): Promise<void> {
     const state = this.engine.state;
     const target = state.tasks[taskId];
     if (!target) {
       return;
     }
     if (target.anchored) {
+      const timeKey = keyLabels?.setStoneTimeKey ?? 'S';
+      const toggleKey = keyLabels?.toggleStoneKey ?? 's';
       this.setTransientStatus(
-        'Stones are ordered chronologically by due time (press S to reschedule or s to unanchor).',
+        `Stones are ordered chronologically by due time (press ${timeKey} to reschedule or ${toggleKey} to unanchor).`,
       );
       return;
     }
@@ -986,9 +994,9 @@ export class ObsidianViewModel {
     }
   }
 
-  async deferToLater(taskId: string): Promise<void> {
+  async deferToLater(taskId: string, subAgendaBackKey = '<'): Promise<void> {
     if (!this.engine.state.nowOrder.includes(taskId)) {
-      this.setTransientStatus('Subtask is not in root Now agenda (< to return).');
+      this.setTransientStatus(`Subtask is not in root Now agenda (${subAgendaBackKey} to return).`);
       return;
     }
     const title = this.engine.state.tasks[taskId]?.title ?? taskId;

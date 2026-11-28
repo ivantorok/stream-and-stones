@@ -415,6 +415,7 @@ function renderInspector(
   taskMap: ReadonlyMap<string, TaskNode>,
   slot: TimelineSlot | undefined,
   cols: number,
+  keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
   timeOptions?: TimeFormatOptions,
 ): string[] {
   if (!slot) {
@@ -422,11 +423,12 @@ function renderInspector(
   }
 
   if (slot.kind === 'ghost') {
+    const fillKeys = formatActionKeyLabel(keybindings, 'ghost.materialize', 2, ' or ');
     return [
       horizontalRule(cols),
       `${ANSI.yellow}${ANSI.bold}${truncate(`Inspector — Ephemeral Ghost Slot (${slot.durationMinutes}m)`, cols)}${ANSI.reset}`,
       `${ANSI.gray}${truncate(`Window: ${formatHHMM(slot.start, timeOptions)} - ${formatHHMM(slot.end, timeOptions)} · Precedes stone: ${slot.beforeStoneTaskId}`, cols)}${ANSI.reset}`,
-      `${ANSI.gray}${truncate('Press m or Enter to materialize into a flat .md task file.', cols)}${ANSI.reset}`,
+      `${ANSI.gray}${truncate(`Press ${fillKeys} to materialize into a flat .md task file.`, cols)}${ANSI.reset}`,
     ];
   }
 
@@ -534,7 +536,7 @@ function renderAgendaPhase(
 
   const taskMap = ui.showInspector ? toTaskMap(Object.values(state.tasks)) : null;
   const inspectorLines = ui.showInspector && taskMap
-    ? renderInspector(taskMap, slots[ui.selectedIndex], cols, timeOptions)
+    ? renderInspector(taskMap, slots[ui.selectedIndex], cols, keybindings, timeOptions)
     : [];
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
   const maxTextWidth = Math.max(10, cols - 4);
@@ -827,7 +829,7 @@ function renderHelpOverlay(
       '',
       `${ANSI.bold}Phase 1 — Brain Dump:${ANSI.reset}`,
       `${padKey('Enter')}Capture thought immediately to a flat .md file`,
-      `${padKey('Esc')}Exit typing → Normal mode (then 2/3/L/q/?, i to type)`,
+      `${padKey('Esc')}Exit typing → Normal mode (then ${k('phase.triage')}/${k('phase.agenda')}/${k('drawer.later')}/${k('app.quit')}/${k('overlay.help')}, i to type)`,
       `${padKey('Ctrl+w / ^u')}Delete last word / Clear line`,
       `${padKey('"done"/Esc Esc')}Finish Brain Dump → Triage / Agenda (or ^d)`,
       '',
@@ -1091,7 +1093,7 @@ function renderFooter(
 
   let hints: string;
   if (ui.inputMode.kind === 'triage-finish') {
-    hints = 'r: replace (archive snapshot) · a/Enter: append · u: undo triage';
+    hints = `r: replace (archive snapshot) · a/Enter: append · ${k('history.undo')}: undo triage`;
   } else if (ui.inputMode.kind === 'confirm-quit') {
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
   } else if (ui.inputMode.kind === 'load-file') {
@@ -1133,7 +1135,10 @@ function renderFooter(
     const selected = slots[ui.selectedIndex];
     const doneLabel = selected?.kind === 'task' && selected.task.status === 'done' ? 'todo' : 'done';
     if (ui.searchQuery) {
-      hints = `/${ui.searchQuery} · ${k('view.searchNext')}/${k('view.searchPrev')}: match · Esc: clear · Enter: open/fill · ${k('overlay.help')}: keys`;
+      const openOrFillKey =
+        selected?.kind === 'ghost' ? k('ghost.materialize') : k('task.openEdit');
+      const openOrFillLabel = selected?.kind === 'ghost' ? 'fill' : 'open';
+      hints = `/${ui.searchQuery} · ${k('view.searchNext')}/${k('view.searchPrev')}: match · Esc: clear · ${openOrFillKey}: ${openOrFillLabel} · ${k('overlay.help')}: keys`;
     } else if (selected?.kind === 'ghost') {
       hints = `${k('ghost.materialize', 2)}: fill gap · ${navPair}: nav · ${k('view.search')}: find · ${k('task.quickAdd')}: add · ${k('history.undo')}: undo · ${k('overlay.help')}: keys · ${k('app.quit')}: quit`;
     } else if (selected?.kind === 'task' && selected.anchored) {

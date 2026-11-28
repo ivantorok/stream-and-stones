@@ -646,4 +646,71 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
     expect(machine.state.tasks[parent.id]?.links).toContain(headOnly.id);
     expect(machine.state.tasks[parent.id]?.links).not.toContain(bodyB.id);
   });
+
+  it('skips fenced code blocks above real subtasks during addSubtaskToParent and reorderSubtaskInParent (087)', () => {
+    const machine = new CoreStateMachine({
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    const parent = machine.captureThought('Docs Parent', at(16, 0));
+    const childA = machine.captureThought('Child A', at(16, 0));
+    const childB = machine.captureThought('Child B', at(16, 0));
+
+    // Code block appears BEFORE the real task list and mentions both Child A and Child B
+    const fencedExample = [
+      '````markdown',
+      '```',
+      `- [[${childA.id}|Fence Example A]]`,
+      `- [[${childB.id}|Fence Example B]]`,
+      '```',
+      '````',
+    ].join('\n');
+
+    const body = [
+      '# Docs Parent',
+      '',
+      fencedExample,
+      '',
+      `- [ ] [[${childA.id}|Child A]]`,
+      `- [ ] [[${childB.id}|Child B]]`,
+      '',
+    ].join('\n');
+    machine.updateTaskBody(parent.id, body);
+
+    // 1. Insert new subtask directly after Child A -> must go after real list item, NOT inside fence
+    const inserted = machine.addSubtaskToParent(
+      parent.id,
+      'Inserted Mid',
+      { afterTaskId: childA.id },
+      at(16, 5),
+    );
+    const bodyAfterInsert = machine.state.tasks[parent.id]!.body!;
+    expect(bodyAfterInsert).toContain(fencedExample);
+    expect(bodyAfterInsert).toContain(
+      `- [ ] [[${childA.id}|Child A]]\n- [ ] [[${inserted.id}|Inserted Mid]]\n- [ ] [[${childB.id}|Child B]]`,
+    );
+
+    // 2. Reorder Child B up above Inserted Mid -> swaps real lines, leaving code fence untouched
+    machine.reorderSubtaskInParent(parent.id, childB.id, -1);
+    const bodyAfterReorder = machine.state.tasks[parent.id]!.body!;
+    expect(bodyAfterReorder).toContain(fencedExample);
+    expect(bodyAfterReorder).toContain(
+      `- [ ] [[${childA.id}|Child A]]\n- [ ] [[${childB.id}|Child B]]\n- [ ] [[${inserted.id}|Inserted Mid]]`,
+    );
+
+    // 3. Inline-wikilink fallback also skips fenced code blocks
+    const inlineBody = [
+      '# Docs Parent',
+      '',
+      fencedExample,
+      '',
+      `Run [[${childA.id}]] then [[${childB.id}]] today.`,
+      '',
+    ].join('\n');
+    machine.updateTaskBody(parent.id, inlineBody);
+    machine.reorderSubtaskInParent(parent.id, childB.id, -1);
+    const bodyAfterInlineReorder = machine.state.tasks[parent.id]!.body!;
+    expect(bodyAfterInlineReorder).toContain(fencedExample);
+    expect(bodyAfterInlineReorder).toContain(`Run [[${childB.id}]] then [[${childA.id}]] today.`);
+  });
 });

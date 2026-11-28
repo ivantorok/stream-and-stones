@@ -94,8 +94,8 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
-  // Pending Triage Replace-vs-Append Prompt captures r/R/a/A/Enter/Escape
-  if (snapshot.pendingTriagePrompt) {
+  // Pending Triage Replace-vs-Append Prompt captures r/R/a/A/Enter/Escape on root Agenda
+  if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId) {
     if (!mod && !ev.altKey && (key === 'r' || key === 'R')) {
       ev.preventDefault();
       host.pendingFocusTarget = 'root';
@@ -648,8 +648,9 @@ function handleAgendaKeyDown(
       matchesDomAction(host, ev, 'task.openSubAgenda')
     ) {
       ev.preventDefault();
+      const fillKeys = formatActionKeyLabel(host.keybindings, 'ghost.materialize', 2, ' or ');
       host.viewModel.setTransientStatus(
-        'Ghost slot is ephemeral — press m or Enter to materialize it.',
+        `Ghost slot is ephemeral — press ${fillKeys} to materialize it.`,
       );
     }
     return;
@@ -673,7 +674,11 @@ function handleAgendaKeyDown(
       host.selectedSlotKey = `task:${task.id}`;
       host.pendingFocusTarget = 'root';
     }
-    host.runAsync(() => host.viewModel.reorderLiquid(task.id, 1));
+    const stoneKeyLabels = {
+      setStoneTimeKey: formatActionKeyLabel(host.keybindings, 'task.setStoneTime', 1),
+      toggleStoneKey: formatActionKeyLabel(host.keybindings, 'task.toggleStone', 1),
+    };
+    host.runAsync(() => host.viewModel.reorderLiquid(task.id, 1, stoneKeyLabels));
     return;
   }
 
@@ -683,7 +688,11 @@ function handleAgendaKeyDown(
       host.selectedSlotKey = `task:${task.id}`;
       host.pendingFocusTarget = 'root';
     }
-    host.runAsync(() => host.viewModel.reorderLiquid(task.id, -1));
+    const stoneKeyLabels = {
+      setStoneTimeKey: formatActionKeyLabel(host.keybindings, 'task.setStoneTime', 1),
+      toggleStoneKey: formatActionKeyLabel(host.keybindings, 'task.toggleStone', 1),
+    };
+    host.runAsync(() => host.viewModel.reorderLiquid(task.id, -1, stoneKeyLabels));
     return;
   }
 
@@ -754,7 +763,8 @@ function handleAgendaKeyDown(
       host.selectedSlotKey = null;
       host.pendingFocusTarget = 'root';
     }
-    host.runAsync(() => host.viewModel.deferToLater(task.id));
+    const backKey = formatActionKeyLabel(host.keybindings, 'subAgenda.back', 1);
+    host.runAsync(() => host.viewModel.deferToLater(task.id, backKey));
     return;
   }
 

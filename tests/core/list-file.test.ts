@@ -6,10 +6,12 @@ import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js'
 import {
   AGENDA_EXPORT_FRONTMATTER_TYPE,
   CoreStateMachine,
+  digestMarkdownForTasks,
   exportAgendaMarkdown,
   extractSingleLayerLinkedTaskIds,
   formatLinkFileLoadStatus,
   formatTimeline,
+  getDirectLinkedTaskIds,
   isAgendaExportMarkdown,
   isLinkListMarkdown,
   parseTaskMarkdown,
@@ -677,5 +679,72 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
     expect(parentOnDisk.duration).toBe(45);
     expect(parentOnDisk.extraFrontmatter).toEqual(['priority: urgent']);
     expect(parentOnDisk.links).toHaveLength(1);
+  });
+
+  it('respects nested CommonMark fenced code blocks and single-line inline backticks in digestion and link extraction (087)', () => {
+    const existingFake: TaskNode = {
+      id: 'fake-in-fence',
+      title: 'Fake In Fence',
+      status: 'todo',
+      anchored: false,
+      duration: 30,
+      links: [],
+    };
+    const existingReal: TaskNode = {
+      id: 'real-after',
+      title: 'Real After',
+      status: 'todo',
+      anchored: false,
+      duration: 30,
+      links: [],
+    };
+
+    const md = [
+      '# Docs With Nested Fences',
+      '',
+      '````markdown',
+      '```',
+      '- [ ] Should Not Materialize',
+      '- [ ] [[fake-in-fence]]',
+      '~~~',
+      '- [ ] Still Inside Four Backticks',
+      '```',
+      '````',
+      '',
+      '```inline``` followed by real list:',
+      '- [ ] [[real-after]]',
+      '- [ ] Brand New Real Todo',
+      '',
+    ].join('\n');
+
+    let seq = 0;
+    const digested = digestMarkdownForTasks(md, {
+      tasks: [existingFake, existingReal],
+      allocateId: (title) => `new-${++seq}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      materializeCheckboxWikilinks: true,
+    });
+
+    // Only the real tasks outside the nested fence are resolved/created
+    expect(digested.createdTasks.map((t) => t.title)).toEqual(['Brand New Real Todo']);
+    expect(digested.taskIds).toEqual(['real-after', digested.createdTasks[0]!.id]);
+    // Nested fence contents remain byte-for-byte untouched
+    expect(digested.digestedMarkdown).toContain('- [ ] Should Not Materialize\n');
+    expect(digested.digestedMarkdown).toContain('- [ ] Still Inside Four Backticks\n');
+    expect(digested.digestedMarkdown).toContain('- [ ] [[fake-in-fence]]\n');
+
+    // extractSingleLayerLinkedTaskIds & getDirectLinkedTaskIds ignore nested fence links too
+    const extracted = extractSingleLayerLinkedTaskIds(md, [existingFake, existingReal]);
+    expect(extracted.taskIds).toEqual(['real-after']);
+
+    const parentNode: TaskNode = {
+      id: 'parent-doc',
+      title: 'Docs With Nested Fences',
+      status: 'todo',
+      anchored: false,
+      duration: 30,
+      links: [],
+      body: md,
+    };
+    expect(getDirectLinkedTaskIds(parentNode, [existingFake, existingReal])).toEqual(['real-after']);
   });
 });

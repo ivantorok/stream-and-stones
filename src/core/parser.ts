@@ -20,11 +20,14 @@ export function extractWikilinks(markdownBody: string): string[] {
       const rest = (fenceMatch[2] ?? '').trim();
       const ch = marker[0] as '`' | '~';
       if (openFenceChar === null) {
-        openFenceChar = ch;
-        openFenceLen = marker.length;
-        continue;
-      }
-      if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
+        if (ch === '`' && rest.includes('`')) {
+          // Single-line inline backtick span at line start (not a CommonMark fenced block)
+        } else {
+          openFenceChar = ch;
+          openFenceLen = marker.length;
+          continue;
+        }
+      } else if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
         openFenceChar = null;
         openFenceLen = 0;
         continue;

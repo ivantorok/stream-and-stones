@@ -333,6 +333,7 @@ export class TuiController {
     this.ui.showLater = false;
     this.ui.searchQuery = '';
     this.ui.selectedIndex = 0;
+    this.triageBaselineNowIds = null;
     if (this.engine.state.phase !== 'agenda') {
       await this.engine.setPhase('agenda');
     }
@@ -707,7 +708,9 @@ export class TuiController {
   private async handleDumpInsertKey(key: KeyEvent): Promise<'continue' | 'quit'> {
     if (key.name === 'escape') {
       this.ui.dumpEditing = false;
-      this.setStatus('Normal mode — press 2 (Triage), 3 (Agenda), or i to write.');
+      const triageKey = formatActionKeyLabel(this.keybindings, 'phase.triage', 1);
+      const agendaKey = formatActionKeyLabel(this.keybindings, 'phase.agenda', 1);
+      this.setStatus(`Normal mode — press ${triageKey} (Triage), ${agendaKey} (Agenda), or i to write.`);
       return 'continue';
     }
 
@@ -1586,7 +1589,8 @@ export class TuiController {
         this.matchesAction(key, 'task.openEdit') ||
         this.matchesAction(key, 'task.openSubAgenda')
       ) {
-        this.setStatus('Ghost slot is ephemeral — press m or Enter to materialize it.');
+        const fillKeys = formatActionKeyLabel(this.keybindings, 'ghost.materialize', 2, ' or ');
+        this.setStatus(`Ghost slot is ephemeral — press ${fillKeys} to materialize it.`);
       }
       return 'continue';
     }
@@ -1631,7 +1635,8 @@ export class TuiController {
 
     if (this.matchesAction(key, 'task.defer')) {
       if (!this.engine.state.nowOrder.includes(task.id)) {
-        this.setStatus('Subtask is not in root Now agenda (< to return).');
+        const backKey = formatActionKeyLabel(this.keybindings, 'subAgenda.back', 1);
+        this.setStatus(`Subtask is not in root Now agenda (${backKey} to return).`);
         return 'continue';
       }
       await this.engine.deferNowToLater(task.id);
@@ -1641,11 +1646,12 @@ export class TuiController {
 
     if (this.matchesAction(key, 'agenda.remove')) {
       const subParentId = this.getActiveSubAgendaParentId();
+      const undoKey = formatActionKeyLabel(this.keybindings, 'history.undo', 1);
       await this.engine.removeFromAgenda(task.id, subParentId);
       this.setStatus(
         subParentId
-          ? `Removed "${task.title}" from sub-agenda (u to undo).`
-          : `Removed "${task.title}" from Agenda (u to undo).`,
+          ? `Removed "${task.title}" from sub-agenda (${undoKey} to undo).`
+          : `Removed "${task.title}" from Agenda (${undoKey} to undo).`,
       );
       return 'continue';
     }
@@ -1713,7 +1719,11 @@ export class TuiController {
       this.matchesAction(key, 'task.reorderUp')
     ) {
       if (task.anchored) {
-        this.setStatus('Stones are ordered chronologically by due time (press S to reschedule or s to unanchor).');
+        const timeKey = formatActionKeyLabel(this.keybindings, 'task.setStoneTime', 1);
+        const toggleKey = formatActionKeyLabel(this.keybindings, 'task.toggleStone', 1);
+        this.setStatus(
+          `Stones are ordered chronologically by due time (press ${timeKey} to reschedule or ${toggleKey} to unanchor).`,
+        );
         return 'continue';
       }
       const delta: 1 | -1 = this.matchesAction(key, 'task.reorderDown') ? 1 : -1;

@@ -420,7 +420,36 @@ function cleanPlainTodoText(raw: string): string {
 
 const PLAIN_CHECKBOX_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.+?)\s*$/;
 const BULLET_LINE_REGEX = /^\s*[-*+]\s+/;
-const CODE_FENCE_LINE_REGEX = /^[ \t]*(`{3,}|~{3,})/;
+const CODE_FENCE_LINE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+
+interface CodeFenceState {
+  char: '`' | '~' | null;
+  len: number;
+}
+
+function advanceCodeFenceState(line: string, state: CodeFenceState): boolean {
+  const fenceMatch = CODE_FENCE_LINE_REGEX.exec(line);
+  if (!fenceMatch) {
+    return state.char !== null;
+  }
+  const marker = fenceMatch[1]!;
+  const rest = (fenceMatch[2] ?? '').trim();
+  const ch = marker[0] as '`' | '~';
+  if (state.char === null) {
+    if (ch === '`' && rest.includes('`')) {
+      return false;
+    }
+    state.char = ch;
+    state.len = marker.length;
+    return true;
+  }
+  if (ch === state.char && marker.length >= state.len && rest.length === 0) {
+    state.char = null;
+    state.len = 0;
+    return true;
+  }
+  return true;
+}
 
 function serializeYamlLinksInline(links: readonly string[]): string {
   if (links.length === 0) {
@@ -775,16 +804,12 @@ export function digestMarkdownForTasks(
   };
 
   const parts = body.split(/(\r?\n)/);
-  let inCodeFence = false;
+  const fenceState: CodeFenceState = { char: null, len: 0 };
   let bodyChanged = false;
 
   for (let i = 0; i < parts.length; i += 2) {
     const line = parts[i]!;
-    if (CODE_FENCE_LINE_REGEX.test(line)) {
-      inCodeFence = !inCodeFence;
-      continue;
-    }
-    if (inCodeFence) {
+    if (advanceCodeFenceState(line, fenceState)) {
       continue;
     }
 
@@ -982,26 +1007,9 @@ export function extractDigestCandidateTargets(markdown: string): string[] {
     }
   };
 
-  let openFenceChar: '`' | '~' | null = null;
-  let openFenceLen = 0;
+  const fenceState: CodeFenceState = { char: null, len: 0 };
   for (const line of body.split(/\r?\n/)) {
-    const fenceMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      const rest = (fenceMatch[2] ?? '').trim();
-      const ch = marker[0] as '`' | '~';
-      if (openFenceChar === null) {
-        openFenceChar = ch;
-        openFenceLen = marker.length;
-        continue;
-      }
-      if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
-        openFenceChar = null;
-        openFenceLen = 0;
-        continue;
-      }
-    }
-    if (openFenceChar !== null) {
+    if (advanceCodeFenceState(line, fenceState)) {
       continue;
     }
 
@@ -1072,13 +1080,9 @@ export function extractSingleLayerLinkedTaskIds(
     taskIds.push(resolved.id);
   };
 
-  let inCodeFence = false;
+  const fenceState: CodeFenceState = { char: null, len: 0 };
   for (const line of body.split(/\r?\n/)) {
-    if (CODE_FENCE_LINE_REGEX.test(line)) {
-      inCodeFence = !inCodeFence;
-      continue;
-    }
-    if (inCodeFence) {
+    if (advanceCodeFenceState(line, fenceState)) {
       continue;
     }
     const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
@@ -1135,13 +1139,9 @@ export function getDirectLinkedTaskIds(
   };
 
   if (parentTask.body) {
-    let inCodeFence = false;
+    const fenceState: CodeFenceState = { char: null, len: 0 };
     for (const line of parentTask.body.split(/\r?\n/)) {
-      if (CODE_FENCE_LINE_REGEX.test(line)) {
-        inCodeFence = !inCodeFence;
-        continue;
-      }
-      if (inCodeFence) {
+      if (advanceCodeFenceState(line, fenceState)) {
         continue;
       }
       const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);

@@ -386,6 +386,7 @@ export class StreamAndStonesViewRenderer {
 
   updateOptions(options: Partial<StreamAndStonesRendererOptions>): void {
     let keybindingsChanged = false;
+    const prevHasLoadFile = Boolean(this.onLoadFile);
     if (options.mobile !== undefined || options.swipeThresholdPx !== undefined) {
       this.mobile = sanitizeMobileGestures(
         { ...this.mobile, ...(options.mobile ?? {}) },
@@ -431,15 +432,17 @@ export class StreamAndStonesViewRenderer {
     if ('onShowTaskMenu' in options) {
       this.onShowTaskMenu = options.onShowTaskMenu;
     }
+    const loadFileChanged = prevHasLoadFile !== Boolean(this.onLoadFile);
     if (!this.disposed && this.dom.rootEl) {
       this.dom.rootEl.classList.toggle('sns-no-hover-actions', !this.mouse.enableHoverActions);
       const snapshot = this.viewModel.getSnapshot();
       refreshKeyhintsInPlace(this.host, snapshot);
+      const shouldRebuild = keybindingsChanged || loadFileChanged;
       if (
         this.helpOpen ||
-        (keybindingsChanged && !this.hasOpenInlineEditor() && !this.isDraggingCard)
+        (shouldRebuild && !this.hasOpenInlineEditor() && !this.isDraggingCard)
       ) {
-        this.render(snapshot, keybindingsChanged);
+        this.render(snapshot, shouldRebuild);
       }
     }
   }

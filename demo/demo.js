@@ -441,11 +441,13 @@
         const rest = (fenceMatch[2] ?? "").trim();
         const ch = marker[0];
         if (openFenceChar === null) {
-          openFenceChar = ch;
-          openFenceLen = marker.length;
-          continue;
-        }
-        if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
+          if (ch === "`" && rest.includes("`")) {
+          } else {
+            openFenceChar = ch;
+            openFenceLen = marker.length;
+            continue;
+          }
+        } else if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
           openFenceChar = null;
           openFenceLen = 0;
           continue;
@@ -1140,7 +1142,30 @@
   }
   var PLAIN_CHECKBOX_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.+?)\s*$/;
   var BULLET_LINE_REGEX = /^\s*[-*+]\s+/;
-  var CODE_FENCE_LINE_REGEX = /^[ \t]*(`{3,}|~{3,})/;
+  var CODE_FENCE_LINE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+  function advanceCodeFenceState(line, state) {
+    const fenceMatch = CODE_FENCE_LINE_REGEX.exec(line);
+    if (!fenceMatch) {
+      return state.char !== null;
+    }
+    const marker = fenceMatch[1];
+    const rest = (fenceMatch[2] ?? "").trim();
+    const ch = marker[0];
+    if (state.char === null) {
+      if (ch === "`" && rest.includes("`")) {
+        return false;
+      }
+      state.char = ch;
+      state.len = marker.length;
+      return true;
+    }
+    if (ch === state.char && marker.length >= state.len && rest.length === 0) {
+      state.char = null;
+      state.len = 0;
+      return true;
+    }
+    return true;
+  }
   function serializeYamlLinksInline(links) {
     if (links.length === 0) {
       return "links: []";
@@ -1411,15 +1436,11 @@
       return { text: nextText, modified };
     };
     const parts = body.split(/(\r?\n)/);
-    let inCodeFence = false;
+    const fenceState = { char: null, len: 0 };
     let bodyChanged = false;
     for (let i = 0; i < parts.length; i += 2) {
       const line = parts[i];
-      if (CODE_FENCE_LINE_REGEX.test(line)) {
-        inCodeFence = !inCodeFence;
-        continue;
-      }
-      if (inCodeFence) {
+      if (advanceCodeFenceState(line, fenceState)) {
         continue;
       }
       const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
@@ -1542,26 +1563,9 @@
         targets.push(trimmed);
       }
     };
-    let openFenceChar = null;
-    let openFenceLen = 0;
+    const fenceState = { char: null, len: 0 };
     for (const line of body.split(/\r?\n/)) {
-      const fenceMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
-      if (fenceMatch) {
-        const marker = fenceMatch[1];
-        const rest = (fenceMatch[2] ?? "").trim();
-        const ch = marker[0];
-        if (openFenceChar === null) {
-          openFenceChar = ch;
-          openFenceLen = marker.length;
-          continue;
-        }
-        if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
-          openFenceChar = null;
-          openFenceLen = 0;
-          continue;
-        }
-      }
-      if (openFenceChar !== null) {
+      if (advanceCodeFenceState(line, fenceState)) {
         continue;
       }
       const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
@@ -1599,13 +1603,9 @@
       ids.push(resolved.id);
     };
     if (parentTask.body) {
-      let inCodeFence = false;
+      const fenceState = { char: null, len: 0 };
       for (const line of parentTask.body.split(/\r?\n/)) {
-        if (CODE_FENCE_LINE_REGEX.test(line)) {
-          inCodeFence = !inCodeFence;
-          continue;
-        }
-        if (inCodeFence) {
+        if (advanceCodeFenceState(line, fenceState)) {
           continue;
         }
         const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
@@ -2418,7 +2418,7 @@
   var CHECKBOX_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/;
   var LIST_WIKILINK_LINE_REGEX = /^\s*[-*+]\s+(?:\[[ xX]\]\s+)?\[\[/;
   var BODY_CODE_FENCE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
-  function advanceCodeFenceState(line, state) {
+  function advanceCodeFenceState2(line, state) {
     const fenceMatch = BODY_CODE_FENCE_REGEX.exec(line);
     if (!fenceMatch) {
       return state.char !== null;
@@ -2427,6 +2427,9 @@
     const rest = (fenceMatch[2] ?? "").trim();
     const ch = marker[0];
     if (state.char === null) {
+      if (ch === "`" && rest.includes("`")) {
+        return false;
+      }
       state.char = ch;
       state.len = marker.length;
       return true;
@@ -2458,7 +2461,7 @@
       let changed = false;
       for (let i = 0; i < parts.length; i += 2) {
         const line = parts[i];
-        if (advanceCodeFenceState(line, fenceState)) {
+        if (advanceCodeFenceState2(line, fenceState)) {
           continue;
         }
         const match = line.match(CHECKBOX_LINE_REGEX);
@@ -2526,7 +2529,7 @@
       const fenceState = { char: null, len: 0 };
       for (let i = 0; i < bodyParts.length; i += 2) {
         const line = bodyParts[i];
-        if (advanceCodeFenceState(line, fenceState) || !line.includes("[[")) {
+        if (advanceCodeFenceState2(line, fenceState) || !line.includes("[[")) {
           continue;
         }
         const nextLine = line.replace(
@@ -2579,8 +2582,13 @@
     const hasTrailingNewline = baseBody.endsWith("\n");
     const lines = baseBody.replace(/\r?\n$/, "").split(/\r?\n/);
     const findLineIndexForTaskId = (targetId) => {
+      const fenceState = { char: null, len: 0 };
       for (let i = 0; i < lines.length; i++) {
-        const lineLinks = extractWikilinks(lines[i]);
+        const line = lines[i];
+        if (advanceCodeFenceState2(line, fenceState)) {
+          continue;
+        }
+        const lineLinks = extractWikilinks(line);
         for (const link of lineLinks) {
           if (resolveLinkedTask(link, allTasks)?.id === targetId) {
             return i;
@@ -2605,7 +2613,20 @@
         insertAtIdx = idx;
       }
     }
-    const useCheckbox = anchorIdx !== -1 ? CHECKBOX_LINE_REGEX.test(lines[anchorIdx]) : lines.some((l) => CHECKBOX_LINE_REGEX.test(l) && extractWikilinks(l).length > 0);
+    let hasCheckboxLinkOutsideFence = false;
+    if (anchorIdx === -1) {
+      const cbFenceState = { char: null, len: 0 };
+      for (const line of lines) {
+        if (advanceCodeFenceState2(line, cbFenceState)) {
+          continue;
+        }
+        if (CHECKBOX_LINE_REGEX.test(line) && extractWikilinks(line).length > 0) {
+          hasCheckboxLinkOutsideFence = true;
+          break;
+        }
+      }
+    }
+    const useCheckbox = anchorIdx !== -1 ? CHECKBOX_LINE_REGEX.test(lines[anchorIdx]) : hasCheckboxLinkOutsideFence;
     const checkChar = newTaskStatus === "done" ? "x" : " ";
     const newLine = useCheckbox ? `- [${checkChar}] [[${newTaskId}|${newTaskTitle}]]` : `- [[${newTaskId}|${newTaskTitle}]]`;
     if (insertAtIdx !== -1) {
@@ -2626,8 +2647,13 @@
     const lines = body.replace(/\r?\n$/, "").split(/\r?\n/);
     let idxA = -1;
     let idxB = -1;
+    const lineFenceState = { char: null, len: 0 };
     for (let i = 0; i < lines.length; i++) {
-      const lineLinks = extractWikilinks(lines[i]);
+      const line = lines[i];
+      if (advanceCodeFenceState2(line, lineFenceState)) {
+        continue;
+      }
+      const lineLinks = extractWikilinks(line);
       if (lineLinks.length !== 1) {
         continue;
       }
@@ -2644,23 +2670,31 @@
       lines[idxB] = temp;
       return lines.join("\n") + (hasTrailingNewline ? "\n" : "");
     }
-    const matches = Array.from(body.matchAll(/\[\[([^[\]]+)\]\]/g));
     let matchA = null;
     let matchB = null;
-    for (const m of matches) {
-      const inner = m[1] ?? "";
-      const target = ((inner.split("|")[0] ?? "").split("#")[0] ?? "").trim();
-      const resolvedId = resolveLinkedTask(target, allTasks)?.id;
-      if (resolvedId === taskIdA && !matchA) {
-        matchA = m;
-      } else if (resolvedId === taskIdB && !matchB) {
-        matchB = m;
+    const inlineParts = body.split(/(\r?\n)/);
+    const inlineFenceState = { char: null, len: 0 };
+    let offset = 0;
+    for (let i = 0; i < inlineParts.length; i++) {
+      const segment = inlineParts[i];
+      if (i % 2 === 0 && !advanceCodeFenceState2(segment, inlineFenceState) && segment.includes("[[")) {
+        for (const m of segment.matchAll(/\[\[([^[\]]+)\]\]/g)) {
+          const inner = m[1] ?? "";
+          const target = ((inner.split("|")[0] ?? "").split("#")[0] ?? "").trim();
+          const resolvedId = resolveLinkedTask(target, allTasks)?.id;
+          if (resolvedId === taskIdA && !matchA && m.index !== void 0) {
+            matchA = { index: offset + m.index, text: m[0] };
+          } else if (resolvedId === taskIdB && !matchB && m.index !== void 0) {
+            matchB = { index: offset + m.index, text: m[0] };
+          }
+        }
       }
+      offset += segment.length;
     }
-    if (matchA && matchB && matchA.index !== void 0 && matchB.index !== void 0) {
+    if (matchA && matchB) {
       const first = matchA.index < matchB.index ? matchA : matchB;
       const second = matchA.index < matchB.index ? matchB : matchA;
-      return body.slice(0, first.index) + second[0] + body.slice(first.index + first[0].length, second.index) + first[0] + body.slice(second.index + second[0].length);
+      return body.slice(0, first.index) + second.text + body.slice(first.index + first.text.length, second.index) + first.text + body.slice(second.index + second.text.length);
     }
     return body;
   }
@@ -2696,29 +2730,10 @@
   function filterBodyLinesOutsideCodeFences(body, keepLine) {
     const hasTrailingNewline = body.endsWith("\n");
     const rawLines = body.replace(/\r?\n$/, "").split(/\r?\n/);
-    let openFenceChar = null;
-    let openFenceLen = 0;
+    const fenceState = { char: null, len: 0 };
     const keptLines = [];
     for (const line of rawLines) {
-      const fenceMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
-      if (fenceMatch) {
-        const marker = fenceMatch[1];
-        const rest = (fenceMatch[2] ?? "").trim();
-        const ch = marker[0];
-        if (openFenceChar === null) {
-          openFenceChar = ch;
-          openFenceLen = marker.length;
-          keptLines.push(line);
-          continue;
-        }
-        if (ch === openFenceChar && marker.length >= openFenceLen && rest.length === 0) {
-          openFenceChar = null;
-          openFenceLen = 0;
-          keptLines.push(line);
-          continue;
-        }
-      }
-      if (openFenceChar !== null) {
+      if (advanceCodeFenceState2(line, fenceState)) {
         keptLines.push(line);
         continue;
       }
@@ -5730,6 +5745,8 @@
       } else {
         this.subAgendaStack = [...this.subAgendaStack, taskId];
       }
+      this.pendingTriagePrompt = null;
+      this.triageBaselineNowIds = null;
       if (this.engine.state.phase !== "agenda") {
         await this.engine.setPhase("agenda");
       }
@@ -6135,15 +6152,17 @@
       }
       return this.engine.state.tasks[taskId] ?? task;
     }
-    async reorderLiquid(taskId, delta) {
+    async reorderLiquid(taskId, delta, keyLabels) {
       const state = this.engine.state;
       const target = state.tasks[taskId];
       if (!target) {
         return;
       }
       if (target.anchored) {
+        const timeKey = keyLabels?.setStoneTimeKey ?? "S";
+        const toggleKey = keyLabels?.toggleStoneKey ?? "s";
         this.setTransientStatus(
-          "Stones are ordered chronologically by due time (press S to reschedule or s to unanchor)."
+          `Stones are ordered chronologically by due time (press ${timeKey} to reschedule or ${toggleKey} to unanchor).`
         );
         return;
       }
@@ -6373,9 +6392,9 @@
         this.emit();
       }
     }
-    async deferToLater(taskId) {
+    async deferToLater(taskId, subAgendaBackKey = "<") {
       if (!this.engine.state.nowOrder.includes(taskId)) {
-        this.setTransientStatus("Subtask is not in root Now agenda (< to return).");
+        this.setTransientStatus(`Subtask is not in root Now agenda (${subAgendaBackKey} to return).`);
         return;
       }
       const title = this.engine.state.tasks[taskId]?.title ?? taskId;
@@ -6973,7 +6992,7 @@
       host.runAsync(() => host.viewModel.redo());
       return;
     }
-    if (snapshot.pendingTriagePrompt) {
+    if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId) {
       if (!mod && !ev.altKey && (key === "r" || key === "R")) {
         ev.preventDefault();
         host.pendingFocusTarget = "root";
@@ -7419,8 +7438,9 @@
         host.openGhostEditor(selected);
       } else if (matchesDomAction(host, ev, "task.reorderDown") || matchesDomAction(host, ev, "task.reorderUp") || matchesDomAction(host, ev, "task.durationUp") || matchesDomAction(host, ev, "task.durationDown") || matchesDomAction(host, ev, "task.toggleStone") || matchesDomAction(host, ev, "task.setStoneTime") || matchesDomAction(host, ev, "task.done") || matchesDomAction(host, ev, "task.defer") || matchesDomAction(host, ev, "agenda.remove") || matchesDomAction(host, ev, "task.rename") || matchesDomAction(host, ev, "task.openEdit") || matchesDomAction(host, ev, "task.openSubAgenda")) {
         ev.preventDefault();
+        const fillKeys = formatActionKeyLabel(host.keybindings, "ghost.materialize", 2, " or ");
         host.viewModel.setTransientStatus(
-          "Ghost slot is ephemeral \u2014 press m or Enter to materialize it."
+          `Ghost slot is ephemeral \u2014 press ${fillKeys} to materialize it.`
         );
       }
       return;
@@ -7438,7 +7458,11 @@
         host.selectedSlotKey = `task:${task.id}`;
         host.pendingFocusTarget = "root";
       }
-      host.runAsync(() => host.viewModel.reorderLiquid(task.id, 1));
+      const stoneKeyLabels = {
+        setStoneTimeKey: formatActionKeyLabel(host.keybindings, "task.setStoneTime", 1),
+        toggleStoneKey: formatActionKeyLabel(host.keybindings, "task.toggleStone", 1)
+      };
+      host.runAsync(() => host.viewModel.reorderLiquid(task.id, 1, stoneKeyLabels));
       return;
     }
     if (matchesDomAction(host, ev, "task.reorderUp")) {
@@ -7447,7 +7471,11 @@
         host.selectedSlotKey = `task:${task.id}`;
         host.pendingFocusTarget = "root";
       }
-      host.runAsync(() => host.viewModel.reorderLiquid(task.id, -1));
+      const stoneKeyLabels = {
+        setStoneTimeKey: formatActionKeyLabel(host.keybindings, "task.setStoneTime", 1),
+        toggleStoneKey: formatActionKeyLabel(host.keybindings, "task.toggleStone", 1)
+      };
+      host.runAsync(() => host.viewModel.reorderLiquid(task.id, -1, stoneKeyLabels));
       return;
     }
     if (matchesDomAction(host, ev, "task.durationUp")) {
@@ -7510,7 +7538,8 @@
         host.selectedSlotKey = null;
         host.pendingFocusTarget = "root";
       }
-      host.runAsync(() => host.viewModel.deferToLater(task.id));
+      const backKey = formatActionKeyLabel(host.keybindings, "subAgenda.back", 1);
+      host.runAsync(() => host.viewModel.deferToLater(task.id, backKey));
       return;
     }
     if (matchesDomAction(host, ev, "task.openSubAgenda")) {
@@ -7574,7 +7603,7 @@
   function renderAgendaPhase(host, snapshot, focusTargets) {
     const section = host.el("div", "sns-agenda-section", void 0, { "data-role": "agenda-view" });
     const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
-    if (snapshot.pendingTriagePrompt) {
+    if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId) {
       const prompt = snapshot.pendingTriagePrompt;
       const banner = host.el("div", "sns-triage-prompt-banner", void 0, {
         "data-role": "triage-prompt-banner"
@@ -7749,7 +7778,8 @@
           {
             canMoveUp: liquidPos > 0,
             canMoveDown: liquidPos !== -1 && liquidPos < totalLiquids - 1,
-            inRootNowOrder: nowOrderSet.has(slot.task.id)
+            inRootNowOrder: nowOrderSet.has(slot.task.id),
+            isSubAgenda: Boolean(snapshot.activeSubAgendaParentId)
           },
           focusTargets
         );
@@ -7809,12 +7839,13 @@
       }
       case "defer": {
         const inRootNowOrder = reorder.inRootNowOrder ?? host.viewModel.engine.state.nowOrder.includes(slot.task.id);
+        const backKey = formatActionKeyLabel(host.keybindings, "subAgenda.back", 1);
         if (inRootNowOrder) {
           host.clearInlineEditors();
           host.selectedSlotKey = null;
           host.pendingFocusTarget = "root";
-          host.runAsync(() => host.viewModel.deferToLater(slot.task.id));
         }
+        host.runAsync(() => host.viewModel.deferToLater(slot.task.id, backKey));
         break;
       }
       case "toggle-stone": {
@@ -8328,7 +8359,7 @@
             host.runAsync(() => host.viewModel.removeFromAgenda(slot.task.id));
           },
           {
-            title: `Remove from Agenda (${k("agenda.remove")})`,
+            title: reorder.isSubAgenda ? `Remove from sub-agenda (${k("agenda.remove")})` : `Remove from Agenda (${k("agenda.remove")})`,
             extraAttrs: { "data-task-id": slot.task.id, "data-action": "remove" }
           }
         )
@@ -9404,12 +9435,22 @@
         { key: k("history.undo"), label: "undo" }
       ];
     }
+    if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId) {
+      return [
+        { key: "r", label: "replace" },
+        { key: "a/Enter", label: "append" },
+        { key: k("history.undo"), label: "undo" }
+      ];
+    }
     const selected = snapshot.timeline[host.selectedIndex];
     if (host.searchQuery) {
       return [
         { key: `${k("view.searchNext")}/${k("view.searchPrev")}`, label: "match" },
         { key: "Esc", label: "clear" },
-        { key: "Enter", label: "open" }
+        {
+          key: selected?.kind === "ghost" ? k("ghost.materialize") : k("task.openEdit"),
+          label: selected?.kind === "ghost" ? "fill" : "open"
+        }
       ];
     }
     if (selected?.kind === "ghost") {
@@ -9558,7 +9599,7 @@
         title: "Brain Dump & Triage",
         rows: [
           ["Enter", 'Capture thought (type "done" to finish)'],
-          ["Esc", "Exit input \u2192 Normal mode (then 2/3, i to type)"],
+          ["Esc", `Exit input \u2192 Normal mode (then ${k("phase.triage")}/${k("phase.agenda")}, i to type)`],
           ["Esc Esc", "Finish Dump \u2192 Triage / Agenda"],
           [k("triage.later", 2), "Triage \u2192 Later"],
           [k("triage.now", 2), "Triage \u2192 Now"],
@@ -9580,7 +9621,10 @@
           [k("task.rename"), "Rename task"],
           [`${k("task.done", 2)} / ${k("agenda.clearDone")} / ${k("agenda.remove")}`, "Toggle done / Clear done / Remove"],
           [k("task.defer"), "Defer to Later"],
-          [k("task.openEdit", 2), "Open note / Materialize ghost"],
+          [
+            k("task.openEdit", 2) === k("ghost.materialize", 2) ? k("task.openEdit", 2) : `${k("task.openEdit")} / ${k("ghost.materialize", 2)}`,
+            "Open note / Materialize ghost"
+          ],
           [`${k("task.openSubAgenda", 2)}  ${k("subAgenda.back", 2)}`, "Open task as sub-agenda / Back"],
           [k("agenda.export"), "Export Agenda to standalone .md"],
           [`${k("agenda.loadFile")} / ${k("triage.loadFile")}`, "Load .md file \u2192 Agenda / Triage"]
@@ -10389,6 +10433,7 @@
     }
     updateOptions(options) {
       let keybindingsChanged = false;
+      const prevHasLoadFile = Boolean(this.onLoadFile);
       if (options.mobile !== void 0 || options.swipeThresholdPx !== void 0) {
         this.mobile = sanitizeMobileGestures(
           { ...this.mobile, ...options.mobile ?? {} },
@@ -10431,12 +10476,14 @@
       if ("onShowTaskMenu" in options) {
         this.onShowTaskMenu = options.onShowTaskMenu;
       }
+      const loadFileChanged = prevHasLoadFile !== Boolean(this.onLoadFile);
       if (!this.disposed && this.dom.rootEl) {
         this.dom.rootEl.classList.toggle("sns-no-hover-actions", !this.mouse.enableHoverActions);
         const snapshot = this.viewModel.getSnapshot();
         refreshKeyhintsInPlace(this.host, snapshot);
-        if (this.helpOpen || keybindingsChanged && !this.hasOpenInlineEditor() && !this.isDraggingCard) {
-          this.render(snapshot, keybindingsChanged);
+        const shouldRebuild = keybindingsChanged || loadFileChanged;
+        if (this.helpOpen || shouldRebuild && !this.hasOpenInlineEditor() && !this.isDraggingCard) {
+          this.render(snapshot, shouldRebuild);
         }
       }
     }

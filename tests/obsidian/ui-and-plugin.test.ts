@@ -3096,4 +3096,161 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('dismisses Triage prompt on Sub-Agenda open, shows prompt keyhints, handles mobile Sub-Agenda defer swipe, and renders dynamic tooltips/hints/onLoadFile (087)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const now = at(9, 0);
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        tickIntervalMs: 60_000,
+        keybindings: {
+          'phase.triage': ['F2'],
+          'phase.agenda': ['F3'],
+          'history.undo': ['z'],
+          'ghost.materialize': ['g'],
+          'subAgenda.back': ['B'],
+          'task.setStoneTime': ['T'],
+          'task.toggleStone': ['p'],
+          'task.openEdit': ['e'],
+          'agenda.remove': ['Delete'],
+        },
+        mobile: {
+          agendaSwipeLeftAction: 'defer',
+          agendaSwipeRightAction: 'done',
+          swipeThresholdPx: 60,
+          dragStartSlopPx: 4,
+          touchEdgeGuardPx: 10,
+        },
+      }),
+      saveSettings: async () => {},
+      nowFn: () => now,
+      idGenerator: (() => {
+        let n = 0;
+        return () => `task-${++n}`;
+      })(),
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // 1. Seed baseline task + Stone (with Ghost gap) + subtask
+    await controller.viewModel.submitDumpLine('Parent Task');
+    await controller.viewModel.submitDumpLine('Stone Sync');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await controller.viewModel.anchorStone('task-2', '10:30', now);
+    await controller.viewModel.engine.addSubtaskToParent('task-1', 'Nested Child', {}, now);
+    await flushMicrotasks();
+
+    // 2. Check dynamic Ghost ephemeral status & Stone reorder status & Help overlay keys
+    const ghostIdx = controller.viewModel
+      .getSnapshot()
+      .timeline.findIndex((s) => s.kind === 'ghost');
+    expect(ghostIdx).toBeGreaterThanOrEqual(0);
+    for (let i = 0; i < ghostIdx; i++) {
+      container.dispatch('keydown', { key: 'j', target: container });
+    }
+    container.dispatch('keydown', { key: 'Delete', target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Ghost slot is ephemeral — press g to materialize it.',
+    );
+
+    // Move to Stone and try reorder -> uses dynamic task.setStoneTime ('T') & task.toggleStone ('p')
+    container.dispatch('keydown', { key: 'j', target: container });
+    container.dispatch('keydown', { key: 'J', shiftKey: true, target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Stones are ordered chronologically by due time (press T to reschedule or p to unanchor).',
+    );
+
+    // Help overlay shows configured Dump Normal phase keys & ghost.materialize ('g')
+    container.dispatch('keydown', { key: '?', target: container });
+    await flushMicrotasks();
+    const helpDialog = container.byRole('help-dialog');
+    const helpTexts = helpDialog.queryAll(() => true).map((el) => el.textContent ?? '');
+    expect(helpTexts.some((txt) => txt.includes('Normal mode (then F2/F3, i to type)'))).toBe(true);
+    expect(helpTexts).toContain('e / g');
+    container.dispatch('keydown', { key: 'Escape', target: container });
+    await flushMicrotasks();
+
+    // 3. updateOptions toggles Load .md file button dynamically
+    expect(
+      container.queryAll((el) => el.getAttribute('data-action') === 'agenda-load-file'),
+    ).toHaveLength(0);
+    mounted.updateOptions({ onLoadFile: () => {} });
+    expect(
+      container.queryAll((el) => el.getAttribute('data-action') === 'agenda-load-file'),
+    ).toHaveLength(1);
+    mounted.updateOptions({ onLoadFile: undefined });
+    expect(
+      container.queryAll((el) => el.getAttribute('data-action') === 'agenda-load-file'),
+    ).toHaveLength(0);
+
+    // 4. Trigger Triage Replace-vs-Append prompt and verify contextual footer keyhints
+    await controller.openPhase('dump');
+    await controller.viewModel.submitDumpLine('Newly Triaged');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await flushMicrotasks();
+
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).not.toBeNull();
+    const hintParts = container
+      .byRole('keyhints')
+      .queryAll(() => true)
+      .map((el) => el.textContent ?? '')
+      .filter(Boolean);
+    expect(hintParts).toEqual(['r', 'replace', 'a/Enter', 'append', 'z', 'undo']);
+
+    // 5. Opening Sub-Agenda dismisses pendingTriagePrompt cleanly & shows contextual Remove tooltip
+    await controller.viewModel.openSubAgenda('task-1');
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
+    expect(
+      container.queryAll((el) => el.getAttribute('data-role') === 'triage-prompt-banner'),
+    ).toHaveLength(0);
+
+    const subCard = container.queryOne(
+      (el) => el.classList.contains('sns-slot-card') && el.getAttribute('data-slot-kind') === 'task',
+    )!;
+    const removeBtn = subCard.queryOne(
+      (el) => el.getAttribute('data-action') === 'remove',
+    )!;
+    expect(removeBtn.title).toBe('Remove from sub-agenda (Delete)');
+
+    // 6. Mobile swipe left ('defer') on Sub-Agenda subtask surfaces truthful status with dynamic back key ('B')
+    subCard.dispatch('pointerdown', {
+      pointerId: 1,
+      pointerType: 'touch',
+      button: 0,
+      clientX: 200,
+      clientY: 100,
+      target: subCard,
+    });
+    subCard.dispatch('pointermove', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 110,
+      clientY: 100,
+    });
+    subCard.dispatch('pointerup', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 110,
+      clientY: 100,
+    });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Subtask is not in root Now agenda (B to return).',
+    );
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });
