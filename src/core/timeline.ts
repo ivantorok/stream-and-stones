@@ -1,6 +1,6 @@
 import { calculateRollupSummary, toTaskMap, type TaskCollection } from './graph.js';
 import { t, type Translator } from './i18n.js';
-import { formatHHMM, type TimeFormatOptions } from './time.js';
+import { formatHHMM, parseTimestampInTimeZone, type TimeFormatOptions } from './time.js';
 import type { GhostSlot, TaskNode, TaskSlot, TimelineSlot } from './types.js';
 
 const MS_PER_MINUTE = 60_000;
@@ -19,11 +19,11 @@ interface LiquidEntry {
   linkedTodoCount: number;
 }
 
-function parseStoneDueMs(task: TaskNode): number {
+function parseStoneDueMs(task: TaskNode, timeOptions?: TimeFormatOptions): number {
   if (!task.due) {
     throw new Error(`Anchored task "${task.id}" is missing a required "due" timestamp.`);
   }
-  const parsed = Date.parse(task.due);
+  const parsed = parseTimestampInTimeZone(task.due, timeOptions);
   if (Number.isNaN(parsed)) {
     throw new Error(`Anchored task "${task.id}" has an invalid "due" timestamp: "${task.due}".`);
   }
@@ -82,6 +82,7 @@ export function calculateTimeline(
   tasks: readonly TaskNode[],
   currentTime: Date,
   taskLookup?: TaskCollection,
+  timeOptions?: TimeFormatOptions,
 ): TimelineSlot[] {
   const nowMs = currentTime.getTime();
   if (Number.isNaN(nowMs)) {
@@ -102,10 +103,10 @@ export function calculateTimeline(
     const task = tasks[i]!;
     const isDone = task.status === 'done';
     if (task.anchored && !isDone) {
-      rawStones.push({ task, dueMs: parseStoneDueMs(task), index: i });
+      rawStones.push({ task, dueMs: parseStoneDueMs(task, timeOptions), index: i });
     } else {
       if (task.anchored) {
-        parseStoneDueMs(task);
+        parseStoneDueMs(task, timeOptions);
       }
       const summary = calculateRollupSummary(task.id, lookupMap);
       liquidTasks.push({

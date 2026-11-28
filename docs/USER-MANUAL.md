@@ -43,8 +43,8 @@ Type whatever is on your mind — one thought per line — and press **Enter**.
 You see one card at a time so you never feel overwhelmed by a wall of tasks:
 - **Swipe Right** (or click **Now →** / press `l` in TUI): put it in today's stream.
 - **Swipe Left** (or click **← Later** / press `h` in TUI): park it in your Later list — **without moving files into subfolders**.
-- Click **Accept All** (or press `A`) to send every remaining card straight to today's Agenda.
-- Remembered something new? Press **`a`** to quick-add it directly as the **next** card in Triage (or directly **below your cursor** in Agenda / Later).
+- Click **Accept All** (or press `A`) to send every remaining card straight to today's Agenda. When finishing Triage while tasks already exist in Agenda, you can choose **Replace** (automatically saving a dated `agenda-YYYY-MM-DD.md` snapshot first) or **Append**.
+- Remembered something new? Tap **`+ Add`** (or press `a`) to quick-add a thought or fuzzy-search and re-add any existing task directly as the **next** card in Triage (or directly **below your cursor** in Agenda / Later).
 - Changed your mind? Click **Undo** (or press `u`).
 
 ![Phase 2: Touch and pointer Swipe Triage](media/obsidian-02-swipe-triage.png)
@@ -58,9 +58,9 @@ Your day calculates itself automatically from the current clock:
 - Use **−** / **+** to adjust duration along the human-friendly scale (`1, 2, 5, 10, 15, 20, 25, 30, 45, 50m`, then `1h, 1.5h, 2h, 3h, 4h, 5h`).
 - Use **↑** / **↓** (or `K` / `J` in TUI) to reorder liquid tasks.
 - Click **✓** (or press `x` / `Space`) to mark a task done — completed tasks stay visible in place in the Agenda with **dimmed / italic / strikethrough** styling and their effective timeline duration collapsed to **`0m`** (preserving their saved & rollup durations in the `.md` file). Click **✓** (or press `x`) again to reopen a completed task, or press **`X`** (or run **Clear completed (done) tasks from Agenda**) to clear completed tasks from the Agenda view.
-- Click **↳** (or press `O` / `>`) on any task to open its direct `[[wikilinks]]` as a nested single-layer **Sub-Agenda** with a breadcrumb trail (`Agenda › Parent › Child`), and click **← Back** (or press `<` / `Backspace` / `Esc`) to return with your cursor restored on the parent task.
+- Click **↳** (or press `O` / `>`) on any task to open its direct `[[wikilinks]]` (including body checkbox links like `- [ ] [[Task Title]]`) as a nested single-layer **Sub-Agenda** with a breadcrumb trail (`Agenda › Parent › Child`), and click **← Back** (or press `<` / `Backspace` / `Esc`) to return with your cursor restored on the parent task.
 - Press **`E`** (or run **Export Agenda to standalone Markdown file**) to save the current Agenda or Sub-Agenda to `agenda-YYYY-MM-DD.md`, and press **`f`** / **`F`** (or run **Load active Markdown file into Agenda / Triage**) to load single-layer wikilinks from any `.md` note into Agenda or Triage with zero file movement.
-- Click **✎** to rename, **→** to defer to Later, or **Later N** in the header to pull deferred tasks back into today.
+- Tap **`+ Quick-add task`** (bottom of Agenda) or use the card's Local Menu (**`···`**) to rename, add a task below, add a linked subtask, defer to Later, remove from Agenda (with Undo), or open **Later N** in the header to pull deferred tasks back into today.
 
 ![Phase 3: Agenda showing Ghost gap, Stone meeting, and linked subtask Rollup](media/obsidian-03-agenda-stream-and-stones.png)
 
@@ -176,9 +176,9 @@ node dist/tui/cli.js ./tasks --show-settings
 3. In Obsidian, go to **Settings → Community Plugins**, enable **Stream & Stones**.
 4. Click the **waves icon** in the left ribbon (or open the Command Palette and run **Open Stream & Stones view**).
 5. Configurable settings (**Settings → Stream & Stones**):
-   - **Workspace & Core**: **Tasks folder** (default `StreamAndStones`, or empty for vault root), **Export folder** (default folder for standalone exported Agenda `.md` files), **Clock tick interval (ms)** (`1000–300000`, default `5000`), and **Default task duration (minutes)** (`1–1440`, default `30`).
+   - **Workspace & Core**: **Tasks folder** (default `StreamAndStones`, or empty for vault root), **Export folder** (default folder for standalone exported Agenda `.md` files), **Clock tick interval (ms)** (`1000–300000`, default `5000`), **Default task duration (minutes)** (`1–1440`, default `30`), and **Timezone** (`local` for host system time, or any IANA timezone such as `America/New_York` or `Europe/Berlin`).
    - **Desktop Mouse Controls**: Customizable single-click, double-click, middle-click, time-badge click actions, and toggleable hover action buttons (`enableHoverActions`).
-   - **Mobile Gestures**: Customizable **Triage swipe threshold (px)** (`24–300`, default `72`), **Swipe right / left actions** (`now` | `later` | `done` | `none`), **Touch edge guard (px)** (`0–100`, default `24`), **Two-tap title open on mobile**, **Mobile task title tap action** (`open-edit` | `open-sub-agenda`), **Agenda swipe right action** (`done` | `remove` | `defer` | `toggle-stone` | `open-sub-agenda` | `menu` | `none`, default `done`), **Agenda swipe left action** (default `remove`), **Agenda long-press action** (`menu` | `done` | `toggle-stone` | `rename` | `open-sub-agenda` | `none`, default `menu`), and **Minimal 5-Button Action Bar** (`>= 44×38px` generous buttons with Obsidian native Local Menu `···`).
+   - **Mobile Gestures**: Customizable **Triage swipe threshold (px)** (`24–300`, default `72`), **Swipe right / left actions** (`now` | `later` | `done` | `none`), **Touch edge guard (px)** (`0–100`, default `24`), **Two-tap title open on mobile**, **Mobile task title tap action** (`open-edit` | `open-sub-agenda`), **Agenda swipe right action** (`done` | `remove` | `defer` | `toggle-stone` | `open-sub-agenda` | `quick-add` | `menu` | `none`, default `done`), **Agenda swipe left action** (default `remove`), **Agenda long-press action** (`menu` | `done` | `toggle-stone` | `rename` | `open-sub-agenda` | `quick-add` | `none`, default `menu`), and **Minimal 5-Button Action Bar** (`>= 44×38px` generous buttons with Obsidian native Local Menu `···`).
    - **Keyboard Shortcuts**: Full keybinding customization with 1-click **Reset defaults**.
    - **Mobile Diagnostics & Benchmark**: Run the self-cleaning on-device UI & flash-storage benchmark (`stream-and-stones:run-mobile-benchmark`) and export `StreamAndStones-Mobile-Report.md` directly to your Vault.
 
@@ -207,7 +207,8 @@ links:
 ```
 
 ### Automatic Subtask Rollup Duration
-- Add any `[[subtask-id]]` wikilink in a task's body.
+- Add any `[[subtask-id]]` or `- [ ] [[Task Title]]` wikilink in a task's body.
+- Workspace ordering and active phase are persisted cleanly in a syncable plain-Markdown `stream-and-stones.md` file inside your tasks folder (zero hidden JSON sync conflicts).
 - Stream & Stones walks all reachable linked tasks with `status: todo` and dynamically sums their durations (`20m own + 15m + 15m = 50m`).
 - The calculated rollup is **never written back into the YAML** (your own `duration: 20` stays clean).
 - Circular links (`A → B → A`) are automatically detected and ignored without infinite loops.

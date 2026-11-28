@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_KEYBINDINGS,
   formatKeybindingList,
+  isValidTimeZone,
   parseKeybindingListInput,
   type ControlActionId,
   type MobileAgendaLongPressAction,
@@ -231,9 +232,24 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Language & timezone (prepared)')
+      .setName('Timezone')
       .setDesc(
-        `Currently English (${this.controller.settings.locale}) and local system timezone (${this.controller.settings.timeZone}). Settings schema is prepared for future locales and timezones.`,
+        `Use "local" for host system time, or any IANA timezone (e.g. America/New_York, Europe/Berlin, Asia/Tokyo). Language: English (${this.controller.settings.locale}).`,
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder(DEFAULT_OBSIDIAN_SETTINGS.timeZone)
+          .setValue(this.controller.settings.timeZone)
+          .onChange(async (value) => {
+            const trimmed = value.trim();
+            if (trimmed.length === 0) {
+              await this.controller.updateSettings({
+                timeZone: DEFAULT_OBSIDIAN_SETTINGS.timeZone,
+              });
+            } else if (isValidTimeZone(trimmed)) {
+              await this.controller.updateSettings({ timeZone: trimmed });
+            }
+          }),
       );
 
     const mouseHeading = containerEl.ownerDocument.createElement('h3');

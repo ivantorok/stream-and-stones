@@ -1,5 +1,5 @@
 import { DEFAULT_LOCALE, type LocaleCode } from './i18n.js';
-import { DEFAULT_TIME_ZONE, type TimeZoneId } from './time.js';
+import { DEFAULT_TIME_ZONE, isValidTimeZone, type TimeZoneId } from './time.js';
 import { DEFAULT_DURATION_MINUTES } from './types.js';
 
 export type ControlActionId =
@@ -190,7 +190,7 @@ export interface CoreSettings {
   readonly exportFolder: string;
   /** Prepared i18n locale identifier (`'en'` only for now). */
   readonly locale: LocaleCode;
-  /** Prepared timezone identifier (`'local'` only for now). */
+  /** Timezone identifier (`'local'` or any IANA zone such as `'America/New_York'`). */
   readonly timeZone: TimeZoneId;
   /** Live clock tick interval in milliseconds. */
   readonly tickIntervalMs: number;
@@ -655,10 +655,11 @@ export function sanitizeCoreSettings(
   const locale =
     typeof r.locale === 'string' && r.locale.trim().length > 0 ? r.locale.trim() : defaults.locale;
 
-  const timeZone =
+  const rawTimeZone =
     typeof r.timeZone === 'string' && r.timeZone.trim().length > 0
       ? r.timeZone.trim()
       : defaults.timeZone;
+  const timeZone = isValidTimeZone(rawTimeZone) ? rawTimeZone : defaults.timeZone;
 
   return {
     homeFolder: homeFolderRaw.trim(),

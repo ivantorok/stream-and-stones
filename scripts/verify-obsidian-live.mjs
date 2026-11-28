@@ -312,10 +312,17 @@ try {
     async function swipeCard(deltaX) {
       const card = document.querySelector('.sns-root [data-role="triage-card"]');
       if (!card) throw new Error('Missing triage card');
+      const taskId = card.getAttribute('data-task-id');
       card.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, clientX: 300, clientY: 200, button: 0, bubbles: true }));
       card.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 300 + deltaX, clientY: 200, bubbles: true }));
       card.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 300 + deltaX, clientY: 200, bubbles: true }));
-      await new Promise((r) => setTimeout(r, 120));
+      for (let w = 0; w < 30; w++) {
+        await new Promise((r) => setTimeout(r, 25));
+        const nextCard = document.querySelector('.sns-root [data-role="triage-card"]');
+        if (!nextCard || nextCard.getAttribute('data-task-id') !== taskId) {
+          break;
+        }
+      }
     }
 
     // 1. Review release notes -> Swipe Right (Now)
@@ -334,7 +341,7 @@ try {
 
   assert(
     triageResult.phase === 'agenda',
-    `Expected Agenda phase after triaging all 5 cards, got "${triageResult.phase}"`,
+    `Expected Agenda phase after triaging all 5 cards, got ${JSON.stringify(triageResult)}`,
   );
 
   const subfolders = obs(['folders', `folder=${tempFolder}`])
@@ -594,6 +601,47 @@ try {
       agendaQuickAdd.primaryBg &&
       agendaQuickAdd.primaryBg !== 'rgba(0, 0, 0, 0)',
     `Contextual quick-add in Agenda or primary button styling failed: ${JSON.stringify(agendaQuickAdd)}`,
+  );
+
+  // Verify 069 checkbox-wikilink + title matching in Sub-Agenda & 070 live IANA timezone switching
+  const subAgendaAndTzCheck = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    const firstId = vm.engine.state.nowOrder[0];
+    const laterTitle = vm.engine.state.tasks[vm.engine.state.laterOrder[1]]?.title ?? 'Read architecture essay';
+    await vm.updateTaskBody(firstId, '# Review release notes\\n\\n- [ ] [[' + laterTitle + ']]\\n');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const openSubBtn = document.querySelector('.sns-root [data-action="open-sub-agenda"][data-task-id="' + firstId + '"]');
+    if (!openSubBtn) throw new Error('Missing open-sub-agenda button');
+    openSubBtn.click();
+    await new Promise((r) => setTimeout(r, 80));
+
+    const subTitles = [...document.querySelectorAll('.sns-root .sns-slot-title')].map((el) => el.textContent);
+    document.querySelector('.sns-root [data-action="sub-agenda-back"]')?.click();
+    await new Promise((r) => setTimeout(r, 80));
+    await vm.undo(); // restore firstId body
+    await new Promise((r) => setTimeout(r, 80));
+
+    const prevTz = plugin.controller.settings.timeZone;
+    await plugin.controller.updateSettings({ timeZone: 'Asia/Tokyo' });
+    await new Promise((r) => setTimeout(r, 80));
+    const tokyoClock = document.querySelector('.sns-root [data-role="clock"]')?.textContent ?? '';
+    const expectedTokyo = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Tokyo',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(vm.getNow());
+    await plugin.controller.updateSettings({ timeZone: prevTz });
+    await new Promise((r) => setTimeout(r, 80));
+
+    return JSON.stringify({ laterTitle, subTitles, tokyoClock, expectedTokyo });
+  `);
+  assert(
+    subAgendaAndTzCheck.subTitles.includes(subAgendaAndTzCheck.laterTitle) &&
+      subAgendaAndTzCheck.tokyoClock === subAgendaAndTzCheck.expectedTokyo,
+    `069 Sub-Agenda checkbox/title match or 070 IANA timezone check failed: ${JSON.stringify(subAgendaAndTzCheck)}`,
   );
 
   // 8. 1-Click Ghost Materialization in real DOM + Undo deletes .md file and restores Ghost

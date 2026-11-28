@@ -7,7 +7,13 @@ import {
 } from '../../core/index.js';
 import type { DomElement, DomPointerEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
-import { isClientXAtScreenEdge, isTouchEdgeGesture, type RendererHost } from './dom-utils.js';
+import {
+  isClientXAtScreenEdge,
+  isTouchEdgeGesture,
+  safeReleasePointerCapture,
+  safeSetPointerCapture,
+  type RendererHost,
+} from './dom-utils.js';
 import { renderInlineRenameForm } from './phase-agenda.js';
 
 /**
@@ -294,7 +300,7 @@ export function renderSwipeCard(
       dragLock = 'horizontal';
       host.isDraggingCard = true;
       card.classList.add('is-dragging');
-      card.setPointerCapture?.(ev.pointerId);
+      safeSetPointerCapture(card, ev.pointerId);
     }
 
     if (dragLock !== 'horizontal') {
@@ -336,7 +342,7 @@ export function renderSwipeCard(
 
     if (wasHorizontal) {
       host.isDraggingCard = false;
-      card.releasePointerCapture?.(pointerId);
+      safeReleasePointerCapture(card, pointerId);
       if (committed) {
         // Keep the committed card gliding off-axis until Vault write + re-render swaps to the next card
         // (avoids a snap-back flicker on slower mobile flash storage)

@@ -5,6 +5,7 @@ import {
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
   parseDueInput,
+  parseTimestampInTimeZone,
   t,
   type EngineState,
   type GhostSlot,
@@ -12,6 +13,8 @@ import {
   type SingleLayerLinkResult,
   type TaskNode,
   type TaskStatus,
+  type TimeFormatOptions,
+  type TimeZoneId,
   type WorkflowPhase,
 } from '../core/index.js';
 import type { PersistentEngine } from '../adapters/persistent-engine.js';
@@ -110,10 +113,12 @@ export class ObsidianViewModel {
   private pendingTriagePrompt: PendingTriagePrompt | null = null;
   private lastEmittedMinuteMs: number | null = null;
   private lastEmittedState: EngineState | null = null;
+  private lastEmittedTimeZone: TimeZoneId | null = null;
   private cachedDerived: {
     readonly state: EngineState;
     readonly minuteMs: number;
     readonly subAgendaKey: string;
+    readonly timeZone: TimeZoneId;
     readonly now: Date;
     readonly nowFormatted: string;
     readonly triageCard: TaskNode | null;
@@ -128,6 +133,7 @@ export class ObsidianViewModel {
     readonly state: EngineState;
     readonly minuteMs: number;
     readonly subAgendaKey: string;
+    readonly timeZone: TimeZoneId;
     readonly canUndo: boolean;
     readonly canRedo: boolean;
     readonly warnings: readonly string[];
@@ -157,6 +163,7 @@ export class ObsidianViewModel {
     const snapshot = this.getSnapshot();
     this.lastEmittedMinuteMs = snapshot.now.getTime();
     this.lastEmittedState = this.engine.state;
+    this.lastEmittedTimeZone = this.engine.timeZone;
     listener(snapshot);
     return () => {
       this.listeners.delete(listener);
@@ -167,9 +174,14 @@ export class ObsidianViewModel {
     const snapshot = this.getSnapshot();
     this.lastEmittedMinuteMs = snapshot.now.getTime();
     this.lastEmittedState = this.engine.state;
+    this.lastEmittedTimeZone = this.engine.timeZone;
     for (const listener of this.listeners) {
       listener(snapshot);
     }
+  }
+
+  refresh(): void {
+    this.emit();
   }
 
   private setStatus(message: string | null, tone: 'info' | 'error' = 'info'): void {
@@ -253,14 +265,19 @@ export class ObsidianViewModel {
     this.emit();
   }
 
+  get timeOptions(): TimeFormatOptions {
+    return this.engine.timeOptions;
+  }
+
   getNow(): Date {
-    return floorToMinute(this.nowFn());
+    return floorToMinute(this.nowFn(), this.timeOptions);
   }
 
   getSnapshot(): ObsidianViewSnapshot {
     const state = this.engine.state;
     this.pruneSubAgendaStack(state);
     const subAgendaKey = this.subAgendaStack.join('\0');
+    const timeZone = this.engine.timeZone;
     const activeSubAgendaParentId =
       this.subAgendaStack.length > 0 ? this.subAgendaStack[this.subAgendaStack.length - 1]! : null;
     const now = this.getNow();
@@ -274,6 +291,7 @@ export class ObsidianViewModel {
       cached.state === state &&
       cached.minuteMs === minuteMs &&
       cached.subAgendaKey === subAgendaKey &&
+      cached.timeZone === timeZone &&
       cached.canUndo === canUndo &&
       cached.canRedo === canRedo &&
       cached.warnings === this.warnings &&
@@ -289,12 +307,14 @@ export class ObsidianViewModel {
       derived === null ||
       derived.state !== state ||
       derived.minuteMs !== minuteMs ||
-      derived.subAgendaKey !== subAgendaKey
+      derived.subAgendaKey !== subAgendaKey ||
+      derived.timeZone !== timeZone
     ) {
       const rawSlots = activeSubAgendaParentId
         ? this.engine.getSubAgendaTimeline(activeSubAgendaParentId, now)
         : this.engine.getTimeline(now);
 
+      const timeOpts = this.timeOptions;
       const timeline: ObsidianTimelineSlotView[] = rawSlots.map((slot) => {
         if (slot.kind === 'ghost') {
           return {
@@ -302,8 +322,8 @@ export class ObsidianViewModel {
             ghost: slot,
             start: slot.start,
             end: slot.end,
-            startFormatted: formatHHMM(slot.start),
-            endFormatted: formatHHMM(slot.end),
+            startFormatted: formatHHMM(slot.start, timeOpts),
+            endFormatted: formatHHMM(slot.end, timeOpts),
             durationMinutes: slot.durationMinutes,
           };
         }
@@ -312,8 +332,8 @@ export class ObsidianViewModel {
           task: slot.task,
           start: slot.start,
           end: slot.end,
-          startFormatted: formatHHMM(slot.start),
-          endFormatted: formatHHMM(slot.end),
+          startFormatted: formatHHMM(slot.start, timeOpts),
+          endFormatted: formatHHMM(slot.end, timeOpts),
           ownDurationMinutes: slot.task.duration,
           rollupDurationMinutes: slot.durationMinutes,
           linkedTodoCount: slot.linkedTodoCount ?? 0,
@@ -348,8 +368,9 @@ export class ObsidianViewModel {
         state,
         minuteMs,
         subAgendaKey,
+        timeZone,
         now,
-        nowFormatted: formatHHMM(now),
+        nowFormatted: formatHHMM(now, timeOpts),
         triageCard,
         triageCount: state.triageQueue.length,
         triageUpcoming,
@@ -384,6 +405,7 @@ export class ObsidianViewModel {
       state,
       minuteMs,
       subAgendaKey,
+      timeZone,
       canUndo,
       canRedo,
       warnings: this.warnings,
@@ -398,12 +420,16 @@ export class ObsidianViewModel {
 
   /**
    * Triggers a timeline recalculation for present-time primacy ticks.
-   * Skips redundant work when the floored minute and engine state are unchanged,
+   * Skips redundant work when the floored minute, timezone, and engine state are unchanged,
    * eliminating ~92% of idle CPU/DOM churn on mobile and desktop.
    */
   tick(): void {
     const minuteMs = this.getNow().getTime();
-    if (minuteMs === this.lastEmittedMinuteMs && this.engine.state === this.lastEmittedState) {
+    if (
+      minuteMs === this.lastEmittedMinuteMs &&
+      this.engine.state === this.lastEmittedState &&
+      this.engine.timeZone === this.lastEmittedTimeZone
+    ) {
       return;
     }
     this.emit();
@@ -820,17 +846,21 @@ export class ObsidianViewModel {
         const slot = slots.find((s) => s.kind === 'task' && s.task.id === taskId);
         refDate = slot?.kind === 'task' ? slot.start : now;
       }
-      const dueIso = parseDueInput(rawDueInput, refDate);
+      const dueIso = parseDueInput(rawDueInput, refDate, this.timeOptions);
+      const hhmm = formatHHMM(
+        new Date(parseTimestampInTimeZone(dueIso, this.timeOptions)),
+        this.timeOptions,
+      );
       let emitted = false;
       await this.engine.setAnchored(taskId, true, dueIso, () => {
         emitted = true;
         const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-        this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+        this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
         this.emit();
       });
       if (!emitted) {
         const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-        this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+        this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
         this.emit();
       }
     } catch (err) {

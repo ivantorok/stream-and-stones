@@ -120,14 +120,26 @@ async function setPhoneViewport(width, height, deviceScaleFactor = 3, enableTouc
 }
 
 async function dispatchTouchSwipe(startX, startY, endX, endY, steps = 2) {
+  let zoom = 1;
+  try {
+    const rawZoom = evalObs(
+      `return (() => { try { return require('electron').webFrame.getZoomFactor(); } catch { return 1; } })()`,
+    );
+    if (typeof rawZoom === 'number' && rawZoom > 0.2 && rawZoom < 5) {
+      zoom = rawZoom;
+    }
+  } catch {
+    zoom = 1;
+  }
+  const toCdp = (v) => Math.round(v / zoom);
   cdp('Input.dispatchTouchEvent', {
     type: 'touchStart',
-    touchPoints: [{ x: Math.round(startX), y: Math.round(startY), id: 0 }],
+    touchPoints: [{ x: toCdp(startX), y: toCdp(startY), id: 0 }],
   });
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
-    const x = Math.round(startX + (endX - startX) * t);
-    const y = Math.round(startY + (endY - startY) * t);
+    const x = toCdp(startX + (endX - startX) * t);
+    const y = toCdp(startY + (endY - startY) * t);
     cdp('Input.dispatchTouchEvent', {
       type: 'touchMove',
       touchPoints: [{ x, y, id: 0 }],
@@ -137,7 +149,7 @@ async function dispatchTouchSwipe(startX, startY, endX, endY, steps = 2) {
     type: 'touchEnd',
     touchPoints: [],
   });
-  await sleep(120);
+  await sleep(150);
 }
 
 if (!opts.skipDeploy) {
@@ -426,6 +438,30 @@ try {
     obs(['dev:screenshot', `path=${resolve(opts.screenshotsDir, 'mobile-02-triage.png')}`]);
   }
 
+  // 5b2. 068 Triage touch Quick-Add button (+ Add) -> creates thought as next card, then Undo cleanly
+  const triageTouchAdd = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const addBtn = document.querySelector('.sns-root [data-action="triage-add"]');
+    if (!addBtn) throw new Error('Missing 068 triage-add touch button');
+    addBtn.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const appendInput = document.querySelector('.sns-root [data-role="append-input"]');
+    if (!appendInput) throw new Error('triage-add did not open append-input');
+    appendInput.value = 'Mobile triage touch add';
+    appendInput.dispatchEvent(new Event('input', { bubbles: true }));
+    appendInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 150));
+    const countAfterAdd = plugin.controller.viewModel.getSnapshot().triageCount;
+    await plugin.controller.viewModel.undo();
+    await new Promise((r) => setTimeout(r, 150));
+    const countAfterUndo = plugin.controller.viewModel.getSnapshot().triageCount;
+    return JSON.stringify({ countAfterAdd, countAfterUndo });
+  `);
+  assert(
+    triageTouchAdd.countAfterAdd === 6 && triageTouchAdd.countAfterUndo === 5,
+    `068 Triage touch Quick-Add failed: ${JSON.stringify(triageTouchAdd)}`,
+  );
+
   // 5c. 3 real CDP touch swipes Right (Now) + 2 real CDP touch swipes Left (Later)
   for (let i = 0; i < 3; i++) {
     await dispatchTouchSwipe(110, triageCardCenter.cy, 290, triageCardCenter.cy, 2);
@@ -497,13 +533,15 @@ try {
       return r.right > cardRect.right + 2 || r.left < cardRect.left - 2;
     }).length;
 
-    // Tapping task-menu (···) opens Obsidian native Local Menu with clear actions
+    // Tapping task-menu (···) opens Obsidian native Local Menu with clear actions (including 068 Add options)
     taskMenuBtn?.click();
     await new Promise((r) => setTimeout(r, 60));
     const menuEl = document.querySelector('.menu');
     const menuItems = [...(menuEl?.querySelectorAll('.menu-item') ?? [])];
     const renameItem = menuItems.find((el) => el.textContent?.includes('Rename'));
-    const hasLocalMenu = Boolean(menuEl && renameItem);
+    const hasAddBelow = menuItems.some((el) => el.textContent?.includes('Add task below'));
+    const hasAddSubtask = menuItems.some((el) => el.textContent?.includes('Add linked subtask'));
+    const hasLocalMenu = Boolean(menuEl && renameItem && hasAddBelow && hasAddSubtask);
 
     // Clicking Rename… in Local Menu opens the full-width inline rename editor
     renameItem?.click();
@@ -528,6 +566,51 @@ try {
     await new Promise((r) => setTimeout(r, 80));
     const restoredSelectedId = document.querySelector('.sns-root .sns-slot-card.is-selected')?.getAttribute('data-task-id');
 
+    // Verify 068 Agenda bottom touch Quick-Add button (+ Quick-add task) and 069 checkbox/title sub-agenda resolution
+    const agendaAddBtn = document.querySelector('.sns-root [data-action="agenda-quick-add"]');
+    if (!agendaAddBtn) throw new Error('Missing 068 agenda-quick-add button');
+    agendaAddBtn.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const agendaAppendInput = document.querySelector('.sns-root [data-role="append-input"]');
+    if (!agendaAppendInput) throw new Error('agenda-quick-add did not open append-input');
+    agendaAppendInput.value = 'Mobile agenda touch add';
+    agendaAppendInput.dispatchEvent(new Event('input', { bubbles: true }));
+    agendaAppendInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 150));
+    const agendaAddInserted = plugin.controller.engine.state.nowOrder.some(
+      (id) => plugin.controller.engine.state.tasks[id]?.title === 'Mobile agenda touch add',
+    );
+    await plugin.controller.viewModel.undo();
+    await new Promise((r) => setTimeout(r, 150));
+
+    const laterTitle =
+      plugin.controller.engine.state.tasks[plugin.controller.engine.state.laterOrder[0]]?.title ?? '';
+    await plugin.controller.viewModel.updateTaskBody(
+      secondTaskId,
+      '# ' + (plugin.controller.engine.state.tasks[secondTaskId]?.title ?? '') + '\\n\\n- [ ] [[' + laterTitle + ']]\\n',
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    const selForSub = document.querySelector('.sns-root .sns-slot-card[data-task-id="' + secondTaskId + '"]');
+    if (!selForSub?.classList.contains('is-selected')) {
+      selForSub?.querySelector('button.sns-slot-title')?.click();
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    const subMenuBtn = document.querySelector('.sns-root .sns-slot-card[data-task-id="' + secondTaskId + '"] [data-action="task-menu"]');
+    subMenuBtn?.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const openSubMenuItem = [...document.querySelectorAll('.menu .menu-item')].find((el) =>
+      el.textContent?.includes('Open sub-agenda'),
+    );
+    openSubMenuItem?.click();
+    for (let w = 0; w < 10 && document.querySelector('.suggestion-bg, .menu'); w++) {
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    const checkboxSubTitles = [...document.querySelectorAll('.sns-root .sns-slot-title')].map((el) => el.textContent);
+    document.querySelector('.sns-root [data-action="sub-agenda-back"]')?.click();
+    await new Promise((r) => setTimeout(r, 80));
+    await plugin.controller.viewModel.undo(); // restore secondTaskId body
+    await new Promise((r) => setTimeout(r, 80));
+
     const firstCard = document.querySelector('.sns-root .sns-slot-card');
     const firstRect = firstCard?.getBoundingClientRect();
     const firstTaskId = firstCard?.getAttribute('data-task-id');
@@ -540,6 +623,9 @@ try {
       actionButtonsCount,
       hasTaskMenuBtn,
       hasLocalMenu,
+      agendaAddInserted,
+      checkboxSubMatched: checkboxSubTitles.includes(laterTitle),
+      menuStillOpen: Boolean(document.querySelector('.suggestion-bg, .menu')),
       minBtnWidth,
       minBtnHeight,
       actionsBelowTitle,
@@ -559,6 +645,9 @@ try {
       agendaTouchAudit.actionButtonsCount <= 5 &&
       agendaTouchAudit.hasTaskMenuBtn &&
       agendaTouchAudit.hasLocalMenu &&
+      agendaTouchAudit.agendaAddInserted &&
+      agendaTouchAudit.checkboxSubMatched &&
+      !agendaTouchAudit.menuStillOpen &&
       agendaTouchAudit.minBtnWidth >= 44 &&
       agendaTouchAudit.minBtnHeight >= 38 &&
       agendaTouchAudit.actionsBelowTitle &&

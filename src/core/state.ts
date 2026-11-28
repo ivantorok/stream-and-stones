@@ -14,7 +14,14 @@ import {
   reconcileEngineState,
   type WorkspaceMeta,
 } from './ports.js';
-import { formatLocalIsoDateTime } from './time.js';
+import {
+  DEFAULT_TIME_ZONE,
+  formatLocalIsoDateTime,
+  isValidTimeZone,
+  parseTimestampInTimeZone,
+  type TimeFormatOptions,
+  type TimeZoneId,
+} from './time.js';
 import { calculateTimeline } from './timeline.js';
 import {
   cloneTaskNode,
@@ -66,6 +73,8 @@ export interface CoreStateMachineOptions {
   maxHistorySize?: number;
   /** Default duration (minutes, 1..1440) for newly created tasks (defaults to 30). */
   defaultDurationMinutes?: number;
+  /** Timezone identifier (`'local'` or any IANA zone) used for task IDs, Stone anchors, and timelines. */
+  timeZone?: TimeZoneId;
 }
 
 interface MutableEngineState {
@@ -403,16 +412,34 @@ export class CoreStateMachine {
   private readonly idGenerator: (title: string, timestamp: Date) => string;
   private readonly maxHistorySize: number;
   private _defaultDurationMinutes: number;
+  private _timeZone: TimeZoneId;
 
   constructor(options: CoreStateMachineOptions = {}) {
     this.current = options.initialState ? cloneStateDeep(options.initialState) : createEmptyState();
+    this._timeZone =
+      options.timeZone && isValidTimeZone(options.timeZone)
+        ? options.timeZone.trim()
+        : DEFAULT_TIME_ZONE;
     this.idGenerator =
-      options.idGenerator ?? ((title, timestamp) => generateTaskId(title, timestamp));
+      options.idGenerator ??
+      ((title, timestamp) => generateTaskId(title, timestamp, undefined, this.timeOptions));
     this.maxHistorySize = Math.max(
       0,
       Math.floor(options.maxHistorySize ?? DEFAULT_MAX_HISTORY_SIZE),
     );
     this._defaultDurationMinutes = clampDefaultDuration(options.defaultDurationMinutes);
+  }
+
+  get timeZone(): TimeZoneId {
+    return this._timeZone;
+  }
+
+  get timeOptions(): TimeFormatOptions {
+    return { timeZone: this._timeZone };
+  }
+
+  setTimeZone(timeZone: TimeZoneId): void {
+    this._timeZone = isValidTimeZone(timeZone) ? timeZone.trim() : DEFAULT_TIME_ZONE;
   }
 
   get defaultDurationMinutes(): number {
@@ -989,7 +1016,7 @@ export class CoreStateMachine {
       if (!due) {
         throw new Error(`Setting anchored=true on task "${taskId}" requires a "due" timestamp.`);
       }
-      if (Number.isNaN(Date.parse(due))) {
+      if (Number.isNaN(parseTimestampInTimeZone(due, this.timeOptions))) {
         throw new Error(`Invalid "due" timestamp for task "${taskId}": "${due}".`);
       }
       if (existing.anchored && existing.due === due) {
@@ -1028,7 +1055,7 @@ export class CoreStateMachine {
     if (!slot || slot.kind !== 'task') {
       throw new Error(`Task "${taskId}" is not on the active Agenda timeline.`);
     }
-    const dueIso = formatLocalIsoDateTime(slot.start);
+    const dueIso = formatLocalIsoDateTime(slot.start, this.timeOptions);
     return this.setAnchored(taskId, true, dueIso);
   }
 
@@ -1326,9 +1353,11 @@ export class CoreStateMachine {
       }
     }
     const allTasks = Object.values(this.current.tasks);
-    const slots = calculateTimeline(agendaTasks, currentTime, allTasks);
+    const timeOptions = options?.timeOptions ?? this.timeOptions;
+    const slots = calculateTimeline(agendaTasks, currentTime, allTasks, timeOptions);
     return buildAgendaExportMarkdown({
       ...options,
+      timeOptions,
       slots,
       exportedAt: currentTime,
     });
@@ -1353,7 +1382,7 @@ export class CoreStateMachine {
         directTasks.push(child);
       }
     }
-    return calculateTimeline(directTasks, currentTime, allTasks);
+    return calculateTimeline(directTasks, currentTime, allTasks, this.timeOptions);
   }
 
   /**
@@ -1373,7 +1402,7 @@ export class CoreStateMachine {
     if (!slot || slot.kind !== 'task') {
       throw new Error(`Task "${taskId}" is not on the active sub-agenda timeline.`);
     }
-    const dueIso = formatLocalIsoDateTime(slot.start);
+    const dueIso = formatLocalIsoDateTime(slot.start, this.timeOptions);
     return this.setAnchored(taskId, true, dueIso);
   }
 
@@ -1530,9 +1559,11 @@ export class CoreStateMachine {
   ): string {
     const parent = this.current.tasks[parentTaskId];
     const slots = this.getSubAgendaTimeline(parentTaskId, currentTime);
+    const timeOptions = options?.timeOptions ?? this.timeOptions;
     return buildAgendaExportMarkdown({
       title: parent?.title,
       ...options,
+      timeOptions,
       slots,
       exportedAt: currentTime,
     });
@@ -1550,6 +1581,6 @@ export class CoreStateMachine {
       }
     }
     const allTasks = Object.values(this.current.tasks);
-    return calculateTimeline(agendaTasks, currentTime, allTasks);
+    return calculateTimeline(agendaTasks, currentTime, allTasks, this.timeOptions);
   }
 }

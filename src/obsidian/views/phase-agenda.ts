@@ -21,6 +21,8 @@ import {
   isClientXAtScreenEdge,
   isCoarseTouchDevice,
   isTouchEdgeGesture,
+  safeReleasePointerCapture,
+  safeSetPointerCapture,
   slotKey,
   type RendererDomRefs,
   type RendererHost,
@@ -396,6 +398,7 @@ export function renderTaskCard(
     'data-status': slot.task.status,
     'data-anchored': String(slot.anchored),
     'data-selected': String(isSelected),
+    'data-ignore-swipe': 'true',
   });
 
   let activePointerId: number | null = null;
@@ -427,7 +430,7 @@ export function renderTaskCard(
     }
   });
 
-  const main = host.el('div', 'sns-slot-main');
+  const main = host.el('div', 'sns-slot-main', undefined, { 'data-ignore-swipe': 'true' });
   const timeBtn = host.el(
     'button',
     'sns-slot-time',
@@ -436,6 +439,7 @@ export function renderTaskCard(
       'data-role': 'slot-time',
       'data-action': 'reschedule-anchor',
       'data-task-id': slot.task.id,
+      'data-ignore-swipe': 'true',
     },
   );
   host.dom.slotTimeEls.push(timeBtn);
@@ -485,6 +489,7 @@ export function renderTaskCard(
     const titleBtn = host.el('button', 'sns-slot-title', slot.task.title, {
       'data-action': 'open-task',
       'data-task-id': slot.task.id,
+      'data-ignore-swipe': 'true',
     });
     titleBtn.type = 'button';
     titleBtn.title = `Open ${slot.task.id}.md (Enter / o)`;
@@ -864,7 +869,7 @@ export function renderTaskCard(
 
   card.appendChild(actions);
 
-  // Touch and pointer gestures: long-press and horizontal swipe with scroll protection
+  // Touch and pointer gestures: long-press and horizontal swipe with scroll & drawer protection
   card.addEventListener(
     'touchstart',
     (ev: { touches?: ArrayLike<{ clientX: number }>; stopPropagation?: () => void }) => {
@@ -878,6 +883,7 @@ export function renderTaskCard(
         return;
       }
       activeTouchAllowed = true;
+      ev.stopPropagation?.();
     },
   );
 
@@ -887,20 +893,28 @@ export function renderTaskCard(
       if (!activeTouchAllowed) {
         return;
       }
+      ev.stopPropagation?.();
       if (dragLock === 'horizontal') {
-        ev.stopPropagation?.();
         ev.preventDefault?.();
       }
     },
   );
 
-  card.addEventListener('touchend', () => {
+  card.addEventListener('touchend', (ev: { stopPropagation?: () => void }) => {
+    if (!activeTouchAllowed) {
+      return;
+    }
     activeTouchAllowed = false;
+    ev.stopPropagation?.();
   });
 
-  card.addEventListener('touchcancel', () => {
+  card.addEventListener('touchcancel', (ev: { stopPropagation?: () => void }) => {
+    if (!activeTouchAllowed) {
+      return;
+    }
     activeTouchAllowed = false;
     clearLongPress();
+    ev.stopPropagation?.();
   });
 
   card.addEventListener('pointerdown', (ev: DomPointerEvent) => {
@@ -922,6 +936,7 @@ export function renderTaskCard(
       return;
     }
 
+    ev.stopPropagation?.();
     activePointerId = ev.pointerId;
     startX = ev.clientX;
     startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
@@ -951,6 +966,7 @@ export function renderTaskCard(
     if (activePointerId === null || ev.pointerId !== activePointerId) {
       return;
     }
+    ev.stopPropagation?.();
     lastClientX = ev.clientX;
     lastClientY = typeof ev.clientY === 'number' ? ev.clientY : lastClientY;
     const dx = ev.clientX - startX;
@@ -974,7 +990,7 @@ export function renderTaskCard(
       }
       dragLock = 'horizontal';
       card.classList.add('is-dragging');
-      card.setPointerCapture?.(ev.pointerId);
+      safeSetPointerCapture(card, ev.pointerId);
     }
 
     if (dragLock === 'horizontal') {
@@ -996,7 +1012,7 @@ export function renderTaskCard(
     dragLock = 'pending';
 
     if (wasHorizontal) {
-      card.releasePointerCapture?.(pointerId);
+      safeReleasePointerCapture(card, pointerId);
       card.classList.remove('is-dragging', 'swipe-right-active', 'swipe-left-active');
       card.style.transform = '';
 

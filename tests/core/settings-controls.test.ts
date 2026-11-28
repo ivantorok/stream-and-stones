@@ -113,15 +113,20 @@ describe('Custom UI/UX control & workspace settings (Core, TUI, Obsidian Desktop
     expect(sanitized.mobile.tapTitleAction).toBe('open-sub-agenda');
 
     const sanitizedWithQuickAdd = sanitizeCoreSettings({
+      timeZone: 'America/New_York',
       mobile: {
         agendaSwipeRightAction: 'quick-add',
         agendaSwipeLeftAction: 'quick-add',
         agendaLongPressAction: 'quick-add',
       },
     });
+    expect(sanitizedWithQuickAdd.timeZone).toBe('America/New_York');
     expect(sanitizedWithQuickAdd.mobile.agendaSwipeRightAction).toBe('quick-add');
     expect(sanitizedWithQuickAdd.mobile.agendaSwipeLeftAction).toBe('quick-add');
     expect(sanitizedWithQuickAdd.mobile.agendaLongPressAction).toBe('quick-add');
+
+    const invalidTzSanitized = sanitizeCoreSettings({ timeZone: 'Invalid/Timezone' });
+    expect(invalidTzSanitized.timeZone).toBe('local');
 
     // Obsidian backward compatibility: legacy top-level swipeThresholdPx syncs into mobile.swipeThresholdPx
     const obsLegacy = sanitizeObsidianSettings({ tasksFolder: '/Notes/', swipeThresholdPx: 110 });
@@ -572,5 +577,89 @@ describe('Custom UI/UX control & workspace settings (Core, TUI, Obsidian Desktop
 
     controller.unmountView(renderer);
     controller.unload();
+  });
+
+  it('wires IANA timeZone end-to-end across Core, PersistentEngine, TUI, and Obsidian live settings updates', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-tz-wire-'));
+    tempDirs.push(dir);
+
+    // Fixed UTC instant: 2026-11-22T14:30:00Z
+    // In America/New_York (UTC-5): 09:30; in Pacific/Auckland (UTC+13): 2026-11-23 03:30
+    const utcNow = (): Date => new Date('2026-11-22T14:30:00Z');
+
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo, {
+      timeZone: 'America/New_York',
+    });
+
+    const t1 = await engine.captureThought('NY Morning', utcNow());
+    expect(t1.id).toContain('2026-11-22-0930-');
+    const t2 = await engine.captureThought('NY Stone', utcNow());
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+
+    // Anchor t2 at 10:15 NY time (15:15 UTC) — leaves a 15m Ghost between 09:30..10:00 and 10:15
+    await engine.setAnchored(t2.id, true, '2026-11-22T10:15:00');
+    const tui = new TuiController(engine, dir, utcNow, {
+      settings: { timeZone: 'America/New_York' },
+    });
+    const slots = tui.getTimeline();
+    expect(slots.map((s) => s.kind)).toEqual(['task', 'ghost', 'task']);
+
+    const screenNy = stripAnsi(
+      renderTui(
+        engine.state,
+        tui.ui,
+        slots,
+        utcNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 24 },
+        tui.settings.keybindings,
+        tui.timeOptions,
+      ),
+    );
+    expect(screenNy).toContain('09:30');
+    expect(screenNy).toContain('09:30 - 10:00 [TASK]  NY Morning (30m)');
+    expect(screenNy).toContain('10:00 - 10:15 [GHOST] Ghost gap (15m)');
+    expect(screenNy).toContain('10:15 - 10:45 [STONE] NY Stone (30m)');
+
+    // Obsidian PluginController + ViewModel with Pacific/Auckland (crosses midnight to 2026-11-23 03:30!)
+    const vault = new BrowserMemoryVault();
+    let persisted = { ...DEFAULT_OBSIDIAN_SETTINGS, timeZone: 'Pacific/Auckland' };
+    const pluginCtrl = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => persisted,
+      saveSettings: async (next) => {
+        persisted = next;
+      },
+      nowFn: utcNow,
+    });
+    await pluginCtrl.load();
+    const vm = pluginCtrl.viewModel;
+    const obsTask = (await pluginCtrl.quickCapture('Auckland Dawn')) as TaskNode;
+    expect(obsTask.id).toContain('2026-11-23-0330-');
+    await vm.finishDump();
+    await vm.acceptAllTriage();
+
+    let snap = vm.getSnapshot();
+    expect(snap.nowFormatted).toBe('03:30');
+    expect(snap.timeline[0]?.startFormatted).toBe('03:30');
+    expect(snap.timeline[0]?.endFormatted).toBe('04:00');
+
+    // Anchoring with HH:MM in Auckland resolves onto 2026-11-23
+    await vm.anchorStone(obsTask.id, '05:00');
+    expect(pluginCtrl.engine.state.tasks[obsTask.id]?.due).toBe('2026-11-23T05:00:00');
+
+    const exported = await pluginCtrl.exportAgendaToFile();
+    expect(exported.path).toBe('StreamAndStones/agenda-2026-11-23.md');
+
+    // Live timezone update in settings immediately invalidates ViewModel cache and re-renders in Tokyo (23:30 on Nov 22)
+    await pluginCtrl.updateSettings({ timeZone: 'Asia/Tokyo' });
+    snap = vm.getSnapshot();
+    expect(snap.nowFormatted).toBe('23:30');
+    expect(snap.timeline[0]?.startFormatted).toBe('23:30');
+
+    pluginCtrl.unload();
   });
 });

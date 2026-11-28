@@ -12,7 +12,9 @@ import {
   formatTimeline,
   generateTaskId,
   getDateParts,
+  isValidTimeZone,
   parseDueInput,
+  parseTimestampInTimeZone,
   resolveContextualQuickAdd,
   t,
   type TaskSlot,
@@ -193,5 +195,37 @@ describe('IANA timezone support', () => {
     expect(formatTimeline(slots, { timeZone: 'Asia/Tokyo' })).toBe(
       '23:00 - 23:30 [TASK] Cross-timezone call (30m)',
     );
+  });
+
+  it('validates IANA timezone strings cleanly', () => {
+    expect(isValidTimeZone('local')).toBe(true);
+    expect(isValidTimeZone('America/New_York')).toBe(true);
+    expect(isValidTimeZone('Asia/Tokyo')).toBe(true);
+    expect(isValidTimeZone('  Europe/Budapest  ')).toBe(true);
+    expect(isValidTimeZone('')).toBe(false);
+    expect(isValidTimeZone('   ')).toBe(false);
+    expect(isValidTimeZone('Mars/Olympus_Mons')).toBe(false);
+  });
+
+  it('parses naive ISO timestamps in the configured IANA timezone and rejects impossible calendar dates', () => {
+    // 2026-11-22T09:00:00 in America/New_York (EST, UTC-5) === 2026-11-22T14:00:00Z
+    expect(
+      parseTimestampInTimeZone('2026-11-22T09:00:00', { timeZone: 'America/New_York' }),
+    ).toBe(Date.parse('2026-11-22T14:00:00Z'));
+
+    // 2026-11-22T23:00:00 in Asia/Tokyo (JST, UTC+9) === 2026-11-22T14:00:00Z
+    expect(
+      parseTimestampInTimeZone('2026-11-22T23:00:00', { timeZone: 'Asia/Tokyo' }),
+    ).toBe(Date.parse('2026-11-22T14:00:00Z'));
+
+    // Explicit offset ignores options.timeZone
+    expect(
+      parseTimestampInTimeZone('2026-11-22T14:00:00Z', { timeZone: 'America/New_York' }),
+    ).toBe(Date.parse('2026-11-22T14:00:00Z'));
+
+    // Invalid calendar date (Feb 30) returns NaN
+    expect(
+      Number.isNaN(parseTimestampInTimeZone('2026-02-30T10:00:00', { timeZone: 'Asia/Tokyo' })),
+    ).toBe(true);
   });
 });

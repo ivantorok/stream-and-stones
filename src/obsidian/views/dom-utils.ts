@@ -454,3 +454,26 @@ export function createDomKeyedAction(
   });
   return btn;
 }
+
+/**
+ * Safely calls `setPointerCapture` on `el`, ignoring InvalidStateError when
+ * synthetic DOM PointerEvents are dispatched without an active browser pointer.
+ */
+export function safeSetPointerCapture(el: DomElement, pointerId: number): void {
+  try {
+    el.setPointerCapture?.(pointerId);
+  } catch {
+    // Ignore InvalidStateError from synthetic PointerEvents in tests/automation
+  }
+}
+
+/**
+ * Safely releases pointer capture on `el`, ignoring NotFoundError/InvalidStateError.
+ */
+export function safeReleasePointerCapture(el: DomElement, pointerId: number): void {
+  try {
+    el.releasePointerCapture?.(pointerId);
+  } catch {
+    // Ignore when pointer capture was not active
+  }
+}

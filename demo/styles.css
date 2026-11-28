@@ -804,6 +804,7 @@
   padding: 2px 0;
   line-height: 1.35;
   cursor: pointer;
+  touch-action: pan-y;
 }
 
 .sns-root button.sns-slot-time:hover {
@@ -827,6 +828,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  touch-action: pan-y;
 }
 
 .sns-root button.sns-slot-title {
@@ -849,6 +851,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  touch-action: pan-y;
 }
 
 .sns-root button.sns-slot-title:hover {

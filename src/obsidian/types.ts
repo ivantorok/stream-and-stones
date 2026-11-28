@@ -35,7 +35,7 @@ export interface ObsidianPluginSettings {
   readonly defaultDurationMinutes: number;
   /** Prepared i18n locale code (`'en'` only for now). */
   readonly locale: LocaleCode;
-  /** Prepared timezone identifier (`'local'` only for now). */
+  /** Timezone identifier (`'local'` or any IANA zone such as `'America/New_York'`). */
   readonly timeZone: TimeZoneId;
   /** Custom keyboard shortcuts for Desktop (merged over defaults). */
   readonly keybindings: KeybindingMap;

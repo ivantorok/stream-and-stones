@@ -10,6 +10,7 @@ import {
   type EngineState,
   type KeybindingMap,
   type TaskNode,
+  type TimeFormatOptions,
   type TimelineSlot,
 } from '../core/index.js';
 import { clampUiSelection, getActiveLaterTaskIds, type TuiUiState } from './model.js';
@@ -71,6 +72,7 @@ function renderHeader(
   canRedo: boolean,
   cols: number,
   keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
+  timeOptions?: TimeFormatOptions,
 ): string[] {
   const activeNowCount = state.nowOrder.filter((id) => state.tasks[id]?.status === 'todo').length;
   const activeLaterCount = getActiveLaterTaskIds(state).length;
@@ -112,7 +114,7 @@ function renderHeader(
       ? `${canUndo ? ANSI.white : ANSI.gray}${undoKey}${ANSI.reset}/${canRedo ? ANSI.white : ANSI.gray}${redoKey}${ANSI.reset}`
       : '';
 
-  const clock = `${ANSI.yellow}${formatHHMM(now)}${ANSI.reset}`;
+  const clock = `${ANSI.yellow}${formatHHMM(now, timeOptions)}${ANSI.reset}`;
   const rightParts = [laterBadge, historyBadge, clock].filter(Boolean);
   const right = rightParts.join('  ');
 
@@ -400,6 +402,7 @@ function renderInspector(
   taskMap: ReadonlyMap<string, TaskNode>,
   slot: TimelineSlot | undefined,
   cols: number,
+  timeOptions?: TimeFormatOptions,
 ): string[] {
   if (!slot) {
     return [horizontalRule(cols), `${ANSI.gray}Inspector: no slot selected.${ANSI.reset}`];
@@ -409,7 +412,7 @@ function renderInspector(
     return [
       horizontalRule(cols),
       `${ANSI.yellow}${ANSI.bold}${truncate(`Inspector — Ephemeral Ghost Slot (${slot.durationMinutes}m)`, cols)}${ANSI.reset}`,
-      `${ANSI.gray}${truncate(`Window: ${formatHHMM(slot.start)} - ${formatHHMM(slot.end)} · Precedes stone: ${slot.beforeStoneTaskId}`, cols)}${ANSI.reset}`,
+      `${ANSI.gray}${truncate(`Window: ${formatHHMM(slot.start, timeOptions)} - ${formatHHMM(slot.end, timeOptions)} · Precedes stone: ${slot.beforeStoneTaskId}`, cols)}${ANSI.reset}`,
       `${ANSI.gray}${truncate('Press m or Enter to materialize into a flat .md task file.', cols)}${ANSI.reset}`,
     ];
   }
@@ -424,6 +427,7 @@ function renderAgendaPhase(
   cols: number,
   bodyBudget: number,
   keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
+  timeOptions?: TimeFormatOptions,
 ): string[] {
   const k = (action: ControlActionId): string => formatActionKeyLabel(keybindings, action, 1);
   const backKey = k('subAgenda.back');
@@ -451,7 +455,7 @@ function renderAgendaPhase(
 
   const taskMap = ui.showInspector ? toTaskMap(Object.values(state.tasks)) : null;
   const inspectorLines = ui.showInspector && taskMap
-    ? renderInspector(taskMap, slots[ui.selectedIndex], cols)
+    ? renderInspector(taskMap, slots[ui.selectedIndex], cols, timeOptions)
     : [];
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
   const window = computeScrollWindow(slots.length, ui.selectedIndex, listBudget);
@@ -465,7 +469,7 @@ function renderAgendaPhase(
     const slot = slots[i]!;
     const isSelected = i === ui.selectedIndex;
     const pointer = isSelected ? `${ANSI.cyan}▸${ANSI.reset}` : ' ';
-    const range = `${formatHHMM(slot.start)} - ${formatHHMM(slot.end)}`;
+    const range = `${formatHHMM(slot.start, timeOptions)} - ${formatHHMM(slot.end, timeOptions)}`;
 
     if (slot.kind === 'ghost') {
       const label = `${range} [GHOST] Ghost gap (${slot.durationMinutes}m)`;
@@ -981,11 +985,12 @@ export function renderTui(
   canRedo: boolean,
   viewport: Viewport = { cols: 100, rows: 30 },
   keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
+  timeOptions?: TimeFormatOptions,
 ): string {
   clampUiSelection(ui, state, slots);
   const cols = Math.max(40, viewport.cols);
 
-  const header = renderHeader(state, ui, now, canUndo, canRedo, cols, keybindings);
+  const header = renderHeader(state, ui, now, canUndo, canRedo, cols, keybindings, timeOptions);
   const footer = renderFooter(state, ui, slots, cols, keybindings);
   const bodyBudget = Math.max(1, viewport.rows - header.length - footer.length);
 
@@ -999,7 +1004,7 @@ export function renderTui(
   } else if (state.phase === 'triage') {
     body = renderTriagePhase(state, ui, cols, bodyBudget, keybindings);
   } else {
-    body = renderAgendaPhase(state, ui, slots, cols, bodyBudget, keybindings);
+    body = renderAgendaPhase(state, ui, slots, cols, bodyBudget, keybindings, timeOptions);
   }
 
   const clippedBody = body.slice(0, bodyBudget);

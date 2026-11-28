@@ -164,5 +164,33 @@ describe('calculateRollupDuration — BFS graph walker & cycle protection', () =
       expect(resolveLinkedTask('non-existent', taskMap)).toBeUndefined();
       expect(resolveLinkedTask('', taskMap)).toBeUndefined();
     });
+
+    it('ranks title matches deterministically: exact-case todo > exact-case done > case-insensitive todo > case-insensitive done', () => {
+      const candidates = toTaskMap([
+        makeTask({ id: 'old-ci-done', title: 'teszt', status: 'done' }),
+        makeTask({ id: 'ci-todo', title: 'TESZT', status: 'todo' }),
+        makeTask({ id: 'exact-done', title: 'Teszt', status: 'done' }),
+        makeTask({ id: 'exact-todo', title: 'Teszt', status: 'todo' }),
+      ]);
+      expect(resolveLinkedTask('Teszt', candidates)?.id).toBe('exact-todo');
+
+      const withoutExactTodo = toTaskMap([
+        makeTask({ id: 'old-ci-done', title: 'teszt', status: 'done' }),
+        makeTask({ id: 'ci-todo', title: 'TESZT', status: 'todo' }),
+        makeTask({ id: 'exact-done', title: 'Teszt', status: 'done' }),
+      ]);
+      expect(resolveLinkedTask('Teszt', withoutExactTodo)?.id).toBe('exact-done');
+
+      const onlyCaseInsensitive = toTaskMap([
+        makeTask({ id: 'old-ci-done', title: 'teszt', status: 'done' }),
+        makeTask({ id: 'ci-todo', title: 'TESZT', status: 'todo' }),
+      ]);
+      expect(resolveLinkedTask('Teszt', onlyCaseInsensitive)?.id).toBe('ci-todo');
+
+      const onlyDone = toTaskMap([
+        makeTask({ id: 'old-ci-done', title: 'teszt', status: 'done' }),
+      ]);
+      expect(resolveLinkedTask('Teszt', onlyDone)?.id).toBe('old-ci-done');
+    });
   });
 });

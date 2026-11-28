@@ -1,6 +1,6 @@
 # Checkpoint v1 Csomag: Rendszerterv, Architektúra és Verifikált Specifikáció
 
-Ez a dokumentum a **Stream & Stones** rendszer kőbe vésett referenciapontja és élő architektúrális specifikációja. A kiinduló **Checkpoint v1 (Release Candidate 1)** matematikai és adatmodell-invariánsaira építve tükrözi a rendszer jelenlegi, élesben verifikált állapotát (**v0.1.4**, `kanban/done/001`–`061`, valamint az automatizált futási naplók alapján). *(Megjegyzés a `044` angol nyelvű kód- és dokumentációs szabványhoz: a kódbázis, UI, CLI, tesztek és felhasználói útmutatók 100%-ban angol nyelvűek; ez a kanonikus rendszerterv a szerző eredeti tervezési nyelvén, magyarul vezetett elsődleges architektúrális referencia.)*
+Ez a dokumentum a **Stream & Stones** rendszer kőbe vésett referenciapontja és élő architektúrális specifikációja. A kiinduló **Checkpoint v1 (Release Candidate 1)** matematikai és adatmodell-invariánsaira építve tükrözi a rendszer jelenlegi, élesben verifikált állapotát (**v0.1.5**, `kanban/done/001`–`070`, valamint az automatizált futási naplók alapján). *(Megjegyzés a `044` angol nyelvű kód- és dokumentációs szabványhoz: a kódbázis, UI, CLI, tesztek és felhasználói útmutatók 100%-ban angol nyelvűek; ez a kanonikus rendszerterv a szerző eredeti tervezési nyelvén, magyarul vezetett elsődleges architektúrális referencia.)*
 
 Célja, hogy teljes, önmagában megálló specifikációt és architektúrális védőhálót biztosítson mind emberi fejlesztők, mind AI kódoló ágensek számára, garantálva a determinisztikus működést és a regressziómentes továbbfejlesztést.
 
@@ -49,11 +49,11 @@ A rendszer atomjai a tiszta Markdown (`.md`) fájlok egy **egyetlen lapos mappá
   - Létrehozáskor az `allocateUniqueId()` duplikált ID esetén determinisztikus `-2`, `-3`, ... utótagot ad.
   - Betöltéskor a `reconcileEngineState()` és a tároló adapterek kanonikus deduplikációval védik a rendszert azonos ID-jú fájlok ütközése ellen.
 
-### 2.2 Workspace Sorrend Metaadat (`.stream-and-stones.json`)
-A lapos `.md` fájlok sorrendjét és az aktív fázist a munkamappában tárolt könnyűsúlyú `.stream-and-stones.json` (`WorkspaceMeta`, `version: 1`) őrzi:
-- Mezők: `version: 1`, `phase` (`'dump' | 'triage' | 'agenda'`), `triageQueue`, `nowOrder`, `laterOrder`.
-- A `reconcileEngineState()` minden külső betöltésnél kiszűri a már nem létező azonosítókat, a `laterOrder` és `triageQueue` listákból eltávolítja a `status: done` feladatokat (`011`), míg a `nowOrder` listában megtartja a `done` feladatokat (`060`), hogy azok az Agenda nézetben 0 perces időtartammal és kész stílussal láthatóak maradjanak a kifejezett takarításig (`clearDoneFromAgenda` / `X` billentyű / `clear-completed-from-agenda` parancs, `061`). Garantálja továbbá, hogy minden ID legfeljebb egy vödörben szerepeljen, és az indexeletlen új `todo` fájlokat determinisztikusan (ID szerint rendezve) a `triageQueue`-ba sorolja.
-- Redundáns metaadat-írás kihagyása (`029`): ha egy művelet csak feladat-tartalmat módosít (pl. `+`/`-` időtartam, átnevezés) és a fázis/vödrök nem változnak, `.stream-and-stones.json` írás nem történik.
+### 2.2 Workspace Sorrend Metaadat (`stream-and-stones.md`) (`062`)
+A lapos `.md` fájlok sorrendjét és az aktív fázist a munkamappában tárolt könnyűsúlyú, Obsidian Sync / Syncthing barát plain-Markdown `stream-and-stones.md` (`WORKSPACE_META_FILENAME`, `WorkspaceMeta`, `version: 1`) őrzi (a korábbi `.stream-and-stones.json` fájlból automatikus egyszeri migrációval):
+- Mezők: `version: 1`, `phase` (`'dump' | 'triage' | 'agenda'`), `triageQueue`, `nowOrder`, `laterOrder` (Markdown `## Triage`, `## Now`, `## Later` szekciókban `- [[id|title]]` sorokkal).
+- A `reconcileEngineState()` minden külső betöltésnél kiszűri a már nem létező azonosítókat, a `laterOrder` és `triageQueue` listákból eltávolítja a `status: done` feladatokat (`011`), míg a `nowOrder` listában megtartja a `done` feladatokat (`060`), hogy azok az Agenda nézetben 0 perces időtartammal és kész stílussal láthatóak maradjanak a kifejezett takarításig (`clearDoneFromAgenda` / `X` billentyű / `clear-completed-from-agenda` parancs, `061`). Garantálja továbbá, hogy minden ID legfeljebb egy vödörben szerepeljen, és az indexeletlen külső/egyéb `.md` fájlokat **nem** tölti be automatikusan a `triageQueue`-ba (`062`: explicit felhasználói kontroll, fuzzy re-add és egy-fájlos betöltés útján vehetők fel).
+- Redundáns és mobilon túlzott metaadat-írás elkerülése (`029`, `062`): ha egy művelet csak feladat-tartalmat módosít (pl. `+`/`-` időtartam, átnevezés) és a fázis/vödrök nem változnak, `stream-and-stones.md` írás nem történik; gyors sorrendi változásoknál debounced (`metaDebounceMs`) összevonás védi a mobil flash-I/O-t.
 
 ### 2.3 Szigorú YAML Frontmatter Séma és Round-Trip Robusztusság
 ```yaml
@@ -82,7 +82,7 @@ links: []                         # A törzsből kinyert wikilinkek deduplikált
   - Dinamikusan, egymenetes queue-alapú BFS bejárással számított érték (`038`, `041`), **soha nem mentjük fájlba**.
   - Látogatottsági (`visited`) halmazzal véd a ciklikus hivatkozások (`A → B → A`) és a többszörös beszámítás ellen.
   - Kizárólag a `status: todo` állapotú, elérhető gyermekek ideje adódik hozzá a gyökér saját idejéhez (a `done` gyermekek azonnal kiesnek a rollupból).
-  - A `resolveLinkedTask()` támogatja mind a közvetlen ID-kat, mind az útvonalas és `.md` végződésű wikilinkeket (`folder/task-id.md`).
+  - A `resolveLinkedTask()` támogatja mind a közvetlen ID-kat, az útvonalas és `.md` végződésű wikilinkeket (`folder/task-id.md`), mind a törzsben lévő checkboxos és cím-alapú hivatkozásokat (`- [ ] [[Task Title]]`), determinisztikus rangsorolással (`exact case todo > exact case done > case-insensitive todo > case-insensitive done`) (`069`, `070`).
   - A kiszámított `linkedTodoCount` mezőt a `TaskSlot` közvetlenül hordozza (nincs másodlagos gráfbejárás rendereléskor).
 
 ### 2.5 Egy-Fájlos Bemenet és Önálló Agenda Export (`src/core/list-file.ts`) (`045`, `048`, `052`, `061`)
@@ -163,17 +163,17 @@ A rendszer szigorúan leválasztott rétegekből épül fel, **zéró UI-keretre
 
 ### Rétegszabályok és Teljesítmény-Garanciák
 - **A Mag Szabálya (`tests/core/purity.test.ts` által kikényszerítve):** A `src/core/` nem tartalmazhat `import from 'obsidian'`, `node:*` / `fs` / `path` importot, sem globális böngésző/Node objektumokat (`window`, `document`, `process`).
-- **Angol nyelvű kódbázis + előkészített bővítési pontok (`044`):** A kód, UI, CLI és tesztek egységesen angol nyelvűek (`[TASK]`, `[STONE]`, `[GHOST]`). A `src/core/i18n.ts` (`DEFAULT_LOCALE = 'en'`, `EN_MESSAGES`, `createTranslator`) és a `src/core/time.ts` (`DEFAULT_TIME_ZONE = 'local'`, `getDateParts`, `TimeFormatOptions`) központi bővítési pontokat biztosít későbbi fordításokhoz és IANA időzónákhoz.
-- **Adapter & Sync teljesítmény (`022`, `028`, `029`, `032`, `035`, `052`, `055`):**
+- **Angol nyelvű kódbázis + aktív IANA időzóna és i18n bővítési pontok (`044`, `067`, `070`):** A kód, UI, CLI és tesztek egységesen angol nyelvűek (`[TASK]`, `[STONE]`, `[GHOST]`). A `src/core/i18n.ts` (`DEFAULT_LOCALE = 'en'`, `EN_MESSAGES`, `createTranslator`) és a `src/core/time.ts` (`DEFAULT_TIME_ZONE = 'local'`, `getDateParts`, `isValidTimeZone`, `parseTimestampInTimeZone`, `TimeFormatOptions`) központi IANA időzóna-kezelést biztosít (`Intl.DateTimeFormat`) végponttól végpontig a Core, TUI és Obsidian rétegekben.
+- **Adapter & Sync teljesítmény (`022`, `028`, `029`, `032`, `035`, `052`, `055`, `062`):**
   - Stat-gated `O(changed)` fájlolvasás és exportált Agenda cache (`task: null`) a felesleges mobil flash-I/O elkerülésére.
   - Self-write és self-delete echo-szűrés mind `FsTaskRepository` (`fs.watch`), mind `ObsidianVaultRepository` (`VaultSyncController`) oldalon; sorosított `VaultSync` újratöltések.
-  - `PersistentEngine`: párhuzamos (`Promise.all`) task `.md` és `.stream-and-stones.json` írás + szinkron `onMutated` callback, így az `ObsidianViewModel` `< 1 ms` alatt frissíti a DOM-ot még `4×` lassított CPU és `10 ms` Android Capacitor flash-késleltetés mellett is.
-- **Obsidian Desktop & Mobile UI architektúra (`013`, `019`, `025`, `034`, `050`, `052`, `055`, `058`, `059`):**
+  - `PersistentEngine`: párhuzamos (`Promise.all`) task `.md` és `stream-and-stones.md` írás (debounced `metaDebounceMs` opcióval) + szinkron `onMutated` callback, így az `ObsidianViewModel` `< 1 ms` alatt frissíti a DOM-ot még `4×` lassított CPU és `10 ms` Android Capacitor flash-késleltetés mellett is.
+- **Obsidian Desktop & Mobile UI architektúra (`013`, `019`, `025`, `034`, `050`, `052`, `055`, `058`, `059`, `065`, `068`):**
   - Fázisokra bontott nézetmodulok (`views/{phase-dump,phase-triage,phase-agenda,overlays,keyboard,dom-utils}.ts`).
-  - Kétlépcsős `O(1)` derived `(state, minuteMs)` + snapshot memoizálás, in-place DOM óra/Ghost frissítések, `O(N)` lineáris Agenda kártya render (`nowOrderSet`), inaktív nézeteknél tick kihagyás, rögzített fejléc és lábléc görgethető `.sns-body` mellett.
+  - Kétlépcsős `O(1)` derived `(state, minuteMs, timeZone)` + snapshot memoizálás, in-place DOM óra/Ghost frissítések, `O(N)` lineáris Agenda kártya render (`nowOrderSet`), inaktív nézeteknél tick kihagyás, rögzített fejléc és lábléc görgethető `.sns-body` mellett.
   - **Obsidian Mobile (`body.is-mobile.is-phone`) specifikus garanciák:**
     - Floating `.mobile-navbar` alatti kitakarás kizárása (`max(var(--view-bottom-spacing, 0px), var(--navbar-height, 52px) + ...)` mind `.sns-root`, mind `.sns-help-backdrop` esetén).
-    - Egysoros kompakt fejléc (`34–38px`), minimális 5-gombos touch műveletsáv `360px` telefonokon (`>= 44×38px`, `gap: 6px`, natív Obsidian Local Menu `···`), konfigurálható Agenda kártya swipe és long-press gesztusok (`agendaSwipeRightAction`, `agendaSwipeLeftAction`, `agendaLongPressAction`), teljes szélességű inline átnevezés (`~234px`) és Ghost kitöltés (`~244px`), egysoros sub-agenda breadcrumb (`~39px`), valamint egyoszlopos, görgetés nélküli Help overlay (`360×800 @ 3×` / `1080×2400` képernyőn a teljes 22 sor látható a `.mobile-navbar` felett).
+    - Egysoros kompakt fejléc (`34–38px`), minimális 5-gombos touch műveletsáv `360px` telefonokon (`>= 44×38px`, `gap: 6px`, natív Obsidian Local Menu `···`), touch quick-add gombok Triage-ben (`+ Add`) és Agendában (`+ Quick-add task`) plusz Local Menu `Add task below…` / `Add linked subtask…` (`068`), konfigurálható Agenda kártya swipe és long-press gesztusok (`agendaSwipeRightAction`, `agendaSwipeLeftAction`, `agendaLongPressAction`), teljes szélességű inline átnevezés (`~234px`) és Ghost kitöltés (`~244px`), egysoros sub-agenda breadcrumb (`~39px`), valamint egyoszlopos, görgetés nélküli Help overlay (`360×800 @ 3×` / `1080×2400` képernyőn a teljes 22 sor látható a `.mobile-navbar` felett).
     - Virtuális billentyűzet (`max-height: 480px`) nézettömörítés (`390×440` IME viewport).
     - `data-ignore-swipe="true"` a Triage kártyákon és Help overlay-en (nem nyitja meg az Obsidian Mobile oldalsávját), `pointer-events: none` a nem-szerkesztett kártyacímeken + `ev.target === card` szűrés `lostpointercapture`-re (nem szakítja meg a húzást), rAF-összevont swipe fizika, élvédő (`touchEdgeGuardPx`), multi-touch és dupla-swipe védelem, `twoTapTitleOpen` biztonságos két-koppintásos jegyzetmegnyitás.
 
@@ -183,10 +183,10 @@ A rendszer szigorúan leválasztott rétegekből épül fel, **zéró UI-keretre
 
 A TUI (`src/tui/settings.ts`, `--config`, `--init-settings`, `--show-settings`) és az Obsidian Plugin (`StreamAndStonesSettingTab`) közös, tiszta sémára (`CoreSettings`, `sanitizeCoreSettings`) épül (`047`, `048`, `049`, `051`):
 
-- **Munkaterület és Alapok:** `homeFolder` (Obsidian `tasksFolder` alias kompatibilitással), `exportFolder`, `locale` (`'en'`), `timeZone` (`'local'`), `tickIntervalMs` (`1000–300000`, alap: `5000`), `defaultDurationMinutes` (`1–1440`, alap: `30`).
+- **Munkaterület és Alapok:** `homeFolder` (Obsidian `tasksFolder` alias kompatibilitással), `exportFolder`, `locale` (`'en'`), `timeZone` (`'local'` vagy tetszőleges érvényes IANA zóna, pl. `'America/New_York'`), `tickIntervalMs` (`1000–300000`, alap: `5000`), `defaultDurationMinutes` (`1–1440`, alap: `30`).
 - **Billentyűzet (`KeybindingMap` — 43 `ControlActionId`):** Minden navigációs, fázisváltó, Triage, Agenda, Later, Sub-Agenda, export/betöltés, kész feladatok takarítása (`agenda.clearDone`: `X`) és Undo/Redo művelet szabadon átköthető; a módosított billentyűk dinamikusan megjelennek a gombokon, lábléc-tippekben és Help overlay-ekben (`formatActionKeyLabel`).
 - **Desktop Egér (`MouseControlSettings`):** `titleClickAction` (`open-edit` | `open-sub-agenda` | `select-only`), `titleDoubleClickAction` (`open-edit` | `open-sub-agenda` | `rename` | `none`), `middleClickAction` (`open-sub-agenda` | `open-edit` | `done` | `none`), `timeClickAction` (`set-stone-time` | `toggle-stone` | `none`), `enableHoverActions`.
-- **Mobil Gesztusok (`MobileGestureSettings`):** `swipeThresholdPx` (`24–300`, alap: `72`), `swipeRightAction` / `swipeLeftAction` (`now` | `later` | `done` | `none`), `touchEdgeGuardPx` (`0–100`, alap: `24`), `dragStartSlopPx` (`2–32`, alap: `6`), `twoTapTitleOpen` (`true`), `tapTitleAction` (`open-edit` | `open-sub-agenda`), `agendaSwipeRightAction` (`done` | `remove` | `defer` | `toggle-stone` | `open-sub-agenda` | `menu` | `none`, alap: `'done'`), `agendaSwipeLeftAction` (alap: `'remove'`), `agendaLongPressAction` (`menu` | `done` | `toggle-stone` | `rename` | `open-sub-agenda` | `none`, alap: `'menu'`).
+- **Mobil Gesztusok (`MobileGestureSettings`):** `swipeThresholdPx` (`24–300`, alap: `72`), `swipeRightAction` / `swipeLeftAction` (`now` | `later` | `done` | `none`), `touchEdgeGuardPx` (`0–100`, alap: `24`), `dragStartSlopPx` (`2–32`, alap: `6`), `twoTapTitleOpen` (`true`), `tapTitleAction` (`open-edit` | `open-sub-agenda`), `agendaSwipeRightAction` (`done` | `remove` | `defer` | `toggle-stone` | `open-sub-agenda` | `quick-add` | `menu` | `none`, alap: `'done'`), `agendaSwipeLeftAction` (alap: `'remove'`), `agendaLongPressAction` (`menu` | `done` | `toggle-stone` | `rename` | `open-sub-agenda` | `quick-add` | `none`, alap: `'menu'`).
 
 ---
 
@@ -227,18 +227,18 @@ export function calculateTimeline(
 ### 6.2 Többszintű Verifikációs Piramis és Spike-First TDD (`054`–`058`)
 - **Spike-First TDD alapelv (`058`):** UI-, layout- vagy mobil-teszt rögzítése előtt mindig kötelező egy gyors, empirikus spike (élő DOM geometria, CSS custom property értékek, `getEventListeners()`, screenshot vizsgálat), hogy téves feltételezések ne okozzanak vakvágányokat.
 - **Automatizált kapuk:**
-  1. `npm run typecheck && npm test` — szigorú TypeScript ellenőrzés + 17 Vitest tesztfájl (`core` purity, timeline, graph, parser, state, interactions, list-file, sub-agenda, i18n-time, settings-controls; `adapters` fs-repository; `tui`; `obsidian` repository/sync/UI/list-file/mobile+BRAT; `demo`).
+  1. `npm run typecheck && npm test` — szigorú TypeScript ellenőrzés + 20 Vitest tesztfájl (`core` purity, timeline, graph, parser, state, interactions, list-file, sub-agenda, agenda-curation, fuzzy, i18n-time, settings-controls; `adapters` fs-repository, workspace-meta-sync; `tui`; `obsidian` repository/sync/UI/list-file/mobile+BRAT; `demo`).
   2. `npm run verify` — 10/10 User Story (`US-01`–`US-10`) végponttól végpontig valós lapos `.md` fájlokon.
-  3. `npm run verify:obsidian` — 9/9 élő Obsidian Desktop E2E ellenőrzés Obsidian CLI-vel (DOM, fókusz, túlcsorduló scroll pin, külső `property:set` szinkron, 0 `dev:errors`).
-  4. `npm run verify:mobile` — 10/10 élő Obsidian Mobile (`obsidian dev:mobile on` + CDP) ellenőrzés: `390×844`, `360×640`, `360×800 @ 3×` (`1080×2400`) és `390×440` (IME) viewportok, valódi compositor touch swipe (`Input.dispatchTouchEvent`), élvédő, Help overlay és egysoros 9-gombos action strip geometria, `4×` CPU throttling + `10 ms` szimulált Capacitor flash-I/O késleltetés, in-app benchmark, 0 `dev:errors` (részletek: `docs/MOBILE-TESTING-EVALUATION.md`).
+  3. `npm run verify:obsidian` — 9/9 élő Obsidian Desktop E2E ellenőrzés Obsidian CLI-vel (DOM, fókusz, túlcsorduló scroll pin, külső `property:set` szinkron, 069 sub-agenda, 070 IANA timeZone, 0 `dev:errors`).
+  4. `npm run verify:mobile` — 10/10 élő Obsidian Mobile (`obsidian dev:mobile on` + CDP) ellenőrzés: `390×844`, `360×640`, `360×800 @ 3×` (`1080×2400`) és `390×440` (IME) viewportok, valódi compositor touch swipe (`Input.dispatchTouchEvent`), élvédő, Help overlay, minimal 5-gombos action strip és `068` touch quick-add, `4×` CPU throttling + `15 ms` szimulált Capacitor flash-I/O késleltetés, in-app benchmark, 0 `dev:errors` (részletek: `docs/MOBILE-TESTING-EVALUATION.md`).
   5. **On-Device Mobil Benchmark (`src/obsidian/mobile-benchmark.ts`, `057`):** Valódi telefonon futtatható `stream-and-stones:run-mobile-benchmark` parancs (és Settings gomb), amely izolált `_sns_mobile_bench_*` mappában méri a tényleges Android/iOS flash-I/O és UI késleltetést + DOM geometriát, takarít, és kiírja a `StreamAndStones-Mobile-Report.md` riportot a Vaultba.
 
 ### 6.3 Folyamatos Kiadás Mobilra (Obsidian BRAT) (`053`)
-- `npm run release:brat` (`scripts/release-brat.mjs`) és `.github/workflows/release.yml`: szinkronban tartja a `package.json`, a gyökér `manifest.json`, az `obsidian/manifest.json` és a `versions.json` fájlokat, validálja a 3 BRAT csatolmányt (`main.js`, `manifest.json`, `styles.css`, `isDesktopOnly: false`), és publikálja a GitHub Release-t (aktuális kiadások: `0.1.1`, `0.1.2`, `0.1.3`, `0.1.4`).
+- `npm run release:brat` (`scripts/release-brat.mjs`) és `.github/workflows/release.yml`: szinkronban tartja a `package.json`, a gyökér `manifest.json`, az `obsidian/manifest.json` és a `versions.json` fájlokat, validálja a 3 BRAT csatolmányt (`main.js`, `manifest.json`, `styles.css`, `isDesktopOnly: false`), és publikálja a GitHub Release-t (aktuális kiadások: `0.1.1`, `0.1.2`, `0.1.3`, `0.1.4`, `0.1.5`).
 
 ---
 
-## 7. Kész (`status: done`) Feladatok Viselkedése az Agenda Nézetben (`060`, `061`)
+## 7. Kész (`status: done`) Feladatok és Agenda Kuráció (`060`, `061`, `063`, `064`)
 
 - **Láthatóság és Vizuális Megkülönböztetés (`060`):**
   - Amikor egy feladatot az Agenda (vagy Al-agenda) nézetben készre (`status: done`) állítunk (`x` / `Space` / `✓`), az elem a helyén marad (`nowOrder`-ben, illetve a szülő `links` listájában), és nem tűnik el azonnal. (A `triageQueue` és `laterOrder` listákból a `done` feladatok továbbra is azonnal kikerülnek.)
@@ -249,9 +249,11 @@ export function calculateTimeline(
 - **Nulla Effektív Időtartam és Befejezett Kő (`[DONE] [STONE]`) Szabály (`060`, `061`):**
   - A `calculateTimeline()` számításában minden `status: done` feladat effektív időtartama **0 percre zsugorodik** (`start === end`), miközben a `TaskNode` és a `.md` fájl `duration` mezője, valamint a `calculateRollupSummary()` érintetlen marad.
   - Ha egy rögzített Kő (`anchored: true`) kerül `status: done` állapotba, többé **nem képez blokkoló akadályt a jövőben**: a folyékony feladatok nem ugranak át felette, és nem keletkezik Ghost rés egy már elvégzett Kő előtt (`061`).
-- **Skálázható Takarítás (`clearDoneFromAgenda` / `X`) és Export Szimmetria (`061`):**
-  - Az Agenda nézetben az `X` billentyűvel (`agenda.clearDone`) vagy az Obsidian `Clear completed (done) tasks from Agenda` paranccsal egyetlen művelettel (teljes Undo/Redo támogatással) eltávolíthatók a befejezett `done` elemek a `nowOrder` listából (vagy al-agendában a szülő hivatkozásaiból), így a `.stream-and-stones.json` hosszú távon sem nő korlátlanul, miközben a `.md` fájlok megmaradnak.
-  - Az `exportAgendaMarkdown()` alapértelmezetten (`includeDone: false`) csak az aktív `todo` feladatokat exportálja, teljes szimmetriában az `extractSingleLayerLinkedTaskIds()` alapértelmezett betöltési viselkedésével.
+- **Skálázható Takarítás (`clearDoneFromAgenda` / `X`), Agenda Kuráció és Fuzzy Quick-Add (`061`, `063`, `064`):**
+  - Az Agenda nézetben az `X` billentyűvel (`agenda.clearDone`) vagy az Obsidian `Clear completed (done) tasks from Agenda` paranccsal egyetlen művelettel (teljes Undo/Redo támogatással) eltávolíthatók a befejezett `done` elemek a `nowOrder` listából (vagy al-agendában a szülő hivatkozásaiból), így a `stream-and-stones.md` hosszú távon sem nő korlátlanul, miközben a `.md` fájlok megmaradnak.
+  - Bármely feladat eltávolítható az Agendából (`removeFromAgenda`, `.md` törlés nélkül, Undo támogatással); Triage befejezésekor meglévő Agenda esetén Replace (automatikus dátumozott `agenda-YYYY-MM-DD.md` snapshot) vagy Append választható (`063`).
+  - A `quick-add` (`a` / `+ Add` / `+ Quick-add task`) valós idejű fuzzy kereséssel lehetővé teszi meglévő feladatok gyors újbóli felvételét is (`064`).
+  - Az `exportAgendaMarkdown()` alapértelmezetten (`includeDone: false`) csak az aktív `todo` feladatokat exportálja, teljes szimmetriában az `extractSingleLayerLinkedTaskIds()` alapértelmezett betöltési viselkedésével (határ-snapshotok esetén `includeDone: true`).
 
 ---
 

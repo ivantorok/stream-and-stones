@@ -13,7 +13,9 @@ import {
   type SingleLayerLinkResult,
   type TaskNode,
   type TaskRepository,
+  type TimeFormatOptions,
   type TimelineSlot,
+  type TimeZoneId,
   type WorkflowPhase,
   type WorkspaceMeta,
 } from '../core/index.js';
@@ -147,6 +149,18 @@ export class PersistentEngine {
 
   setDefaultDurationMinutes(minutes: number): void {
     this.machine.setDefaultDurationMinutes(minutes);
+  }
+
+  get timeZone(): TimeZoneId {
+    return this.machine.timeZone;
+  }
+
+  get timeOptions(): TimeFormatOptions {
+    return this.machine.timeOptions;
+  }
+
+  setTimeZone(timeZone: TimeZoneId): void {
+    this.machine.setTimeZone(timeZone);
   }
 
   get canUndo(): boolean {
@@ -545,7 +559,7 @@ export class PersistentEngine {
     const existingNames = repoWithFiles.listMarkdownFileNames
       ? await repoWithFiles.listMarkdownFileNames().catch(() => [])
       : [];
-    const filename = buildAgendaSnapshotFilename(currentTime, existingNames);
+    const filename = buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
     const markdown = this.exportAgendaMarkdown(currentTime, {
       taskIds: idsToSnapshot,
       includeDone: true,

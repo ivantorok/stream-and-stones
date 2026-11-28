@@ -50,6 +50,22 @@ function getIanaFormatter(tz: string): Intl.DateTimeFormat {
   return fmt;
 }
 
+export function isValidTimeZone(timeZone: string): boolean {
+  const trimmed = timeZone.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  if (trimmed === DEFAULT_TIME_ZONE) {
+    return true;
+  }
+  try {
+    getIanaFormatter(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Extracts calendar/clock parts from an absolute `Date` in the requested timezone.
  *
@@ -179,4 +195,78 @@ export function parseDueInput(
     throw new Error(t('error.invalidDue', { input: trimmed }));
   }
   return trimmed;
+}
+
+/**
+ * Parses an ISO timestamp into UTC epoch milliseconds, interpreting naive local timestamps
+ * (without an explicit `Z` or `±HH:MM` offset) in `options.timeZone` when configured.
+ */
+export function parseTimestampInTimeZone(
+  raw: string,
+  options?: TimeFormatOptions,
+): number {
+  const trimmed = raw.trim();
+  const tz = options?.timeZone;
+  if (!tz || tz === DEFAULT_TIME_ZONE) {
+    return Date.parse(trimmed);
+  }
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    return Date.parse(trimmed);
+  }
+  const match = trimmed.match(
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/,
+  );
+  if (!match) {
+    return Date.parse(trimmed);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hours = Number(match[4]);
+  const minutes = Number(match[5]);
+  const seconds = match[6] !== undefined ? Number(match[6]) : 0;
+  const ms = match[7] !== undefined ? Number(match[7].padEnd(3, '0')) : 0;
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hours < 0 ||
+    hours > 23 ||
+    minutes < 0 ||
+    minutes > 59 ||
+    seconds < 0 ||
+    seconds > 59
+  ) {
+    return Number.NaN;
+  }
+
+  const targetWallUtc = Date.UTC(year, month - 1, day, hours, minutes, seconds, ms);
+  const verifyCalendar = new Date(targetWallUtc);
+  if (
+    verifyCalendar.getUTCFullYear() !== year ||
+    verifyCalendar.getUTCMonth() !== month - 1 ||
+    verifyCalendar.getUTCDate() !== day
+  ) {
+    return Number.NaN;
+  }
+  let instantMs = targetWallUtc;
+  for (let i = 0; i < 3; i++) {
+    const parts = getDateParts(new Date(instantMs), options);
+    const actualWallUtc = Date.UTC(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hours,
+      parts.minutes,
+      seconds,
+      ms,
+    );
+    const diff = targetWallUtc - actualWallUtc;
+    if (diff === 0) {
+      break;
+    }
+    instantMs += diff;
+  }
+  return instantMs;
 }

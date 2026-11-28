@@ -180,7 +180,10 @@ async function main(): Promise<void> {
     }
   }
   const settings = loadedConfig.settings;
-  const engineOptions = { defaultDurationMinutes: settings.defaultDurationMinutes };
+  const engineOptions = {
+    defaultDurationMinutes: settings.defaultDurationMinutes,
+    timeZone: settings.timeZone,
+  };
 
   if (showSettings) {
     process.stdout.write(
@@ -211,7 +214,7 @@ async function main(): Promise<void> {
       const { content } = await repo.readMarkdownFile(inputFile);
       await engine.loadFromLinkFile(content, inputPhase);
     }
-    const now = floorToMinute(new Date());
+    const now = floorToMinute(new Date(), engine.timeOptions);
     const markdown = engine.exportAgendaMarkdown(now);
     const writtenPath = await repo.writeMarkdownFile(exportAgendaPath, markdown);
     process.stdout.write(`Exported Agenda → ${writtenPath}\n`);
@@ -228,13 +231,13 @@ async function main(): Promise<void> {
       const { content } = await repo.readMarkdownFile(inputFile);
       await engine.loadFromLinkFile(content, inputPhase);
     }
-    const slots = engine.getTimeline(floorToMinute(new Date()));
+    const slots = engine.getTimeline(floorToMinute(new Date(), engine.timeOptions));
     if (jsonOutput) {
       process.stdout.write(JSON.stringify(slots, null, 2) + '\n');
     } else if (slots.length === 0) {
       process.stdout.write('(Agenda is empty)\n');
     } else {
-      process.stdout.write(formatTimeline(slots) + '\n');
+      process.stdout.write(formatTimeline(slots, engine.timeOptions) + '\n');
     }
     return;
   }

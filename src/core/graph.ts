@@ -41,15 +41,35 @@ export function resolveLinkedTask(
       return byStrippedId;
     }
   }
-  // Fallback: match by exact task title (case-insensitive)
-  const lowerLink = link.trim().toLowerCase();
-  const lowerCandidate = candidate.trim().toLowerCase();
+  // Fallback: match by exact task title, preferring exact case and active 'todo' tasks
+  const trimmedLink = link.trim();
+  const trimmedCandidate = candidate.trim();
+  const lowerLink = trimmedLink.toLowerCase();
+  const lowerCandidate = trimmedCandidate.toLowerCase();
   if (lowerLink.length > 0 || lowerCandidate.length > 0) {
+    let bestTask: TaskNode | undefined;
+    let bestScore = 0;
     for (const task of taskMap.values()) {
+      const exactMatch =
+        task.title === trimmedLink ||
+        (trimmedCandidate.length > 0 && task.title === trimmedCandidate);
       const lowerTitle = task.title.toLowerCase();
-      if (lowerTitle === lowerLink || (lowerCandidate.length > 0 && lowerTitle === lowerCandidate)) {
-        return task;
+      const ciMatch =
+        lowerTitle === lowerLink || (lowerCandidate.length > 0 && lowerTitle === lowerCandidate);
+      if (!exactMatch && !ciMatch) {
+        continue;
       }
+      const score = (exactMatch ? 2 : 0) + (task.status === 'todo' ? 1 : 0) + 1;
+      if (score > bestScore) {
+        bestScore = score;
+        bestTask = task;
+        if (bestScore === 4) {
+          return bestTask;
+        }
+      }
+    }
+    if (bestTask) {
+      return bestTask;
     }
   }
   return undefined;

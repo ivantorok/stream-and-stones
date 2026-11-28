@@ -142,6 +142,7 @@ export class StreamAndStonesPluginController {
     const { engine, warnings } = await PersistentEngine.open(repo, {
       idGenerator: this.options.idGenerator,
       defaultDurationMinutes: this._settings.defaultDurationMinutes,
+      timeZone: this._settings.timeZone,
       metaDebounceMs: 350,
       metaMaxWaitMs: 1_000,
     });
@@ -238,8 +239,14 @@ export class StreamAndStonesPluginController {
 
     if (next.tasksFolder !== prev.tasksFolder) {
       await this.initializeWorkspace();
-    } else if (next.defaultDurationMinutes !== prev.defaultDurationMinutes) {
-      this._engine?.setDefaultDurationMinutes(next.defaultDurationMinutes);
+    } else {
+      if (next.defaultDurationMinutes !== prev.defaultDurationMinutes) {
+        this._engine?.setDefaultDurationMinutes(next.defaultDurationMinutes);
+      }
+      if (next.timeZone !== prev.timeZone) {
+        this._engine?.setTimeZone(next.timeZone);
+        this._viewModel?.refresh();
+      }
     }
     if (next.tickIntervalMs !== prev.tickIntervalMs) {
       this.restartTickTimer();
@@ -322,7 +329,7 @@ export class StreamAndStonesPluginController {
       snapshot.subAgendaTrail.length > 0
         ? snapshot.subAgendaTrail[snapshot.subAgendaTrail.length - 1]!.title
         : null;
-    const defaultFilename = buildAgendaExportFilename(now, subTitle);
+    const defaultFilename = buildAgendaExportFilename(now, subTitle, this._engine?.timeOptions);
     const defaultPath =
       this._settings.exportFolder.length > 0
         ? joinVaultPath(this._settings.exportFolder, defaultFilename)

@@ -84,6 +84,21 @@
     }
     return fmt;
   }
+  function isValidTimeZone(timeZone) {
+    const trimmed = timeZone.trim();
+    if (trimmed.length === 0) {
+      return false;
+    }
+    if (trimmed === DEFAULT_TIME_ZONE) {
+      return true;
+    }
+    try {
+      getIanaFormatter(trimmed);
+      return true;
+    } catch {
+      return false;
+    }
+  }
   function getDateParts(date, options) {
     const tz = options?.timeZone;
     if (!tz || tz === "local") {
@@ -172,6 +187,56 @@
       throw new Error(t("error.invalidDue", { input: trimmed }));
     }
     return trimmed;
+  }
+  function parseTimestampInTimeZone(raw, options) {
+    const trimmed = raw.trim();
+    const tz = options?.timeZone;
+    if (!tz || tz === DEFAULT_TIME_ZONE) {
+      return Date.parse(trimmed);
+    }
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+      return Date.parse(trimmed);
+    }
+    const match = trimmed.match(
+      /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/
+    );
+    if (!match) {
+      return Date.parse(trimmed);
+    }
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hours = Number(match[4]);
+    const minutes = Number(match[5]);
+    const seconds = match[6] !== void 0 ? Number(match[6]) : 0;
+    const ms = match[7] !== void 0 ? Number(match[7].padEnd(3, "0")) : 0;
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
+      return Number.NaN;
+    }
+    const targetWallUtc = Date.UTC(year, month - 1, day, hours, minutes, seconds, ms);
+    const verifyCalendar = new Date(targetWallUtc);
+    if (verifyCalendar.getUTCFullYear() !== year || verifyCalendar.getUTCMonth() !== month - 1 || verifyCalendar.getUTCDate() !== day) {
+      return Number.NaN;
+    }
+    let instantMs = targetWallUtc;
+    for (let i = 0; i < 3; i++) {
+      const parts = getDateParts(new Date(instantMs), options);
+      const actualWallUtc = Date.UTC(
+        parts.year,
+        parts.month - 1,
+        parts.day,
+        parts.hours,
+        parts.minutes,
+        seconds,
+        ms
+      );
+      const diff = targetWallUtc - actualWallUtc;
+      if (diff === 0) {
+        break;
+      }
+      instantMs += diff;
+    }
+    return instantMs;
   }
 
   // src/core/types.ts
@@ -291,14 +356,31 @@
         return byStrippedId;
       }
     }
-    const lowerLink = link.trim().toLowerCase();
-    const lowerCandidate = candidate.trim().toLowerCase();
+    const trimmedLink = link.trim();
+    const trimmedCandidate = candidate.trim();
+    const lowerLink = trimmedLink.toLowerCase();
+    const lowerCandidate = trimmedCandidate.toLowerCase();
     if (lowerLink.length > 0 || lowerCandidate.length > 0) {
+      let bestTask;
+      let bestScore = 0;
       for (const task of taskMap.values()) {
+        const exactMatch = task.title === trimmedLink || trimmedCandidate.length > 0 && task.title === trimmedCandidate;
         const lowerTitle = task.title.toLowerCase();
-        if (lowerTitle === lowerLink || lowerCandidate.length > 0 && lowerTitle === lowerCandidate) {
-          return task;
+        const ciMatch = lowerTitle === lowerLink || lowerCandidate.length > 0 && lowerTitle === lowerCandidate;
+        if (!exactMatch && !ciMatch) {
+          continue;
         }
+        const score = (exactMatch ? 2 : 0) + (task.status === "todo" ? 1 : 0) + 1;
+        if (score > bestScore) {
+          bestScore = score;
+          bestTask = task;
+          if (bestScore === 4) {
+            return bestTask;
+          }
+        }
+      }
+      if (bestTask) {
+        return bestTask;
       }
     }
     return void 0;
@@ -934,11 +1016,11 @@
 
   // src/core/timeline.ts
   var MS_PER_MINUTE = 6e4;
-  function parseStoneDueMs(task) {
+  function parseStoneDueMs(task, timeOptions) {
     if (!task.due) {
       throw new Error(`Anchored task "${task.id}" is missing a required "due" timestamp.`);
     }
-    const parsed = Date.parse(task.due);
+    const parsed = parseTimestampInTimeZone(task.due, timeOptions);
     if (Number.isNaN(parsed)) {
       throw new Error(`Anchored task "${task.id}" has an invalid "due" timestamp: "${task.due}".`);
     }
@@ -969,7 +1051,7 @@
     }
     return slot;
   }
-  function calculateTimeline(tasks, currentTime, taskLookup) {
+  function calculateTimeline(tasks, currentTime, taskLookup, timeOptions) {
     const nowMs = currentTime.getTime();
     if (Number.isNaN(nowMs)) {
       throw new Error("Invalid currentTime provided to calculateTimeline.");
@@ -981,10 +1063,10 @@
       const task = tasks[i];
       const isDone = task.status === "done";
       if (task.anchored && !isDone) {
-        rawStones.push({ task, dueMs: parseStoneDueMs(task), index: i });
+        rawStones.push({ task, dueMs: parseStoneDueMs(task, timeOptions), index: i });
       } else {
         if (task.anchored) {
-          parseStoneDueMs(task);
+          parseStoneDueMs(task, timeOptions);
         }
         const summary = calculateRollupSummary(task.id, lookupMap);
         liquidTasks.push({
@@ -1537,14 +1619,25 @@
     idGenerator;
     maxHistorySize;
     _defaultDurationMinutes;
+    _timeZone;
     constructor(options = {}) {
       this.current = options.initialState ? cloneStateDeep(options.initialState) : createEmptyState();
-      this.idGenerator = options.idGenerator ?? ((title, timestamp) => generateTaskId(title, timestamp));
+      this._timeZone = options.timeZone && isValidTimeZone(options.timeZone) ? options.timeZone.trim() : DEFAULT_TIME_ZONE;
+      this.idGenerator = options.idGenerator ?? ((title, timestamp) => generateTaskId(title, timestamp, void 0, this.timeOptions));
       this.maxHistorySize = Math.max(
         0,
         Math.floor(options.maxHistorySize ?? DEFAULT_MAX_HISTORY_SIZE)
       );
       this._defaultDurationMinutes = clampDefaultDuration(options.defaultDurationMinutes);
+    }
+    get timeZone() {
+      return this._timeZone;
+    }
+    get timeOptions() {
+      return { timeZone: this._timeZone };
+    }
+    setTimeZone(timeZone) {
+      this._timeZone = isValidTimeZone(timeZone) ? timeZone.trim() : DEFAULT_TIME_ZONE;
     }
     get defaultDurationMinutes() {
       return this._defaultDurationMinutes;
@@ -2032,7 +2125,7 @@
         if (!due) {
           throw new Error(`Setting anchored=true on task "${taskId}" requires a "due" timestamp.`);
         }
-        if (Number.isNaN(Date.parse(due))) {
+        if (Number.isNaN(parseTimestampInTimeZone(due, this.timeOptions))) {
           throw new Error(`Invalid "due" timestamp for task "${taskId}": "${due}".`);
         }
         if (existing.anchored && existing.due === due) {
@@ -2068,7 +2161,7 @@
       if (!slot || slot.kind !== "task") {
         throw new Error(`Task "${taskId}" is not on the active Agenda timeline.`);
       }
-      const dueIso = formatLocalIsoDateTime(slot.start);
+      const dueIso = formatLocalIsoDateTime(slot.start, this.timeOptions);
       return this.setAnchored(taskId, true, dueIso);
     }
     /**
@@ -2320,9 +2413,11 @@
         }
       }
       const allTasks = Object.values(this.current.tasks);
-      const slots = calculateTimeline(agendaTasks, currentTime, allTasks);
+      const timeOptions = options?.timeOptions ?? this.timeOptions;
+      const slots = calculateTimeline(agendaTasks, currentTime, allTasks, timeOptions);
       return exportAgendaMarkdown({
         ...options,
+        timeOptions,
         slots,
         exportedAt: currentTime
       });
@@ -2346,7 +2441,7 @@
           directTasks.push(child);
         }
       }
-      return calculateTimeline(directTasks, currentTime, allTasks);
+      return calculateTimeline(directTasks, currentTime, allTasks, this.timeOptions);
     }
     /**
      * Anchors a subtask as a Stone at its calculated position inside a parent task's sub-agenda.
@@ -2361,7 +2456,7 @@
       if (!slot || slot.kind !== "task") {
         throw new Error(`Task "${taskId}" is not on the active sub-agenda timeline.`);
       }
-      const dueIso = formatLocalIsoDateTime(slot.start);
+      const dueIso = formatLocalIsoDateTime(slot.start, this.timeOptions);
       return this.setAnchored(taskId, true, dueIso);
     }
     /**
@@ -2484,9 +2579,11 @@
     exportSubAgendaMarkdown(parentTaskId, currentTime, options) {
       const parent = this.current.tasks[parentTaskId];
       const slots = this.getSubAgendaTimeline(parentTaskId, currentTime);
+      const timeOptions = options?.timeOptions ?? this.timeOptions;
       return exportAgendaMarkdown({
         title: parent?.title,
         ...options,
+        timeOptions,
         slots,
         exportedAt: currentTime
       });
@@ -2503,7 +2600,7 @@
         }
       }
       const allTasks = Object.values(this.current.tasks);
-      return calculateTimeline(agendaTasks, currentTime, allTasks);
+      return calculateTimeline(agendaTasks, currentTime, allTasks, this.timeOptions);
     }
   };
 
@@ -3352,6 +3449,15 @@
     setDefaultDurationMinutes(minutes) {
       this.machine.setDefaultDurationMinutes(minutes);
     }
+    get timeZone() {
+      return this.machine.timeZone;
+    }
+    get timeOptions() {
+      return this.machine.timeOptions;
+    }
+    setTimeZone(timeZone) {
+      this.machine.setTimeZone(timeZone);
+    }
     get canUndo() {
       return this.machine.canUndo;
     }
@@ -3586,7 +3692,7 @@
       }
       const repoWithFiles = this.repository;
       const existingNames = repoWithFiles.listMarkdownFileNames ? await repoWithFiles.listMarkdownFileNames().catch(() => []) : [];
-      const filename = buildAgendaSnapshotFilename(currentTime, existingNames);
+      const filename = buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
       const markdown = this.exportAgendaMarkdown(currentTime, {
         taskIds: idsToSnapshot,
         includeDone: true
@@ -4085,6 +4191,7 @@
     pendingTriagePrompt = null;
     lastEmittedMinuteMs = null;
     lastEmittedState = null;
+    lastEmittedTimeZone = null;
     cachedDerived = null;
     cachedSnapshot = null;
     subscribe(listener) {
@@ -4092,6 +4199,7 @@
       const snapshot = this.getSnapshot();
       this.lastEmittedMinuteMs = snapshot.now.getTime();
       this.lastEmittedState = this.engine.state;
+      this.lastEmittedTimeZone = this.engine.timeZone;
       listener(snapshot);
       return () => {
         this.listeners.delete(listener);
@@ -4101,9 +4209,13 @@
       const snapshot = this.getSnapshot();
       this.lastEmittedMinuteMs = snapshot.now.getTime();
       this.lastEmittedState = this.engine.state;
+      this.lastEmittedTimeZone = this.engine.timeZone;
       for (const listener of this.listeners) {
         listener(snapshot);
       }
+    }
+    refresh() {
+      this.emit();
     }
     setStatus(message, tone = "info") {
       this.statusMessage = message;
@@ -4170,25 +4282,30 @@
       this.setStatus(t("status.closedSubAgenda", { target }));
       this.emit();
     }
+    get timeOptions() {
+      return this.engine.timeOptions;
+    }
     getNow() {
-      return floorToMinute(this.nowFn());
+      return floorToMinute(this.nowFn(), this.timeOptions);
     }
     getSnapshot() {
       const state = this.engine.state;
       this.pruneSubAgendaStack(state);
       const subAgendaKey = this.subAgendaStack.join("\0");
+      const timeZone = this.engine.timeZone;
       const activeSubAgendaParentId = this.subAgendaStack.length > 0 ? this.subAgendaStack[this.subAgendaStack.length - 1] : null;
       const now = this.getNow();
       const minuteMs = now.getTime();
       const canUndo = this.engine.canUndo;
       const canRedo = this.engine.canRedo;
       const cached = this.cachedSnapshot;
-      if (cached !== null && cached.state === state && cached.minuteMs === minuteMs && cached.subAgendaKey === subAgendaKey && cached.canUndo === canUndo && cached.canRedo === canRedo && cached.warnings === this.warnings && cached.statusMessage === this.statusMessage && cached.statusTone === this.statusTone && cached.pendingTriagePrompt === this.pendingTriagePrompt) {
+      if (cached !== null && cached.state === state && cached.minuteMs === minuteMs && cached.subAgendaKey === subAgendaKey && cached.timeZone === timeZone && cached.canUndo === canUndo && cached.canRedo === canRedo && cached.warnings === this.warnings && cached.statusMessage === this.statusMessage && cached.statusTone === this.statusTone && cached.pendingTriagePrompt === this.pendingTriagePrompt) {
         return cached.snapshot;
       }
       let derived = this.cachedDerived;
-      if (derived === null || derived.state !== state || derived.minuteMs !== minuteMs || derived.subAgendaKey !== subAgendaKey) {
+      if (derived === null || derived.state !== state || derived.minuteMs !== minuteMs || derived.subAgendaKey !== subAgendaKey || derived.timeZone !== timeZone) {
         const rawSlots = activeSubAgendaParentId ? this.engine.getSubAgendaTimeline(activeSubAgendaParentId, now) : this.engine.getTimeline(now);
+        const timeOpts = this.timeOptions;
         const timeline = rawSlots.map((slot) => {
           if (slot.kind === "ghost") {
             return {
@@ -4196,8 +4313,8 @@
               ghost: slot,
               start: slot.start,
               end: slot.end,
-              startFormatted: formatHHMM(slot.start),
-              endFormatted: formatHHMM(slot.end),
+              startFormatted: formatHHMM(slot.start, timeOpts),
+              endFormatted: formatHHMM(slot.end, timeOpts),
               durationMinutes: slot.durationMinutes
             };
           }
@@ -4206,8 +4323,8 @@
             task: slot.task,
             start: slot.start,
             end: slot.end,
-            startFormatted: formatHHMM(slot.start),
-            endFormatted: formatHHMM(slot.end),
+            startFormatted: formatHHMM(slot.start, timeOpts),
+            endFormatted: formatHHMM(slot.end, timeOpts),
             ownDurationMinutes: slot.task.duration,
             rollupDurationMinutes: slot.durationMinutes,
             linkedTodoCount: slot.linkedTodoCount ?? 0,
@@ -4238,8 +4355,9 @@
           state,
           minuteMs,
           subAgendaKey,
+          timeZone,
           now,
-          nowFormatted: formatHHMM(now),
+          nowFormatted: formatHHMM(now, timeOpts),
           triageCard,
           triageCount: state.triageQueue.length,
           triageUpcoming,
@@ -4272,6 +4390,7 @@
         state,
         minuteMs,
         subAgendaKey,
+        timeZone,
         canUndo,
         canRedo,
         warnings: this.warnings,
@@ -4284,12 +4403,12 @@
     }
     /**
      * Triggers a timeline recalculation for present-time primacy ticks.
-     * Skips redundant work when the floored minute and engine state are unchanged,
+     * Skips redundant work when the floored minute, timezone, and engine state are unchanged,
      * eliminating ~92% of idle CPU/DOM churn on mobile and desktop.
      */
     tick() {
       const minuteMs = this.getNow().getTime();
-      if (minuteMs === this.lastEmittedMinuteMs && this.engine.state === this.lastEmittedState) {
+      if (minuteMs === this.lastEmittedMinuteMs && this.engine.state === this.lastEmittedState && this.engine.timeZone === this.lastEmittedTimeZone) {
         return;
       }
       this.emit();
@@ -4650,17 +4769,21 @@
           const slot = slots.find((s) => s.kind === "task" && s.task.id === taskId);
           refDate = slot?.kind === "task" ? slot.start : now;
         }
-        const dueIso = parseDueInput(rawDueInput, refDate);
+        const dueIso = parseDueInput(rawDueInput, refDate, this.timeOptions);
+        const hhmm = formatHHMM(
+          new Date(parseTimestampInTimeZone(dueIso, this.timeOptions)),
+          this.timeOptions
+        );
         let emitted = false;
         await this.engine.setAnchored(taskId, true, dueIso, () => {
           emitted = true;
           const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-          this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+          this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
           this.emit();
         });
         if (!emitted) {
           const title = this.engine.state.tasks[taskId]?.title ?? taskId;
-          this.setStatus(`Anchored "${title}" as Stone at ${dueIso.slice(11, 16)}.`);
+          this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
           this.emit();
         }
       } catch (err) {
@@ -5239,6 +5362,18 @@
       }
     });
     return btn;
+  }
+  function safeSetPointerCapture(el, pointerId) {
+    try {
+      el.setPointerCapture?.(pointerId);
+    } catch {
+    }
+  }
+  function safeReleasePointerCapture(el, pointerId) {
+    try {
+      el.releasePointerCapture?.(pointerId);
+    } catch {
+    }
   }
 
   // src/obsidian/views/keyboard.ts
@@ -6134,7 +6269,8 @@
       "data-task-id": slot.task.id,
       "data-status": slot.task.status,
       "data-anchored": String(slot.anchored),
-      "data-selected": String(isSelected)
+      "data-selected": String(isSelected),
+      "data-ignore-swipe": "true"
     });
     let activePointerId = null;
     let activeTouchAllowed = false;
@@ -6162,7 +6298,7 @@
         host.selectSlotAt(index, host.viewModel.getSnapshot());
       }
     });
-    const main = host.el("div", "sns-slot-main");
+    const main = host.el("div", "sns-slot-main", void 0, { "data-ignore-swipe": "true" });
     const timeBtn = host.el(
       "button",
       "sns-slot-time",
@@ -6170,7 +6306,8 @@
       {
         "data-role": "slot-time",
         "data-action": "reschedule-anchor",
-        "data-task-id": slot.task.id
+        "data-task-id": slot.task.id,
+        "data-ignore-swipe": "true"
       }
     );
     host.dom.slotTimeEls.push(timeBtn);
@@ -6217,7 +6354,8 @@
     } else {
       const titleBtn = host.el("button", "sns-slot-title", slot.task.title, {
         "data-action": "open-task",
-        "data-task-id": slot.task.id
+        "data-task-id": slot.task.id,
+        "data-ignore-swipe": "true"
       });
       titleBtn.type = "button";
       titleBtn.title = `Open ${slot.task.id}.md (Enter / o)`;
@@ -6589,6 +6727,7 @@
           return;
         }
         activeTouchAllowed = true;
+        ev.stopPropagation?.();
       }
     );
     card.addEventListener(
@@ -6597,18 +6736,26 @@
         if (!activeTouchAllowed) {
           return;
         }
+        ev.stopPropagation?.();
         if (dragLock === "horizontal") {
-          ev.stopPropagation?.();
           ev.preventDefault?.();
         }
       }
     );
-    card.addEventListener("touchend", () => {
+    card.addEventListener("touchend", (ev) => {
+      if (!activeTouchAllowed) {
+        return;
+      }
       activeTouchAllowed = false;
+      ev.stopPropagation?.();
     });
-    card.addEventListener("touchcancel", () => {
+    card.addEventListener("touchcancel", (ev) => {
+      if (!activeTouchAllowed) {
+        return;
+      }
       activeTouchAllowed = false;
       clearLongPress();
+      ev.stopPropagation?.();
     });
     card.addEventListener("pointerdown", (ev) => {
       if (isEditing || activePointerId !== null) {
@@ -6624,6 +6771,7 @@
       if (isTouchEdgeGesture(ev, host.mobile.touchEdgeGuardPx)) {
         return;
       }
+      ev.stopPropagation?.();
       activePointerId = ev.pointerId;
       startX = ev.clientX;
       startY = typeof ev.clientY === "number" ? ev.clientY : 0;
@@ -6651,6 +6799,7 @@
       if (activePointerId === null || ev.pointerId !== activePointerId) {
         return;
       }
+      ev.stopPropagation?.();
       lastClientX = ev.clientX;
       lastClientY = typeof ev.clientY === "number" ? ev.clientY : lastClientY;
       const dx = ev.clientX - startX;
@@ -6672,7 +6821,7 @@
         }
         dragLock = "horizontal";
         card.classList.add("is-dragging");
-        card.setPointerCapture?.(ev.pointerId);
+        safeSetPointerCapture(card, ev.pointerId);
       }
       if (dragLock === "horizontal") {
         card.style.transform = `translate3d(${dx}px, 0, 0)`;
@@ -6691,7 +6840,7 @@
       activePointerId = null;
       dragLock = "pending";
       if (wasHorizontal) {
-        card.releasePointerCapture?.(pointerId);
+        safeReleasePointerCapture(card, pointerId);
         card.classList.remove("is-dragging", "swipe-right-active", "swipe-left-active");
         card.style.transform = "";
         if (!cancelled) {
@@ -8178,7 +8327,7 @@
         dragLock = "horizontal";
         host.isDraggingCard = true;
         card.classList.add("is-dragging");
-        card.setPointerCapture?.(ev.pointerId);
+        safeSetPointerCapture(card, ev.pointerId);
       }
       if (dragLock !== "horizontal") {
         return;
@@ -8210,7 +8359,7 @@
       const committed = !cancelled && wasHorizontal && swipeAction !== "none";
       if (wasHorizontal) {
         host.isDraggingCard = false;
-        card.releasePointerCapture?.(pointerId);
+        safeReleasePointerCapture(card, pointerId);
         if (committed) {
           cancelSwipeRaf();
           card.classList.remove("is-dragging");

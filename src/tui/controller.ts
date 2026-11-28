@@ -20,6 +20,7 @@ import {
   matchesControlAction,
   moveCursorWordLeft,
   moveCursorWordRight,
+  parseTimestampInTimeZone,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
   sanitizeCoreSettings,
@@ -31,7 +32,9 @@ import {
   type NormalizedKeyInput,
   type TaskSlot,
   type TextCursorState,
+  type TimeFormatOptions,
   type TimelineSlot,
+  type TimeZoneId,
   type WorkflowPhase,
 } from '../core/index.js';
 import type { PersistentEngine } from '../adapters/index.js';
@@ -221,6 +224,7 @@ export class TuiController {
     readonly state: EngineState;
     readonly minuteMs: number;
     readonly subAgendaParentId: string | null;
+    readonly timeZone: TimeZoneId;
     readonly slots: TimelineSlot[];
   } | null = null;
   private triageBaselineNowIds: string[] | null = null;
@@ -236,7 +240,11 @@ export class TuiController {
     this.settings = sanitizeCoreSettings(options.settings, {
       ...DEFAULT_CORE_SETTINGS,
       homeFolder: workspaceDir,
+      timeZone: engine.timeZone,
     });
+    if (options.settings?.timeZone !== undefined) {
+      this.engine.setTimeZone(this.settings.timeZone);
+    }
     this.keybindings = this.settings.keybindings;
     this.nowFn = nowFn;
     this.onOpenTaskFile = options.onOpenTaskFile;
@@ -244,12 +252,16 @@ export class TuiController {
     this.onWriteMarkdownFile = options.onWriteMarkdownFile;
   }
 
+  get timeOptions(): TimeFormatOptions {
+    return { timeZone: this.settings.timeZone };
+  }
+
   private matchesAction(key: KeyEvent, action: ControlActionId): boolean {
     return matchesControlAction(normalizeTuiKeyEvent(key), this.keybindings, action);
   }
 
   getNow(): Date {
-    return floorToMinute(this.nowFn());
+    return floorToMinute(this.nowFn(), this.timeOptions);
   }
 
   getActiveSubAgendaParentId(): string | null {
@@ -336,19 +348,21 @@ export class TuiController {
     const now = this.getNow();
     const minuteMs = now.getTime();
     const subAgendaParentId = this.getActiveSubAgendaParentId();
+    const timeZone = this.engine.timeZone;
     let slots: TimelineSlot[];
     if (
       this.cachedTimeline !== null &&
       this.cachedTimeline.state === state &&
       this.cachedTimeline.minuteMs === minuteMs &&
-      this.cachedTimeline.subAgendaParentId === subAgendaParentId
+      this.cachedTimeline.subAgendaParentId === subAgendaParentId &&
+      this.cachedTimeline.timeZone === timeZone
     ) {
       slots = this.cachedTimeline.slots;
     } else {
       slots = subAgendaParentId
         ? this.engine.getSubAgendaTimeline(subAgendaParentId, now)
         : this.engine.getTimeline(now);
-      this.cachedTimeline = { state, minuteMs, subAgendaParentId, slots };
+      this.cachedTimeline = { state, minuteMs, subAgendaParentId, timeZone, slots };
     }
     clampUiSelection(this.ui, state, slots);
     return slots;
@@ -400,7 +414,7 @@ export class TuiController {
   private openExportAgendaPrompt(): void {
     const subParentId = this.getActiveSubAgendaParentId();
     const subTitle = subParentId ? this.engine.state.tasks[subParentId]?.title : null;
-    const filename = buildAgendaExportFilename(this.getNow(), subTitle);
+    const filename = buildAgendaExportFilename(this.getNow(), subTitle, this.timeOptions);
     const folder = this.settings.exportFolder.trim();
     const defaultName = folder.length > 0 ? join(folder, filename) : filename;
     this.ui.inputMode = {
@@ -997,10 +1011,14 @@ export class TuiController {
           this.followTaskInTimeline(task.id);
           this.setStatus(`Materialized Ghost (${task.duration}m) → "${task.title}".`);
         } else if (mode.kind === 'anchor') {
-          const dueIso = parseDueInput(value, mode.referenceDate);
+          const dueIso = parseDueInput(value, mode.referenceDate, this.timeOptions);
           await this.engine.setAnchored(mode.taskId, true, dueIso);
           this.followTaskInTimeline(mode.taskId);
-          this.setStatus(`Anchored "${mode.taskTitle}" as Stone at ${dueIso.slice(11, 16)}.`);
+          const hhmm = formatHHMM(
+            new Date(parseTimestampInTimeZone(dueIso, this.timeOptions)),
+            this.timeOptions,
+          );
+          this.setStatus(`Anchored "${mode.taskTitle}" as Stone at ${hhmm}.`);
         } else if (mode.kind === 'rename') {
           if (value.length === 0) {
             this.setStatus('Empty title ignored.');
@@ -1527,7 +1545,7 @@ export class TuiController {
     }
 
     if (this.matchesAction(key, 'task.setStoneTime')) {
-      const initial = formatHHMM(selected.start);
+      const initial = formatHHMM(selected.start, this.timeOptions);
       this.ui.inputMode = {
         kind: 'anchor',
         taskId: task.id,
@@ -1553,7 +1571,9 @@ export class TuiController {
         }
         this.followTaskInTimeline(task.id);
         const persistedDue = this.engine.state.tasks[task.id]?.due;
-        const hhmm = persistedDue ? persistedDue.slice(11, 16) : formatHHMM(selected.start);
+        const hhmm = persistedDue
+          ? persistedDue.slice(11, 16)
+          : formatHHMM(selected.start, this.timeOptions);
         this.setStatus(`Anchored "${task.title}" as Stone at ${hhmm}.`);
       }
       return 'continue';
