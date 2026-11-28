@@ -2651,4 +2651,66 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('formats stone anchor status in configured timezone, reports sub-agenda removal, and labels remove action correctly in sub-agenda Local Menu', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const utcDate = new Date('2026-11-22T17:23:00.000Z');
+    let capturedMenuActions: Array<{ id: string; label: string }> = [];
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        tickIntervalMs: 60_000,
+        timeZone: 'America/New_York',
+      }),
+      saveSettings: async () => {},
+      nowFn: () => utcDate,
+      onShowTaskMenu: (_task, _pos, actions) => {
+        capturedMenuActions = (actions ?? []).map((a) => ({ id: a.id, label: a.label }));
+      },
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // Capture 2 tasks: parent and subtask
+    await controller.viewModel.appendThought('Parent Goal');
+    await controller.viewModel.appendThought('Subtask Task');
+    await controller.viewModel.acceptAllTriage();
+    await flushMicrotasks();
+
+    const parentId = controller.viewModel.getSnapshot().timeline[0]!.kind === 'task'
+      ? (controller.viewModel.getSnapshot().timeline[0] as { kind: 'task'; task: { id: string } }).task.id
+      : '';
+
+    // Anchor first task at current position: America/New_York (UTC-5) at 17:23 UTC -> 12:23
+    await controller.viewModel.anchorStoneAtCurrentPosition(parentId);
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain('at 12:23');
+
+    // Open sub-agenda on parent and add subtask
+    await controller.viewModel.openSubAgenda(parentId);
+    await flushMicrotasks();
+    const subtask = await controller.viewModel.appendThought('Subtask Child', { target: 'now-after' });
+    await flushMicrotasks();
+
+    // Verify Local Menu remove action has label 'Remove from sub-agenda'
+    const menuBtn = container.queryOne((el) => el.getAttribute('data-action') === 'task-menu');
+    expect(menuBtn).toBeDefined();
+    menuBtn.dispatch('click');
+    const removeAction = capturedMenuActions.find((a) => a.id === 'remove');
+    expect(removeAction?.label).toBe('Remove from sub-agenda');
+
+    // Remove subtask from sub-agenda -> verify status reports "from sub-agenda"
+    await controller.viewModel.removeFromAgenda(subtask!.id);
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      `Removed "Subtask Child" from sub-agenda (press Mod+Z to undo).`,
+    );
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

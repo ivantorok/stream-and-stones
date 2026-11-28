@@ -806,9 +806,15 @@ export default class StreamAndStonesPlugin extends Plugin {
           async (task) => {
             await this.controller.viewModel.readdExistingTask(task.id, { target: 'now-after' });
             await this.activateView();
-            new Notice(`Re-added "${task.title}" to Agenda.`);
+            new Notice(
+              activeParentId
+                ? `Re-added "${task.title}" to sub-agenda.`
+                : `Re-added "${task.title}" to Agenda.`,
+            );
           },
-          'Select task to re-add to Agenda…',
+          activeParentId
+            ? 'Select task to re-add to sub-agenda…'
+            : 'Select task to re-add to Agenda…',
         ).open();
       },
     });

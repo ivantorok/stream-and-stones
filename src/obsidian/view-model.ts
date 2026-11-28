@@ -806,7 +806,12 @@ export class ObsidianViewModel {
       const applyStatus = (): void => {
         const updated = this.engine.state.tasks[taskId];
         const title = updated?.title ?? taskId;
-        const hhmm = updated?.due ? updated.due.slice(11, 16) : '';
+        const hhmm = updated?.due
+          ? formatHHMM(
+              new Date(parseTimestampInTimeZone(updated.due, this.timeOptions)),
+              this.timeOptions,
+            )
+          : '';
         this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
         this.emit();
       };
@@ -961,11 +966,19 @@ export class ObsidianViewModel {
     let emitted = false;
     await this.engine.removeFromAgenda(taskId, subParentId, () => {
       emitted = true;
-      this.setStatus(`Removed "${title}" from Agenda (press Mod+Z to undo).`);
+      this.setStatus(
+        subParentId
+          ? `Removed "${title}" from sub-agenda (press Mod+Z to undo).`
+          : `Removed "${title}" from Agenda (press Mod+Z to undo).`,
+      );
       this.emit();
     });
     if (!emitted) {
-      this.setStatus(`Removed "${title}" from Agenda (press Mod+Z to undo).`);
+      this.setStatus(
+        subParentId
+          ? `Removed "${title}" from sub-agenda (press Mod+Z to undo).`
+          : `Removed "${title}" from Agenda (press Mod+Z to undo).`,
+      );
       this.emit();
     }
   }

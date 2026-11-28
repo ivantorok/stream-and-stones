@@ -877,7 +877,9 @@ export class StreamAndStonesViewRenderer {
         : []),
       {
         id: 'remove',
-        label: 'Remove from Agenda',
+        label: this.viewModel.activeSubAgendaParentId
+          ? 'Remove from sub-agenda'
+          : 'Remove from Agenda',
         icon: 'trash',
         action: () => {
           this.clearInlineEditors();

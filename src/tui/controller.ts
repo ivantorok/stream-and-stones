@@ -1413,7 +1413,11 @@ export class TuiController {
       if (selected && selected.kind === 'task') {
         const subParentId = this.getActiveSubAgendaParentId();
         await this.engine.removeFromAgenda(selected.task.id, subParentId);
-        this.setStatus(`Removed "${selected.task.title}" from Agenda (u to undo).`);
+        this.setStatus(
+          subParentId
+            ? `Removed "${selected.task.title}" from sub-agenda (u to undo).`
+            : `Removed "${selected.task.title}" from Agenda (u to undo).`,
+        );
         return 'continue';
       }
     }
@@ -1558,7 +1562,11 @@ export class TuiController {
     if (this.matchesAction(key, 'agenda.remove')) {
       const subParentId = this.getActiveSubAgendaParentId();
       await this.engine.removeFromAgenda(task.id, subParentId);
-      this.setStatus(`Removed "${task.title}" from Agenda (u to undo).`);
+      this.setStatus(
+        subParentId
+          ? `Removed "${task.title}" from sub-agenda (u to undo).`
+          : `Removed "${task.title}" from Agenda (u to undo).`,
+      );
       return 'continue';
     }
 
@@ -1590,7 +1598,10 @@ export class TuiController {
         this.followTaskInTimeline(task.id);
         const persistedDue = this.engine.state.tasks[task.id]?.due;
         const hhmm = persistedDue
-          ? persistedDue.slice(11, 16)
+          ? formatHHMM(
+              new Date(parseTimestampInTimeZone(persistedDue, this.timeOptions)),
+              this.timeOptions,
+            )
           : formatHHMM(selected.start, this.timeOptions);
         this.setStatus(`Anchored "${task.title}" as Stone at ${hhmm}.`);
       }

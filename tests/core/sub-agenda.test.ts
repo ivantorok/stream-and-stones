@@ -346,4 +346,55 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
     expect(engine.state.tasks[parent.id]?.body).toContain(`- [ ] [[${child.id}|Alpha Subtask]]`);
     expect(engine.state.tasks[parent.id]?.body?.match(new RegExp(child.id, 'g'))).toHaveLength(1);
   });
+
+  it('synchronizes referencing parent body wikilinks (both ID-aliases and title-based links) on updateTaskTitle with Undo/Redo support', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-sub-agenda-'));
+    tempDirs.push(dir);
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo);
+
+    const parent = await engine.captureThought('Epic Roadmap', at(17, 23));
+    const childA = await engine.captureThought('Design Mockup', at(17, 23));
+    const childB = await engine.captureThought('Implement Prototype', at(17, 23));
+
+    // Parent links childA with ID+alias and childB with title-based wikilink
+    await engine.updateTaskBody(
+      parent.id,
+      `# Epic Roadmap\n\n- [ ] [[${childA.id}|Design Mockup]]\n- [ ] [[Implement Prototype]]\n`,
+    );
+
+    // Both appear in sub-agenda timeline
+    let timeline = engine.getSubAgendaTimeline(parent.id, at(17, 23));
+    expect(timeline.filter((s) => s.kind === 'task').map((s) => (s as { task: TaskNode }).task.title)).toEqual([
+      'Design Mockup',
+      'Implement Prototype',
+    ]);
+
+    // Rename childA: parent body alias must update from 'Design Mockup' to 'Figma Mockups v2'
+    await engine.updateTaskTitle(childA.id, 'Figma Mockups v2');
+    expect(engine.state.tasks[parent.id]?.body).toContain(`- [ ] [[${childA.id}|Figma Mockups v2]]`);
+
+    // Rename childB: parent body title-based link must update to 'Build Working Prototype'
+    // and parent.links must reflect 'Build Working Prototype' so sub-agenda resolution never breaks
+    await engine.updateTaskTitle(childB.id, 'Build Working Prototype');
+    expect(engine.state.tasks[parent.id]?.body).toContain('- [ ] [[Build Working Prototype]]');
+    expect(engine.state.tasks[parent.id]?.links).toContain('Build Working Prototype');
+
+    // Sub-agenda timeline continues to resolve both renamed tasks
+    timeline = engine.getSubAgendaTimeline(parent.id, at(17, 23));
+    expect(timeline.filter((s) => s.kind === 'task').map((s) => (s as { task: TaskNode }).task.title)).toEqual([
+      'Figma Mockups v2',
+      'Build Working Prototype',
+    ]);
+
+    // Undo restores the previous titles and parent body links
+    await engine.undo();
+    expect(engine.state.tasks[childB.id]?.title).toBe('Implement Prototype');
+    expect(engine.state.tasks[parent.id]?.body).toContain('- [ ] [[Implement Prototype]]');
+
+    // Redo restores the renamed titles and parent body links
+    await engine.redo();
+    expect(engine.state.tasks[childB.id]?.title).toBe('Build Working Prototype');
+    expect(engine.state.tasks[parent.id]?.body).toContain('- [ ] [[Build Working Prototype]]');
+  });
 });

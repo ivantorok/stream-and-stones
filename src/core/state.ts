@@ -337,6 +337,93 @@ function syncReferencingBodyCheckboxes(
   }
 }
 
+function syncReferencingBodyWikilinks(
+  tasks: Record<string, TaskNode>,
+  targetTaskId: string,
+  oldTitle: string,
+  newTitle: string,
+): void {
+  if (oldTitle === newTitle) {
+    return;
+  }
+  const cleanOldTitle = oldTitle.trim();
+  const cleanNewTitle = newTitle.trim();
+  const lowerOldTitle = cleanOldTitle.toLowerCase();
+  let allTasksMap: ReadonlyMap<string, TaskNode> | null = null;
+
+  for (const candidate of Object.values(tasks)) {
+    if (candidate.id === targetTaskId || !candidate.body || !candidate.body.includes('[[')) {
+      continue;
+    }
+    if (!allTasksMap) {
+      allTasksMap = toTaskMap(Object.values(tasks));
+    }
+    const candidateLinks = candidate.links;
+    const mayReference =
+      candidateLinks.some((l) => {
+        const trimmed = l.trim();
+        return (
+          trimmed === targetTaskId ||
+          trimmed.toLowerCase() === lowerOldTitle ||
+          resolveLinkedTask(l, allTasksMap!)?.id === targetTaskId
+        );
+      }) || candidate.body.toLowerCase().includes(lowerOldTitle);
+
+    if (!mayReference) {
+      continue;
+    }
+
+    let changed = false;
+    const updatedBody = candidate.body.replace(
+      /\[\[([^[\]]+)\]\]/g,
+      (fullMatch, inner: string) => {
+        const parts = inner.split('|');
+        const targetPart = parts[0] ?? '';
+        const aliasPart = parts.length > 1 ? parts.slice(1).join('|') : null;
+        const withoutHeading = (targetPart.split('#')[0] ?? '').trim();
+        const headingPart = targetPart.includes('#')
+          ? '#' + targetPart.split('#').slice(1).join('#')
+          : '';
+
+        const isOldTitle = withoutHeading.toLowerCase() === lowerOldTitle;
+        const isTargetId =
+          withoutHeading === targetTaskId ||
+          resolveLinkedTask(withoutHeading, allTasksMap!)?.id === targetTaskId;
+
+        if (!isOldTitle && !isTargetId) {
+          return fullMatch;
+        }
+
+        if (isOldTitle) {
+          changed = true;
+          const nextTarget = `${cleanNewTitle}${headingPart}`;
+          const nextAlias =
+            aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle
+              ? `|${aliasPart}`
+              : '';
+          return `[[${nextTarget}${nextAlias}]]`;
+        }
+
+        if (aliasPart !== null && aliasPart.trim().toLowerCase() === lowerOldTitle) {
+          changed = true;
+          return `[[${targetPart}|${cleanNewTitle}]]`;
+        }
+
+        return fullMatch;
+      },
+    );
+
+    if (changed) {
+      const nextLinks = extractWikilinks(updatedBody);
+      tasks[candidate.id] = {
+        ...cloneTaskNode(candidate),
+        body: updatedBody,
+        links: nextLinks.length > 0 ? nextLinks : candidate.links,
+      };
+    }
+  }
+}
+
 function insertWikilinkLineIntoBody(
   body: string | undefined,
   parentTitle: string,
@@ -1094,6 +1181,7 @@ export class CoreStateMachine {
 
     const next = cloneState(this.current);
     next.tasks[taskId] = updated;
+    syncReferencingBodyWikilinks(next.tasks, taskId, existing.title, title);
     return this.commit(next);
   }
 

@@ -1572,6 +1572,66 @@
       }
     }
   }
+  function syncReferencingBodyWikilinks(tasks, targetTaskId, oldTitle, newTitle) {
+    if (oldTitle === newTitle) {
+      return;
+    }
+    const cleanOldTitle = oldTitle.trim();
+    const cleanNewTitle = newTitle.trim();
+    const lowerOldTitle = cleanOldTitle.toLowerCase();
+    let allTasksMap = null;
+    for (const candidate of Object.values(tasks)) {
+      if (candidate.id === targetTaskId || !candidate.body || !candidate.body.includes("[[")) {
+        continue;
+      }
+      if (!allTasksMap) {
+        allTasksMap = toTaskMap(Object.values(tasks));
+      }
+      const candidateLinks = candidate.links;
+      const mayReference = candidateLinks.some((l) => {
+        const trimmed = l.trim();
+        return trimmed === targetTaskId || trimmed.toLowerCase() === lowerOldTitle || resolveLinkedTask(l, allTasksMap)?.id === targetTaskId;
+      }) || candidate.body.toLowerCase().includes(lowerOldTitle);
+      if (!mayReference) {
+        continue;
+      }
+      let changed = false;
+      const updatedBody = candidate.body.replace(
+        /\[\[([^[\]]+)\]\]/g,
+        (fullMatch, inner) => {
+          const parts = inner.split("|");
+          const targetPart = parts[0] ?? "";
+          const aliasPart = parts.length > 1 ? parts.slice(1).join("|") : null;
+          const withoutHeading = (targetPart.split("#")[0] ?? "").trim();
+          const headingPart = targetPart.includes("#") ? "#" + targetPart.split("#").slice(1).join("#") : "";
+          const isOldTitle = withoutHeading.toLowerCase() === lowerOldTitle;
+          const isTargetId = withoutHeading === targetTaskId || resolveLinkedTask(withoutHeading, allTasksMap)?.id === targetTaskId;
+          if (!isOldTitle && !isTargetId) {
+            return fullMatch;
+          }
+          if (isOldTitle) {
+            changed = true;
+            const nextTarget = `${cleanNewTitle}${headingPart}`;
+            const nextAlias = aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle ? `|${aliasPart}` : "";
+            return `[[${nextTarget}${nextAlias}]]`;
+          }
+          if (aliasPart !== null && aliasPart.trim().toLowerCase() === lowerOldTitle) {
+            changed = true;
+            return `[[${targetPart}|${cleanNewTitle}]]`;
+          }
+          return fullMatch;
+        }
+      );
+      if (changed) {
+        const nextLinks = extractWikilinks(updatedBody);
+        tasks[candidate.id] = {
+          ...cloneTaskNode(candidate),
+          body: updatedBody,
+          links: nextLinks.length > 0 ? nextLinks : candidate.links
+        };
+      }
+    }
+  }
   function insertWikilinkLineIntoBody(body, parentTitle, newTaskId, newTaskTitle, allTasks, placement, newTaskStatus = "todo") {
     const baseBody = body !== void 0 && body.length > 0 ? body : `# ${parentTitle}
 `;
@@ -2186,6 +2246,7 @@
       }
       const next = cloneState(this.current);
       next.tasks[taskId] = updated;
+      syncReferencingBodyWikilinks(next.tasks, taskId, existing.title, title);
       return this.commit(next);
     }
     /**
@@ -4891,7 +4952,10 @@
         const applyStatus = () => {
           const updated = this.engine.state.tasks[taskId];
           const title = updated?.title ?? taskId;
-          const hhmm = updated?.due ? updated.due.slice(11, 16) : "";
+          const hhmm = updated?.due ? formatHHMM(
+            new Date(parseTimestampInTimeZone(updated.due, this.timeOptions)),
+            this.timeOptions
+          ) : "";
           this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
           this.emit();
         };
@@ -5033,11 +5097,15 @@
       let emitted = false;
       await this.engine.removeFromAgenda(taskId, subParentId, () => {
         emitted = true;
-        this.setStatus(`Removed "${title}" from Agenda (press Mod+Z to undo).`);
+        this.setStatus(
+          subParentId ? `Removed "${title}" from sub-agenda (press Mod+Z to undo).` : `Removed "${title}" from Agenda (press Mod+Z to undo).`
+        );
         this.emit();
       });
       if (!emitted) {
-        this.setStatus(`Removed "${title}" from Agenda (press Mod+Z to undo).`);
+        this.setStatus(
+          subParentId ? `Removed "${title}" from sub-agenda (press Mod+Z to undo).` : `Removed "${title}" from Agenda (press Mod+Z to undo).`
+        );
         this.emit();
       }
     }
@@ -9358,7 +9426,7 @@
         ] : [],
         {
           id: "remove",
-          label: "Remove from Agenda",
+          label: this.viewModel.activeSubAgendaParentId ? "Remove from sub-agenda" : "Remove from Agenda",
           icon: "trash",
           action: () => {
             this.clearInlineEditors();

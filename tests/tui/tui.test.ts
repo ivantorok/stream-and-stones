@@ -4,7 +4,12 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
-import { formatTimeline, parseWorkspaceMetaMarkdown, WORKSPACE_META_FILENAME } from '../../src/core/index.js';
+import {
+  DEFAULT_CORE_SETTINGS,
+  formatTimeline,
+  parseWorkspaceMetaMarkdown,
+  WORKSPACE_META_FILENAME,
+} from '../../src/core/index.js';
 import {
   parseDueInput,
   renderTui,
@@ -1606,5 +1611,35 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { sequence: 'E' });
     await press(controller, { name: 'return' });
     expect(controller.ui.statusMessage).toContain('2 task(s)');
+  });
+
+  it('formats stone anchor status in configured IANA timezone and reports contextual sub-agenda removal', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo);
+    // In UTC, fixed date is 17:23; in America/New_York (UTC-5), local time is 12:23
+    const utcDate = new Date('2026-11-22T17:23:00.000Z');
+    engine.setTimeZone('America/New_York');
+
+    const parent = await engine.captureThought('Parent Goal', utcDate);
+    const subtask = await engine.captureThought('Subtask Step', utcDate);
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+
+    const controller = new TuiController(engine, tempDir, () => utcDate, {
+      settings: { ...DEFAULT_CORE_SETTINGS, homeFolder: tempDir, timeZone: 'America/New_York' },
+    });
+
+    // Anchor first task at current position with 's' -> status message must show 12:23 (NOT raw UTC 17:23)
+    await press(controller, { sequence: 's' });
+    expect(controller.ui.statusMessage).toContain('at 12:23');
+
+    // Open sub-agenda on parent, add subtask into parent, and remove via 'x' (agenda.remove)
+    await controller.openTaskAsSubAgenda(parent.id);
+    await engine.addExistingSubtaskToParent(parent.id, subtask.id);
+    expect(controller.getTimeline().length).toBeGreaterThan(0);
+
+    // Remove subtask from sub-agenda via 'D' (agenda.remove)
+    await press(controller, { sequence: 'D', shift: true });
+    expect(controller.ui.statusMessage).toBe(`Removed "Subtask Step" from sub-agenda (u to undo).`);
   });
 });
