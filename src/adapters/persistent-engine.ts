@@ -192,7 +192,8 @@ export class PersistentEngine {
       !areStringArraysEqual(prev.triageQueue, next.triageQueue) ||
       !areStringArraysEqual(prev.nowOrder, next.nowOrder) ||
       !areStringArraysEqual(prev.laterOrder, next.laterOrder);
-    const meta = metaChanged ? this.machine.getWorkspaceMeta() : null;
+    const hasPendingMeta = this.pendingMetaToWrite !== null;
+    const meta = metaChanged || hasPendingMeta ? this.machine.getWorkspaceMeta() : null;
 
     if (
       meta !== null &&
@@ -208,8 +209,11 @@ export class PersistentEngine {
     }
 
     // Discrete task action or cold first write: cancel debounced timer and persist immediately
-    this.cancelDebouncedMetaTimers();
-    this.pendingMetaToWrite = null;
+    // (including any pending debounced workspace meta so ordering/phase edits are never dropped)
+    if (meta !== null) {
+      this.cancelDebouncedMetaTimers();
+      this.pendingMetaToWrite = null;
+    }
 
     const task = async (): Promise<void> => {
       if (modified.length === 1 && removedIds.length === 0 && meta === null) {

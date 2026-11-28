@@ -322,4 +322,74 @@ describe('Card 062 — Syncable plain-Markdown workspace state & no auto-ingest'
     expect(await vault.adapter.exists(snapshotPath)).toBe(true);
     expect(await vault.adapter.read(snapshotPath)).toContain(existing!.id);
   });
+
+  it('persists pending debounced workspace meta when immediately followed by a task-only mutation (no silent data loss)', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      metaDebounceMs: 350,
+      metaMaxWaitMs: 1_000,
+    });
+
+    const t1 = await engine.captureThought('First');
+    const t2 = await engine.captureThought('Second');
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    await engine.flush();
+
+    expect(engine.state.nowOrder).toEqual([t1.id, t2.id]);
+
+    // 1. Ordering-only mutation queues debounced stream-and-stones.md write (350ms)
+    await engine.reorderNow(t2.id, 0);
+    expect(engine.state.nowOrder).toEqual([t2.id, t1.id]);
+
+    // 2. Immediately follow with a task-only mutation (duration step / Agenda done) within the debounce window
+    await engine.stepTaskDuration(t2.id, 'up');
+    await engine.setStatus(t1.id, 'done');
+    await engine.flush();
+
+    // Persisted stream-and-stones.md MUST contain the reordered nowOrder ([t2, t1]), NOT the stale [t1, t2]!
+    const rawMeta = await readFile(join(tempDir, WORKSPACE_META_FILENAME), 'utf8');
+    const parsed = parseWorkspaceMetaMarkdown(rawMeta);
+    expect(parsed?.nowOrder).toEqual([t2.id, t1.id]);
+  });
+
+  it('skips stream-and-stones.md in loadTasks() and preserves its echo cache entry even before Vault file indexing catches up', async () => {
+    const vault = new BrowserMemoryVault();
+    const repo = new ObsidianVaultRepository(vault, 'StreamAndStones');
+    const { engine } = await PersistentEngine.open(repo);
+
+    const t1 = await engine.captureThought('Indexed Task');
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    await engine.flush();
+
+    const metaPath = repo.getMetaPath();
+    let metaReadsViaVaultRead = 0;
+    const origRead = vault.read.bind(vault);
+    vault.read = async (file) => {
+      if (file.path === metaPath) {
+        metaReadsViaVaultRead++;
+      }
+      return origRead(file);
+    };
+
+    // Simulate Obsidian vault.getMarkdownFiles() temporarily lagging behind vault.adapter.write() for stream-and-stones.md
+    const origGetMarkdownFiles = vault.getMarkdownFiles.bind(vault);
+    vault.getMarkdownFiles = () => origGetMarkdownFiles().filter((f) => f.path !== metaPath);
+
+    const { tasks, warnings } = await repo.loadTasks();
+    expect(warnings).toEqual([]);
+    expect(tasks.map((t) => t.id)).toEqual([t1.id]);
+    expect(metaReadsViaVaultRead).toBe(0);
+
+    // Echo cache entry for stream-and-stones.md MUST survive loadTasks() pruning!
+    expect(await repo.hasUnchangedCachedFiles([metaPath])).toBe(true);
+
+    // Even when stream-and-stones.md IS present in getMarkdownFiles(), loadTasks() must not redundantly read it
+    vault.getMarkdownFiles = origGetMarkdownFiles;
+    const secondLoad = await repo.loadTasks();
+    expect(secondLoad.warnings).toEqual([]);
+    expect(secondLoad.tasks.map((t) => t.id)).toEqual([t1.id]);
+    expect(metaReadsViaVaultRead).toBe(0);
+  });
 });

@@ -109,7 +109,6 @@ export class ObsidianViewModel {
   private statusTone: 'info' | 'error' = 'info';
   private subAgendaStack: string[] = [];
   private triageBaselineNowIds: string[] | null = null;
-  private newTriagedNowIds: string[] = [];
   private pendingTriagePrompt: PendingTriagePrompt | null = null;
   private lastEmittedMinuteMs: number | null = null;
   private lastEmittedState: EngineState | null = null;
@@ -460,34 +459,36 @@ export class ObsidianViewModel {
   private initTriageTracking(): void {
     if (this.triageBaselineNowIds === null) {
       this.triageBaselineNowIds = [...this.engine.state.nowOrder];
-      this.newTriagedNowIds = [];
       this.pendingTriagePrompt = null;
     }
   }
 
   private checkTriageFinishedPrompt(): void {
-    if (
-      this.engine.state.triageQueue.length === 0 &&
-      this.triageBaselineNowIds !== null &&
-      this.triageBaselineNowIds.length > 0 &&
-      this.newTriagedNowIds.length > 0
-    ) {
-      this.pendingTriagePrompt = {
-        baselineCount: this.triageBaselineNowIds.length,
-        newCount: this.newTriagedNowIds.length,
-        baselineNowIds: [...this.triageBaselineNowIds],
-        newNowIds: [...this.newTriagedNowIds],
-      };
-    } else if (this.engine.state.triageQueue.length === 0) {
-      this.pendingTriagePrompt = null;
-      this.triageBaselineNowIds = null;
-      this.newTriagedNowIds = [];
+    if (this.engine.state.triageQueue.length > 0) {
+      return;
     }
+    if (this.triageBaselineNowIds !== null) {
+      const baselineNowIds = this.triageBaselineNowIds.filter((id) =>
+        Boolean(this.engine.state.tasks[id]),
+      );
+      const baselineSet = new Set(baselineNowIds);
+      const newNowIds = this.engine.state.nowOrder.filter((id) => !baselineSet.has(id));
+      if (baselineNowIds.length > 0 && newNowIds.length > 0) {
+        this.pendingTriagePrompt = {
+          baselineCount: baselineNowIds.length,
+          newCount: newNowIds.length,
+          baselineNowIds,
+          newNowIds,
+        };
+        return;
+      }
+    }
+    this.pendingTriagePrompt = null;
+    this.triageBaselineNowIds = null;
   }
 
   async finishDump(): Promise<void> {
     this.triageBaselineNowIds = [...this.engine.state.nowOrder];
-    this.newTriagedNowIds = [];
     this.pendingTriagePrompt = null;
     let emitted = false;
     await this.engine.finishDump(() => {
@@ -517,6 +518,7 @@ export class ObsidianViewModel {
       this.initTriageTracking();
     } else {
       this.pendingTriagePrompt = null;
+      this.triageBaselineNowIds = null;
     }
     let emitted = false;
     await this.engine.setPhase(phase, () => {
@@ -533,9 +535,6 @@ export class ObsidianViewModel {
     const topId = this.engine.state.triageQueue[0];
     if (!topId) {
       return;
-    }
-    if (decision === 'now') {
-      this.newTriagedNowIds.push(topId);
     }
     const title = this.engine.state.tasks[topId]?.title ?? topId;
     let emitted = false;
@@ -570,7 +569,6 @@ export class ObsidianViewModel {
       await this.setPhase('agenda');
       return;
     }
-    this.newTriagedNowIds.push(...this.engine.state.triageQueue);
     let emitted = false;
     await this.engine.acceptAllTriage(() => {
       emitted = true;
@@ -589,7 +587,6 @@ export class ObsidianViewModel {
     const prompt = this.pendingTriagePrompt;
     this.pendingTriagePrompt = null;
     this.triageBaselineNowIds = null;
-    this.newTriagedNowIds = [];
     if (!prompt) {
       return;
     }
@@ -909,14 +906,27 @@ export class ObsidianViewModel {
   }
 
   async setTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
+    const wasInTriage =
+      status === 'done' &&
+      this.engine.state.phase === 'triage' &&
+      this.engine.state.triageQueue.includes(taskId);
+    if (wasInTriage) {
+      this.initTriageTracking();
+    }
     const title = this.engine.state.tasks[taskId]?.title ?? taskId;
     let emitted = false;
     await this.engine.setStatus(taskId, status, () => {
       emitted = true;
+      if (wasInTriage) {
+        this.checkTriageFinishedPrompt();
+      }
       this.setStatus(status === 'done' ? `Marked "${title}" done.` : `Reopened "${title}".`);
       this.emit();
     });
     if (!emitted) {
+      if (wasInTriage) {
+        this.checkTriageFinishedPrompt();
+      }
       this.setStatus(status === 'done' ? `Marked "${title}" done.` : `Reopened "${title}".`);
       this.emit();
     }

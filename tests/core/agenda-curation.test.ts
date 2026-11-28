@@ -243,4 +243,102 @@ describe('063: User-controlled Agenda curation, triage prompt, snapshots, and do
       await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
   });
+
+  it('preserves task position on self-anchored readdExistingTask, skips no-op undo snapshots, and deduplicates replaceAgenda buckets', () => {
+    const machine = new CoreStateMachine({
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    const a = machine.captureThought('Alpha', at(8, 0));
+    const b = machine.captureThought('Beta', at(8, 1));
+    const c = machine.captureThought('Gamma', at(8, 2));
+    machine.finishDump();
+    machine.acceptAllTriage();
+    expect(machine.state.nowOrder).toEqual([a.id, b.id, c.id]);
+
+    // Self-anchored re-add in Agenda (`afterTaskId === taskId`) must keep Alpha at index 0, NOT yank it to the end,
+    // and must not push a no-op Undo entry when status is already todo!
+    const undoBefore = machine.undoDepth;
+    machine.readdExistingTask(a.id, { target: 'now-after', afterTaskId: a.id });
+    expect(machine.state.nowOrder).toEqual([a.id, b.id, c.id]);
+    expect(machine.undoDepth).toBe(undoBefore);
+
+    // Self-anchored re-add of a completed task in Agenda reopens it IN PLACE at index 0
+    machine.setStatus(a.id, 'done');
+    machine.readdExistingTask(a.id, { target: 'now-after', afterTaskId: a.id });
+    expect(machine.state.nowOrder).toEqual([a.id, b.id, c.id]);
+    expect(machine.state.tasks[a.id]?.status).toBe('todo');
+
+    // Self-anchored re-add in Later keeps task at its original index
+    machine.deferNowToLater(a.id);
+    machine.deferNowToLater(b.id);
+    expect(machine.state.laterOrder).toEqual([a.id, b.id]);
+    const laterUndoBefore = machine.undoDepth;
+    machine.readdExistingTask(a.id, { target: 'later-after', afterTaskId: a.id });
+    expect(machine.state.laterOrder).toEqual([a.id, b.id]);
+    expect(machine.undoDepth).toBe(laterUndoBefore);
+
+    // Re-adding top Triage item with triage-next keeps it at index 0 (not moved behind index 1)
+    const d = machine.captureThought('Delta', at(8, 3));
+    const e = machine.captureThought('Echo', at(8, 4));
+    expect(machine.state.triageQueue).toEqual([d.id, e.id]);
+    const triageUndoBefore = machine.undoDepth;
+    machine.readdExistingTask(d.id, { target: 'triage-next' });
+    expect(machine.state.triageQueue).toEqual([d.id, e.id]);
+    expect(machine.undoDepth).toBe(triageUndoBefore);
+
+    // replaceAgenda deduplicates IDs and removes them from laterOrder / triageQueue
+    machine.replaceAgenda([a.id, a.id, d.id]);
+    expect(machine.state.nowOrder).toEqual([a.id, d.id]);
+    expect(machine.state.laterOrder).not.toContain(a.id);
+    expect(machine.state.triageQueue).not.toContain(d.id);
+  });
+
+  it('reconciles Triage Replace-vs-Append prompt accurately across Undo and marking the final Triage card done', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'sns-triage-undo-done-'));
+    try {
+      const repo = new FsTaskRepository(tempDir);
+      const { engine } = await PersistentEngine.open(repo, {
+        idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      });
+      const vm = new ObsidianViewModel(engine, { nowFn: () => at(9, 0) });
+
+      // Seed existing baseline Agenda
+      const old1 = await engine.captureThought('Old Baseline', at(8, 0));
+      await engine.finishDump();
+      await engine.triageNext('now');
+      expect(engine.state.nowOrder).toEqual([old1.id]);
+
+      // Case 1: Send new1 -> Now, Undo, then send new1 -> Later -> MUST NOT prompt Replace!
+      await vm.setPhase('dump');
+      const new1 = await vm.submitDumpLine('Undecided Task');
+      await vm.finishDump();
+      await vm.triageDecision('now');
+      expect(vm.getSnapshot().pendingTriagePrompt).not.toBeNull();
+
+      await vm.undo();
+      expect(vm.getSnapshot().phase).toBe('triage');
+      await vm.triageDecision('later');
+      expect(vm.getSnapshot().phase).toBe('agenda');
+      expect(vm.getSnapshot().pendingTriagePrompt).toBeNull();
+      expect(engine.state.nowOrder).toEqual([old1.id]);
+      expect(engine.state.laterOrder).toContain(new1!.id);
+
+      // Case 2: Send first -> Now, mark second (last card in Triage) -> done -> MUST prompt Replace with only [first]!
+      await vm.setPhase('dump');
+      const keep = await vm.submitDumpLine('Keep For Today');
+      const doneInTriage = await vm.submitDumpLine('Already Done');
+      await vm.finishDump();
+      await vm.triageDecision('now');
+      await vm.setTaskStatus(doneInTriage!.id, 'done');
+
+      const snap = vm.getSnapshot();
+      expect(snap.phase).toBe('agenda');
+      expect(snap.pendingTriagePrompt).not.toBeNull();
+      expect(snap.pendingTriagePrompt?.newNowIds).toEqual([keep!.id]);
+      expect(snap.pendingTriagePrompt?.baselineNowIds).toEqual([old1.id]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 });

@@ -609,10 +609,13 @@
 }
 
 .sns-triage-title {
+  max-width: 100%;
   font-size: 1.24em;
   font-weight: 600;
   line-height: 1.35;
   color: var(--text-normal);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sns-triage-card:not(.is-editing) .sns-triage-meta,

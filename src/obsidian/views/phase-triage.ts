@@ -228,12 +228,19 @@ export function renderSwipeCard(
   });
 
   const applyDragFrame = (deltaX: number): void => {
-    const rotation = Math.max(-10, Math.min(10, deltaX / 20));
-    card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
+    const rightEnabled = host.mobile.swipeRightAction !== 'none';
+    const leftEnabled = host.mobile.swipeLeftAction !== 'none';
+    const visualDx = (deltaX > 0 && !rightEnabled) || (deltaX < 0 && !leftEnabled) ? 0 : deltaX;
+    if (visualDx === 0) {
+      card.style.transform = '';
+    } else {
+      const rotation = Math.max(-10, Math.min(10, visualDx / 20));
+      card.style.transform = `translate3d(${visualDx}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
+    }
     const nextZone: 'none' | 'now' | 'later' | 'done' =
-      deltaX >= host.swipeThresholdPx
+      rightEnabled && deltaX >= host.swipeThresholdPx
         ? host.mobile.swipeRightAction
-        : deltaX <= -host.swipeThresholdPx
+        : leftEnabled && deltaX <= -host.swipeThresholdPx
           ? host.mobile.swipeLeftAction
           : 'none';
     if (nextZone !== swipeZone) {
@@ -292,7 +299,9 @@ export function renderSwipeCard(
       if (absX < slop && absY < slop) {
         return;
       }
-      if (absY > absX) {
+      const hasAnySwipeAction =
+        host.mobile.swipeRightAction !== 'none' || host.mobile.swipeLeftAction !== 'none';
+      if (absY > absX || !hasAnySwipeAction) {
         dragLock = 'vertical';
         activePointerId = null;
         return;

@@ -827,8 +827,17 @@ export class StreamAndStonesViewRenderer {
         label: 'Add linked subtask…',
         icon: 'plus-circle',
         action: () => {
-          this.openSubAgenda(slot.task.id);
-          this.openAppendEditor(this.viewModel.getSnapshot());
+          this.laterDrawerOpen = false;
+          this.searchQuery = '';
+          this.clearInlineEditors();
+          this.selectedIndex = 0;
+          this.selectedSlotKey = null;
+          this.runAsync(async () => {
+            await this.viewModel.openSubAgenda(slot.task.id);
+            if (!this.disposed) {
+              this.openAppendEditor(this.viewModel.getSnapshot());
+            }
+          });
         },
       },
       {

@@ -228,7 +228,6 @@ export class TuiController {
     readonly slots: TimelineSlot[];
   } | null = null;
   private triageBaselineNowIds: string[] | null = null;
-  private newTriagedNowIds: string[] = [];
 
   constructor(
     public readonly engine: PersistentEngine,
@@ -281,26 +280,29 @@ export class TuiController {
   private initTriageTracking(): void {
     if (this.triageBaselineNowIds === null) {
       this.triageBaselineNowIds = [...this.engine.state.nowOrder];
-      this.newTriagedNowIds = [];
     }
   }
 
   private checkTriageFinishedPrompt(): void {
-    if (
-      this.engine.state.triageQueue.length === 0 &&
-      this.triageBaselineNowIds !== null &&
-      this.triageBaselineNowIds.length > 0 &&
-      this.newTriagedNowIds.length > 0
-    ) {
-      this.ui.inputMode = {
-        kind: 'triage-finish',
-        baselineNowIds: [...this.triageBaselineNowIds],
-        newNowIds: [...this.newTriagedNowIds],
-      };
-    } else if (this.engine.state.triageQueue.length === 0) {
-      this.triageBaselineNowIds = null;
-      this.newTriagedNowIds = [];
+    if (this.engine.state.triageQueue.length > 0) {
+      return;
     }
+    if (this.triageBaselineNowIds !== null) {
+      const baselineNowIds = this.triageBaselineNowIds.filter((id) =>
+        Boolean(this.engine.state.tasks[id]),
+      );
+      const baselineSet = new Set(baselineNowIds);
+      const newNowIds = this.engine.state.nowOrder.filter((id) => !baselineSet.has(id));
+      if (baselineNowIds.length > 0 && newNowIds.length > 0) {
+        this.ui.inputMode = {
+          kind: 'triage-finish',
+          baselineNowIds,
+          newNowIds,
+        };
+        return;
+      }
+    }
+    this.triageBaselineNowIds = null;
   }
 
   async openTaskAsSubAgenda(taskId: string): Promise<void> {
@@ -570,6 +572,11 @@ export class TuiController {
     if (phase !== 'agenda') {
       this.ui.subAgendaStack.length = 0;
     }
+    if (phase === 'triage') {
+      this.initTriageTracking();
+    } else {
+      this.triageBaselineNowIds = null;
+    }
     if (phase === 'dump') {
       this.ui.dumpEditing = true;
     }
@@ -668,7 +675,6 @@ export class TuiController {
       this.ui.dumpBuffer = '';
       this.ui.dumpCursor = 0;
       this.triageBaselineNowIds = [...this.engine.state.nowOrder];
-      this.newTriagedNowIds = [];
       await this.engine.finishDump();
       this.setStatus(
         this.engine.state.phase === 'triage'
@@ -689,7 +695,6 @@ export class TuiController {
 
       if (trimmed.toLowerCase() === 'done') {
         this.triageBaselineNowIds = [...this.engine.state.nowOrder];
-        this.newTriagedNowIds = [];
         await this.engine.finishDump();
         this.setStatus(
           this.engine.state.phase === 'triage'
@@ -758,7 +763,6 @@ export class TuiController {
     if (key.name === 'escape' || (key.ctrl && key.name === 'd')) {
       this.ui.dumpEditing = true;
       this.triageBaselineNowIds = [...this.engine.state.nowOrder];
-      this.newTriagedNowIds = [];
       await this.engine.finishDump();
       this.setStatus(
         this.engine.state.phase === 'triage'
@@ -825,7 +829,6 @@ export class TuiController {
           .catch(() => null);
         await this.engine.replaceAgenda(mode.newNowIds);
         this.triageBaselineNowIds = null;
-        this.newTriagedNowIds = [];
         this.setStatus(
           snapshotPath
             ? `Replaced Agenda with ${mode.newNowIds.length} item(s) (snapshot saved to ${snapshotPath}).`
@@ -836,7 +839,6 @@ export class TuiController {
       if (seq === 'a' || key.name === 'return' || key.name === 'enter' || key.name === 'escape') {
         this.ui.inputMode = { kind: 'none' };
         this.triageBaselineNowIds = null;
-        this.newTriagedNowIds = [];
         this.setStatus(`Appended ${mode.newNowIds.length} item(s) to Agenda.`);
         return 'continue';
       }
@@ -1049,9 +1051,7 @@ export class TuiController {
           const targetPath = value.endsWith('.md') ? value : `${value}.md`;
           const now = this.getNow();
           const slots = this.getTimeline();
-          const taskCount = slots.filter(
-            (s) => s.kind === 'task' && s.task.status === 'todo',
-          ).length;
+          const taskCount = slots.filter((s) => s.kind === 'task').length;
           const subParentId = this.getActiveSubAgendaParentId();
           const markdown = subParentId
             ? this.engine.exportSubAgendaMarkdown(subParentId, now)
@@ -1208,7 +1208,6 @@ export class TuiController {
       this.initTriageTracking();
       const count = this.engine.state.triageQueue.length;
       if (count > 0) {
-        this.newTriagedNowIds.push(...this.engine.state.triageQueue);
         await this.engine.acceptAllTriage();
         this.checkTriageFinishedPrompt();
         if (this.ui.inputMode.kind !== 'triage-finish') {
@@ -1223,7 +1222,6 @@ export class TuiController {
       this.initTriageTracking();
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
-        this.newTriagedNowIds.push(topId);
         const title = this.engine.state.tasks[topId]?.title ?? topId;
         await this.engine.triageNext('now');
         this.checkTriageFinishedPrompt();
@@ -1261,11 +1259,15 @@ export class TuiController {
       return 'continue';
     }
     if (this.matchesAction(key, 'task.done')) {
+      this.initTriageTracking();
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         const title = this.engine.state.tasks[topId]?.title ?? topId;
         await this.engine.setStatus(topId, 'done');
-        this.setStatus(`Marked "${title}" done.`);
+        this.checkTriageFinishedPrompt();
+        if (this.ui.inputMode.kind !== 'triage-finish') {
+          this.setStatus(`Marked "${title}" done.`);
+        }
       }
       return 'continue';
     }

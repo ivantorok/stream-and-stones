@@ -154,7 +154,13 @@ export class FsTaskRepository implements TaskRepository {
     const nextIdToTaskIndex = new Map<string, number>();
 
     const mdEntries = entries
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.md') && !entry.name.startsWith('.'))
+      .filter(
+        (entry) =>
+          entry.isFile() &&
+          entry.name.endsWith('.md') &&
+          !entry.name.startsWith('.') &&
+          entry.name !== WORKSPACE_META_FILENAME,
+      )
       .sort((a, b) => a.name.localeCompare(b.name));
 
     const liveNames = new Set<string>(mdEntries.map((entry) => entry.name));

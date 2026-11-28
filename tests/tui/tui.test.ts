@@ -1561,4 +1561,50 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     const parsed = parseWorkspaceMetaMarkdown(metaRaw);
     expect(parsed?.nowOrder).toEqual([second.id, first.id]);
   });
+
+  it('handles Undo and mark-done during Triage Replace-vs-Append cleanly and reports total exported tasks including done items', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo);
+    const controller = new TuiController(engine, tempDir, () => at(10, 0));
+
+    // Seed baseline Agenda with 1 task
+    await engine.captureThought('Baseline Task', at(9, 0));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    expect(engine.state.nowOrder).toHaveLength(1);
+
+    // Dump 1 new task, swipe Now, Undo, then swipe Later -> no stale Replace prompt
+    await press(controller, { sequence: '1' });
+    await typeText(controller, 'Changed Mind');
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'd', ctrl: true }); // finishDump -> triage
+    await press(controller, { sequence: 'l' }); // Now -> triggers triage-finish
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+    await press(controller, { sequence: 'u' }); // Undo triage-finish -> back to triage
+    expect(engine.state.phase).toBe('triage');
+    await press(controller, { sequence: 'h' }); // Later -> queue empty, no newly triaged Now items!
+    expect(engine.state.phase).toBe('agenda');
+    expect(controller.ui.inputMode.kind).toBe('none');
+
+    // Dump 2 tasks: send first -> Now, mark second (last) done -> triggers triage-finish with newNowIds.length === 1
+    await press(controller, { sequence: '1' });
+    await typeText(controller, 'New Today');
+    await press(controller, { name: 'return' });
+    await typeText(controller, 'Finish In Triage');
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'd', ctrl: true });
+    await press(controller, { sequence: 'l' }); // New Today -> Now
+    await press(controller, { sequence: 'x' }); // Finish In Triage -> done (empties triage queue)
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+    if (controller.ui.inputMode.kind === 'triage-finish') {
+      expect(controller.ui.inputMode.newNowIds).toHaveLength(1);
+    }
+    await press(controller, { sequence: 'a' }); // Append -> nowOrder has 2 tasks
+
+    // Mark 1 task done in Agenda and export ('E') -> status must report 2 task(s), matching file's `count: 2`
+    await press(controller, { sequence: 'x' });
+    await press(controller, { sequence: 'E' });
+    await press(controller, { name: 'return' });
+    expect(controller.ui.statusMessage).toContain('2 task(s)');
+  });
 });

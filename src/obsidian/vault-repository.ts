@@ -248,9 +248,10 @@ export class ObsidianVaultRepository implements TaskRepository {
     const nextIdToPath = new Map<string, string>();
     const nextIdToTaskIndex = new Map<string, number>();
 
+    const metaPath = this.getMetaPath();
     const files = this.vault
       .getMarkdownFiles()
-      .filter((file) => this.isManagedMarkdownPath(file.path))
+      .filter((file) => this.isManagedMarkdownPath(file.path) && file.path !== metaPath)
       .sort((a, b) => a.path.localeCompare(b.path));
 
     const livePaths = new Set<string>();
@@ -258,7 +259,7 @@ export class ObsidianVaultRepository implements TaskRepository {
       livePaths.add(file.path);
     }
     for (const cachedPath of this.parsedCache.keys()) {
-      if (!livePaths.has(cachedPath)) {
+      if (cachedPath !== metaPath && !livePaths.has(cachedPath)) {
         this.parsedCache.delete(cachedPath);
       }
     }

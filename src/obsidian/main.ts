@@ -792,7 +792,10 @@ export default class StreamAndStonesPlugin extends Plugin {
       id: 're-add-task-agenda',
       name: 'Re-add existing task into Agenda',
       callback: () => {
-        const tasks = Object.values(this.controller.viewModel.engine.state.tasks);
+        const activeParentId = this.controller.viewModel.activeSubAgendaParentId;
+        const tasks = Object.values(this.controller.viewModel.engine.state.tasks).filter(
+          (task) => task.id !== activeParentId,
+        );
         if (tasks.length === 0) {
           new Notice('No tasks found in vault.');
           return;

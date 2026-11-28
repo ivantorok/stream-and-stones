@@ -813,13 +813,19 @@ export class CoreStateMachine {
       syncReferencingBodyCheckboxes(next.tasks, taskId);
     }
 
+    const prevNowIdx = this.current.nowOrder.indexOf(taskId);
+    const prevLaterIdx = this.current.laterOrder.indexOf(taskId);
+    const prevTriageIdx = this.current.triageQueue.indexOf(taskId);
+
     // Remove from existing queues to prevent duplicates
     next.triageQueue = next.triageQueue.filter((id) => id !== taskId);
     next.nowOrder = next.nowOrder.filter((id) => id !== taskId);
     next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
 
     if (placement.target === 'triage-next') {
-      if (next.triageQueue.length === 0) {
+      if (prevTriageIdx === 0) {
+        next.triageQueue.unshift(taskId);
+      } else if (next.triageQueue.length === 0) {
         next.triageQueue.push(taskId);
       } else {
         next.triageQueue.splice(1, 0, taskId);
@@ -827,7 +833,12 @@ export class CoreStateMachine {
     } else if (placement.target === 'triage-end') {
       next.triageQueue.push(taskId);
     } else if (placement.target === 'now-after') {
-      if (placement.afterTaskId) {
+      if (
+        (placement.afterTaskId === taskId || placement.beforeTaskId === taskId) &&
+        prevNowIdx !== -1
+      ) {
+        next.nowOrder.splice(Math.min(prevNowIdx, next.nowOrder.length), 0, taskId);
+      } else if (placement.afterTaskId) {
         const idx = next.nowOrder.indexOf(placement.afterTaskId);
         if (idx !== -1) {
           next.nowOrder.splice(idx + 1, 0, taskId);
@@ -845,7 +856,9 @@ export class CoreStateMachine {
         next.nowOrder.push(taskId);
       }
     } else {
-      if (placement.afterTaskId) {
+      if (placement.afterTaskId === taskId && prevLaterIdx !== -1) {
+        next.laterOrder.splice(Math.min(prevLaterIdx, next.laterOrder.length), 0, taskId);
+      } else if (placement.afterTaskId) {
         const idx = next.laterOrder.indexOf(placement.afterTaskId);
         if (idx !== -1) {
           next.laterOrder.splice(idx + 1, 0, taskId);
@@ -857,6 +870,9 @@ export class CoreStateMachine {
       }
     }
 
+    if (areStatesEqual(this.current, next)) {
+      return this.current;
+    }
     return this.commit(next);
   }
 
@@ -1325,10 +1341,22 @@ export class CoreStateMachine {
    * Replaces the active Agenda (`nowOrder`) with the given task IDs, transitioning to 'agenda'.
    */
   replaceAgenda(taskIds: readonly string[]): EngineState {
-    const validIds = taskIds.filter((id) => Boolean(this.current.tasks[id]));
+    const validIds: string[] = [];
+    const seen = new Set<string>();
+    for (const id of taskIds) {
+      if (!seen.has(id) && Boolean(this.current.tasks[id])) {
+        seen.add(id);
+        validIds.push(id);
+      }
+    }
     const next = cloneState(this.current);
-    next.nowOrder = [...validIds];
+    next.nowOrder = validIds;
+    next.triageQueue = next.triageQueue.filter((id) => !seen.has(id));
+    next.laterOrder = next.laterOrder.filter((id) => !seen.has(id));
     next.phase = 'agenda';
+    if (areStatesEqual(this.current, next)) {
+      return this.current;
+    }
     return this.commit(next);
   }
 

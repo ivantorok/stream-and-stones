@@ -2567,4 +2567,88 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('guards disabled mobile Triage swipes, sequences Local Menu add-subtask cleanly, and reports done tasks in exportAgendaToFile count', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let capturedMenuActions: Array<{ id: string; action: () => void }> = [];
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        tickIntervalMs: 60_000,
+        mobile: {
+          swipeThresholdPx: 60,
+          swipeRightAction: 'now',
+          swipeLeftAction: 'none',
+        },
+      }),
+      saveSettings: async () => {},
+      nowFn: () => at(17, 23),
+      onShowTaskMenu: (_task, _pos, actions) => {
+        capturedMenuActions = (actions ?? []).map((a) => ({ id: a.id, action: a.action }));
+      },
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const t1 = await controller.viewModel.submitDumpLine('Parent Task');
+    const t2 = await controller.viewModel.submitDumpLine('Second Task');
+    await controller.viewModel.finishDump();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+
+    // 1. Triage card with swipeLeftAction === 'none' must clamp visual drag left to ''
+    const triageCard = container.byRole('triage-card');
+    triageCard.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 200, clientY: 50, target: triageCard });
+    triageCard.dispatch('pointermove', { pointerId: 1, clientX: 120, clientY: 52 });
+    expect(triageCard.style.transform).toBe('');
+    triageCard.dispatch('pointerup', { pointerId: 1, clientX: 120, clientY: 52 });
+    expect(controller.viewModel.getSnapshot().triageCount).toBe(2);
+
+    // With both Triage swipe directions set to 'none', horizontal drag must not lock is-dragging
+    await controller.updateSettings({
+      mobile: {
+        ...controller.settings.mobile,
+        swipeRightAction: 'none',
+        swipeLeftAction: 'none',
+      },
+    });
+    const triageCardDisabled = container.byRole('triage-card');
+    triageCardDisabled.dispatch('pointerdown', { pointerId: 2, button: 0, clientX: 100, clientY: 50, target: triageCardDisabled });
+    triageCardDisabled.dispatch('pointermove', { pointerId: 2, clientX: 200, clientY: 52 });
+    expect(triageCardDisabled.classList.contains('is-dragging')).toBe(false);
+    triageCardDisabled.dispatch('pointerup', { pointerId: 2, clientX: 200, clientY: 52 });
+
+    // 2. Move to Agenda, mark one task done, and verify exportAgendaToFile counts BOTH todo and done tasks
+    await controller.viewModel.acceptAllTriage();
+    await controller.viewModel.setTaskStatus(t2!.id, 'done');
+    const exported = await controller.exportAgendaToFile('Tasks/out.md');
+    expect(exported.count).toBe(2);
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain('2 task(s)');
+
+    // 3. Trigger Local Menu 'add-subtask' -> opens sub-agenda and quick-append bar with sub-agenda placement
+    const menuBtn = container.queryOne((el) => el.getAttribute('data-action') === 'task-menu');
+    menuBtn.dispatch('click');
+    const addSubtaskAction = capturedMenuActions.find((a) => a.id === 'add-subtask');
+    expect(addSubtaskAction).toBeDefined();
+    addSubtaskAction!.action();
+    await flushMicrotasks();
+
+    expect(controller.viewModel.activeSubAgendaParentId).toBe(t1!.id);
+    const appendInput = container.byRole('append-input');
+    expect(appendInput.placeholder).toContain('sub-agenda');
+    appendInput.value = 'Linked Subtask Via Menu';
+    appendInput.dispatch('input');
+    appendInput.dispatch('keydown', { key: 'Enter' });
+    await flushMicrotasks();
+
+    expect(controller.engine.state.tasks[t1!.id]?.links).toHaveLength(1);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

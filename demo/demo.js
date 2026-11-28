@@ -1942,11 +1942,16 @@
         };
         syncReferencingBodyCheckboxes(next.tasks, taskId);
       }
+      const prevNowIdx = this.current.nowOrder.indexOf(taskId);
+      const prevLaterIdx = this.current.laterOrder.indexOf(taskId);
+      const prevTriageIdx = this.current.triageQueue.indexOf(taskId);
       next.triageQueue = next.triageQueue.filter((id) => id !== taskId);
       next.nowOrder = next.nowOrder.filter((id) => id !== taskId);
       next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
       if (placement.target === "triage-next") {
-        if (next.triageQueue.length === 0) {
+        if (prevTriageIdx === 0) {
+          next.triageQueue.unshift(taskId);
+        } else if (next.triageQueue.length === 0) {
           next.triageQueue.push(taskId);
         } else {
           next.triageQueue.splice(1, 0, taskId);
@@ -1954,7 +1959,9 @@
       } else if (placement.target === "triage-end") {
         next.triageQueue.push(taskId);
       } else if (placement.target === "now-after") {
-        if (placement.afterTaskId) {
+        if ((placement.afterTaskId === taskId || placement.beforeTaskId === taskId) && prevNowIdx !== -1) {
+          next.nowOrder.splice(Math.min(prevNowIdx, next.nowOrder.length), 0, taskId);
+        } else if (placement.afterTaskId) {
           const idx = next.nowOrder.indexOf(placement.afterTaskId);
           if (idx !== -1) {
             next.nowOrder.splice(idx + 1, 0, taskId);
@@ -1972,7 +1979,9 @@
           next.nowOrder.push(taskId);
         }
       } else {
-        if (placement.afterTaskId) {
+        if (placement.afterTaskId === taskId && prevLaterIdx !== -1) {
+          next.laterOrder.splice(Math.min(prevLaterIdx, next.laterOrder.length), 0, taskId);
+        } else if (placement.afterTaskId) {
           const idx = next.laterOrder.indexOf(placement.afterTaskId);
           if (idx !== -1) {
             next.laterOrder.splice(idx + 1, 0, taskId);
@@ -1982,6 +1991,9 @@
         } else {
           next.laterOrder.push(taskId);
         }
+      }
+      if (areStatesEqual(this.current, next)) {
+        return this.current;
       }
       return this.commit(next);
     }
@@ -2391,10 +2403,22 @@
      * Replaces the active Agenda (`nowOrder`) with the given task IDs, transitioning to 'agenda'.
      */
     replaceAgenda(taskIds) {
-      const validIds = taskIds.filter((id) => Boolean(this.current.tasks[id]));
+      const validIds = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const id of taskIds) {
+        if (!seen.has(id) && Boolean(this.current.tasks[id])) {
+          seen.add(id);
+          validIds.push(id);
+        }
+      }
       const next = cloneState(this.current);
-      next.nowOrder = [...validIds];
+      next.nowOrder = validIds;
+      next.triageQueue = next.triageQueue.filter((id) => !seen.has(id));
+      next.laterOrder = next.laterOrder.filter((id) => !seen.has(id));
       next.phase = "agenda";
+      if (areStatesEqual(this.current, next)) {
+        return this.current;
+      }
       return this.commit(next);
     }
     /**
@@ -3562,14 +3586,17 @@
       const modified = diffModifiedTasks(prev, next);
       const removedIds = diffRemovedTaskIds(prev, next);
       const metaChanged = !this.hasPersistedMeta || prev.phase !== next.phase || !areStringArraysEqual2(prev.triageQueue, next.triageQueue) || !areStringArraysEqual2(prev.nowOrder, next.nowOrder) || !areStringArraysEqual2(prev.laterOrder, next.laterOrder);
-      const meta = metaChanged ? this.machine.getWorkspaceMeta() : null;
+      const hasPendingMeta = this.pendingMetaToWrite !== null;
+      const meta = metaChanged || hasPendingMeta ? this.machine.getWorkspaceMeta() : null;
       if (meta !== null && modified.length === 0 && removedIds.length === 0 && this.hasPersistedMeta && this.metaDebounceMs > 0) {
         this.pendingMetaToWrite = meta;
         this.scheduleDebouncedMetaWrite();
         return;
       }
-      this.cancelDebouncedMetaTimers();
-      this.pendingMetaToWrite = null;
+      if (meta !== null) {
+        this.cancelDebouncedMetaTimers();
+        this.pendingMetaToWrite = null;
+      }
       const task = async () => {
         if (modified.length === 1 && removedIds.length === 0 && meta === null) {
           await this.repository.saveTask(modified[0]);
@@ -4024,13 +4051,14 @@
       const warnings = [];
       const nextIdToPath = /* @__PURE__ */ new Map();
       const nextIdToTaskIndex = /* @__PURE__ */ new Map();
-      const files = this.vault.getMarkdownFiles().filter((file) => this.isManagedMarkdownPath(file.path)).sort((a, b) => a.path.localeCompare(b.path));
+      const metaPath = this.getMetaPath();
+      const files = this.vault.getMarkdownFiles().filter((file) => this.isManagedMarkdownPath(file.path) && file.path !== metaPath).sort((a, b) => a.path.localeCompare(b.path));
       const livePaths = /* @__PURE__ */ new Set();
       for (const file of files) {
         livePaths.add(file.path);
       }
       for (const cachedPath of this.parsedCache.keys()) {
-        if (!livePaths.has(cachedPath)) {
+        if (cachedPath !== metaPath && !livePaths.has(cachedPath)) {
           this.parsedCache.delete(cachedPath);
         }
       }
@@ -4313,7 +4341,6 @@
     statusTone = "info";
     subAgendaStack = [];
     triageBaselineNowIds = null;
-    newTriagedNowIds = [];
     pendingTriagePrompt = null;
     lastEmittedMinuteMs = null;
     lastEmittedState = null;
@@ -4563,27 +4590,34 @@
     initTriageTracking() {
       if (this.triageBaselineNowIds === null) {
         this.triageBaselineNowIds = [...this.engine.state.nowOrder];
-        this.newTriagedNowIds = [];
         this.pendingTriagePrompt = null;
       }
     }
     checkTriageFinishedPrompt() {
-      if (this.engine.state.triageQueue.length === 0 && this.triageBaselineNowIds !== null && this.triageBaselineNowIds.length > 0 && this.newTriagedNowIds.length > 0) {
-        this.pendingTriagePrompt = {
-          baselineCount: this.triageBaselineNowIds.length,
-          newCount: this.newTriagedNowIds.length,
-          baselineNowIds: [...this.triageBaselineNowIds],
-          newNowIds: [...this.newTriagedNowIds]
-        };
-      } else if (this.engine.state.triageQueue.length === 0) {
-        this.pendingTriagePrompt = null;
-        this.triageBaselineNowIds = null;
-        this.newTriagedNowIds = [];
+      if (this.engine.state.triageQueue.length > 0) {
+        return;
       }
+      if (this.triageBaselineNowIds !== null) {
+        const baselineNowIds = this.triageBaselineNowIds.filter(
+          (id) => Boolean(this.engine.state.tasks[id])
+        );
+        const baselineSet = new Set(baselineNowIds);
+        const newNowIds = this.engine.state.nowOrder.filter((id) => !baselineSet.has(id));
+        if (baselineNowIds.length > 0 && newNowIds.length > 0) {
+          this.pendingTriagePrompt = {
+            baselineCount: baselineNowIds.length,
+            newCount: newNowIds.length,
+            baselineNowIds,
+            newNowIds
+          };
+          return;
+        }
+      }
+      this.pendingTriagePrompt = null;
+      this.triageBaselineNowIds = null;
     }
     async finishDump() {
       this.triageBaselineNowIds = [...this.engine.state.nowOrder];
-      this.newTriagedNowIds = [];
       this.pendingTriagePrompt = null;
       let emitted = false;
       await this.engine.finishDump(() => {
@@ -4608,6 +4642,7 @@
         this.initTriageTracking();
       } else {
         this.pendingTriagePrompt = null;
+        this.triageBaselineNowIds = null;
       }
       let emitted = false;
       await this.engine.setPhase(phase, () => {
@@ -4623,9 +4658,6 @@
       const topId = this.engine.state.triageQueue[0];
       if (!topId) {
         return;
-      }
-      if (decision === "now") {
-        this.newTriagedNowIds.push(topId);
       }
       const title = this.engine.state.tasks[topId]?.title ?? topId;
       let emitted = false;
@@ -4655,7 +4687,6 @@
         await this.setPhase("agenda");
         return;
       }
-      this.newTriagedNowIds.push(...this.engine.state.triageQueue);
       let emitted = false;
       await this.engine.acceptAllTriage(() => {
         emitted = true;
@@ -4673,7 +4704,6 @@
       const prompt = this.pendingTriagePrompt;
       this.pendingTriagePrompt = null;
       this.triageBaselineNowIds = null;
-      this.newTriagedNowIds = [];
       if (!prompt) {
         return;
       }
@@ -4953,14 +4983,24 @@
       return task;
     }
     async setTaskStatus(taskId, status) {
+      const wasInTriage = status === "done" && this.engine.state.phase === "triage" && this.engine.state.triageQueue.includes(taskId);
+      if (wasInTriage) {
+        this.initTriageTracking();
+      }
       const title = this.engine.state.tasks[taskId]?.title ?? taskId;
       let emitted = false;
       await this.engine.setStatus(taskId, status, () => {
         emitted = true;
+        if (wasInTriage) {
+          this.checkTriageFinishedPrompt();
+        }
         this.setStatus(status === "done" ? `Marked "${title}" done.` : `Reopened "${title}".`);
         this.emit();
       });
       if (!emitted) {
+        if (wasInTriage) {
+          this.checkTriageFinishedPrompt();
+        }
         this.setStatus(status === "done" ? `Marked "${title}" done.` : `Reopened "${title}".`);
         this.emit();
       }
@@ -8460,9 +8500,16 @@
       ev.stopPropagation?.();
     });
     const applyDragFrame = (deltaX) => {
-      const rotation = Math.max(-10, Math.min(10, deltaX / 20));
-      card.style.transform = `translate3d(${deltaX}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
-      const nextZone = deltaX >= host.swipeThresholdPx ? host.mobile.swipeRightAction : deltaX <= -host.swipeThresholdPx ? host.mobile.swipeLeftAction : "none";
+      const rightEnabled = host.mobile.swipeRightAction !== "none";
+      const leftEnabled = host.mobile.swipeLeftAction !== "none";
+      const visualDx = deltaX > 0 && !rightEnabled || deltaX < 0 && !leftEnabled ? 0 : deltaX;
+      if (visualDx === 0) {
+        card.style.transform = "";
+      } else {
+        const rotation = Math.max(-10, Math.min(10, visualDx / 20));
+        card.style.transform = `translate3d(${visualDx}px, 0, 0) rotate(${rotation.toFixed(1)}deg)`;
+      }
+      const nextZone = rightEnabled && deltaX >= host.swipeThresholdPx ? host.mobile.swipeRightAction : leftEnabled && deltaX <= -host.swipeThresholdPx ? host.mobile.swipeLeftAction : "none";
       if (nextZone !== swipeZone) {
         swipeZone = nextZone;
         card.classList.toggle("swipe-now", nextZone === "now");
@@ -8514,7 +8561,8 @@
         if (absX < slop && absY < slop) {
           return;
         }
-        if (absY > absX) {
+        const hasAnySwipeAction = host.mobile.swipeRightAction !== "none" || host.mobile.swipeLeftAction !== "none";
+        if (absY > absX || !hasAnySwipeAction) {
           dragLock = "vertical";
           activePointerId = null;
           return;
@@ -9264,8 +9312,17 @@
           label: "Add linked subtask\u2026",
           icon: "plus-circle",
           action: () => {
-            this.openSubAgenda(slot.task.id);
-            this.openAppendEditor(this.viewModel.getSnapshot());
+            this.laterDrawerOpen = false;
+            this.searchQuery = "";
+            this.clearInlineEditors();
+            this.selectedIndex = 0;
+            this.selectedSlotKey = null;
+            this.runAsync(async () => {
+              await this.viewModel.openSubAgenda(slot.task.id);
+              if (!this.disposed) {
+                this.openAppendEditor(this.viewModel.getSnapshot());
+              }
+            });
           }
         },
         {
