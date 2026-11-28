@@ -1152,6 +1152,14 @@ export class ObsidianViewModel {
     const warningsChanged =
       warnings.length !== prevWarnings.length ||
       warnings.some((w, idx) => w !== prevWarnings[idx]);
+    if (changed) {
+      if (this.pendingTriagePrompt !== null) {
+        this.pendingTriagePrompt = null;
+        this.triageBaselineNowIds = null;
+      } else if (this.triageBaselineNowIds !== null && this.engine.state.phase !== 'triage') {
+        this.triageBaselineNowIds = null;
+      }
+    }
     if (options.silentIfUnchanged && !changed && !warningsChanged) {
       return;
     }

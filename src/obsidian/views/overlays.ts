@@ -499,6 +499,8 @@ export function renderLaterDrawer(
   });
   host.dom.laterDrawerEl = drawer;
 
+  const k = (action: ControlActionId, maxSpecs = 1): string =>
+    formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
   const head = host.el('div', 'sns-later-header');
   head.appendChild(host.el('span', 'sns-section-label', `Later · ${laterTasks.length}`));
   head.appendChild(
@@ -509,7 +511,7 @@ export function renderLaterDrawer(
       () => {
         host.toggleLaterDrawer(host.viewModel.getSnapshot());
       },
-      { title: 'Close Later (L / Esc)' },
+      { title: `Close Later (${k('drawer.later')} / Esc)` },
     ),
   );
   drawer.appendChild(head);
@@ -635,7 +637,10 @@ export function renderLaterDrawer(
         'sns-icon-btn',
         'open-sub-agenda',
         () => host.openSubAgenda(task.id),
-        { title: 'Open as sub-agenda (O / >)', extraAttrs: { 'data-task-id': task.id } },
+        {
+          title: `Open as sub-agenda (${k('task.openSubAgenda', 2)})`,
+          extraAttrs: { 'data-task-id': task.id },
+        },
       ),
     );
     actions.appendChild(
@@ -648,7 +653,10 @@ export function renderLaterDrawer(
           host.pendingFocusTarget = 'root';
           host.runAsync(() => host.viewModel.promoteToNow(task.id));
         },
-        { title: 'Promote to Now (l / Enter)', extraAttrs: { 'data-task-id': task.id } },
+        {
+          title: `Promote to Now (${k('task.promote', 2)})`,
+          extraAttrs: { 'data-task-id': task.id },
+        },
       ),
     );
     actions.appendChild(
@@ -661,7 +669,7 @@ export function renderLaterDrawer(
           host.pendingFocusTarget = 'root';
           host.runAsync(() => host.viewModel.setTaskStatus(task.id, 'done'));
         },
-        { title: 'Done (x)', extraAttrs: { 'data-task-id': task.id } },
+        { title: `Done (${k('task.done')})`, extraAttrs: { 'data-task-id': task.id } },
       ),
     );
     row.appendChild(actions);
@@ -866,6 +874,9 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
     ev.stopPropagation();
   });
 
+  const k = (action: ControlActionId, maxSpecs = 1): string =>
+    formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
+
   const head = host.el('div', 'sns-help-header');
   head.appendChild(host.el('span', 'sns-help-title', 'Keyboard shortcuts'));
   head.appendChild(
@@ -876,13 +887,10 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
       () => {
         host.toggleHelpOverlay(host.viewModel.getSnapshot());
       },
-      { title: 'Close (Esc / ?)' },
+      { title: `Close (Esc / ${k('overlay.help')})` },
     ),
   );
   dialog.appendChild(head);
-
-  const k = (action: ControlActionId, maxSpecs = 1): string =>
-    formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
 
   const groups: Array<{ title: string; rows: Array<[string, string]> }> = [
     {

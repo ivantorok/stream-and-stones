@@ -1,6 +1,7 @@
 import {
   canReorderLiquidTask,
   canReorderSubAgendaLiquidTask,
+  formatActionKeyLabel,
   matchesControlAction,
   stepDurationDown,
   stepDurationUp,
@@ -408,8 +409,20 @@ function handleLaterKeyDown(
       host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.unanchorStone(selected.id));
     } else {
-      host.viewModel.setTransientStatus('Promote to Now (l) to anchor as a Stone on the timeline.');
+      const promoteKey = formatActionKeyLabel(host.keybindings, 'task.promote', 1);
+      host.viewModel.setTransientStatus(
+        `Promote to Now (${promoteKey}) to anchor as a Stone on the timeline.`,
+      );
     }
+    return;
+  }
+
+  if (matchesDomAction(host, ev, 'task.setStoneTime')) {
+    ev.preventDefault();
+    const promoteKey = formatActionKeyLabel(host.keybindings, 'task.promote', 1);
+    host.viewModel.setTransientStatus(
+      `Promote to Now (${promoteKey}) to schedule as a Stone on the timeline.`,
+    );
     return;
   }
 
@@ -487,8 +500,20 @@ function handleTriageKeyDown(
       host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.unanchorStone(snapshot.triageCard!.id));
     } else {
-      host.viewModel.setTransientStatus('Send to Now (l) to anchor as a Stone on the timeline.');
+      const nowKey = formatActionKeyLabel(host.keybindings, 'triage.now', 1);
+      host.viewModel.setTransientStatus(
+        `Send to Now (${nowKey}) to anchor as a Stone on the timeline.`,
+      );
     }
+    return;
+  }
+
+  if (matchesDomAction(host, ev, 'task.setStoneTime') && snapshot.triageCard) {
+    ev.preventDefault();
+    const nowKey = formatActionKeyLabel(host.keybindings, 'triage.now', 1);
+    host.viewModel.setTransientStatus(
+      `Send to Now (${nowKey}) to schedule as a Stone on the timeline.`,
+    );
     return;
   }
 
@@ -617,6 +642,7 @@ function handleAgendaKeyDown(
       matchesDomAction(host, ev, 'task.setStoneTime') ||
       matchesDomAction(host, ev, 'task.done') ||
       matchesDomAction(host, ev, 'task.defer') ||
+      matchesDomAction(host, ev, 'agenda.remove') ||
       matchesDomAction(host, ev, 'task.rename') ||
       matchesDomAction(host, ev, 'task.openEdit') ||
       matchesDomAction(host, ev, 'task.openSubAgenda')

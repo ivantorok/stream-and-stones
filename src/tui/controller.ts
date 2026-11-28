@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import {
+  formatActionKeyLabel,
   formatLinkFileLoadStatus,
   backspaceAtCursor,
   buildAgendaExportFilename,
@@ -860,6 +861,12 @@ export class TuiController {
     }
 
     if (mode.kind === 'triage-finish') {
+      const altPhase = getAltPhaseShortcut(key);
+      if (altPhase) {
+        this.ui.inputMode = { kind: 'none' };
+        await this.switchToPhase(altPhase);
+        return 'continue';
+      }
       const seq = (key.sequence ?? key.name ?? '').toLowerCase();
       if (seq === 'r') {
         this.ui.inputMode = { kind: 'none' };
@@ -1250,11 +1257,9 @@ export class TuiController {
       }
       return 'continue';
     }
-    if (this.matchesAction(key, 'task.openSubAgenda')) {
-      const topId = this.engine.state.triageQueue[0];
-      if (topId) {
-        await this.openTaskAsSubAgenda(topId);
-      }
+    const topTriageId = this.engine.state.triageQueue[0];
+    if (topTriageId && this.matchesAction(key, 'task.openSubAgenda')) {
+      await this.openTaskAsSubAgenda(topTriageId);
       return 'continue';
     }
     if (
@@ -1357,7 +1362,16 @@ export class TuiController {
         await this.engine.setAnchored(topTask.id, false);
         this.setStatus(`Unanchored "${topTask.title}" back to Liquid.`);
       } else if (topTask) {
-        this.setStatus('Send to Now (l) to anchor as a Stone on the timeline.');
+        const nowKey = formatActionKeyLabel(this.keybindings, 'triage.now', 1);
+        this.setStatus(`Send to Now (${nowKey}) to anchor as a Stone on the timeline.`);
+      }
+      return 'continue';
+    }
+    if (this.matchesAction(key, 'task.setStoneTime')) {
+      const topId = this.engine.state.triageQueue[0];
+      if (topId && this.engine.state.tasks[topId]) {
+        const nowKey = formatActionKeyLabel(this.keybindings, 'triage.now', 1);
+        this.setStatus(`Send to Now (${nowKey}) to schedule as a Stone on the timeline.`);
       }
       return 'continue';
     }
@@ -1486,20 +1500,6 @@ export class TuiController {
       await this.clearDoneFromAgenda();
       return 'continue';
     }
-    if (this.matchesAction(key, 'agenda.remove')) {
-      const slots = this.getTimeline();
-      const selected = slots[this.ui.selectedIndex];
-      if (selected && selected.kind === 'task') {
-        const subParentId = this.getActiveSubAgendaParentId();
-        await this.engine.removeFromAgenda(selected.task.id, subParentId);
-        this.setStatus(
-          subParentId
-            ? `Removed "${selected.task.title}" from sub-agenda (u to undo).`
-            : `Removed "${selected.task.title}" from Agenda (u to undo).`,
-        );
-        return 'continue';
-      }
-    }
     if (this.matchesAction(key, 'view.search')) {
       this.ui.inputMode = { kind: 'search', buffer: '', cursor: 0 };
       return 'continue';
@@ -1581,6 +1581,7 @@ export class TuiController {
         this.matchesAction(key, 'task.setStoneTime') ||
         this.matchesAction(key, 'task.done') ||
         this.matchesAction(key, 'task.defer') ||
+        this.matchesAction(key, 'agenda.remove') ||
         this.matchesAction(key, 'task.rename') ||
         this.matchesAction(key, 'task.openEdit') ||
         this.matchesAction(key, 'task.openSubAgenda')
@@ -1723,20 +1724,32 @@ export class TuiController {
     return 'continue';
   }
 
-  reconcileUiAfterReload(): void {
+  reconcileUiAfterReload(changed = false): void {
     const mode = this.ui.inputMode;
     if (mode.kind === 'rename' || mode.kind === 'anchor') {
       const task = this.engine.state.tasks[mode.taskId];
       if (!task) {
         this.ui.inputMode = { kind: 'none' };
       }
+    } else if (mode.kind === 'triage-finish') {
+      const tasks = this.engine.state.tasks;
+      const missingReferencedTask =
+        mode.baselineNowIds.some((id) => !tasks[id]) ||
+        mode.newNowIds.some((id) => !tasks[id]);
+      if (changed || this.engine.state.phase !== 'agenda' || missingReferencedTask) {
+        this.ui.inputMode = { kind: 'none' };
+        this.triageBaselineNowIds = null;
+      }
+    }
+    if (changed && this.engine.state.phase !== 'triage') {
+      this.triageBaselineNowIds = null;
     }
     this.getTimeline();
   }
 
   private async reloadWorkspace(): Promise<void> {
-    const { warnings } = await this.engine.reload();
-    this.reconcileUiAfterReload();
+    const { warnings, changed } = await this.engine.reload();
+    this.reconcileUiAfterReload(changed);
     if (warnings.length > 0) {
       this.setStatus(`Reloaded from disk (${warnings.length} skipped file(s)).`, 'error');
     } else {
@@ -1886,13 +1899,15 @@ export class TuiController {
         await this.engine.setAnchored(selectedId, false);
         this.setStatus(`Unanchored "${task.title}" back to Liquid.`);
       } else {
-        this.setStatus('Promote to Now (l) to anchor as a Stone on the timeline.');
+        const promoteKey = formatActionKeyLabel(this.keybindings, 'task.promote', 1);
+        this.setStatus(`Promote to Now (${promoteKey}) to anchor as a Stone on the timeline.`);
       }
       return 'continue';
     }
 
     if (this.matchesAction(key, 'task.setStoneTime')) {
-      this.setStatus('Promote to Now (l) to schedule as a Stone on the timeline.');
+      const promoteKey = formatActionKeyLabel(this.keybindings, 'task.promote', 1);
+      this.setStatus(`Promote to Now (${promoteKey}) to schedule as a Stone on the timeline.`);
       return 'continue';
     }
 

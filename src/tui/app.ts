@@ -276,7 +276,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
                 controller.ui.statusTone = 'info';
               }
               if (changed || warningsChanged) {
-                controller.reconcileUiAfterReload();
+                controller.reconcileUiAfterReload(changed);
                 draw();
               }
             })

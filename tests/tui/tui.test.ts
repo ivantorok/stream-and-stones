@@ -1746,4 +1746,101 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       await rm(extDir, { recursive: true, force: true });
     }
   });
+
+  it('bounds triage-finish prompt width on 80-col/40-col terminals, dismisses stale prompt on Alt+phase or disk reload, and gives Ghost/Triage keybinding feedback (086)', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo);
+    const controller = new TuiController(engine, tempDir, () => at(10, 0), {
+      settings: {
+        ...DEFAULT_CORE_SETTINGS,
+        homeFolder: tempDir,
+        keybindings: {
+          ...DEFAULT_CORE_SETTINGS.keybindings,
+          'task.openSubAgenda': ['Enter', '>'],
+          'triage.now': ['y'],
+        },
+      },
+    });
+
+    // 1. Empty Triage queue still switches to Agenda on Enter even when task.openSubAgenda includes Enter
+    await engine.setPhase('triage');
+    await press(controller, { name: 'return' });
+    expect(engine.state.phase).toBe('agenda');
+
+    // 2. Seed baseline Agenda + Stone so a Ghost slot exists
+    const base = await engine.captureThought('Baseline Task', at(10, 0));
+    const stone = await engine.captureThought('Noon Standup', at(10, 0));
+    await engine.finishDump();
+    // Test task.setStoneTime ('S') in Triage uses configured triage.now key ('y')
+    await press(controller, { sequence: 'S', shift: true });
+    expect(controller.ui.statusMessage).toBe('Send to Now (y) to schedule as a Stone on the timeline.');
+    await engine.acceptAllTriage();
+    await engine.setAnchored(stone.id, true, '2026-11-19T11:00:00');
+    await engine.flush();
+
+    // Select the Ghost slot (between 10:30 and 11:00) and press 'D' (agenda.remove) -> ephemeral hint
+    const slots = controller.getTimeline();
+    const ghostIdx = slots.findIndex((s) => s.kind === 'ghost');
+    expect(ghostIdx).toBeGreaterThanOrEqual(0);
+    controller.ui.selectedIndex = ghostIdx;
+    await press(controller, { sequence: 'D', shift: true });
+    expect(controller.ui.statusMessage).toContain('Ghost slot is ephemeral');
+    expect(engine.state.nowOrder).toEqual([base.id, stone.id]);
+
+    // 3. Trigger triage-finish prompt and verify 80-col & 40-col render width stays strictly <= cols
+    await press(controller, { sequence: '1' });
+    await typeText(controller, 'Fresh Item');
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'd', ctrl: true });
+    await press(controller, { sequence: 'y' }); // custom triage.now -> triggers triage-finish
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+
+    for (const cols of [80, 40]) {
+      const frame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols, rows: 24 },
+          controller.settings.keybindings,
+        ),
+      );
+      const lines = frame.split('\n');
+      expect(lines).toHaveLength(24);
+      for (const line of lines) {
+        expect(line.length).toBeLessThanOrEqual(cols);
+      }
+      expect(frame).toContain('[R]eplace');
+    }
+
+    // 4. Alt+1 dismisses triage-finish and jumps directly to Dump
+    await press(controller, { sequence: '\x1b1', meta: true, name: '1' });
+    expect(controller.ui.inputMode.kind).toBe('none');
+    expect(engine.state.phase).toBe('dump');
+
+    // 5. Re-trigger triage-finish, then simulate an external disk edit & reload -> stale prompt dismissed
+    await typeText(controller, 'Another Item');
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'd', ctrl: true });
+    await press(controller, { sequence: 'y' });
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+
+    // Unchanged reload preserves the open prompt
+    const unchangedReload = await engine.reload();
+    expect(unchangedReload.changed).toBe(false);
+    controller.reconcileUiAfterReload(unchangedReload.changed);
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+
+    // External change on disk + reload clears the stale triage-finish prompt
+    const metaPath = join(tempDir, WORKSPACE_META_FILENAME);
+    const metaRaw = await readFile(metaPath, 'utf8');
+    await writeFile(metaPath, metaRaw.replace(`- [[${base.id}]]\n`, ''), 'utf8');
+    const changedReload = await engine.reload();
+    expect(changedReload.changed).toBe(true);
+    controller.reconcileUiAfterReload(changedReload.changed);
+    expect(controller.ui.inputMode.kind).toBe('none');
+  });
 });

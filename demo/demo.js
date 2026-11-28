@@ -6522,6 +6522,14 @@
       const { warnings, changed } = await this.engine.reload();
       this.warnings = warnings;
       const warningsChanged = warnings.length !== prevWarnings.length || warnings.some((w, idx) => w !== prevWarnings[idx]);
+      if (changed) {
+        if (this.pendingTriagePrompt !== null) {
+          this.pendingTriagePrompt = null;
+          this.triageBaselineNowIds = null;
+        } else if (this.triageBaselineNowIds !== null && this.engine.state.phase !== "triage") {
+          this.triageBaselineNowIds = null;
+        }
+      }
       if (options.silentIfUnchanged && !changed && !warningsChanged) {
         return;
       }
@@ -7227,8 +7235,19 @@
         host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.unanchorStone(selected.id));
       } else {
-        host.viewModel.setTransientStatus("Promote to Now (l) to anchor as a Stone on the timeline.");
+        const promoteKey = formatActionKeyLabel(host.keybindings, "task.promote", 1);
+        host.viewModel.setTransientStatus(
+          `Promote to Now (${promoteKey}) to anchor as a Stone on the timeline.`
+        );
       }
+      return;
+    }
+    if (matchesDomAction(host, ev, "task.setStoneTime")) {
+      ev.preventDefault();
+      const promoteKey = formatActionKeyLabel(host.keybindings, "task.promote", 1);
+      host.viewModel.setTransientStatus(
+        `Promote to Now (${promoteKey}) to schedule as a Stone on the timeline.`
+      );
       return;
     }
     if (matchesDomAction(host, ev, "task.rename")) {
@@ -7292,8 +7311,19 @@
         host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.unanchorStone(snapshot.triageCard.id));
       } else {
-        host.viewModel.setTransientStatus("Send to Now (l) to anchor as a Stone on the timeline.");
+        const nowKey = formatActionKeyLabel(host.keybindings, "triage.now", 1);
+        host.viewModel.setTransientStatus(
+          `Send to Now (${nowKey}) to anchor as a Stone on the timeline.`
+        );
       }
+      return;
+    }
+    if (matchesDomAction(host, ev, "task.setStoneTime") && snapshot.triageCard) {
+      ev.preventDefault();
+      const nowKey = formatActionKeyLabel(host.keybindings, "triage.now", 1);
+      host.viewModel.setTransientStatus(
+        `Send to Now (${nowKey}) to schedule as a Stone on the timeline.`
+      );
       return;
     }
     if (matchesDomAction(host, ev, "task.done") && snapshot.triageCard) {
@@ -7387,7 +7417,7 @@
       if (matchesDomAction(host, ev, "ghost.materialize")) {
         ev.preventDefault();
         host.openGhostEditor(selected);
-      } else if (matchesDomAction(host, ev, "task.reorderDown") || matchesDomAction(host, ev, "task.reorderUp") || matchesDomAction(host, ev, "task.durationUp") || matchesDomAction(host, ev, "task.durationDown") || matchesDomAction(host, ev, "task.toggleStone") || matchesDomAction(host, ev, "task.setStoneTime") || matchesDomAction(host, ev, "task.done") || matchesDomAction(host, ev, "task.defer") || matchesDomAction(host, ev, "task.rename") || matchesDomAction(host, ev, "task.openEdit") || matchesDomAction(host, ev, "task.openSubAgenda")) {
+      } else if (matchesDomAction(host, ev, "task.reorderDown") || matchesDomAction(host, ev, "task.reorderUp") || matchesDomAction(host, ev, "task.durationUp") || matchesDomAction(host, ev, "task.durationDown") || matchesDomAction(host, ev, "task.toggleStone") || matchesDomAction(host, ev, "task.setStoneTime") || matchesDomAction(host, ev, "task.done") || matchesDomAction(host, ev, "task.defer") || matchesDomAction(host, ev, "agenda.remove") || matchesDomAction(host, ev, "task.rename") || matchesDomAction(host, ev, "task.openEdit") || matchesDomAction(host, ev, "task.openSubAgenda")) {
         ev.preventDefault();
         host.viewModel.setTransientStatus(
           "Ghost slot is ephemeral \u2014 press m or Enter to materialize it."
@@ -7919,7 +7949,7 @@
     );
     host.dom.slotTimeEls.push(timeBtn);
     timeBtn.type = "button";
-    timeBtn.title = "Set / reschedule Stone time (S)";
+    timeBtn.title = `Set / reschedule Stone time (${k("task.setStoneTime")})`;
     timeBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -7965,7 +7995,7 @@
         "data-ignore-swipe": "true"
       });
       titleBtn.type = "button";
-      titleBtn.title = `Open ${slot.task.id}.md (Enter / o)`;
+      titleBtn.title = `Open ${slot.task.id}.md (${k("task.openEdit", 2)})`;
       titleBtn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -8062,7 +8092,7 @@
             },
             {
               disabled: !reorder.canMoveUp,
-              title: "Move up (K)",
+              title: `Move up (${k("task.reorderUp")})`,
               extraAttrs: { "data-task-id": slot.task.id }
             }
           )
@@ -8080,7 +8110,7 @@
             },
             {
               disabled: !reorder.canMoveDown,
-              title: "Move down (J)",
+              title: `Move down (${k("task.reorderDown")})`,
               extraAttrs: { "data-task-id": slot.task.id }
             }
           )
@@ -8100,7 +8130,7 @@
             }
             host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "down"));
           },
-          { title: "Shorter (-)", extraAttrs: { "data-task-id": slot.task.id } }
+          { title: `Shorter (${k("task.durationDown")})`, extraAttrs: { "data-task-id": slot.task.id } }
         )
       );
       actions.appendChild(
@@ -8117,7 +8147,7 @@
             }
             host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "up"));
           },
-          { title: "Longer (+)", extraAttrs: { "data-task-id": slot.task.id } }
+          { title: `Longer (${k("task.durationUp")})`, extraAttrs: { "data-task-id": slot.task.id } }
         )
       );
       actions.appendChild(
@@ -8169,7 +8199,7 @@
             },
             {
               disabled: !reorder.canMoveUp,
-              title: "Move up (K)",
+              title: `Move up (${k("task.reorderUp")})`,
               extraAttrs: { "data-task-id": slot.task.id }
             }
           )
@@ -8187,7 +8217,7 @@
             },
             {
               disabled: !reorder.canMoveDown,
-              title: "Move down (J)",
+              title: `Move down (${k("task.reorderDown")})`,
               extraAttrs: { "data-task-id": slot.task.id }
             }
           )
@@ -8207,7 +8237,7 @@
             }
             host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "down"));
           },
-          { title: "Shorter (-)", extraAttrs: { "data-task-id": slot.task.id } }
+          { title: `Shorter (${k("task.durationDown")})`, extraAttrs: { "data-task-id": slot.task.id } }
         )
       );
       actions.appendChild(
@@ -8224,7 +8254,7 @@
             }
             host.runAsync(() => host.viewModel.stepDuration(slot.task.id, "up"));
           },
-          { title: "Longer (+)", extraAttrs: { "data-task-id": slot.task.id } }
+          { title: `Longer (${k("task.durationUp")})`, extraAttrs: { "data-task-id": slot.task.id } }
         )
       );
       actions.appendChild(
@@ -8243,7 +8273,7 @@
             }
           },
           {
-            title: slot.anchored ? "Unanchor back to Liquid (s)" : "Anchor as Stone at current position (s)",
+            title: slot.anchored ? `Unanchor back to Liquid (${k("task.toggleStone")})` : `Anchor as Stone at current position (${k("task.toggleStone")})`,
             extraAttrs: { "data-task-id": slot.task.id }
           }
         )
@@ -8255,7 +8285,7 @@
           "open-sub-agenda",
           () => host.openSubAgenda(slot.task.id),
           {
-            title: "Open as sub-agenda (O / >)",
+            title: `Open as sub-agenda (${k("task.openSubAgenda", 2)})`,
             extraAttrs: { "data-task-id": slot.task.id }
           }
         )
@@ -8266,7 +8296,7 @@
           "sns-icon-btn",
           "start-rename",
           () => host.openRenameEditor(slot),
-          { title: "Rename (r)", extraAttrs: { "data-task-id": slot.task.id } }
+          { title: `Rename (${k("task.rename")})`, extraAttrs: { "data-task-id": slot.task.id } }
         )
       );
       const inRootNowOrder = reorder.inRootNowOrder ?? host.viewModel.engine.state.nowOrder.includes(slot.task.id);
@@ -9161,6 +9191,7 @@
       "data-role": "later-drawer"
     });
     host.dom.laterDrawerEl = drawer;
+    const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
     const head = host.el("div", "sns-later-header");
     head.appendChild(host.el("span", "sns-section-label", `Later \xB7 ${laterTasks.length}`));
     head.appendChild(
@@ -9171,7 +9202,7 @@
         () => {
           host.toggleLaterDrawer(host.viewModel.getSnapshot());
         },
-        { title: "Close Later (L / Esc)" }
+        { title: `Close Later (${k("drawer.later")} / Esc)` }
       )
     );
     drawer.appendChild(head);
@@ -9287,7 +9318,10 @@
           "sns-icon-btn",
           "open-sub-agenda",
           () => host.openSubAgenda(task.id),
-          { title: "Open as sub-agenda (O / >)", extraAttrs: { "data-task-id": task.id } }
+          {
+            title: `Open as sub-agenda (${k("task.openSubAgenda", 2)})`,
+            extraAttrs: { "data-task-id": task.id }
+          }
         )
       );
       actions.appendChild(
@@ -9300,7 +9334,10 @@
             host.pendingFocusTarget = "root";
             host.runAsync(() => host.viewModel.promoteToNow(task.id));
           },
-          { title: "Promote to Now (l / Enter)", extraAttrs: { "data-task-id": task.id } }
+          {
+            title: `Promote to Now (${k("task.promote", 2)})`,
+            extraAttrs: { "data-task-id": task.id }
+          }
         )
       );
       actions.appendChild(
@@ -9313,7 +9350,7 @@
             host.pendingFocusTarget = "root";
             host.runAsync(() => host.viewModel.setTaskStatus(task.id, "done"));
           },
-          { title: "Done (x)", extraAttrs: { "data-task-id": task.id } }
+          { title: `Done (${k("task.done")})`, extraAttrs: { "data-task-id": task.id } }
         )
       );
       row.appendChild(actions);
@@ -9488,6 +9525,7 @@
     dialog.addEventListener("click", (ev) => {
       ev.stopPropagation();
     });
+    const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
     const head = host.el("div", "sns-help-header");
     head.appendChild(host.el("span", "sns-help-title", "Keyboard shortcuts"));
     head.appendChild(
@@ -9498,11 +9536,10 @@
         () => {
           host.toggleHelpOverlay(host.viewModel.getSnapshot());
         },
-        { title: "Close (Esc / ?)" }
+        { title: `Close (Esc / ${k("overlay.help")})` }
       )
     );
     dialog.appendChild(head);
-    const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
     const groups = [
       {
         title: "Global",
@@ -10390,6 +10427,9 @@
       }
       if ("onLoadFile" in options) {
         this.onLoadFile = options.onLoadFile;
+      }
+      if ("onShowTaskMenu" in options) {
+        this.onShowTaskMenu = options.onShowTaskMenu;
       }
       if (!this.disposed && this.dom.rootEl) {
         this.dom.rootEl.classList.toggle("sns-no-hover-actions", !this.mouse.enableHoverActions);

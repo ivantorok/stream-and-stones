@@ -428,6 +428,9 @@ export class StreamAndStonesViewRenderer {
     if ('onLoadFile' in options) {
       this.onLoadFile = options.onLoadFile;
     }
+    if ('onShowTaskMenu' in options) {
+      this.onShowTaskMenu = options.onShowTaskMenu;
+    }
     if (!this.disposed && this.dom.rootEl) {
       this.dom.rootEl.classList.toggle('sns-no-hover-actions', !this.mouse.enableHoverActions);
       const snapshot = this.viewModel.getSnapshot();

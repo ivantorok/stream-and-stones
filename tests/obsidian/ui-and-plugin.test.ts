@@ -2946,4 +2946,154 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('clears stale Triage prompt on external Vault reload, shows Ghost agenda.remove & Triage/Later Stone hints, updates onShowTaskMenu, and renders dynamic keybinding tooltips (086)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const now = at(9, 0);
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        tickIntervalMs: 60_000,
+        keybindings: {
+          'task.setStoneTime': ['T'],
+          'task.openEdit': ['e'],
+          'task.reorderUp': ['U'],
+          'task.reorderDown': ['D'],
+          'task.durationDown': ['['],
+          'task.durationUp': [']'],
+          'task.toggleStone': ['p'],
+          'task.openSubAgenda': ['>'],
+          'task.rename': ['m'],
+          'task.done': ['c'],
+          'task.promote': ['P'],
+          'triage.now': ['y'],
+          'drawer.later': ['B'],
+          'overlay.help': ['h'],
+          'agenda.remove': ['Delete'],
+        },
+      }),
+      saveSettings: async () => {},
+      nowFn: () => now,
+      idGenerator: (() => {
+        let n = 0;
+        return () => `task-${++n}`;
+      })(),
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // 1. Seed tasks and check dynamic tooltips in Agenda, Later, and Help
+    await controller.viewModel.submitDumpLine('First Task');
+    await controller.viewModel.submitDumpLine('Stone Meeting');
+    await controller.viewModel.submitDumpLine('Deferred Task');
+    await controller.viewModel.finishDump();
+    await flushMicrotasks();
+
+    // Triage: custom task.setStoneTime ('T') surfaces hint referencing custom triage.now ('y')
+    container.dispatch('keydown', { key: 'T', target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Send to Now (y) to schedule as a Stone on the timeline.',
+    );
+
+    await controller.viewModel.triageDecision('now');
+    await controller.viewModel.triageDecision('now');
+    await controller.viewModel.triageDecision('later');
+    await controller.viewModel.anchorStone('task-2', '10:00', now);
+    await flushMicrotasks();
+
+    // Check dynamic tooltips on Agenda task card
+    const firstCard = container.queryOne(
+      (el) => el.getAttribute('data-task-id') === 'task-1' && el.classList.contains('sns-slot-card'),
+    )!;
+    expect(firstCard.byAction('reschedule-anchor').title).toContain('(T)');
+    expect(firstCard.byAction('open-task').title).toContain('(e)');
+    expect(firstCard.byAction('dur-down').title).toContain('([)');
+    expect(firstCard.byAction('dur-up').title).toContain('(])');
+    expect(firstCard.byAction('toggle-anchor').title).toContain('(p)');
+    expect(firstCard.byAction('open-sub-agenda').title).toContain('(>)');
+    expect(firstCard.byAction('start-rename').title).toContain('(m)');
+
+    // Check Ghost slot responds to agenda.remove ('Delete') with ephemeral hint
+    const ghostIdx = controller.viewModel
+      .getSnapshot()
+      .timeline.findIndex((s) => s.kind === 'ghost');
+    expect(ghostIdx).toBeGreaterThanOrEqual(0);
+    // Move selection onto Ghost slot
+    for (let i = 0; i < ghostIdx; i++) {
+      container.dispatch('keydown', { key: 'j', target: container });
+    }
+    container.dispatch('keydown', { key: 'Delete', target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain('Ghost slot is ephemeral');
+
+    // Check Later drawer tooltips + task.setStoneTime ('T') hint
+    container.dispatch('keydown', { key: 'B', target: container });
+    await flushMicrotasks();
+    expect(container.byAction('close-later').title).toContain('(B / Esc)');
+    expect(container.byAction('promote').title).toContain('(P)');
+    expect(container.byAction('open-sub-agenda').title).toContain('(>)');
+    expect(container.byAction('done').title).toContain('(c)');
+    container.dispatch('keydown', { key: 'T', target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Promote to Now (P) to schedule as a Stone on the timeline.',
+    );
+    container.dispatch('keydown', { key: 'Escape', target: container });
+    await flushMicrotasks();
+
+    // Check Help overlay close button uses dynamic overlay.help ('h')
+    container.dispatch('keydown', { key: 'h', target: container });
+    await flushMicrotasks();
+    expect(container.byAction('close-help').title).toContain('(Esc / h)');
+    container.dispatch('keydown', { key: 'Escape', target: container });
+    await flushMicrotasks();
+
+    // Check updateOptions updates onShowTaskMenu callback
+    let updatedMenuInvoked = false;
+    mounted.updateOptions({
+      onShowTaskMenu: () => {
+        updatedMenuInvoked = true;
+      },
+    });
+    const menuBtn = firstCard.byAction('task-menu');
+    menuBtn.dispatch('click');
+    expect(updatedMenuInvoked).toBe(true);
+
+    // 2. Trigger Triage Replace-vs-Append prompt, then simulate external Vault meta change + reload
+    await controller.openPhase('dump');
+    await controller.viewModel.submitDumpLine('New Triage Item');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await controller.flush();
+    await flushMicrotasks();
+
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).not.toBeNull();
+    expect(
+      container.queryAll((el) => el.getAttribute('data-role') === 'triage-prompt-banner'),
+    ).toHaveLength(1);
+
+    const metaPath = 'Tasks/stream-and-stones.md';
+    const metaRaw = await vault.adapter.read(metaPath);
+    await vault.adapter.write(
+      metaPath,
+      metaRaw.replace('- [[task-1]]\n', ''),
+    );
+    await controller.reloadFromVault();
+    await flushMicrotasks();
+
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
+    expect(
+      container.queryAll((el) => el.getAttribute('data-role') === 'triage-prompt-banner'),
+    ).toHaveLength(0);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

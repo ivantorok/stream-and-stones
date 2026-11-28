@@ -514,7 +514,7 @@ export function renderTaskCard(
   );
   host.dom.slotTimeEls.push(timeBtn);
   timeBtn.type = 'button';
-  timeBtn.title = 'Set / reschedule Stone time (S)';
+  timeBtn.title = `Set / reschedule Stone time (${k('task.setStoneTime')})`;
   timeBtn.addEventListener('click', (ev: DomEvent) => {
     ev.preventDefault();
     ev.stopPropagation();
@@ -562,7 +562,7 @@ export function renderTaskCard(
       'data-ignore-swipe': 'true',
     });
     titleBtn.type = 'button';
-    titleBtn.title = `Open ${slot.task.id}.md (Enter / o)`;
+    titleBtn.title = `Open ${slot.task.id}.md (${k('task.openEdit', 2)})`;
     titleBtn.addEventListener('click', (ev: DomEvent) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -665,7 +665,7 @@ export function renderTaskCard(
           },
           {
             disabled: !reorder.canMoveUp,
-            title: 'Move up (K)',
+            title: `Move up (${k('task.reorderUp')})`,
             extraAttrs: { 'data-task-id': slot.task.id },
           },
         ),
@@ -683,7 +683,7 @@ export function renderTaskCard(
           },
           {
             disabled: !reorder.canMoveDown,
-            title: 'Move down (J)',
+            title: `Move down (${k('task.reorderDown')})`,
             extraAttrs: { 'data-task-id': slot.task.id },
           },
         ),
@@ -704,7 +704,7 @@ export function renderTaskCard(
           }
           host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'down'));
         },
-        { title: 'Shorter (-)', extraAttrs: { 'data-task-id': slot.task.id } },
+        { title: `Shorter (${k('task.durationDown')})`, extraAttrs: { 'data-task-id': slot.task.id } },
       ),
     );
     actions.appendChild(
@@ -721,7 +721,7 @@ export function renderTaskCard(
           }
           host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'up'));
         },
-        { title: 'Longer (+)', extraAttrs: { 'data-task-id': slot.task.id } },
+        { title: `Longer (${k('task.durationUp')})`, extraAttrs: { 'data-task-id': slot.task.id } },
       ),
     );
     actions.appendChild(
@@ -778,7 +778,7 @@ export function renderTaskCard(
           },
           {
             disabled: !reorder.canMoveUp,
-            title: 'Move up (K)',
+            title: `Move up (${k('task.reorderUp')})`,
             extraAttrs: { 'data-task-id': slot.task.id },
           },
         ),
@@ -796,7 +796,7 @@ export function renderTaskCard(
           },
           {
             disabled: !reorder.canMoveDown,
-            title: 'Move down (J)',
+            title: `Move down (${k('task.reorderDown')})`,
             extraAttrs: { 'data-task-id': slot.task.id },
           },
         ),
@@ -817,7 +817,7 @@ export function renderTaskCard(
           }
           host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'down'));
         },
-        { title: 'Shorter (-)', extraAttrs: { 'data-task-id': slot.task.id } },
+        { title: `Shorter (${k('task.durationDown')})`, extraAttrs: { 'data-task-id': slot.task.id } },
       ),
     );
     actions.appendChild(
@@ -834,7 +834,7 @@ export function renderTaskCard(
           }
           host.runAsync(() => host.viewModel.stepDuration(slot.task.id, 'up'));
         },
-        { title: 'Longer (+)', extraAttrs: { 'data-task-id': slot.task.id } },
+        { title: `Longer (${k('task.durationUp')})`, extraAttrs: { 'data-task-id': slot.task.id } },
       ),
     );
     actions.appendChild(
@@ -854,8 +854,8 @@ export function renderTaskCard(
         },
         {
           title: slot.anchored
-            ? 'Unanchor back to Liquid (s)'
-            : 'Anchor as Stone at current position (s)',
+            ? `Unanchor back to Liquid (${k('task.toggleStone')})`
+            : `Anchor as Stone at current position (${k('task.toggleStone')})`,
           extraAttrs: { 'data-task-id': slot.task.id },
         },
       ),
@@ -867,7 +867,7 @@ export function renderTaskCard(
         'open-sub-agenda',
         () => host.openSubAgenda(slot.task.id),
         {
-          title: 'Open as sub-agenda (O / >)',
+          title: `Open as sub-agenda (${k('task.openSubAgenda', 2)})`,
           extraAttrs: { 'data-task-id': slot.task.id },
         },
       ),
@@ -878,7 +878,7 @@ export function renderTaskCard(
         'sns-icon-btn',
         'start-rename',
         () => host.openRenameEditor(slot),
-        { title: 'Rename (r)', extraAttrs: { 'data-task-id': slot.task.id } },
+        { title: `Rename (${k('task.rename')})`, extraAttrs: { 'data-task-id': slot.task.id } },
       ),
     );
     const inRootNowOrder =

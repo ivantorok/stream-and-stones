@@ -1046,7 +1046,10 @@ function renderPrompt(
   if (mode.kind === 'triage-finish') {
     const baseCount = mode.baselineNowIds.length;
     const newCount = mode.newNowIds.length;
-    return `${ANSI.yellow}Agenda has ${baseCount} task(s). [R]eplace (saves snapshot) or [A]ppend ${newCount} task(s)? (r/a/Enter):${ANSI.reset}`;
+    const full = `Agenda has ${baseCount} task(s). [R]eplace (saves snapshot) or [A]ppend ${newCount} task(s)? (r/a/Enter):`;
+    const compact = `Agenda (${baseCount}): [R]eplace or [A]ppend ${newCount}? (r/a)`;
+    const chosen = full.length <= cols ? full : truncate(compact, cols);
+    return `${ANSI.yellow}${chosen}${ANSI.reset}`;
   }
   const clippedTitle = truncate(mode.taskTitle, Math.max(10, Math.floor(cols * 0.35)));
   return formatBoundedInputPrompt(
