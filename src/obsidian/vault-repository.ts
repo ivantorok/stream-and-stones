@@ -518,6 +518,38 @@ export class ObsidianVaultRepository implements TaskRepository {
         return { vaultPath: file.path, content };
       }
     }
+    if (!trimmed.includes('/')) {
+      const targetStem = trimmed.toLowerCase().endsWith('.md')
+        ? trimmed.slice(0, -3)
+        : trimmed;
+      const lowerStem = targetStem.toLowerCase();
+      const metaPath = this.getMetaPath();
+      let bestMatch: ObsidianTFile | null = null;
+      let bestScore = 0;
+      for (const file of this.vault.getMarkdownFiles()) {
+        if (file.path === metaPath) {
+          continue;
+        }
+        const exact = file.basename === targetStem;
+        const ci = !exact && file.basename.toLowerCase() === lowerStem;
+        if (!exact && !ci) {
+          continue;
+        }
+        const inFolder = this.isManagedMarkdownPath(file.path) ? 2 : 0;
+        const score = inFolder + (exact ? 2 : 1);
+        if (score > bestScore) {
+          bestScore = score;
+          bestMatch = file;
+          if (bestScore === 4) {
+            break;
+          }
+        }
+      }
+      if (bestMatch) {
+        const content = await this.vault.read(bestMatch);
+        return { vaultPath: bestMatch.path, content };
+      }
+    }
     throw new Error(`Markdown file not found in Vault: "${rawPath}".`);
   }
 

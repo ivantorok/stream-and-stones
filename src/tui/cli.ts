@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { resolve } from 'node:path';
 import { FsTaskRepository, PersistentEngine } from '../adapters/index.js';
-import { DEFAULT_CORE_SETTINGS, formatTimeline } from '../core/index.js';
+import { DEFAULT_CORE_SETTINGS, formatLinkFileLoadStatus, formatTimeline } from '../core/index.js';
 import { runTuiApp } from './app.js';
 import {
   getDefaultUserSettingsPath,
@@ -35,6 +35,30 @@ function printHelp(): void {
       '',
     ].join('\n'),
   );
+}
+
+async function loadInputFileForCli(
+  engine: PersistentEngine,
+  repo: FsTaskRepository,
+  inputFile: string,
+  inputPhase: 'triage' | 'agenda',
+): Promise<void> {
+  const { resolvedPath, content } = await repo.readMarkdownFile(inputFile);
+  const nowForSnapshot = floorToMinute(new Date(), engine.timeOptions);
+  const result = await engine.loadFromLinkFile(
+    content,
+    inputPhase,
+    { sourcePath: resolvedPath },
+    undefined,
+    nowForSnapshot,
+  );
+  if (result.applied === false) {
+    const status = formatLinkFileLoadStatus(result, {
+      source: result.sourceTitle ?? inputFile,
+      phase: inputPhase === 'triage' ? 'Triage' : 'Agenda',
+    });
+    process.stderr.write(`[warn] ${status.message}\n`);
+  }
 }
 
 async function main(): Promise<void> {
@@ -211,9 +235,7 @@ async function main(): Promise<void> {
       process.stderr.write(`[warn] ${warning}\n`);
     }
     if (inputFile !== undefined) {
-      const { content } = await repo.readMarkdownFile(inputFile);
-      const nowForSnapshot = floorToMinute(new Date(), engine.timeOptions);
-      await engine.loadFromLinkFile(content, inputPhase, undefined, undefined, nowForSnapshot);
+      await loadInputFileForCli(engine, repo, inputFile, inputPhase);
     }
     const now = floorToMinute(new Date(), engine.timeOptions);
     const markdown = engine.exportAgendaMarkdown(now);
@@ -229,9 +251,7 @@ async function main(): Promise<void> {
       process.stderr.write(`[warn] ${warning}\n`);
     }
     if (inputFile !== undefined) {
-      const { content } = await repo.readMarkdownFile(inputFile);
-      const nowForSnapshot = floorToMinute(new Date(), engine.timeOptions);
-      await engine.loadFromLinkFile(content, inputPhase, undefined, undefined, nowForSnapshot);
+      await loadInputFileForCli(engine, repo, inputFile, inputPhase);
     }
     const slots = engine.getTimeline(floorToMinute(new Date(), engine.timeOptions));
     if (jsonOutput) {
@@ -247,9 +267,7 @@ async function main(): Promise<void> {
   if (inputFile !== undefined) {
     const repo = new FsTaskRepository(workspaceDir);
     const { engine } = await PersistentEngine.open(repo, engineOptions);
-    const { content } = await repo.readMarkdownFile(inputFile);
-    const nowForSnapshot = floorToMinute(new Date(), engine.timeOptions);
-    await engine.loadFromLinkFile(content, inputPhase, undefined, undefined, nowForSnapshot);
+    await loadInputFileForCli(engine, repo, inputFile, inputPhase);
   }
 
   await runTuiApp({ workspaceDir, settings });

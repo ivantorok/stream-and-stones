@@ -385,7 +385,8 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
       headOnlyTask.id,
     ]);
 
-    // 3. The source file sprint-notes.md has its head `links:` list and plain `- [ ]` lines updated on disk
+    // 3. The source file sprint-notes.md has its head `links:` list, plain `- [ ]` lines,
+    //    and newly materialized aliased wikilinks upgraded to canonical `[[id|title]]` on disk
     const updatedPlanRaw = await readFile(planPath, 'utf8');
     expect(isLinkListMarkdown(updatedPlanRaw)).toBe(true);
     expect(updatedPlanRaw).toContain(
@@ -395,16 +396,190 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
       '- [x] [[already-finished-setup|Already finished setup]]',
     );
     expect(updatedPlanRaw).toContain(
-      `links: ["write-migration-script", "already-finished-setup", "Existing Task", "New Wikilink Task", "semi-prepared-note", "${headOnlyTask.id}"]`,
+      '- [ ] [[custom-alias-title|Custom Alias Title]]',
+    );
+    expect(updatedPlanRaw).toContain(
+      `links: ["write-migration-script", "already-finished-setup", "Existing Task", "custom-alias-title", "semi-prepared-note", "${headOnlyTask.id}"]`,
     );
 
-    // 4. The adopted semi-prepared file was upgraded in-place on disk with valid task YAML frontmatter
+    // 4. Reloading the digested sprint-notes.md a second time resolves every task cleanly
+    //    with zero unresolved links and zero duplicate task creation
+    const secondLoad = await engine.loadFromLinkFile(
+      updatedPlanRaw,
+      'agenda',
+      { sourcePath: planPath },
+      undefined,
+      at(10, 5),
+    );
+    expect(secondLoad.applied).toBe(true);
+    expect(secondLoad.unresolvedLinks).toEqual([]);
+    expect(secondLoad.createdTaskIds).toEqual([]);
+    expect(secondLoad.taskIds).toEqual([
+      'write-migration-script',
+      existingTask.id,
+      'custom-alias-title',
+      'semi-prepared-note',
+      headOnlyTask.id,
+    ]);
+
+    // 5. The adopted semi-prepared file was upgraded in-place on disk with valid task YAML frontmatter
     const upgradedSemiRaw = await readFile(semiPreparedPath, 'utf8');
     const parsedSemi = parseTaskMarkdown(upgradedSemiRaw);
     expect(parsedSemi.id).toBe('semi-prepared-note');
     expect(parsedSemi.title).toBe('Semi Prepared Note');
 
-    // 5. Reloading workspace from disk produces ZERO warnings
+    // 6. Reloading workspace from disk produces ZERO warnings
+    const reloadRes = await engine.reload();
+    expect(reloadRes.warnings).toEqual([]);
+  });
+
+  it('hardens production timestamped ID digestion, prose/empty/meta non-destructive guards, comma-quoted YAML links, and head deduplication (078)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-digest-prod-'));
+    const notesDir = await mkdtemp(join(tmpdir(), 'sns-digest-notes-'));
+    tempDirs.push(dir, notesDir);
+
+    const repo = new FsTaskRepository(dir);
+    // Deliberately use the real production generateTaskId (no custom idGenerator override!)
+    const { engine } = await PersistentEngine.open(repo);
+
+    const commaTask = await engine.captureThought('Plan, review, ship', at(10, 0));
+    const existingTodo = await engine.captureThought('Existing Todo', at(10, 0));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    const initialNowOrder = [...engine.state.nowOrder];
+
+    // 1. Random prose note outside tasks folder with normal wikilinks and ZERO tasks must NOT be rewritten
+    const dailyNotePath = join(notesDir, 'daily-2026-11-28.md');
+    const originalDailyRaw = '# 2026-11-28\n\nMet with [[Alice]] about [[Architecture]].\n';
+    await writeFile(dailyNotePath, originalDailyRaw, 'utf8');
+
+    const dailyRes = await engine.loadFromLinkFile(
+      originalDailyRaw,
+      'agenda',
+      { sourcePath: dailyNotePath },
+      undefined,
+      at(10, 0),
+    );
+    expect(dailyRes.applied).toBe(false);
+    expect(dailyRes.taskIds).toEqual([]);
+    expect(dailyRes.digestedContentChanged).toBe(false);
+    expect(engine.state.nowOrder).toEqual(initialNowOrder);
+    expect(await readFile(dailyNotePath, 'utf8')).toBe(originalDailyRaw);
+
+    // 2. Internal stream-and-stones.md workspace metadata file is never digested or overwritten
+    await engine.flush();
+    const metaPath = repo.getMetaFilePath();
+    const originalMetaRaw = await readFile(metaPath, 'utf8');
+    const metaLoadRes = await engine.loadFromLinkFile(
+      originalMetaRaw,
+      'agenda',
+      { sourcePath: metaPath },
+      undefined,
+      at(10, 0),
+    );
+    expect(metaLoadRes.applied).toBe(false);
+    expect(metaLoadRes.taskIds).toEqual([]);
+    expect(await readFile(metaPath, 'utf8')).toBe(originalMetaRaw);
+
+    // 3. Semi-prepared file in workspace folder without YAML `id:` keeps its filename stem as ID
+    //    under production generateTaskId so [[semi-prod]] continues to resolve cleanly
+    const semiProdPath = join(dir, 'semi-prod.md');
+    await writeFile(
+      semiProdPath,
+      '# Semi Prod Note\n\nWritten directly in Obsidian without frontmatter.\n',
+      'utf8',
+    );
+
+    // 4. Plan note combining comma-quoted frontmatter link, duplicate body+frontmatter reference,
+    //    prose wikilink (must not pollute `links:`), checked plain todo for existing todo task,
+    //    aliased uncreated checkbox wikilink, and in-folder semi-prepared wikilink
+    const prodPlanPath = join(dir, 'prod-plan.md');
+    await writeFile(
+      prodPlanPath,
+      [
+        '---',
+        'type: stream-and-stones-list',
+        'title: "Production Plan"',
+        `links: ["Plan, review, ship", "${existingTodo.id}"]`,
+        '---',
+        '',
+        '# Production Plan',
+        '',
+        'Discussed with [[Alice]] before planning.',
+        '- [x] Existing Todo',
+        '- [ ] [[Uncreated Alias Target|Aliased Production Task]]',
+        '- [ ] [[semi-prod]]',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const prodRaw = await readFile(prodPlanPath, 'utf8');
+    const prodRes = await engine.loadFromLinkFile(
+      prodRaw,
+      'agenda',
+      { sourcePath: prodPlanPath },
+      undefined,
+      at(10, 0),
+    );
+    expect(prodRes.applied).toBe(true);
+    const aliasedTask = Object.values(engine.state.tasks).find(
+      (t) => t.title === 'Aliased Production Task',
+    );
+    expect(aliasedTask).toBeDefined();
+    expect(engine.state.tasks['semi-prod']?.title).toBe('Semi Prod Note');
+    expect(prodRes.taskIds).toEqual([
+      existingTodo.id,
+      aliasedTask!.id,
+      'semi-prod',
+      commaTask.id,
+    ]);
+
+    const updatedProdRaw = await readFile(prodPlanPath, 'utf8');
+    // Existing `todo` task written as `- [x] Existing Todo` is synced back to `- [ ] [[id|Existing Todo]]`
+    expect(updatedProdRaw).toContain(`- [ ] [[${existingTodo.id}|Existing Todo]]`);
+    // Newly materialized aliased wikilink is upgraded to canonical `[[id|Title]]`
+    expect(updatedProdRaw).toContain(`- [ ] [[${aliasedTask!.id}|Aliased Production Task]]`);
+    // In-folder semi-prepared link keeps `[[semi-prod]]` because id === 'semi-prod'
+    expect(updatedProdRaw).toContain('- [ ] [[semi-prod]]');
+    // Prose link `Alice` is NEVER copied into frontmatter `links:`, and `existingTodo.id` is not duplicated
+    expect(updatedProdRaw).toContain(
+      `links: ["${existingTodo.id}", "${aliasedTask!.id}", "semi-prod", "Plan, review, ship"]`,
+    );
+    expect(updatedProdRaw).not.toContain('"Alice"');
+
+    // Second load resolves all 4 tasks with 0 newly created duplicates
+    const secondProdRes = await engine.loadFromLinkFile(
+      updatedProdRaw,
+      'agenda',
+      { sourcePath: prodPlanPath },
+      undefined,
+      at(10, 5),
+    );
+    expect(secondProdRes.createdTaskIds).toEqual([]);
+    expect(secondProdRes.taskIds).toEqual([
+      existingTodo.id,
+      aliasedTask!.id,
+      'semi-prod',
+      commaTask.id,
+    ]);
+
+    // 5. Empty frontmatter (`---\n---`) outside tasks folder upserts cleanly without duplicate `---`
+    const emptyFmPath = join(notesDir, 'empty-fm.md');
+    await writeFile(emptyFmPath, '---\n---\n\n- [ ] Empty FM Todo\n', 'utf8');
+    const emptyFmRes = await engine.loadFromLinkFile(
+      await readFile(emptyFmPath, 'utf8'),
+      'agenda',
+      { sourcePath: emptyFmPath },
+      undefined,
+      at(10, 5),
+    );
+    expect(emptyFmRes.applied).toBe(true);
+    const updatedEmptyFm = await readFile(emptyFmPath, 'utf8');
+    expect(updatedEmptyFm.match(/^---$/gm)).toHaveLength(2);
+    expect(updatedEmptyFm).toContain('links: [');
+
+    // Workspace reloads cleanly with 0 warnings
     const reloadRes = await engine.reload();
     expect(reloadRes.warnings).toEqual([]);
   });

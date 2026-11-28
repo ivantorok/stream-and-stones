@@ -660,6 +660,7 @@ export class PersistentEngine {
     markdown: string,
   ): Promise<ReadonlyMap<string, SemiPreparedFileInput> | undefined> {
     const repoWithRead = this.repository as TaskRepository & {
+      isManagedMarkdownPath?(path: string): boolean;
       readMarkdownFile?(
         path: string,
       ): Promise<{ readonly vaultPath?: string; readonly resolvedPath?: string; readonly content: string }>;
@@ -687,7 +688,11 @@ export class PersistentEngine {
           continue;
         }
         const path = readRes.vaultPath ?? readRes.resolvedPath;
-        const entry: SemiPreparedFileInput = { content: readRes.content, path };
+        const isInTasksFolder =
+          path && repoWithRead.isManagedMarkdownPath
+            ? repoWithRead.isManagedMarkdownPath(path)
+            : undefined;
+        const entry: SemiPreparedFileInput = { content: readRes.content, path, isInTasksFolder };
         map.set(rawLink, entry);
         map.set(rawLink.toLowerCase(), entry);
       } catch {
@@ -699,7 +704,7 @@ export class PersistentEngine {
 
   /**
    * Digests a parent task's Markdown file on-demand when opening it for Sub-Agenda view:
-   * - Reads fresh external edits from disk/Vault if the parent `.md` file changed outside the engine
+   * - Waits for any queued writes to settle before reading fresh external edits from disk/Vault
    * - Converts plain `- [ ] Title` / `- [x] Title` todos into real task `.md` files and `- [ ] [[id|Title]]` wikilinks
    * - Adopts existing semi-prepared `.md` files or creates new task `.md` files for uncreated subtask links
    * - Updates and persists `links: [...]` in the parent `.md` file's YAML frontmatter head.
@@ -709,6 +714,9 @@ export class PersistentEngine {
     currentTime: Date = new Date(),
     onMutated?: (result: DigestSubAgendaResult) => void,
   ): Promise<DigestSubAgendaResult> {
+    // Wait for any in-flight local writes before inspecting disk/Vault so recent edits are never clobbered
+    await this.writeQueue;
+
     const existingParent = this.state.tasks[parentTaskId];
     if (!existingParent) {
       return {
@@ -745,15 +753,28 @@ export class PersistentEngine {
     const sourceMarkdown = freshMarkdown ?? serializeTaskMarkdown(existingParent);
     const semiPreparedFiles = await this.collectSemiPreparedFiles(sourceMarkdown);
 
-    return this.run(() => {
-      const result = this.machine.digestSubAgenda(parentTaskId, {
-        freshMarkdown,
-        semiPreparedFiles,
-        timestamp: currentTime,
-      });
-      this.bindAdoptedTaskPaths(result.adoptedTaskPaths);
+    const prev = this.machine.state;
+    const result = this.machine.digestSubAgenda(parentTaskId, {
+      freshMarkdown,
+      semiPreparedFiles,
+      timestamp: currentTime,
+    });
+    this.bindAdoptedTaskPaths(result.adoptedTaskPaths);
+
+    if (result.externalSyncOnly) {
+      // Disk already contains the exact external edit; no write-back needed.
+      onMutated?.(result);
       return result;
-    }, onMutated);
+    }
+
+    const next = this.machine.state;
+    if (prev !== next) {
+      this.mutationGeneration++;
+    }
+    const persistPromise = this.persistDiff(prev, next);
+    onMutated?.(result);
+    await persistPromise;
+    return result;
   }
 
   async loadTaskIdsIntoPhase(
@@ -779,6 +800,12 @@ export class PersistentEngine {
     onMutated?: (result: SingleLayerLinkResult) => void,
     currentTime: Date = new Date(),
   ): Promise<SingleLayerLinkResult> {
+    if (isWorkspaceMetaMarkdown(markdown)) {
+      const empty = this.machine.loadFromLinkFile(markdown, targetPhase, options);
+      onMutated?.(empty);
+      return empty;
+    }
+
     const semiPreparedFiles =
       options?.semiPreparedFiles ??
       (!isAgendaExportMarkdown(markdown)
@@ -804,7 +831,14 @@ export class PersistentEngine {
       return r;
     }, onMutated);
 
-    if (options?.sourcePath && result.digestedContentChanged && result.digestedMarkdown) {
+    const hasAppliedOrCreated =
+      result.applied !== false || (result.createdTaskIds?.length ?? 0) > 0;
+    if (
+      hasAppliedOrCreated &&
+      options?.sourcePath &&
+      result.digestedContentChanged &&
+      result.digestedMarkdown
+    ) {
       const repoWithWrite = this.repository as TaskRepository & {
         writeMarkdownFile?(path: string, content: string): Promise<string>;
       };

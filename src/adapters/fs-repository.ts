@@ -134,20 +134,30 @@ export class FsTaskRepository implements TaskRepository {
   }
 
   /**
-   * Associates `taskId` with an existing direct child `.md` filename inside `rootDir`
-   * so an adopted semi-prepared file is upgraded in-place rather than duplicated.
+   * Returns true iff `filePath` is a direct non-hidden `.md` child of `rootDir`
+   * (excluding workspace metadata `stream-and-stones.md`).
    */
-  bindTaskFilePath(taskId: string, filePath: string): void {
+  isManagedMarkdownPath(filePath: string): boolean {
     const resolvedPath = isAbsolute(filePath) ? filePath : resolve(this.rootDir, filePath);
     const rel = relative(this.rootDir, resolvedPath);
-    if (
+    return (
       !rel.startsWith('..') &&
       !rel.includes('/') &&
       !rel.includes('\\') &&
       rel.endsWith('.md') &&
       !rel.startsWith('.') &&
       rel !== WORKSPACE_META_FILENAME
-    ) {
+    );
+  }
+
+  /**
+   * Associates `taskId` with an existing direct child `.md` filename inside `rootDir`
+   * so an adopted semi-prepared file is upgraded in-place rather than duplicated.
+   */
+  bindTaskFilePath(taskId: string, filePath: string): void {
+    const resolvedPath = isAbsolute(filePath) ? filePath : resolve(this.rootDir, filePath);
+    const rel = relative(this.rootDir, resolvedPath);
+    if (this.isManagedMarkdownPath(resolvedPath)) {
       this.idToFilename.set(taskId, rel);
     }
   }

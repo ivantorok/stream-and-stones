@@ -464,17 +464,18 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
       'Semi Prepared Subtask:todo:30m',
     ]);
 
-    // The parent file on disk now has its frontmatter head `links: [...]` and plain `- [ ]` body lines updated!
+    // The parent file on disk now has its frontmatter head `links: [...]` and body lines updated!
     const parentDiskRaw = await readFile(parentPath, 'utf8');
     const parsedParentDisk = parseTaskMarkdown(parentDiskRaw);
     expect(parsedParentDisk.links).toEqual([
       'first-plain-todo',
       'second-completed-todo',
-      'Third new wikilink subtask',
+      'third-new-wikilink-subtask',
       'semi-prepared-subtask',
     ]);
     expect(parentDiskRaw).toContain('- [ ] [[first-plain-todo|First plain todo]]');
     expect(parentDiskRaw).toContain('- [x] [[second-completed-todo|Second completed todo]]');
+    expect(parentDiskRaw).toContain('- [ ] [[third-new-wikilink-subtask|Third new wikilink subtask]]');
 
     // The semi-prepared child file on disk was upgraded in-place with full YAML frontmatter
     const semiDiskRaw = await readFile(semiChildPath, 'utf8');
@@ -485,5 +486,90 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
     // Reloading workspace emits zero warnings
     const reloadRes = await engine.reload();
     expect(reloadRes.warnings).toEqual([]);
+  });
+
+  it('preserves production timestamped IDs, rollup, checkbox sync, self-link exclusion, and external-edit Undo hygiene in digestSubAgenda (078)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-sub-prod-'));
+    tempDirs.push(dir);
+    const repo = new FsTaskRepository(dir);
+    // Real production generateTaskId (timestamped IDs)
+    const { engine } = await PersistentEngine.open(repo);
+
+    const parent = await engine.captureThought('Production Epic', at(14, 0));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+
+    // Create an in-folder semi-prepared subtask without YAML frontmatter
+    const semiChildPath = join(dir, 'semi-prod-child.md');
+    await writeFile(semiChildPath, '# Semi Prod Child\n\nBody notes.\n', 'utf8');
+
+    // Externally edit parent.md to add: semi-prepared link, aliased uncreated link, self-link, and prose link
+    const parentPath = repo.getTaskFilePath(parent.id);
+    await writeFile(
+      parentPath,
+      [
+        '---',
+        `id: "${parent.id}"`,
+        'title: "Production Epic"',
+        'status: todo',
+        'anchored: false',
+        'duration: 30',
+        'links: []',
+        '---',
+        '',
+        '# Production Epic',
+        '',
+        'See [[Unrelated Reference]] for background.',
+        `- [[${parent.id}]]`,
+        '- [[semi-prod-child]]',
+        '- [ ] [[Missing Target|Aliased Subtask]]',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const digestRes = await engine.digestSubAgenda(parent.id, at(14, 0));
+    expect(digestRes.changed).toBe(true);
+    expect(digestRes.externalSyncOnly).toBe(false);
+
+    // Both subtasks MUST appear immediately in getSubAgendaTimeline() under production IDs!
+    const subSlots = engine.getSubAgendaTimeline(parent.id, at(14, 0));
+    const subTasks = subSlots
+      .filter((s) => s.kind === 'task')
+      .map((s) => (s as { kind: 'task'; task: TaskNode }).task);
+    expect(subTasks.map((t) => t.title)).toEqual(['Semi Prod Child', 'Aliased Subtask']);
+
+    // Parent rollup duration includes both subtasks: 30m own + 30m + 30m = 90m
+    const rootTimeline = engine.getTimeline(at(14, 0));
+    expect(rootTimeline[0]?.kind === 'task' ? rootTimeline[0].durationMinutes : -1).toBe(90);
+
+    // Self-link and prose link were NOT written into parent.links
+    const updatedParent = engine.state.tasks[parent.id]!;
+    expect(updatedParent.links).not.toContain(parent.id);
+    expect(updatedParent.links).not.toContain('Unrelated Reference');
+    expect(updatedParent.links).toHaveLength(2);
+
+    // Marking the aliased subtask done syncs its checkbox in parent.body
+    const aliasedSubtask = subTasks[1]!;
+    await engine.setStatus(aliasedSubtask.id, 'done');
+    expect(engine.state.tasks[parent.id]?.body).toContain(
+      `- [x] [[${aliasedSubtask.id}|Aliased Subtask]]`,
+    );
+
+    // Re-running digestSubAgenda produces zero duplicate tasks and zero changes
+    const secondDigest = await engine.digestSubAgenda(parent.id, at(14, 5));
+    expect(secondDigest.createdTaskIds).toEqual([]);
+    expect(secondDigest.changed).toBe(false);
+
+    // External-only edit on disk (duration 30 -> 45, no digestion changes) reconciles cleanly
+    // without pushing a bogus Undo frame that would overwrite the external edit
+    const undoDepthBefore = engine.machine.undoDepth;
+    const diskRaw = await readFile(parentPath, 'utf8');
+    await writeFile(parentPath, diskRaw.replace('duration: 30', 'duration: 45'), 'utf8');
+    const externalDigest = await engine.digestSubAgenda(parent.id, at(14, 10));
+    expect(externalDigest.changed).toBe(true);
+    expect(externalDigest.externalSyncOnly).toBe(true);
+    expect(engine.state.tasks[parent.id]?.duration).toBe(45);
+    expect(engine.machine.undoDepth).toBe(undoDepthBefore);
   });
 });

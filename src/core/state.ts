@@ -41,6 +41,7 @@ import {
   type TaskNode,
   type TimelineSlot,
 } from './types.js';
+import { isWorkspaceMetaMarkdown } from './workspace-meta-file.js';
 
 export const DEFAULT_MAX_HISTORY_SIZE = 100;
 
@@ -107,6 +108,11 @@ export interface DigestSubAgendaResult {
   readonly createdTaskIds: readonly string[];
   readonly adoptedTaskPaths: Readonly<Record<string, string>>;
   readonly changed: boolean;
+  /**
+   * True when `freshMarkdown` already reflected external edits on disk with zero
+   * digestion mutations (reconciled via `syncExternalState` without rewriting disk).
+   */
+  readonly externalSyncOnly?: boolean;
 }
 
 interface MutableEngineState {
@@ -1597,6 +1603,21 @@ export class CoreStateMachine {
     targetPhase: 'triage' | 'agenda',
     options?: LoadFromLinkFileOptions,
   ): SingleLayerLinkResult {
+    // Never digest or overwrite the internal workspace state file (stream-and-stones.md)
+    if (isWorkspaceMetaMarkdown(markdown)) {
+      return {
+        taskIds: [],
+        unresolvedLinks: [],
+        sourceTitle: 'Stream & Stones Workspace',
+        skippedDoneIds: [],
+        createdTaskIds: [],
+        adoptedTaskPaths: {},
+        digestedMarkdown: markdown,
+        digestedContentChanged: false,
+        applied: false,
+      };
+    }
+
     const includeDone = this.resolveLinkFileIncludeDone(markdown, targetPhase, options);
     const digested = this.runLinkFileDigestion(markdown, includeDone, options);
     const createdTaskIds = digested.createdTasks.map((t) => t.id);
@@ -1708,6 +1729,18 @@ export class CoreStateMachine {
     targetPhase: 'triage' | 'agenda',
     options?: LoadFromLinkFileOptions,
   ): SingleLayerLinkResult {
+    if (isWorkspaceMetaMarkdown(markdown)) {
+      return {
+        taskIds: [],
+        unresolvedLinks: [],
+        sourceTitle: 'Stream & Stones Workspace',
+        skippedDoneIds: [],
+        createdTaskIds: [],
+        adoptedTaskPaths: {},
+        digestedMarkdown: markdown,
+        digestedContentChanged: false,
+      };
+    }
     const includeDone = this.resolveLinkFileIncludeDone(markdown, targetPhase, options);
     const digested = this.runLinkFileDigestion(markdown, includeDone, options);
     return {
@@ -1818,6 +1851,10 @@ export class CoreStateMachine {
 
     const changed =
       digested.createdTasks.length > 0 || !areTasksEqual(existingParent, updatedParent);
+    const externalSyncOnly =
+      options.freshMarkdown !== undefined &&
+      digested.createdTasks.length === 0 &&
+      !digested.contentChanged;
 
     if (changed) {
       const next = cloneState(this.current);
@@ -1826,7 +1863,11 @@ export class CoreStateMachine {
       }
       next.tasks[parentTaskId] = updatedParent;
       if (!areStatesEqual(this.current, next)) {
-        this.commit(next);
+        if (externalSyncOnly) {
+          this.syncExternalState(next);
+        } else {
+          this.commit(next);
+        }
       }
     }
 
@@ -1836,6 +1877,7 @@ export class CoreStateMachine {
       createdTaskIds: digested.createdTasks.map((t) => t.id),
       adoptedTaskPaths: digested.adoptedTaskPaths,
       changed,
+      externalSyncOnly: changed && externalSyncOnly,
     };
   }
 

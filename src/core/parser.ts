@@ -373,6 +373,12 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
 export interface ParseSemiPreparedTaskOptions {
   readonly fallbackTitle: string;
   readonly allocateId: (title: string) => string;
+  /**
+   * Optional preferred ID (such as the existing filename stem when adopting a semi-prepared
+   * `.md` file already inside `tasksFolder` that has no YAML `id:`), keeping Obsidian
+   * wikilinks and `toFilename(id)` aligned under production timestamped ID generators.
+   */
+  readonly preferredId?: string;
   readonly defaultStatus?: TaskStatus;
   readonly defaultDurationMinutes?: number;
 }
@@ -394,7 +400,9 @@ export function parseSemiPreparedTaskMarkdown(
   }
 
   const cleanMarkdown = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const match = cleanMarkdown.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
+  const match = cleanMarkdown.match(
+    /^---[ \t]*\r?\n(?:---[ \t]*(?:\r?\n|$)|([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$))([\s\S]*)$/,
+  );
 
   let fields: Record<string, string | string[]> = {};
   let extraLines: string[] = [];
@@ -402,13 +410,15 @@ export function parseSemiPreparedTaskMarkdown(
 
   if (match) {
     rawBody = (match[2] ?? '').replace(/^\r?\n/, '');
-    try {
-      const parsedYaml = parseYamlBlock(match[1]!);
-      fields = parsedYaml.fields;
-      extraLines = parsedYaml.extraLines;
-    } catch {
-      fields = {};
-      extraLines = [];
+    if (match[1] !== undefined) {
+      try {
+        const parsedYaml = parseYamlBlock(match[1]);
+        fields = parsedYaml.fields;
+        extraLines = parsedYaml.extraLines;
+      } catch {
+        fields = {};
+        extraLines = [];
+      }
     }
   }
 
@@ -429,6 +439,9 @@ export function parseSemiPreparedTaskMarkdown(
   let id = '';
   if (typeof fields.id === 'string') {
     id = unquoteYamlString(fields.id).trim();
+  }
+  if (id.length === 0 && options.preferredId) {
+    id = options.preferredId.trim();
   }
   if (id.length === 0) {
     id = options.allocateId(title);
@@ -528,7 +541,9 @@ export function serializeTaskMarkdown(task: TaskNode): string {
 
   const body = task.body !== undefined && task.body.length > 0 ? task.body : `# ${task.title}\n`;
   const bodyLinks = extractWikilinks(body);
-  const effectiveLinks = deduplicate([...bodyLinks, ...task.links]);
+  const effectiveLinks = deduplicate(task.links.length > 0 ? task.links : bodyLinks).filter(
+    (link) => link !== task.id,
+  );
 
   const lines: string[] = [
     '---',

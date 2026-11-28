@@ -60,6 +60,19 @@ export function renderTriagePhase(
         { title: `Quick-add thought (${formatActionKeyLabel(host.keybindings, 'task.quickAdd', 1)})` },
       ),
     );
+    if (host.onLoadFile) {
+      emptyWrap.appendChild(
+        host.button(
+          'Load .md file…',
+          'sns-ghost-btn',
+          'triage-load-file',
+          () => {
+            host.runAsync(async () => host.onLoadFile!('triage'));
+          },
+          { title: `Load a Markdown file into Triage (${formatActionKeyLabel(host.keybindings, 'triage.loadFile', 1)})` },
+        ),
+      );
+    }
     section.appendChild(emptyWrap);
     return section;
   }

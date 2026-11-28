@@ -1,8 +1,9 @@
 import { PersistentEngine } from '../adapters/persistent-engine.js';
-import { formatHHMM } from '../core/index.js';
+import { buildAgendaExportFilename, formatHHMM, t } from '../core/index.js';
 import {
   ObsidianVaultRepository,
   ObsidianViewModel,
+  sortMarkdownFilesForLoadPicker,
   StreamAndStonesViewRenderer,
   VaultSyncController,
   type DomDocument,
@@ -188,26 +189,51 @@ async function bootstrap(): Promise<void> {
       initialWarnings: warnings,
     });
 
+    const demoRendererOptions = {
+      onOpenTask: (taskId: string) => {
+        selectedFilePath = repo.getTaskPath(taskId);
+        renderVaultInspector();
+      },
+      onExportAgenda: async () => {
+        const snapshot = viewModel.getSnapshot();
+        const subTitle =
+          snapshot.subAgendaTrail.length > 0
+            ? snapshot.subAgendaTrail[snapshot.subAgendaTrail.length - 1]!.title
+            : null;
+        const filename = buildAgendaExportFilename(viewModel.getNow(), subTitle, viewModel.timeOptions);
+        const count = snapshot.timeline.filter((s) => s.kind === 'task').length;
+        const writtenPath = await repo.writeMarkdownFile(filename, viewModel.exportAgendaMarkdown());
+        selectedFilePath = writtenPath;
+        viewModel.setTransientStatus(t('status.exportedAgenda', { count, path: writtenPath }));
+        renderVaultInspector();
+      },
+      onLoadFile: async (targetPhase: 'triage' | 'agenda') => {
+        const candidates = sortMarkdownFilesForLoadPicker(vault.getMarkdownFiles());
+        const chosenPath =
+          selectedFilePath && candidates.some((f) => f.path === selectedFilePath)
+            ? selectedFilePath
+            : candidates[0]?.path;
+        if (!chosenPath) {
+          viewModel.setTransientStatus('No Markdown (.md) files in demo vault to load.', 'error');
+          return;
+        }
+        const { vaultPath, content } = await repo.readMarkdownFile(chosenPath);
+        await viewModel.loadFromLinkFile(content, targetPhase, vaultPath);
+        selectedFilePath = vaultPath;
+        renderVaultInspector();
+      },
+    };
+
     if (!renderer) {
       renderer = new StreamAndStonesViewRenderer(
         pluginMount as unknown as DomElement,
         document as unknown as DomDocument,
         viewModel,
-        {
-          onOpenTask: (taskId) => {
-            selectedFilePath = repo.getTaskPath(taskId);
-            renderVaultInspector();
-          },
-        },
+        demoRendererOptions,
       );
     } else {
       renderer.rebindViewModel(viewModel);
-      renderer.updateOptions({
-        onOpenTask: (taskId) => {
-          selectedFilePath = repo.getTaskPath(taskId);
-          renderVaultInspector();
-        },
-      });
+      renderer.updateOptions(demoRendererOptions);
     }
 
     syncController = new VaultSyncController(vault, repo, viewModel, { debounceMs: 80 });

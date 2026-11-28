@@ -90,6 +90,7 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
 
   it('orders agenda-*.md files first in the Load .md file picker, reloads exported done tasks into Agenda, and digests semi-prepared Vault notes on load and Sub-Agenda open (076, 077)', async () => {
     const sorted = sortMarkdownFilesForLoadPicker([
+      { path: 'StreamAndStones/stream-and-stones.md', name: 'stream-and-stones.md', basename: 'stream-and-stones', extension: 'md', stat: { mtime: 9999, size: 10 } },
       { path: 'Notes/alpha.md', name: 'alpha.md', basename: 'alpha', extension: 'md', stat: { mtime: 500, size: 10 } },
       { path: 'StreamAndStones/agenda-2026-11-22.md', name: 'agenda-2026-11-22.md', basename: 'agenda-2026-11-22', extension: 'md', stat: { mtime: 100, size: 10 } },
       { path: 'StreamAndStones/agenda-2026-11-24.md', name: 'agenda-2026-11-24.md', basename: 'agenda-2026-11-24', extension: 'md', stat: { mtime: 300, size: 10 } },
@@ -134,22 +135,41 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
     expect(loadedExport.taskIds).toEqual([t1.id, t2.id, t3.id]);
     expect(controller.engine.state.nowOrder).toEqual([t1.id, t2.id, t3.id]);
 
-    // Digesting a semi-prepared Vault note with plain todos and uncreated checkbox wikilink
+    // Digesting a semi-prepared Vault note with plain todos, uncreated checkbox wikilink,
+    // and shortest-path Obsidian wikilink pointing into another folder (`Projects/Project Brief.md`)
+    await vault.create(
+      'Projects/Project Brief.md',
+      '# Project Brief\n\nBackground context in another folder.\n',
+    );
     await vault.create(
       'SemiPlan.md',
-      '# Semi Plan\n\n- [ ] Call supplier\n- [x] Send receipt\n- [ ] [[Draft contract]]\n',
+      '# Semi Plan\n\n- [ ] Call supplier\n- [x] Send receipt\n- [ ] [[Draft contract]]\n- [ ] [[Project Brief]]\n',
     );
     const loadedSemi = await controller.loadInputFile('SemiPlan.md', 'agenda');
     expect(loadedSemi.applied).toBe(true);
-    expect(loadedSemi.taskIds).toEqual(['call-supplier', 'draft-contract']);
+    expect(loadedSemi.taskIds).toEqual(['call-supplier', 'draft-contract', 'project-brief']);
     expect(loadedSemi.skippedDoneIds).toEqual(['send-receipt']);
+
+    // Projects/Project Brief.md outside StreamAndStones/ stays untouched while its flat task lives in StreamAndStones/
+    const briefInProjects = vault.getAbstractFileByPath('Projects/Project Brief.md') as any;
+    expect(await vault.read(briefInProjects)).toBe(
+      '# Project Brief\n\nBackground context in another folder.\n',
+    );
+    expect(vault.getAbstractFileByPath('StreamAndStones/project-brief.md')).not.toBeNull();
+    expect(controller.engine.state.tasks['project-brief']?.body).toContain(
+      'Background context in another folder.',
+    );
 
     const semiFile = vault.getAbstractFileByPath('SemiPlan.md') as any;
     const updatedSemiRaw = await vault.read(semiFile);
     expect(isLinkListMarkdown(updatedSemiRaw)).toBe(true);
     expect(updatedSemiRaw).toContain('- [ ] [[call-supplier|Call supplier]]');
     expect(updatedSemiRaw).toContain('- [x] [[send-receipt|Send receipt]]');
-    expect(updatedSemiRaw).toContain('links: ["call-supplier", "send-receipt", "Draft contract"]');
+    expect(updatedSemiRaw).toContain('- [ ] [[draft-contract|Draft contract]]');
+    expect(updatedSemiRaw).toContain('- [ ] [[project-brief|Project Brief]]');
+    expect(updatedSemiRaw).toContain(
+      'links: ["call-supplier", "send-receipt", "draft-contract", "project-brief"]',
+    );
 
     // Editing a parent task note in the Vault and opening it as a Sub-Agenda digests its body & head
     const parentFile = vault.getAbstractFileByPath(`StreamAndStones/${t3.id}.md`) as any;
@@ -185,7 +205,7 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
     const parsedParent = parseTaskMarkdown(updatedParentRaw);
     expect(parsedParent.links).toEqual([
       'subtask-from-obsidian-body',
-      'Another uncreated subtask',
+      'another-uncreated-subtask',
     ]);
 
     controller.unload();

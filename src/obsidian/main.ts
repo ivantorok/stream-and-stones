@@ -572,6 +572,8 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       ['task.setStoneTime', 'Set / reschedule Stone time'],
       ['task.quickAdd', 'Quick-add task'],
       ['agenda.export', 'Export Agenda to Markdown'],
+      ['agenda.loadFile', 'Load Markdown file into Agenda'],
+      ['triage.loadFile', 'Load Markdown file into Triage'],
       ['triage.now', 'Triage → Now'],
       ['triage.later', 'Triage → Later'],
     ];

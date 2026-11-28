@@ -2745,6 +2745,17 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     await controller.load();
     const mounted = controller.mountView(container, doc);
 
+    // Empty Triage also exposes a 'Load .md file…' button wired to onLoadFile('triage') (078)
+    await controller.openPhase('triage');
+    await flushMicrotasks();
+    const emptyTriageLoadBtn = container.queryOne(
+      (el) => el.getAttribute('data-action') === 'triage-load-file',
+    );
+    expect(emptyTriageLoadBtn).toBeDefined();
+    emptyTriageLoadBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(loadedPhases).toEqual(['triage']);
+
     // Switch to empty Agenda: 'Load .md file…' button is rendered and clickable
     await controller.openPhase('agenda');
     await flushMicrotasks();
@@ -2755,16 +2766,16 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(emptyLoadBtn.textContent).toBe('Load .md file…');
     emptyLoadBtn.dispatch('click');
     await flushMicrotasks();
-    expect(loadedPhases).toEqual(['agenda']);
+    expect(loadedPhases).toEqual(['triage', 'agenda']);
 
     // Keyboard shortcuts 'f' (agenda.loadFile) and 'F' (triage.loadFile) trigger onLoadFile
     container.dispatch('keydown', { key: 'f', preventDefault: () => {} });
     await flushMicrotasks();
-    expect(loadedPhases).toEqual(['agenda', 'agenda']);
+    expect(loadedPhases).toEqual(['triage', 'agenda', 'agenda']);
 
     container.dispatch('keydown', { key: 'F', shiftKey: true, preventDefault: () => {} });
     await flushMicrotasks();
-    expect(loadedPhases).toEqual(['agenda', 'agenda', 'triage']);
+    expect(loadedPhases).toEqual(['triage', 'agenda', 'agenda', 'triage']);
 
     // Populate Agenda: 'Load .md file…' button in addWrap and Local Menu 'load-file' action are present
     await controller.viewModel.appendThought('Populated Task', { target: 'now-after' });
@@ -2775,7 +2786,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(populatedLoadBtn).toBeDefined();
     populatedLoadBtn.dispatch('click');
     await flushMicrotasks();
-    expect(loadedPhases).toEqual(['agenda', 'agenda', 'triage', 'agenda']);
+    expect(loadedPhases).toEqual(['triage', 'agenda', 'agenda', 'triage', 'agenda']);
 
     const menuBtn = container.queryOne((el) => el.getAttribute('data-action') === 'task-menu');
     expect(menuBtn).toBeDefined();
@@ -2784,7 +2795,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(loadMenuAction?.label).toBe('Load .md file into Agenda…');
     loadMenuAction?.action();
     await flushMicrotasks();
-    expect(loadedPhases).toEqual(['agenda', 'agenda', 'triage', 'agenda', 'agenda']);
+    expect(loadedPhases).toEqual(['triage', 'agenda', 'agenda', 'triage', 'agenda', 'agenda']);
 
     controller.unmountView(mounted);
     controller.unload();

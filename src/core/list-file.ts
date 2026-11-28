@@ -87,6 +87,8 @@ export interface SingleLayerLinkResult {
 export interface SemiPreparedFileInput {
   readonly content: string;
   readonly path?: string;
+  /** True when the file already resides as a direct child of the managed tasksFolder. */
+  readonly isInTasksFolder?: boolean;
 }
 
 export interface DigestMarkdownOptions {
@@ -237,6 +239,72 @@ function normalizeFrontmatterLink(raw: string): string {
   return (withoutAlias.split('#')[0] ?? '').trim();
 }
 
+const FRONTMATTER_REGEX =
+  /^---[ \t]*\r?\n(?:---[ \t]*(?:\r?\n|$)|([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$))([\s\S]*)$/;
+
+function stripInlineYamlComment(raw: string): string {
+  let inDouble = false;
+  let inSingle = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (inDouble && ch === '\\' && i + 1 < raw.length) {
+      i++;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '#' && !inDouble && !inSingle) {
+      if (i === 0 || raw[i - 1] === ' ' || raw[i - 1] === '\t') {
+        return raw.slice(0, i).trim();
+      }
+    }
+  }
+  return raw.trim();
+}
+
+function parseInlineYamlArray(raw: string): string[] {
+  const inner = raw.slice(1, -1).trim();
+  if (inner.length === 0) {
+    return [];
+  }
+  const items: string[] = [];
+  let current = '';
+  let inDouble = false;
+  let inSingle = false;
+
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (inDouble && ch === '\\' && i + 1 < inner.length) {
+      current += ch + inner[i + 1]!;
+      i++;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      current += ch;
+    } else if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      current += ch;
+    } else if (ch === ',' && !inDouble && !inSingle) {
+      const normalized = normalizeFrontmatterLink(current);
+      if (normalized.length > 0) {
+        items.push(normalized);
+      }
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+
+  const tail = normalizeFrontmatterLink(current);
+  if (tail.length > 0) {
+    items.push(tail);
+  }
+  return items;
+}
+
 function parseFrontmatterMetadata(yamlText: string): {
   type: string | null;
   title: string | null;
@@ -257,7 +325,8 @@ function parseFrontmatterMetadata(yamlText: string): {
     }
 
     if (inLinksList && /^\s*-(?:\s+.*)?$/.test(rawLine)) {
-      const item = normalizeFrontmatterLink(rawLine.replace(/^\s*-(?:\s+|$)/, ''));
+      const itemRaw = stripInlineYamlComment(rawLine.replace(/^\s*-(?:\s+|$)/, ''));
+      const item = normalizeFrontmatterLink(itemRaw);
       if (item.length > 0 && !links.includes(item)) {
         links.push(item);
       }
@@ -275,7 +344,7 @@ function parseFrontmatterMetadata(yamlText: string): {
     }
 
     const key = rawLine.slice(0, colonIdx).trim();
-    const rawValue = rawLine.slice(colonIdx + 1).trim();
+    const rawValue = stripInlineYamlComment(rawLine.slice(colonIdx + 1));
 
     if (key === 'type') {
       type = unquoteScalar(rawValue);
@@ -288,13 +357,9 @@ function parseFrontmatterMetadata(yamlText: string): {
       if (rawValue === '') {
         inLinksList = true;
       } else if (rawValue.startsWith('[') && rawValue.endsWith(']')) {
-        const inner = rawValue.slice(1, -1).trim();
-        if (inner.length > 0) {
-          for (const part of inner.split(',')) {
-            const normalized = normalizeFrontmatterLink(part);
-            if (normalized.length > 0 && !links.includes(normalized)) {
-              links.push(normalized);
-            }
+        for (const normalized of parseInlineYamlArray(rawValue)) {
+          if (normalized.length > 0 && !links.includes(normalized)) {
+            links.push(normalized);
           }
         }
       }
@@ -310,11 +375,11 @@ function parseFrontmatterMetadata(yamlText: string): {
  */
 export function isAgendaExportMarkdown(markdown: string): boolean {
   const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const match = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
-  if (!match) {
+  const match = clean.match(FRONTMATTER_REGEX);
+  if (!match || match[1] === undefined) {
     return false;
   }
-  const meta = parseFrontmatterMetadata(match[1]!);
+  const meta = parseFrontmatterMetadata(match[1]);
   return meta.type === AGENDA_EXPORT_FRONTMATTER_TYPE;
 }
 
@@ -324,11 +389,11 @@ export function isAgendaExportMarkdown(markdown: string): boolean {
  */
 export function isLinkListMarkdown(markdown: string): boolean {
   const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const match = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
-  if (!match) {
+  const match = clean.match(FRONTMATTER_REGEX);
+  if (!match || match[1] === undefined) {
     return false;
   }
-  const meta = parseFrontmatterMetadata(match[1]!);
+  const meta = parseFrontmatterMetadata(match[1]);
   return meta.type === LINK_LIST_FRONTMATTER_TYPE;
 }
 
@@ -377,11 +442,12 @@ export function upsertMarkdownFrontmatterLinks(
   fallbackTitle?: string | null,
 ): string {
   const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const fmMatch = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
+  const fmMatch = clean.match(FRONTMATTER_REGEX);
   const linksLine = serializeYamlLinksInline(headLinks);
 
   if (fmMatch) {
-    const rawLines = fmMatch[1]!.split(/\r?\n/);
+    const rawLines =
+      fmMatch[1] !== undefined && fmMatch[1].length > 0 ? fmMatch[1].split(/\r?\n/) : [];
     const nextYamlLines: string[] = [];
     let replacedLinks = false;
     let skippingLinksList = false;
@@ -404,7 +470,7 @@ export function upsertMarkdownFrontmatterLinks(
         const colonIdx = rawLine.indexOf(':');
         if (colonIdx !== -1) {
           const key = rawLine.slice(0, colonIdx).trim();
-          const rawVal = rawLine.slice(colonIdx + 1).trim();
+          const rawVal = stripInlineYamlComment(rawLine.slice(colonIdx + 1));
           if (key === 'links') {
             if (!replacedLinks) {
               nextYamlLines.push(linksLine);
@@ -461,28 +527,48 @@ function findSemiPreparedFile(
   return undefined;
 }
 
+function extractCleanStemFromPath(filePath?: string): string | undefined {
+  if (!filePath) {
+    return undefined;
+  }
+  const normalized = filePath.trim().replace(/\\/g, '/');
+  const slashIdx = normalized.lastIndexOf('/');
+  const filename = slashIdx === -1 ? normalized : normalized.slice(slashIdx + 1);
+  if (filename.length === 0 || filename.startsWith('.')) {
+    return undefined;
+  }
+  const stem = filename.toLowerCase().endsWith('.md')
+    ? filename.slice(0, -3).trim()
+    : filename.trim();
+  if (stem.length === 0 || /[[\]|#/\\]/.test(stem)) {
+    return undefined;
+  }
+  return stem;
+}
+
 /**
  * Unified Markdown Digestion Engine:
  * Reads both the body (plain `- [ ]` / `- [x]` todos, checkbox wikilinks `- [ ] [[...]]`,
  * bullet wikilinks `- [[...]]`, inline wikilinks `[[...]]`) and the YAML frontmatter head (`links: [...]`),
  * resolves or materializes/adopts tasks in single-layer file order, upgrades plain `- [ ] Title` lines
- * in the body to `- [ ] [[id|Title]]`, and keeps the `links: [...]` list in the head up to date.
+ * and newly materialized wikilinks in the body to `[[id|Title]]`, and keeps the `links: [...]` list
+ * in the head up to date without mutating unrelated prose notes.
  */
 export function digestMarkdownForTasks(
   markdown: string,
   options: DigestMarkdownOptions,
 ): DigestMarkdownResult {
   const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const fmMatch = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
+  const fmMatch = clean.match(FRONTMATTER_REGEX);
 
   let sourceTitle: string | null = null;
   let frontmatterLinks: string[] = [];
   let body = clean;
 
   if (fmMatch) {
-    const meta = parseFrontmatterMetadata(fmMatch[1]!);
-    sourceTitle = meta.title;
-    frontmatterLinks = meta.links;
+    const meta = fmMatch[1] !== undefined ? parseFrontmatterMetadata(fmMatch[1]) : null;
+    sourceTitle = meta?.title ?? null;
+    frontmatterLinks = meta?.links ?? [];
     body = fmMatch[2] ?? '';
   }
 
@@ -500,6 +586,8 @@ export function digestMarkdownForTasks(
   const seenTaskIds = new Set<string>();
   const headLinks: string[] = [];
   const seenHeadLinks = new Set<string>();
+  const seenHeadTaskIds = new Set<string>();
+  const skippedProseUnresolved = new Set<string>();
   const unresolvedLinks: string[] = [];
   const seenUnresolved = new Set<string>();
   const defaultDuration =
@@ -509,12 +597,27 @@ export function digestMarkdownForTasks(
       ? Math.round(options.defaultDurationMinutes)
       : DEFAULT_DURATION_MINUTES;
 
-  const addHeadLink = (rawLink: string): void => {
-    const target = normalizeFrontmatterLink(rawLink);
-    if (target.length > 0 && !seenHeadLinks.has(target)) {
-      seenHeadLinks.add(target);
-      headLinks.push(target);
+  const addHeadLink = (rawLink: string, resolvedTaskId?: string): void => {
+    if (resolvedTaskId) {
+      if (options.excludeTaskId && resolvedTaskId === options.excludeTaskId) {
+        return;
+      }
+      if (seenHeadTaskIds.has(resolvedTaskId)) {
+        return;
+      }
     }
+    const target = normalizeFrontmatterLink(rawLink);
+    if (target.length === 0 || seenHeadLinks.has(target)) {
+      if (resolvedTaskId) {
+        seenHeadTaskIds.add(resolvedTaskId);
+      }
+      return;
+    }
+    seenHeadLinks.add(target);
+    if (resolvedTaskId) {
+      seenHeadTaskIds.add(resolvedTaskId);
+    }
+    headLinks.push(target);
   };
 
   const recordResolvedTask = (task: TaskNode): void => {
@@ -527,32 +630,58 @@ export function digestMarkdownForTasks(
     }
   };
 
+  const allocateNonCollidingId = (title: string): string => {
+    const base = options.allocateId(title);
+    if (!mutableTasks.has(base) && base !== options.excludeTaskId) {
+      return base;
+    }
+    let suffix = 2;
+    while (mutableTasks.has(`${base}-${suffix}`) || `${base}-${suffix}` === options.excludeTaskId) {
+      suffix++;
+    }
+    return `${base}-${suffix}`;
+  };
+
   const materializeOrAdoptTask = (
     rawTarget: string,
     rawAlias: string | null,
     status: TaskStatus,
-  ): TaskNode => {
+  ): { readonly task: TaskNode; readonly wasCreated: boolean; readonly adoptedInPlace: boolean } => {
     const semiFile = findSemiPreparedFile(rawTarget, options.semiPreparedFiles);
     const fallbackTitle =
       (rawAlias && rawAlias.trim().length > 0
         ? rawAlias.trim()
         : stripPathAndMdExtension(rawTarget)) || 'Untitled';
     if (semiFile) {
+      const candidateStem =
+        semiFile.isInTasksFolder !== false ? extractCleanStemFromPath(semiFile.path) : undefined;
+      const preferredId =
+        candidateStem &&
+        !mutableTasks.has(candidateStem) &&
+        candidateStem !== options.excludeTaskId
+          ? candidateStem
+          : undefined;
       const { task } = parseSemiPreparedTaskMarkdown(semiFile.content, {
         fallbackTitle,
-        allocateId: options.allocateId,
+        allocateId: allocateNonCollidingId,
+        preferredId,
         defaultStatus: status,
         defaultDurationMinutes: defaultDuration,
       });
+      const existingById = mutableTasks.get(task.id);
+      if (existingById) {
+        return { task: existingById, wasCreated: false, adoptedInPlace: true };
+      }
       mutableTasks.set(task.id, task);
       createdTasks.push(task);
-      if (semiFile.path) {
+      const adoptedInPlace = Boolean(semiFile.path && semiFile.isInTasksFolder !== false);
+      if (adoptedInPlace && semiFile.path) {
         adoptedTaskPaths[task.id] = semiFile.path;
       }
-      return task;
+      return { task, wasCreated: true, adoptedInPlace };
     }
 
-    const id = options.allocateId(fallbackTitle);
+    const id = allocateNonCollidingId(fallbackTitle);
     const childBody = `# ${fallbackTitle}\n`;
     const newTask: TaskNode = {
       id,
@@ -565,7 +694,84 @@ export function digestMarkdownForTasks(
     };
     mutableTasks.set(id, newTask);
     createdTasks.push(newTask);
-    return newTask;
+    return { task: newTask, wasCreated: true, adoptedInPlace: false };
+  };
+
+  const processWikilinkSegment = (
+    text: string,
+    config: {
+      readonly isListItem: boolean;
+      readonly canMaterialize: boolean;
+      readonly materializeStatus: TaskStatus;
+      readonly lineTasks?: TaskNode[];
+    },
+  ): { readonly text: string; readonly modified: boolean } => {
+    let modified = false;
+    const nextText = text.replace(/\[\[([^[\]]+)\]\]/g, (fullMatch, inner: string) => {
+      const aliasParts = inner.split('|');
+      const targetPart = aliasParts[0] ?? '';
+      const aliasPart = aliasParts.length > 1 ? aliasParts.slice(1).join('|').trim() : null;
+      const hashIdx = targetPart.indexOf('#');
+      const target = (hashIdx === -1 ? targetPart : targetPart.slice(0, hashIdx)).trim();
+      const headingPart = hashIdx === -1 ? '' : targetPart.slice(hashIdx);
+      if (target.length === 0) {
+        return fullMatch;
+      }
+
+      let resolved = resolveLinkedTask(target, mutableTasks);
+      if (!resolved && aliasPart && aliasPart.length > 0) {
+        resolved = resolveLinkedTask(aliasPart, mutableTasks);
+      }
+
+      if (
+        !resolved &&
+        (config.canMaterialize ||
+          (config.isListItem && Boolean(findSemiPreparedFile(target, options.semiPreparedFiles))))
+      ) {
+        const outcome = materializeOrAdoptTask(target, aliasPart, config.materializeStatus);
+        resolved = outcome.task;
+        if (options.excludeTaskId && resolved.id === options.excludeTaskId) {
+          return fullMatch;
+        }
+        config.lineTasks?.push(resolved);
+        recordResolvedTask(resolved);
+        const targetResolves = resolveLinkedTask(target, mutableTasks)?.id === resolved.id;
+        if (!outcome.adoptedInPlace || !targetResolves) {
+          addHeadLink(resolved.id, resolved.id);
+          const upgraded = `[[${resolved.id}${headingPart}|${resolved.title}]]`;
+          if (upgraded !== fullMatch) {
+            modified = true;
+          }
+          return upgraded;
+        }
+        addHeadLink(target, resolved.id);
+        return fullMatch;
+      }
+
+      if (resolved) {
+        if (options.excludeTaskId && resolved.id === options.excludeTaskId) {
+          return fullMatch;
+        }
+        config.lineTasks?.push(resolved);
+        recordResolvedTask(resolved);
+        const targetResolves = resolveLinkedTask(target, mutableTasks)?.id === resolved.id;
+        addHeadLink(targetResolves ? target : resolved.id, resolved.id);
+        return fullMatch;
+      }
+
+      if (config.isListItem) {
+        addHeadLink(target);
+      } else {
+        skippedProseUnresolved.add(normalizeFrontmatterLink(target));
+      }
+      if (!seenUnresolved.has(target)) {
+        seenUnresolved.add(target);
+        unresolvedLinks.push(target);
+      }
+      return fullMatch;
+    });
+
+    return { text: nextText, modified };
   };
 
   const parts = body.split(/(\r?\n)/);
@@ -589,9 +795,8 @@ export function digestMarkdownForTasks(
       const mid = cbMatch[3]!;
       const rest = cbMatch[4]!;
       const isChecked = checkChar.toLowerCase() === 'x';
-      const wikilinkMatches = Array.from(rest.matchAll(/\[\[([^[\]]+)\]\]/g));
 
-      if (wikilinkMatches.length === 0) {
+      if (!/\[\[[^[\]]+\]\]/.test(rest)) {
         const todoTitle = cleanPlainTodoText(rest);
         if (todoTitle.length === 0) {
           continue;
@@ -601,12 +806,17 @@ export function digestMarkdownForTasks(
           continue;
         }
         if (!resolved) {
-          resolved = materializeOrAdoptTask(todoTitle, null, isChecked ? 'done' : 'todo');
+          resolved = materializeOrAdoptTask(todoTitle, null, isChecked ? 'done' : 'todo').task;
         }
         recordResolvedTask(resolved);
-        addHeadLink(resolved.id);
-        const effectiveCheck =
-          resolved.status === 'done' || isChecked ? 'x' : ' ';
+        addHeadLink(resolved.id, resolved.id);
+        const effectiveCheck = options.syncExistingCheckboxes
+          ? resolved.status === 'done'
+            ? 'x'
+            : ' '
+          : resolved.status === 'done' || isChecked
+            ? 'x'
+            : ' ';
         const upgradedLine = `${lead}${effectiveCheck}${mid}[[${resolved.id}|${resolved.title}]]`;
         if (parts[i] !== upgradedLine) {
           parts[i] = upgradedLine;
@@ -616,42 +826,23 @@ export function digestMarkdownForTasks(
       }
 
       const lineTasks: TaskNode[] = [];
-      for (const wm of wikilinkMatches) {
-        const inner = wm[1] ?? '';
-        const aliasParts = inner.split('|');
-        const targetPart = aliasParts[0] ?? '';
-        const aliasPart = aliasParts.length > 1 ? aliasParts.slice(1).join('|').trim() : null;
-        const target = (targetPart.split('#')[0] ?? '').trim();
-        if (target.length === 0) {
-          continue;
-        }
-        let resolved = resolveLinkedTask(target, mutableTasks);
-        if (!resolved && aliasPart && aliasPart.length > 0) {
-          resolved = resolveLinkedTask(aliasPart, mutableTasks);
-        }
-        if (!resolved && (options.materializeCheckboxWikilinks || findSemiPreparedFile(target, options.semiPreparedFiles))) {
-          resolved = materializeOrAdoptTask(target, aliasPart, isChecked ? 'done' : 'todo');
-        }
-        if (resolved) {
-          lineTasks.push(resolved);
-          recordResolvedTask(resolved);
-          addHeadLink(target);
-        } else {
-          addHeadLink(target);
-          if (!seenUnresolved.has(target)) {
-            seenUnresolved.add(target);
-            unresolvedLinks.push(target);
-          }
-        }
-      }
+      const processed = processWikilinkSegment(rest, {
+        isListItem: true,
+        canMaterialize: Boolean(options.materializeCheckboxWikilinks),
+        materializeStatus: isChecked ? 'done' : 'todo',
+        lineTasks,
+      });
 
-      if (options.syncExistingCheckboxes && lineTasks.length > 0) {
-        const allDone = lineTasks.every((t) => t.status === 'done');
-        const desiredCheck = allDone ? 'x' : ' ';
-        if (checkChar.toLowerCase() !== desiredCheck) {
-          parts[i] = `${lead}${desiredCheck}${mid}${rest}`;
-          bodyChanged = true;
-        }
+      const desiredCheck =
+        options.syncExistingCheckboxes && lineTasks.length > 0
+          ? lineTasks.every((t) => t.status === 'done')
+            ? 'x'
+            : ' '
+          : checkChar;
+      const nextLine = `${lead}${desiredCheck}${mid}${processed.text}`;
+      if (processed.modified || nextLine !== parts[i]) {
+        parts[i] = nextLine;
+        bodyChanged = true;
       }
       continue;
     }
@@ -661,50 +852,30 @@ export function digestMarkdownForTasks(
     }
 
     const isBulletLine = BULLET_LINE_REGEX.test(line);
-    const wikilinkMatches = Array.from(line.matchAll(/\[\[([^[\]]+)\]\]/g));
-    for (const wm of wikilinkMatches) {
-      const inner = wm[1] ?? '';
-      const aliasParts = inner.split('|');
-      const targetPart = aliasParts[0] ?? '';
-      const aliasPart = aliasParts.length > 1 ? aliasParts.slice(1).join('|').trim() : null;
-      const target = (targetPart.split('#')[0] ?? '').trim();
-      if (target.length === 0) {
-        continue;
-      }
-      let resolved = resolveLinkedTask(target, mutableTasks);
-      if (!resolved && aliasPart && aliasPart.length > 0) {
-        resolved = resolveLinkedTask(aliasPart, mutableTasks);
-      }
-      if (
-        !resolved &&
-        isBulletLine &&
-        (options.materializeBulletWikilinks ||
-          Boolean(findSemiPreparedFile(target, options.semiPreparedFiles)))
-      ) {
-        resolved = materializeOrAdoptTask(target, aliasPart, 'todo');
-      }
-      if (resolved) {
-        recordResolvedTask(resolved);
-        addHeadLink(target);
-      } else {
-        addHeadLink(target);
-        if (!seenUnresolved.has(target)) {
-          seenUnresolved.add(target);
-          unresolvedLinks.push(target);
-        }
-      }
+    const processed = processWikilinkSegment(line, {
+      isListItem: isBulletLine,
+      canMaterialize: isBulletLine && Boolean(options.materializeBulletWikilinks),
+      materializeStatus: 'todo',
+    });
+    if (processed.modified && processed.text !== parts[i]) {
+      parts[i] = processed.text;
+      bodyChanged = true;
     }
   }
 
   for (const fmLink of frontmatterLinks) {
     let resolved = resolveLinkedTask(fmLink, mutableTasks);
     if (!resolved && findSemiPreparedFile(fmLink, options.semiPreparedFiles)) {
-      resolved = materializeOrAdoptTask(fmLink, null, 'todo');
+      resolved = materializeOrAdoptTask(fmLink, null, 'todo').task;
     }
     if (resolved) {
+      if (options.excludeTaskId && resolved.id === options.excludeTaskId) {
+        continue;
+      }
       recordResolvedTask(resolved);
-      addHeadLink(fmLink);
-    } else {
+      const targetResolves = resolveLinkedTask(fmLink, mutableTasks)?.id === resolved.id;
+      addHeadLink(targetResolves ? fmLink : resolved.id, resolved.id);
+    } else if (!skippedProseUnresolved.has(normalizeFrontmatterLink(fmLink))) {
       addHeadLink(fmLink);
       if (!seenUnresolved.has(fmLink)) {
         seenUnresolved.add(fmLink);
@@ -727,8 +898,11 @@ export function digestMarkdownForTasks(
   const headLinksChanged =
     frontmatterLinks.length !== headLinks.length ||
     frontmatterLinks.some((l, idx) => l !== headLinks[idx]);
+  const hasAnyTaskActivity = orderedResolvedTasks.length > 0 || createdTasks.length > 0;
+  const cleanedStaleFrontmatter =
+    fmMatch !== null && frontmatterLinks.length > 0 && headLinks.length < frontmatterLinks.length;
   const shouldUpdateFile =
-    bodyChanged || (headLinksChanged && (headLinks.length > 0 || fmMatch !== null));
+    bodyChanged || (headLinksChanged && (hasAnyTaskActivity || cleanedStaleFrontmatter));
   const digestedMarkdown = shouldUpdateFile
     ? upsertMarkdownFrontmatterLinks(clean, updatedBody, headLinks, sourceTitle)
     : markdown;
@@ -753,16 +927,16 @@ export function digestMarkdownForTasks(
  */
 export function extractLinksFromMarkdown(markdown: string): ParsedLinkFile {
   const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const fmMatch = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
+  const fmMatch = clean.match(FRONTMATTER_REGEX);
 
   let title: string | null = null;
   let frontmatterLinks: string[] = [];
   let body = clean;
 
   if (fmMatch) {
-    const meta = parseFrontmatterMetadata(fmMatch[1]!);
-    title = meta.title;
-    frontmatterLinks = meta.links;
+    const meta = fmMatch[1] !== undefined ? parseFrontmatterMetadata(fmMatch[1]) : null;
+    title = meta?.title ?? null;
+    frontmatterLinks = meta?.links ?? [];
     body = fmMatch[2] ?? '';
   }
 
@@ -798,7 +972,7 @@ export function extractSingleLayerLinkedTaskIds(
   options: ExtractSingleLayerOptions = {},
 ): SingleLayerLinkResult {
   const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const fmMatch = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
+  const fmMatch = clean.match(FRONTMATTER_REGEX);
   const body = fmMatch ? (fmMatch[2] ?? '') : clean;
   const parsed = extractLinksFromMarkdown(markdown);
   const taskMap = toTaskMap(tasks);
