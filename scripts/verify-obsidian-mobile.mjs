@@ -126,35 +126,72 @@ async function setPhoneViewport(width, height, deviceScaleFactor = 3, enableTouc
 }
 
 async function dispatchTouchSwipe(startX, startY, endX, endY, steps = 2) {
-  let zoom = 1;
-  try {
-    const rawZoom = evalObs(
-      `return (() => { try { return require('electron').webFrame.getZoomFactor(); } catch { return 1; } })()`,
-    );
-    if (typeof rawZoom === 'number' && rawZoom > 0.2 && rawZoom < 5) {
-      zoom = rawZoom;
+  const inProcess = evalObs(`
+    try {
+      const wc = require('electron').remote?.getCurrentWebContents?.();
+      if (!wc || !wc.debugger || !wc.debugger.isAttached()) return false;
+      let zoom = 1;
+      try {
+        const rawZoom = require('electron').webFrame?.getZoomFactor?.();
+        if (typeof rawZoom === 'number' && rawZoom > 0.2 && rawZoom < 5) zoom = rawZoom;
+      } catch {}
+      const toCdp = (v) => Math.round(v / zoom);
+      await wc.debugger.sendCommand('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: toCdp(${startX}), y: toCdp(${startY}), id: 0 }],
+      });
+      const steps = ${steps};
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const x = toCdp(${startX} + (${endX} - ${startX}) * t);
+        const y = toCdp(${startY} + (${endY} - ${startY}) * t);
+        await wc.debugger.sendCommand('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x, y, id: 0 }],
+        });
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      await wc.debugger.sendCommand('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+      return true;
+    } catch {
+      return false;
     }
-  } catch {
-    zoom = 1;
-  }
-  const toCdp = (v) => Math.round(v / zoom);
-  cdp('Input.dispatchTouchEvent', {
-    type: 'touchStart',
-    touchPoints: [{ x: toCdp(startX), y: toCdp(startY), id: 0 }],
-  });
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    const x = toCdp(startX + (endX - startX) * t);
-    const y = toCdp(startY + (endY - startY) * t);
+  `);
+
+  if (!inProcess) {
+    let zoom = 1;
+    try {
+      const rawZoom = evalObs(
+        `return (() => { try { return require('electron').webFrame.getZoomFactor(); } catch { return 1; } })()`,
+      );
+      if (typeof rawZoom === 'number' && rawZoom > 0.2 && rawZoom < 5) {
+        zoom = rawZoom;
+      }
+    } catch {
+      zoom = 1;
+    }
+    const toCdp = (v) => Math.round(v / zoom);
     cdp('Input.dispatchTouchEvent', {
-      type: 'touchMove',
-      touchPoints: [{ x, y, id: 0 }],
+      type: 'touchStart',
+      touchPoints: [{ x: toCdp(startX), y: toCdp(startY), id: 0 }],
+    });
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const x = toCdp(startX + (endX - startX) * t);
+      const y = toCdp(startY + (endY - startY) * t);
+      cdp('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x, y, id: 0 }],
+      });
+    }
+    cdp('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
     });
   }
-  cdp('Input.dispatchTouchEvent', {
-    type: 'touchEnd',
-    touchPoints: [],
-  });
   await sleep(150);
 }
 
@@ -787,15 +824,36 @@ try {
   );
 
   // Test Agenda Card Touch Swipe Right (default: 'done')
+  // The CDP harness can take >400ms between touch events; disable long-press so the swipe is not pre-empted.
+  const prevLongPress = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const prev = plugin.controller.settings.mobile.agendaLongPressAction;
+    await plugin.controller.updateSettings({
+      mobile: { ...plugin.controller.settings.mobile, agendaLongPressAction: 'none' },
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    return JSON.stringify(prev);
+  `);
   await dispatchTouchSwipe(110, agendaTouchAudit.firstCardCy, 300, agendaTouchAudit.firstCardCy, 2);
   const cardSwipeAudit = evalObs(`
     const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
     const task = plugin.controller.engine.state.tasks[${JSON.stringify(agendaTouchAudit.firstTaskId)}];
     const statusAfterSwipe = task?.status;
+    const nowTasks = plugin.controller.engine.state.nowOrder.map((id) => {
+      const t = plugin.controller.engine.state.tasks[id];
+      return { id, title: t?.title, status: t?.status };
+    });
     await plugin.controller.viewModel.undo();
     await new Promise((r) => setTimeout(r, 60));
     const statusAfterUndo = plugin.controller.engine.state.tasks[${JSON.stringify(agendaTouchAudit.firstTaskId)}]?.status;
-    return JSON.stringify({ statusAfterSwipe, statusAfterUndo });
+    return JSON.stringify({ statusAfterSwipe, statusAfterUndo, nowTasks });
+  `);
+  evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    await plugin.controller.updateSettings({
+      mobile: { ...plugin.controller.settings.mobile, agendaLongPressAction: ${JSON.stringify(prevLongPress)} },
+    });
+    return 'ok';
   `);
   assert(
     cardSwipeAudit.statusAfterSwipe === 'done' && cardSwipeAudit.statusAfterUndo === 'todo',
