@@ -129,12 +129,11 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   let processing = Promise.resolve();
 
   await new Promise<void>((resolve) => {
-    const cleanup = (): void => {
+    const cleanup = (waitForProcessing = false): void => {
       if (closed) {
         return;
       }
       closed = true;
-      void engine.flush();
       clearInterval(timer);
       if (watchDebounce !== null) {
         clearTimeout(watchDebounce);
@@ -151,11 +150,24 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       }
       stdin.pause();
       stdout.write(EXIT_ALT_SCREEN);
-      resolve();
+
+      const finish = (): void => {
+        void engine
+          .flush()
+          .catch(() => {})
+          .finally(() => {
+            resolve();
+          });
+      };
+      if (waitForProcessing) {
+        void processing.catch(() => {}).finally(finish);
+      } else {
+        finish();
+      }
     };
 
     const onSignal = (): void => {
-      cleanup();
+      cleanup(true);
     };
 
     const onResize = (): void => {

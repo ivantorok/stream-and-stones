@@ -23,8 +23,8 @@ export { WORKSPACE_META_FILENAME, LEGACY_WORKSPACE_META_FILENAME };
  * Direct File IO adapter implementing the Checkpoint v1 flat Markdown rules:
  * - Every task lives as a top-level `.md` file inside `rootDir`.
  * - No `now/` or `later/` folder moves ever occur.
- * - Workspace ordering & triage state are persisted in `.stream-and-stones.json`
- *   so every `.md` file keeps strict Checkpoint v1 YAML frontmatter.
+ * - Workspace ordering & triage state are persisted in syncable plain-Markdown `stream-and-stones.md`
+ *   so every task `.md` file keeps strict Checkpoint v1 YAML frontmatter.
  */
 const READ_CONCURRENCY = 16;
 const SELF_DELETE_ECHO_WINDOW_MS = 2_000;
@@ -41,6 +41,7 @@ export class FsTaskRepository implements TaskRepository {
   private readonly activeWrites = new Set<string>();
   private readonly recentSelfDeletes = new Map<string, number>();
   private lastMetaRaw: string | null = null;
+  private legacyMetaCleaned = false;
   private writeCounter = 0;
 
   constructor(public readonly rootDir: string) {}
@@ -273,10 +274,12 @@ export class FsTaskRepository implements TaskRepository {
     try {
       const legacyRaw = await readFile(this.getLegacyMetaFilePath(), 'utf8');
       this.lastMetaRaw = legacyRaw;
+      this.legacyMetaCleaned = false;
       return parseLegacyWorkspaceMetaJson(legacyRaw);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         this.lastMetaRaw = null;
+        this.legacyMetaCleaned = true;
         return null;
       }
       throw err;
@@ -291,12 +294,15 @@ export class FsTaskRepository implements TaskRepository {
     this.lastMetaRaw = markdown;
 
     // One-time migration: delete legacy .stream-and-stones.json if it exists
-    try {
-      await this.withSelfWriteGuard(LEGACY_WORKSPACE_META_FILENAME, async () => {
-        await unlink(this.getLegacyMetaFilePath()).catch(() => {});
-      });
-    } catch {
-      // Ignore migration cleanup error
+    if (!this.legacyMetaCleaned) {
+      this.legacyMetaCleaned = true;
+      try {
+        await this.withSelfWriteGuard(LEGACY_WORKSPACE_META_FILENAME, async () => {
+          await unlink(this.getLegacyMetaFilePath()).catch(() => {});
+        });
+      } catch {
+        // Ignore migration cleanup error
+      }
     }
   }
 

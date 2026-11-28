@@ -227,8 +227,13 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
       suggester.style.display = 'none';
       return;
     }
+    const subParentId =
+      host.appendPlacement.target === 'now-after' ? host.viewModel.activeSubAgendaParentId : null;
     const allTasks = Object.values(host.viewModel.engine.state.tasks);
-    matches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, { limit: 5 });
+    matches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
+      limit: 5,
+      excludeIds: subParentId ? [subParentId] : undefined,
+    });
 
     suggester.style.display = 'flex';
 

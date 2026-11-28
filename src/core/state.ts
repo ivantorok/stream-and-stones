@@ -881,15 +881,31 @@ export class CoreStateMachine {
     if (!child) {
       throw new Error(`Child task "${childTaskId}" not found.`);
     }
+    if (parentTaskId === childTaskId) {
+      throw new Error(`Cannot link task "${parentTaskId}" as a subtask of itself.`);
+    }
+
+    const reopen = options?.reopen ?? true;
+    const allCurrentTasks = Object.values(this.current.tasks);
+    const alreadyLinked = getDirectLinkedTaskIds(parent, allCurrentTasks, {
+      includeDone: true,
+    }).includes(childTaskId);
+
+    if (alreadyLinked && (!reopen || child.status !== 'done')) {
+      return this.current;
+    }
 
     const next = cloneState(this.current);
-    const reopen = options?.reopen ?? true;
     if (reopen && child.status === 'done') {
       next.tasks[childTaskId] = {
         ...cloneTaskNode(child),
         status: 'todo',
       };
       syncReferencingBodyCheckboxes(next.tasks, childTaskId);
+    }
+
+    if (alreadyLinked) {
+      return this.commit(next);
     }
 
     const effectiveChild = next.tasks[childTaskId] ?? child;

@@ -864,8 +864,16 @@ export class TuiController {
     if (mode.kind === 'append') {
       if (key.name === 'down' || (key.ctrl && (key.name === 'n' || key.sequence === '\x0e'))) {
         const q = mode.buffer.trim();
+        const subParentId =
+          mode.placement.target === 'now-after' ? this.getActiveSubAgendaParentId() : null;
         const allTasks = Object.values(this.engine.state.tasks);
-        const matches = q.length > 0 ? fuzzySearchTasks(allTasks, q, this.engine.state, { limit: 5 }) : [];
+        const matches =
+          q.length > 0
+            ? fuzzySearchTasks(allTasks, q, this.engine.state, {
+                limit: 5,
+                excludeIds: subParentId ? [subParentId] : undefined,
+              })
+            : [];
         const maxIdx = matches.length;
         const currentIdx = mode.selectedMatchIndex ?? 0;
         this.ui.inputMode = {
@@ -898,10 +906,15 @@ export class TuiController {
           }
         } else if (mode.kind === 'append') {
           const selectedIdx = mode.selectedMatchIndex ?? 0;
+          const subParentId =
+            mode.placement.target === 'now-after' ? this.getActiveSubAgendaParentId() : null;
           const allTasks = Object.values(this.engine.state.tasks);
           const matches =
             value.length > 0
-              ? fuzzySearchTasks(allTasks, value, this.engine.state, { limit: 5 })
+              ? fuzzySearchTasks(allTasks, value, this.engine.state, {
+                  limit: 5,
+                  excludeIds: subParentId ? [subParentId] : undefined,
+                })
               : [];
           const targetMatch = selectedIdx > 0 ? matches[selectedIdx - 1] : undefined;
 
@@ -909,9 +922,6 @@ export class TuiController {
             this.setStatus('Empty thought ignored.');
             return 'continue';
           }
-
-          const subParentId =
-            mode.placement.target === 'now-after' ? this.getActiveSubAgendaParentId() : null;
 
           if (targetMatch) {
             if (subParentId) {
@@ -1056,7 +1066,13 @@ export class TuiController {
             return 'continue';
           }
           const { content } = await this.readMarkdownFile(value);
-          const result = await this.engine.loadFromLinkFile(content, mode.targetPhase);
+          const result = await this.engine.loadFromLinkFile(
+            content,
+            mode.targetPhase,
+            undefined,
+            undefined,
+            this.getNow(),
+          );
           this.ui.subAgendaStack.length = 0;
           this.ui.showLater = false;
           this.ui.searchQuery = '';

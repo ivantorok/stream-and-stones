@@ -70,4 +70,17 @@ describe('Standalone browser demo vault & scenarios', () => {
     expect(modifiedPaths).toEqual([targetPath]);
     expect(vault.readRaw(targetPath)).toContain('duration: 45');
   });
+
+  it('classifies stream-and-stones.md as workspace metadata in BrowserMemoryVault.listAllFiles()', async () => {
+    const vault = new BrowserMemoryVault();
+    const showcase = getDemoScenario('showcase');
+    await seedBrowserVault(vault, showcase, DEMO_TASKS_FOLDER);
+
+    const entries = vault.listAllFiles();
+    const metaEntries = entries.filter((e) => e.isMeta);
+    const taskEntries = entries.filter((e) => !e.isMeta);
+
+    expect(metaEntries.map((e) => e.name)).toContain('stream-and-stones.md');
+    expect(taskEntries).toHaveLength(showcase.tasks.length);
+  });
 });

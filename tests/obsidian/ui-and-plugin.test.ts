@@ -2468,4 +2468,103 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('defers renders during mobile Agenda card swipes, respects disabled swipe/long-press actions, excludes active parent from sub-agenda fuzzy add, and flushes debounced meta on folder switch', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let clockMinute = 20;
+    let menuCalls = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'TasksA',
+        tickIntervalMs: 60_000,
+        mobile: {
+          swipeThresholdPx: 60,
+          agendaSwipeRightAction: 'done',
+          agendaSwipeLeftAction: 'none',
+          agendaLongPressAction: 'none',
+        },
+      }),
+      saveSettings: async () => {},
+      nowFn: () => at(17, clockMinute),
+      onShowTaskMenu: () => {
+        menuCalls++;
+      },
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const parent = await controller.viewModel.submitDumpLine('Alpha Parent Project');
+    const sibling = await controller.viewModel.submitDumpLine('Alpha Sibling Task');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await controller.flush();
+
+    const initialCards = container.queryAll((el) => el.classList.contains('sns-slot-card'));
+    expect(initialCards).toHaveLength(2);
+    const firstCard = initialCards[0]!;
+
+    // 1. Start horizontal drag right on Agenda card: tick during drag must NOT replace card DOM
+    firstCard.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 100, clientY: 50, target: firstCard });
+    firstCard.dispatch('pointermove', { pointerId: 1, clientX: 140, clientY: 52 });
+    expect(firstCard.classList.contains('is-dragging')).toBe(true);
+
+    // Dragging left when agendaSwipeLeftAction === 'none' must not show swipe-left-active
+    firstCard.dispatch('pointermove', { pointerId: 1, clientX: 20, clientY: 52 });
+    expect(firstCard.classList.contains('swipe-left-active')).toBe(false);
+    expect(firstCard.style.transform).toBe('');
+
+    // Advance clock mid-drag — DOM card must stay intact while dragging
+    clockMinute = 25;
+    controller.viewModel.tick();
+    expect(container.queryAll((el) => el.classList.contains('sns-slot-card'))[0]).toBe(firstCard);
+    expect(firstCard.byRole('slot-time').textContent).toBe('17:20');
+
+    // Releasing below threshold flushes the deferred tick cleanly
+    firstCard.dispatch('pointerup', { pointerId: 1, clientX: 110, clientY: 52 });
+    expect(container.queryAll((el) => el.classList.contains('sns-slot-card'))[0]!.byRole('slot-time').textContent).toBe('17:25');
+
+    // 2. With both swipe actions set to 'none', horizontal move must not lock drag or add is-dragging
+    await controller.updateSettings({
+      mobile: {
+        ...controller.settings.mobile,
+        agendaSwipeRightAction: 'none',
+        agendaSwipeLeftAction: 'none',
+        agendaLongPressAction: 'none',
+      },
+    });
+    const freshCard = container.queryAll((el) => el.classList.contains('sns-slot-card'))[0]!;
+    freshCard.dispatch('pointerdown', { pointerId: 2, button: 0, clientX: 100, clientY: 50, target: freshCard });
+    freshCard.dispatch('pointermove', { pointerId: 2, clientX: 200, clientY: 52 });
+    expect(freshCard.classList.contains('is-dragging')).toBe(false);
+    freshCard.dispatch('pointerup', { pointerId: 2, clientX: 200, clientY: 52 });
+    expect(menuCalls).toBe(0);
+
+    // 3. Inside a sub-agenda, quick-add fuzzy suggester excludes the active parent task itself
+    await controller.viewModel.openSubAgenda(parent!.id);
+    container.dispatch('keydown', { key: 'a', target: container });
+    const appendInput = container.byRole('append-input');
+    appendInput.value = 'Alpha';
+    appendInput.dispatch('input');
+    const suggestedTaskIds = container
+      .queryAll((el) => Boolean(el.getAttribute('data-task-id') && el.classList.contains('sns-fuzzy-item')))
+      .map((el) => el.getAttribute('data-task-id'));
+    expect(suggestedTaskIds).toContain(sibling!.id);
+    expect(suggestedTaskIds).not.toContain(parent!.id);
+
+    // 4. Switching tasksFolder flushes any pending debounced workspace meta writes in the old folder
+    controller.viewModel.closeSubAgenda();
+    await controller.viewModel.reorderLiquid(sibling!.id, -1); // debounced ordering-only change in TasksA
+    await controller.updateSettings({ tasksFolder: 'TasksB' });
+    const savedOldMeta = await vault.adapter.read('TasksA/stream-and-stones.md');
+    expect(savedOldMeta.indexOf(sibling!.id)).toBeLessThan(savedOldMeta.indexOf(parent!.id));
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

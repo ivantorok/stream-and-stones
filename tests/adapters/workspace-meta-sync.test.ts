@@ -262,4 +262,64 @@ describe('Card 062 — Syncable plain-Markdown workspace state & no auto-ingest'
     expect(engine.state.nowOrder).toEqual([captured.id]);
     expect(engine.state.phase).toBe('agenda');
   });
+
+  it('avoids repeated legacy meta exists() syscalls and guards stream-and-stones.md self-write echoes accurately', async () => {
+    const vault = new BrowserMemoryVault();
+    let legacyExistsChecks = 0;
+    const origExists = vault.adapter.exists.bind(vault.adapter);
+    vault.adapter.exists = async (path: string) => {
+      if (path.endsWith('.stream-and-stones.json')) {
+        legacyExistsChecks++;
+      }
+      return origExists(path);
+    };
+
+    const repo = new ObsidianVaultRepository(vault, 'StreamAndStones');
+    const { engine } = await PersistentEngine.open(repo);
+    // Initial open checks legacy path once and records that no legacy file exists
+    expect(legacyExistsChecks).toBe(1);
+
+    const t1 = await engine.captureThought('Alpha');
+    const t2 = await engine.captureThought('Beta');
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    await engine.reorderNow(t2.id, 0);
+    await engine.flush();
+
+    // Subsequent saves must never re-check legacy .stream-and-stones.json
+    expect(legacyExistsChecks).toBe(1);
+
+    // Delayed self-write echo on stream-and-stones.md must hit cache and skip reload
+    const metaPath = repo.getMetaPath();
+    expect(await repo.hasUnchangedCachedFiles([metaPath])).toBe(true);
+
+    // Genuine external edit to stream-and-stones.md must invalidate echo guard
+    const currentMeta = await vault.adapter.read(metaPath);
+    await vault.adapter.write(metaPath, `${currentMeta}\n`);
+    expect(await repo.hasUnchangedCachedFiles([metaPath])).toBe(false);
+  });
+
+  it('forwards injected clock when creating boundary snapshots during loadFromLinkFile', async () => {
+    const { ObsidianViewModel } = await import('../../src/obsidian/view-model.js');
+    const vault = new BrowserMemoryVault();
+    const repo = new ObsidianVaultRepository(vault, 'StreamAndStones');
+    const { engine } = await PersistentEngine.open(repo);
+    const simulatedDate = new Date(2028, 3, 15, 10, 30, 0, 0);
+    const vm = new ObsidianViewModel(engine, { nowFn: () => simulatedDate });
+
+    const existing = await vm.submitDumpLine('Existing agenda task');
+    const fromFile = await vm.submitDumpLine('Imported task');
+    await vm.finishDump();
+    await vm.triageDecision('now');
+    await vm.triageDecision('later');
+
+    expect(existing).not.toBeNull();
+    expect(fromFile).not.toBeNull();
+
+    await vm.loadFromLinkFile(`# Plan\n- [[${fromFile!.id}]]\n`, 'agenda', 'plan.md');
+
+    const snapshotPath = 'StreamAndStones/agenda-2028-04-15.md';
+    expect(await vault.adapter.exists(snapshotPath)).toBe(true);
+    expect(await vault.adapter.read(snapshotPath)).toContain(existing!.id);
+  });
 });

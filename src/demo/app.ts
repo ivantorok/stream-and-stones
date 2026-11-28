@@ -117,10 +117,12 @@ async function bootstrap(): Promise<void> {
       fileCountEl.textContent = `${mdEntries.length} flat .md file${mdEntries.length === 1 ? '' : 's'} · 0 subfolders`;
     }
 
+    const selectedEntry = selectedFilePath
+      ? entries.find((e) => e.path === selectedFilePath)
+      : undefined;
     if (
-      !selectedFilePath ||
-      !entries.some((e) => e.path === selectedFilePath) ||
-      (selectedFilePath.endsWith('.json') && mdEntries.length > 0)
+      !selectedEntry ||
+      (selectedEntry.isMeta && mdEntries.length > 0)
     ) {
       selectedFilePath = mdEntries[mdEntries.length - 1]?.path ?? entries[0]?.path ?? null;
     }

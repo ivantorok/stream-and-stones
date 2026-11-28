@@ -1998,14 +1998,27 @@
       if (!child) {
         throw new Error(`Child task "${childTaskId}" not found.`);
       }
-      const next = cloneState(this.current);
+      if (parentTaskId === childTaskId) {
+        throw new Error(`Cannot link task "${parentTaskId}" as a subtask of itself.`);
+      }
       const reopen = options?.reopen ?? true;
+      const allCurrentTasks = Object.values(this.current.tasks);
+      const alreadyLinked = getDirectLinkedTaskIds(parent, allCurrentTasks, {
+        includeDone: true
+      }).includes(childTaskId);
+      if (alreadyLinked && (!reopen || child.status !== "done")) {
+        return this.current;
+      }
+      const next = cloneState(this.current);
       if (reopen && child.status === "done") {
         next.tasks[childTaskId] = {
           ...cloneTaskNode(child),
           status: "todo"
         };
         syncReferencingBodyCheckboxes(next.tasks, childTaskId);
+      }
+      if (alreadyLinked) {
+        return this.commit(next);
       }
       const effectiveChild = next.tasks[childTaskId] ?? child;
       const allTasksMap = toTaskMap(Object.values(next.tasks));
@@ -3015,6 +3028,7 @@
   }
 
   // src/core/workspace-meta-file.ts
+  var WORKSPACE_META_FILENAME = "stream-and-stones.md";
   var WORKSPACE_META_FRONTMATTER_TYPE = "stream-and-stones-workspace";
   function unquoteScalar2(raw) {
     const trimmed = raw.trim();
@@ -3871,6 +3885,7 @@
     recentSelfDeletes = /* @__PURE__ */ new Map();
     parsedCache = /* @__PURE__ */ new Map();
     folderExistsVerified = false;
+    legacyMetaCleaned = false;
     readFileFast(file) {
       return this.vault.cachedRead ? this.vault.cachedRead(file) : this.vault.read(file);
     }
@@ -3923,6 +3938,7 @@
      */
     async hasUnchangedCachedFiles(paths) {
       let checkedAny = false;
+      const metaPath = this.getMetaPath();
       for (const rawPath of paths) {
         checkedAny = true;
         const clean = rawPath.replace(/^\/+/, "");
@@ -3931,6 +3947,28 @@
           return false;
         }
         const abstractFile = this.vault.getAbstractFileByPath(clean);
+        if (clean === metaPath) {
+          if (isTFile(abstractFile) && abstractFile.stat && cached.mtime !== void 0 && cached.size !== void 0 && abstractFile.stat.mtime === cached.mtime && abstractFile.stat.size === cached.size) {
+            continue;
+          }
+          try {
+            const content = await this.vault.adapter.read(clean);
+            if (content !== cached.raw) {
+              return false;
+            }
+            if (isTFile(abstractFile) && abstractFile.stat) {
+              this.parsedCache.set(clean, {
+                raw: content,
+                task: null,
+                mtime: abstractFile.stat.mtime,
+                size: abstractFile.stat.size
+              });
+            }
+          } catch {
+            return false;
+          }
+          continue;
+        }
         if (!isTFile(abstractFile)) {
           return false;
         }
@@ -4118,15 +4156,25 @@
         const raw = await this.vault.adapter.read(metaPath);
         const parsed = parseWorkspaceMetaMarkdown(raw);
         if (parsed) {
+          const file = this.vault.getAbstractFileByPath(metaPath);
+          const stat = isTFile(file) ? file.stat : void 0;
+          this.parsedCache.set(metaPath, {
+            raw,
+            task: null,
+            mtime: stat?.mtime,
+            size: stat?.size
+          });
           return parsed;
         }
       }
       const legacyMetaPath = this.getLegacyMetaPath();
       const legacyExists = await this.vault.adapter.exists(legacyMetaPath);
       if (legacyExists) {
+        this.legacyMetaCleaned = false;
         const legacyRaw = await this.vault.adapter.read(legacyMetaPath);
         return parseLegacyWorkspaceMetaJson(legacyRaw);
       }
+      this.legacyMetaCleaned = true;
       return null;
     }
     async saveWorkspaceMeta(meta) {
@@ -4136,19 +4184,26 @@
       await this.withSelfWriteGuard(metaPath, async () => {
         await this.vault.adapter.write(metaPath, markdown);
       });
+      const saved = this.vault.getAbstractFileByPath(metaPath);
+      const stat = isTFile(saved) ? saved.stat : void 0;
       this.parsedCache.set(metaPath, {
         raw: markdown,
-        task: null
+        task: null,
+        mtime: stat?.mtime,
+        size: stat?.size
       });
-      const legacyMetaPath = this.getLegacyMetaPath();
-      try {
-        const legacyExists = await this.vault.adapter.exists(legacyMetaPath);
-        if (legacyExists && this.vault.adapter.remove) {
-          await this.withSelfWriteGuard(legacyMetaPath, async () => {
-            await this.vault.adapter.remove(legacyMetaPath);
-          });
+      if (!this.legacyMetaCleaned) {
+        this.legacyMetaCleaned = true;
+        const legacyMetaPath = this.getLegacyMetaPath();
+        try {
+          const legacyExists = await this.vault.adapter.exists(legacyMetaPath);
+          if (legacyExists && this.vault.adapter.remove) {
+            await this.withSelfWriteGuard(legacyMetaPath, async () => {
+              await this.vault.adapter.remove(legacyMetaPath);
+            });
+          }
+        } catch {
         }
-      } catch {
       }
     }
     async ensureParentFoldersForPath(vaultPath) {
@@ -5050,7 +5105,13 @@
      */
     async loadFromLinkFile(markdown, targetPhase, sourceLabel) {
       this.subAgendaStack = [];
-      const result = await this.engine.loadFromLinkFile(markdown, targetPhase);
+      const result = await this.engine.loadFromLinkFile(
+        markdown,
+        targetPhase,
+        void 0,
+        void 0,
+        this.getNow()
+      );
       const phaseLabel = targetPhase === "triage" ? "Triage" : "Agenda";
       const unresolvedNote = result.unresolvedLinks.length > 0 ? ` (${result.unresolvedLinks.length} unresolved link(s))` : "";
       this.setStatus(
@@ -6349,15 +6410,45 @@
     let startY = 0;
     let lastClientX = 0;
     let lastClientY = 0;
+    let pendingDeltaX = 0;
     let dragLock = "pending";
     let longPressTriggered = false;
     let horizontalDragCommitted = false;
     let longPressTimer = null;
+    let gestureResetTimer = null;
     const clearLongPress = () => {
       if (longPressTimer !== null) {
         clearTimeout(longPressTimer);
         longPressTimer = null;
       }
+    };
+    const clearGestureResetTimer = () => {
+      if (gestureResetTimer !== null) {
+        clearTimeout(gestureResetTimer);
+        gestureResetTimer = null;
+      }
+    };
+    const scheduleGestureFlagReset = () => {
+      clearGestureResetTimer();
+      gestureResetTimer = setTimeout(() => {
+        gestureResetTimer = null;
+        longPressTriggered = false;
+        horizontalDragCommitted = false;
+      }, 60);
+    };
+    const cancelSwipeRaf = () => {
+      if (host.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+        globalThis.cancelAnimationFrame(host.swipeRafId);
+        host.swipeRafId = null;
+      }
+    };
+    const applyAgendaDragFrame = (dx) => {
+      const rightEnabled = host.mobile.agendaSwipeRightAction !== "none";
+      const leftEnabled = host.mobile.agendaSwipeLeftAction !== "none";
+      const visualDx = dx > 0 && !rightEnabled || dx < 0 && !leftEnabled ? 0 : dx;
+      card.style.transform = visualDx === 0 ? "" : `translate3d(${visualDx}px, 0, 0)`;
+      card.classList.toggle("swipe-right-active", rightEnabled && dx >= host.swipeThresholdPx);
+      card.classList.toggle("swipe-left-active", leftEnabled && dx <= -host.swipeThresholdPx);
     };
     card.addEventListener("click", (ev) => {
       if (longPressTriggered || horizontalDragCommitted) {
@@ -6843,28 +6934,33 @@
         return;
       }
       ev.stopPropagation?.();
+      clearGestureResetTimer();
       activePointerId = ev.pointerId;
       startX = ev.clientX;
       startY = typeof ev.clientY === "number" ? ev.clientY : 0;
       lastClientX = startX;
       lastClientY = startY;
+      pendingDeltaX = 0;
       dragLock = "pending";
       longPressTriggered = false;
       horizontalDragCommitted = false;
       clearLongPress();
-      longPressTimer = setTimeout(() => {
-        longPressTimer = null;
-        if (activePointerId !== null && dragLock === "pending" && !host.disposed) {
-          longPressTriggered = true;
-          executeAgendaGestureAction(
-            host,
-            slot,
-            reorder,
-            host.mobile.agendaLongPressAction,
-            { x: lastClientX, y: lastClientY }
-          );
-        }
-      }, 400);
+      if (host.mobile.agendaLongPressAction !== "none") {
+        longPressTimer = setTimeout(() => {
+          longPressTimer = null;
+          if (activePointerId !== null && dragLock === "pending" && !host.disposed && card.isConnected !== false && host.mobile.agendaLongPressAction !== "none") {
+            longPressTriggered = true;
+            scheduleGestureFlagReset();
+            executeAgendaGestureAction(
+              host,
+              slot,
+              reorder,
+              host.mobile.agendaLongPressAction,
+              { x: lastClientX, y: lastClientY }
+            );
+          }
+        }, 400);
+      }
     });
     card.addEventListener("pointermove", (ev) => {
       if (activePointerId === null || ev.pointerId !== activePointerId) {
@@ -6885,19 +6981,31 @@
         if (absX < slop && absY < slop) {
           return;
         }
-        if (absY >= absX) {
+        const hasAnySwipeAction = host.mobile.agendaSwipeRightAction !== "none" || host.mobile.agendaSwipeLeftAction !== "none";
+        if (absY >= absX || !hasAnySwipeAction) {
           dragLock = "vertical";
           activePointerId = null;
           return;
         }
         dragLock = "horizontal";
+        host.isDraggingCard = true;
         card.classList.add("is-dragging");
         safeSetPointerCapture(card, ev.pointerId);
       }
       if (dragLock === "horizontal") {
-        card.style.transform = `translate3d(${dx}px, 0, 0)`;
-        card.classList.toggle("swipe-right-active", dx >= host.swipeThresholdPx);
-        card.classList.toggle("swipe-left-active", dx <= -host.swipeThresholdPx);
+        pendingDeltaX = dx;
+        if (typeof globalThis.requestAnimationFrame === "function") {
+          if (host.swipeRafId === null) {
+            host.swipeRafId = globalThis.requestAnimationFrame(() => {
+              host.swipeRafId = null;
+              if (!host.disposed && activePointerId !== null && dragLock === "horizontal") {
+                applyAgendaDragFrame(pendingDeltaX);
+              }
+            });
+          }
+        } else {
+          applyAgendaDragFrame(pendingDeltaX);
+        }
       }
     });
     const finishCardDrag = (ev, cancelled) => {
@@ -6911,12 +7019,19 @@
       activePointerId = null;
       dragLock = "pending";
       if (wasHorizontal) {
+        cancelSwipeRaf();
+        host.isDraggingCard = false;
         safeReleasePointerCapture(card, pointerId);
         card.classList.remove("is-dragging", "swipe-right-active", "swipe-left-active");
         card.style.transform = "";
+        const pending = host.deferredSnapshot;
+        host.deferredSnapshot = null;
+        let committed = false;
         if (!cancelled) {
           if (deltaX >= host.swipeThresholdPx && host.mobile.agendaSwipeRightAction !== "none") {
+            committed = true;
             horizontalDragCommitted = true;
+            scheduleGestureFlagReset();
             executeAgendaGestureAction(
               host,
               slot,
@@ -6925,7 +7040,9 @@
               { x: ev.clientX, y: ev.clientY }
             );
           } else if (deltaX <= -host.swipeThresholdPx && host.mobile.agendaSwipeLeftAction !== "none") {
+            committed = true;
             horizontalDragCommitted = true;
+            scheduleGestureFlagReset();
             executeAgendaGestureAction(
               host,
               slot,
@@ -6934,6 +7051,9 @@
               { x: ev.clientX, y: ev.clientY }
             );
           }
+        }
+        if (!committed && pending && !host.disposed) {
+          host.renderSnapshot(pending);
         }
       }
     };
@@ -7357,8 +7477,12 @@
         suggester.style.display = "none";
         return;
       }
+      const subParentId = host.appendPlacement.target === "now-after" ? host.viewModel.activeSubAgendaParentId : null;
       const allTasks = Object.values(host.viewModel.engine.state.tasks);
-      matches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, { limit: 5 });
+      matches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
+        limit: 5,
+        excludeIds: subParentId ? [subParentId] : void 0
+      });
       suggester.style.display = "flex";
       const createItem = host.el(
         "div",
@@ -9575,7 +9699,7 @@
           path,
           name,
           content,
-          isMeta: name.startsWith(".")
+          isMeta: name.startsWith(".") || name === WORKSPACE_META_FILENAME
         };
       });
     }
@@ -9964,7 +10088,8 @@
       if (fileCountEl) {
         fileCountEl.textContent = `${mdEntries.length} flat .md file${mdEntries.length === 1 ? "" : "s"} \xB7 0 subfolders`;
       }
-      if (!selectedFilePath || !entries.some((e) => e.path === selectedFilePath) || selectedFilePath.endsWith(".json") && mdEntries.length > 0) {
+      const selectedEntry = selectedFilePath ? entries.find((e) => e.path === selectedFilePath) : void 0;
+      if (!selectedEntry || selectedEntry.isMeta && mdEntries.length > 0) {
         selectedFilePath = mdEntries[mdEntries.length - 1]?.path ?? entries[0]?.path ?? null;
       }
       if (fileListEl) {

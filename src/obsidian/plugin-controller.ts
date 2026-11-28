@@ -137,6 +137,9 @@ export class StreamAndStonesPluginController {
       this._syncController.dispose();
       this._syncController = null;
     }
+    if (this._engine) {
+      await this._engine.flush().catch(() => {});
+    }
 
     const repo = new ObsidianVaultRepository(this.options.vault, this._settings.tasksFolder);
     const { engine, warnings } = await PersistentEngine.open(repo, {
@@ -405,6 +408,9 @@ export class StreamAndStonesPluginController {
     if (this._syncController) {
       this._syncController.dispose();
       this._syncController = null;
+    }
+    if (this._engine) {
+      void this._engine.flush().catch(() => {});
     }
     for (const view of [...this.mountedViews]) {
       view.dispose();

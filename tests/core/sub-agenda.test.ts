@@ -310,4 +310,40 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
       ].join('\n'),
     );
   });
+
+  it('prevents self-links and duplicate wikilinks in addExistingSubtaskToParent while still reopening done subtasks cleanly', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-sub-agenda-'));
+    tempDirs.push(dir);
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo);
+
+    const parent = await engine.captureThought('Project Alpha', at(17, 23));
+    const child = await engine.captureThought('Alpha Subtask', at(17, 23));
+    await engine.finishDump();
+    await engine.triageNext('now');
+    await engine.triageNext('later');
+
+    // Linking a task to itself must be rejected
+    await expect(engine.addExistingSubtaskToParent(parent.id, parent.id)).rejects.toThrow(
+      /subtask of itself/i,
+    );
+
+    // Link child once using checkbox formatting
+    await engine.updateTaskBody(parent.id, `# Project Alpha\n\n- [ ] [[${child.id}|Alpha Subtask]]\n`);
+    const undoBeforeNoop = engine.machine.undoDepth;
+
+    // Re-adding an already linked active todo child is a clean no-op (no duplicate line, no extra undo frame)
+    await engine.addExistingSubtaskToParent(parent.id, child.id);
+    expect(engine.machine.undoDepth).toBe(undoBeforeNoop);
+    expect(engine.state.tasks[parent.id]?.body?.match(new RegExp(child.id, 'g'))).toHaveLength(1);
+
+    // Marking child done checks parent checkbox; re-adding with reopen=true reopens child and unchecks without duplicating link
+    await engine.setStatus(child.id, 'done');
+    expect(engine.state.tasks[parent.id]?.body).toContain(`- [x] [[${child.id}|Alpha Subtask]]`);
+
+    await engine.addExistingSubtaskToParent(parent.id, child.id, { reopen: true });
+    expect(engine.state.tasks[child.id]?.status).toBe('todo');
+    expect(engine.state.tasks[parent.id]?.body).toContain(`- [ ] [[${child.id}|Alpha Subtask]]`);
+    expect(engine.state.tasks[parent.id]?.body?.match(new RegExp(child.id, 'g'))).toHaveLength(1);
+  });
 });

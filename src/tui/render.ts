@@ -897,11 +897,34 @@ function formatBoundedInputPrompt(
   return visibleLength(composed) <= cols ? composed : truncate(stripAnsi(composed), cols);
 }
 
+function getAppendPromptFuzzyMatches(
+  state: EngineState,
+  ui: TuiUiState,
+): ReturnType<typeof fuzzySearchTasks> {
+  if (ui.inputMode.kind !== 'append') {
+    return [];
+  }
+  const q = ui.inputMode.buffer.trim();
+  if (q.length === 0) {
+    return [];
+  }
+  const subParentId =
+    ui.inputMode.placement.target === 'now-after' && ui.subAgendaStack.length > 0
+      ? ui.subAgendaStack[ui.subAgendaStack.length - 1]!
+      : null;
+  const allTasks = Object.values(state.tasks);
+  return fuzzySearchTasks(allTasks, q, state, {
+    limit: 5,
+    excludeIds: subParentId ? [subParentId] : undefined,
+  });
+}
+
 function renderPrompt(
   state: EngineState,
   ui: TuiUiState,
   slots: readonly TimelineSlot[],
   cols: number,
+  appendMatches: ReturnType<typeof fuzzySearchTasks>,
 ): string | null {
   const mode = ui.inputMode;
   if (mode.kind === 'none') {
@@ -926,8 +949,7 @@ function renderPrompt(
   if (mode.kind === 'append') {
     const selectedIdx = mode.selectedMatchIndex ?? 0;
     const q = mode.buffer.trim();
-    const allTasks = Object.values(state.tasks);
-    const matches = q.length > 0 ? fuzzySearchTasks(allTasks, q, state, { limit: 5 }) : [];
+    const matches = appendMatches;
     let suffix = '(Enter: save · ^w/^u: edit · Esc: cancel)';
     if (q.length > 0) {
       if (selectedIdx > 0 && matches[selectedIdx - 1]) {
@@ -1031,7 +1053,8 @@ function renderFooter(
   const subOpenKey = k('task.openSubAgenda', 2).split('/').pop() ?? k('task.openSubAgenda');
   const subBackKey = k('subAgenda.back');
 
-  const prompt = renderPrompt(state, ui, slots, cols);
+  const appendMatches = getAppendPromptFuzzyMatches(state, ui);
+  const prompt = renderPrompt(state, ui, slots, cols, appendMatches);
   if (prompt) {
     lines.push(prompt);
   } else if (ui.statusMessage) {
@@ -1049,8 +1072,7 @@ function renderFooter(
   } else if (ui.inputMode.kind === 'append') {
     const selectedIdx = ui.inputMode.selectedMatchIndex ?? 0;
     const q = ui.inputMode.buffer.trim();
-    const allTasks = Object.values(state.tasks);
-    const matches = q.length > 0 ? fuzzySearchTasks(allTasks, q, state, { limit: 5 }) : [];
+    const matches = appendMatches;
     const totalChoices = 1 + matches.length;
     if (matches.length > 0) {
       const choiceLabel =

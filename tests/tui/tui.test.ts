@@ -1,12 +1,14 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
-import { formatTimeline } from '../../src/core/index.js';
+import { formatTimeline, parseWorkspaceMetaMarkdown, WORKSPACE_META_FILENAME } from '../../src/core/index.js';
 import {
   parseDueInput,
   renderTui,
+  runTuiApp,
   stripAnsi,
   TuiController,
   type KeyEvent,
@@ -1476,5 +1478,87 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(triageWrappedFrame).toContain('Jó lesz ma Ilkás');
     expect(triageWrappedFrame).toContain('megbeszélni a heti');
     expect(triageWrappedFrame).toContain('terveket?');
+  });
+
+  it('excludes active parent task from TUI sub-agenda fuzzy picker and uses injected clock for load-file boundary snapshots', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo);
+    const fixedDate = new Date(2028, 6, 4, 14, 15, 0, 0);
+    const controller = new TuiController(engine, tempDir, () => fixedDate);
+
+    const parent = await engine.captureThought('Alpha Parent', fixedDate);
+    const other = await engine.captureThought('Alpha Child', fixedDate);
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+
+    // Open sub-agenda on parent and open quick-add prompt ('a')
+    await controller.openTaskAsSubAgenda(parent.id);
+    await press(controller, { sequence: 'a' });
+    await typeText(controller, 'Alpha');
+
+    // Only 'Alpha Child' should match (parent itself is excluded)
+    const frame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 120, rows: 24 },
+      ),
+    );
+    expect(frame).toContain('1 match(es)');
+
+    await press(controller, { name: 'down' });
+    await press(controller, { name: 'return' });
+    expect(engine.state.tasks[parent.id]?.links).toContain(other.id);
+    expect(engine.state.tasks[parent.id]?.links).not.toContain(parent.id);
+
+    // Loading a link file into Agenda creates a boundary snapshot dated with fixedDate (2028-07-04)
+    controller.closeSubAgenda();
+    const planPath = join(tempDir, 'plan.md');
+    await writeFile(planPath, `# Plan\n\n- [[${other.id}]]\n`, 'utf8');
+    await press(controller, { sequence: 'f' });
+    await typeText(controller, 'plan.md');
+    await press(controller, { name: 'return' });
+
+    const snapshotRaw = await readFile(join(tempDir, 'agenda-2028-07-04.md'), 'utf8');
+    expect(snapshotRaw).toContain(parent.id);
+  });
+
+  it('awaits flushing pending debounced workspace ordering to stream-and-stones.md before runTuiApp resolves on quit', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo);
+    const first = await engine.captureThought('First Task', at(10, 0));
+    const second = await engine.captureThought('Second Task', at(10, 0));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    await engine.flush();
+
+    const stdin = new PassThrough() as unknown as NodeJS.ReadStream;
+    Object.assign(stdin, { isTTY: true, setRawMode: () => stdin });
+    const stdout = new PassThrough() as unknown as NodeJS.WriteStream;
+    Object.assign(stdout, { isTTY: true, columns: 80, rows: 24 });
+
+    const runPromise = runTuiApp({
+      workspaceDir: tempDir,
+      stdin,
+      stdout,
+      tickMs: 60_000,
+    });
+
+    // Wait briefly for initial render, then reorder ('J' moves First below Second -> debounced meta write)
+    // and immediately quit ('q' then 'y') well within the 350ms metaDebounceMs window
+    await new Promise((r) => setTimeout(r, 30));
+    stdin.emit('keypress', 'J', { name: 'j', sequence: 'J', shift: true });
+    stdin.emit('keypress', 'q', { name: 'q', sequence: 'q' });
+    stdin.emit('keypress', 'y', { name: 'y', sequence: 'y' });
+
+    await runPromise;
+
+    const metaRaw = await readFile(join(tempDir, WORKSPACE_META_FILENAME), 'utf8');
+    const parsed = parseWorkspaceMetaMarkdown(metaRaw);
+    expect(parsed?.nowOrder).toEqual([second.id, first.id]);
   });
 });

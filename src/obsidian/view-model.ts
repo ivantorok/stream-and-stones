@@ -1074,7 +1074,13 @@ export class ObsidianViewModel {
     sourceLabel?: string,
   ): Promise<SingleLayerLinkResult> {
     this.subAgendaStack = [];
-    const result = await this.engine.loadFromLinkFile(markdown, targetPhase);
+    const result = await this.engine.loadFromLinkFile(
+      markdown,
+      targetPhase,
+      undefined,
+      undefined,
+      this.getNow(),
+    );
     const phaseLabel = targetPhase === 'triage' ? 'Triage' : 'Agenda';
     const unresolvedNote =
       result.unresolvedLinks.length > 0

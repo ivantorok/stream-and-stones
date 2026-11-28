@@ -212,7 +212,8 @@ async function main(): Promise<void> {
     }
     if (inputFile !== undefined) {
       const { content } = await repo.readMarkdownFile(inputFile);
-      await engine.loadFromLinkFile(content, inputPhase);
+      const nowForSnapshot = floorToMinute(new Date(), engine.timeOptions);
+      await engine.loadFromLinkFile(content, inputPhase, undefined, undefined, nowForSnapshot);
     }
     const now = floorToMinute(new Date(), engine.timeOptions);
     const markdown = engine.exportAgendaMarkdown(now);
@@ -229,7 +230,8 @@ async function main(): Promise<void> {
     }
     if (inputFile !== undefined) {
       const { content } = await repo.readMarkdownFile(inputFile);
-      await engine.loadFromLinkFile(content, inputPhase);
+      const nowForSnapshot = floorToMinute(new Date(), engine.timeOptions);
+      await engine.loadFromLinkFile(content, inputPhase, undefined, undefined, nowForSnapshot);
     }
     const slots = engine.getTimeline(floorToMinute(new Date(), engine.timeOptions));
     if (jsonOutput) {
@@ -246,7 +248,8 @@ async function main(): Promise<void> {
     const repo = new FsTaskRepository(workspaceDir);
     const { engine } = await PersistentEngine.open(repo, engineOptions);
     const { content } = await repo.readMarkdownFile(inputFile);
-    await engine.loadFromLinkFile(content, inputPhase);
+    const nowForSnapshot = floorToMinute(new Date(), engine.timeOptions);
+    await engine.loadFromLinkFile(content, inputPhase, undefined, undefined, nowForSnapshot);
   }
 
   await runTuiApp({ workspaceDir, settings });

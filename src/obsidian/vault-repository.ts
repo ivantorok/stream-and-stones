@@ -52,7 +52,7 @@ function isTFile(file: ObsidianTAbstractFile | null): file is ObsidianTFile {
 /**
  * Obsidian Vault persistence adapter implementing the Checkpoint v1 flat Markdown rules:
  * - Reads and writes direct `.md` children inside `tasksFolder` (never creates `now/` or `later/` subfolders).
- * - Stores ordering & triage metadata in `.stream-and-stones.json` via `vault.adapter`.
+ * - Stores ordering & triage metadata in syncable plain-Markdown `stream-and-stones.md` via `vault.adapter`.
  * - Tracks self-initiated writes so external vault watchers avoid redundant reload loops.
  */
 const READ_CONCURRENCY = 16;
@@ -73,6 +73,7 @@ export class ObsidianVaultRepository implements TaskRepository {
   private readonly recentSelfDeletes = new Map<string, number>();
   private readonly parsedCache = new Map<string, ParsedFileCacheEntry>();
   private folderExistsVerified = false;
+  private legacyMetaCleaned = false;
 
   constructor(
     private readonly vault: ObsidianVault,
@@ -144,6 +145,7 @@ export class ObsidianVaultRepository implements TaskRepository {
    */
   async hasUnchangedCachedFiles(paths: Iterable<string>): Promise<boolean> {
     let checkedAny = false;
+    const metaPath = this.getMetaPath();
     for (const rawPath of paths) {
       checkedAny = true;
       const clean = rawPath.replace(/^\/+/, '');
@@ -152,6 +154,35 @@ export class ObsidianVaultRepository implements TaskRepository {
         return false;
       }
       const abstractFile = this.vault.getAbstractFileByPath(clean);
+      if (clean === metaPath) {
+        if (
+          isTFile(abstractFile) &&
+          abstractFile.stat &&
+          cached.mtime !== undefined &&
+          cached.size !== undefined &&
+          abstractFile.stat.mtime === cached.mtime &&
+          abstractFile.stat.size === cached.size
+        ) {
+          continue;
+        }
+        try {
+          const content = await this.vault.adapter.read(clean);
+          if (content !== cached.raw) {
+            return false;
+          }
+          if (isTFile(abstractFile) && abstractFile.stat) {
+            this.parsedCache.set(clean, {
+              raw: content,
+              task: null,
+              mtime: abstractFile.stat.mtime,
+              size: abstractFile.stat.size,
+            });
+          }
+        } catch {
+          return false;
+        }
+        continue;
+      }
       if (!isTFile(abstractFile)) {
         return false;
       }
@@ -368,6 +399,14 @@ export class ObsidianVaultRepository implements TaskRepository {
       const raw = await this.vault.adapter.read(metaPath);
       const parsed = parseWorkspaceMetaMarkdown(raw);
       if (parsed) {
+        const file = this.vault.getAbstractFileByPath(metaPath);
+        const stat = isTFile(file) ? file.stat : undefined;
+        this.parsedCache.set(metaPath, {
+          raw,
+          task: null,
+          mtime: stat?.mtime,
+          size: stat?.size,
+        });
         return parsed;
       }
     }
@@ -375,10 +414,12 @@ export class ObsidianVaultRepository implements TaskRepository {
     const legacyMetaPath = this.getLegacyMetaPath();
     const legacyExists = await this.vault.adapter.exists(legacyMetaPath);
     if (legacyExists) {
+      this.legacyMetaCleaned = false;
       const legacyRaw = await this.vault.adapter.read(legacyMetaPath);
       return parseLegacyWorkspaceMetaJson(legacyRaw);
     }
 
+    this.legacyMetaCleaned = true;
     return null;
   }
 
@@ -389,22 +430,29 @@ export class ObsidianVaultRepository implements TaskRepository {
     await this.withSelfWriteGuard(metaPath, async () => {
       await this.vault.adapter.write(metaPath, markdown);
     });
+    const saved = this.vault.getAbstractFileByPath(metaPath);
+    const stat = isTFile(saved) ? saved.stat : undefined;
     this.parsedCache.set(metaPath, {
       raw: markdown,
       task: null,
+      mtime: stat?.mtime,
+      size: stat?.size,
     });
 
     // One-time migration: delete legacy .stream-and-stones.json if present
-    const legacyMetaPath = this.getLegacyMetaPath();
-    try {
-      const legacyExists = await this.vault.adapter.exists(legacyMetaPath);
-      if (legacyExists && this.vault.adapter.remove) {
-        await this.withSelfWriteGuard(legacyMetaPath, async () => {
-          await this.vault.adapter.remove!(legacyMetaPath);
-        });
+    if (!this.legacyMetaCleaned) {
+      this.legacyMetaCleaned = true;
+      const legacyMetaPath = this.getLegacyMetaPath();
+      try {
+        const legacyExists = await this.vault.adapter.exists(legacyMetaPath);
+        if (legacyExists && this.vault.adapter.remove) {
+          await this.withSelfWriteGuard(legacyMetaPath, async () => {
+            await this.vault.adapter.remove!(legacyMetaPath);
+          });
+        }
+      } catch {
+        // Ignore migration cleanup error
       }
-    } catch {
-      // Ignore migration cleanup error
     }
   }
 

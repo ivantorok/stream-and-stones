@@ -407,16 +407,51 @@ export function renderTaskCard(
   let startY = 0;
   let lastClientX = 0;
   let lastClientY = 0;
+  let pendingDeltaX = 0;
   let dragLock: 'pending' | 'horizontal' | 'vertical' = 'pending';
   let longPressTriggered = false;
   let horizontalDragCommitted = false;
   let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+  let gestureResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   const clearLongPress = (): void => {
     if (longPressTimer !== null) {
       clearTimeout(longPressTimer);
       longPressTimer = null;
     }
+  };
+
+  const clearGestureResetTimer = (): void => {
+    if (gestureResetTimer !== null) {
+      clearTimeout(gestureResetTimer);
+      gestureResetTimer = null;
+    }
+  };
+
+  const scheduleGestureFlagReset = (): void => {
+    clearGestureResetTimer();
+    gestureResetTimer = setTimeout(() => {
+      gestureResetTimer = null;
+      longPressTriggered = false;
+      horizontalDragCommitted = false;
+    }, 60);
+  };
+
+  const cancelSwipeRaf = (): void => {
+    if (host.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(host.swipeRafId);
+      host.swipeRafId = null;
+    }
+  };
+
+  const applyAgendaDragFrame = (dx: number): void => {
+    const rightEnabled = host.mobile.agendaSwipeRightAction !== 'none';
+    const leftEnabled = host.mobile.agendaSwipeLeftAction !== 'none';
+    const visualDx =
+      (dx > 0 && !rightEnabled) || (dx < 0 && !leftEnabled) ? 0 : dx;
+    card.style.transform = visualDx === 0 ? '' : `translate3d(${visualDx}px, 0, 0)`;
+    card.classList.toggle('swipe-right-active', rightEnabled && dx >= host.swipeThresholdPx);
+    card.classList.toggle('swipe-left-active', leftEnabled && dx <= -host.swipeThresholdPx);
   };
 
   card.addEventListener('click', (ev: DomEvent) => {
@@ -937,29 +972,40 @@ export function renderTaskCard(
     }
 
     ev.stopPropagation?.();
+    clearGestureResetTimer();
     activePointerId = ev.pointerId;
     startX = ev.clientX;
     startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
     lastClientX = startX;
     lastClientY = startY;
+    pendingDeltaX = 0;
     dragLock = 'pending';
     longPressTriggered = false;
     horizontalDragCommitted = false;
 
     clearLongPress();
-    longPressTimer = setTimeout(() => {
-      longPressTimer = null;
-      if (activePointerId !== null && dragLock === 'pending' && !host.disposed) {
-        longPressTriggered = true;
-        executeAgendaGestureAction(
-          host,
-          slot,
-          reorder,
-          host.mobile.agendaLongPressAction,
-          { x: lastClientX, y: lastClientY },
-        );
-      }
-    }, 400);
+    if (host.mobile.agendaLongPressAction !== 'none') {
+      longPressTimer = setTimeout(() => {
+        longPressTimer = null;
+        if (
+          activePointerId !== null &&
+          dragLock === 'pending' &&
+          !host.disposed &&
+          card.isConnected !== false &&
+          host.mobile.agendaLongPressAction !== 'none'
+        ) {
+          longPressTriggered = true;
+          scheduleGestureFlagReset();
+          executeAgendaGestureAction(
+            host,
+            slot,
+            reorder,
+            host.mobile.agendaLongPressAction,
+            { x: lastClientX, y: lastClientY },
+          );
+        }
+      }, 400);
+    }
   });
 
   card.addEventListener('pointermove', (ev: DomPointerEvent) => {
@@ -983,20 +1029,34 @@ export function renderTaskCard(
       if (absX < slop && absY < slop) {
         return;
       }
-      if (absY >= absX) {
+      const hasAnySwipeAction =
+        host.mobile.agendaSwipeRightAction !== 'none' ||
+        host.mobile.agendaSwipeLeftAction !== 'none';
+      if (absY >= absX || !hasAnySwipeAction) {
         dragLock = 'vertical';
         activePointerId = null;
         return;
       }
       dragLock = 'horizontal';
+      host.isDraggingCard = true;
       card.classList.add('is-dragging');
       safeSetPointerCapture(card, ev.pointerId);
     }
 
     if (dragLock === 'horizontal') {
-      card.style.transform = `translate3d(${dx}px, 0, 0)`;
-      card.classList.toggle('swipe-right-active', dx >= host.swipeThresholdPx);
-      card.classList.toggle('swipe-left-active', dx <= -host.swipeThresholdPx);
+      pendingDeltaX = dx;
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        if (host.swipeRafId === null) {
+          host.swipeRafId = globalThis.requestAnimationFrame(() => {
+            host.swipeRafId = null;
+            if (!host.disposed && activePointerId !== null && dragLock === 'horizontal') {
+              applyAgendaDragFrame(pendingDeltaX);
+            }
+          });
+        }
+      } else {
+        applyAgendaDragFrame(pendingDeltaX);
+      }
     }
   });
 
@@ -1012,13 +1072,21 @@ export function renderTaskCard(
     dragLock = 'pending';
 
     if (wasHorizontal) {
+      cancelSwipeRaf();
+      host.isDraggingCard = false;
       safeReleasePointerCapture(card, pointerId);
       card.classList.remove('is-dragging', 'swipe-right-active', 'swipe-left-active');
       card.style.transform = '';
 
+      const pending = host.deferredSnapshot;
+      host.deferredSnapshot = null;
+
+      let committed = false;
       if (!cancelled) {
         if (deltaX >= host.swipeThresholdPx && host.mobile.agendaSwipeRightAction !== 'none') {
+          committed = true;
           horizontalDragCommitted = true;
+          scheduleGestureFlagReset();
           executeAgendaGestureAction(
             host,
             slot,
@@ -1030,7 +1098,9 @@ export function renderTaskCard(
           deltaX <= -host.swipeThresholdPx &&
           host.mobile.agendaSwipeLeftAction !== 'none'
         ) {
+          committed = true;
           horizontalDragCommitted = true;
+          scheduleGestureFlagReset();
           executeAgendaGestureAction(
             host,
             slot,
@@ -1039,6 +1109,9 @@ export function renderTaskCard(
             { x: ev.clientX, y: ev.clientY },
           );
         }
+      }
+      if (!committed && pending && !host.disposed) {
+        host.renderSnapshot(pending);
       }
     }
   };
