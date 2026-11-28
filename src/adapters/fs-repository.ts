@@ -2,6 +2,7 @@ import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/pro
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   isAgendaExportMarkdown,
+  isLinkListMarkdown,
   isWorkspaceMetaMarkdown,
   LEGACY_WORKSPACE_META_FILENAME,
   parseLegacyWorkspaceMetaJson,
@@ -65,8 +66,11 @@ export class FsTaskRepository implements TaskRepository {
    */
   async hasUnchangedCachedFiles(filenames: Iterable<string>): Promise<boolean> {
     let checkedAny = false;
-    for (const filename of filenames) {
+    for (const rawFilename of filenames) {
       checkedAny = true;
+      const filename = isAbsolute(rawFilename)
+        ? relative(this.rootDir, rawFilename)
+        : rawFilename;
       const fullPath = join(this.rootDir, filename);
       if (filename === WORKSPACE_META_FILENAME || filename === LEGACY_WORKSPACE_META_FILENAME) {
         if (this.lastMetaRaw === null) {
@@ -129,6 +133,25 @@ export class FsTaskRepository implements TaskRepository {
     return join(this.rootDir, existingName ?? toFilename(taskId));
   }
 
+  /**
+   * Associates `taskId` with an existing direct child `.md` filename inside `rootDir`
+   * so an adopted semi-prepared file is upgraded in-place rather than duplicated.
+   */
+  bindTaskFilePath(taskId: string, filePath: string): void {
+    const resolvedPath = isAbsolute(filePath) ? filePath : resolve(this.rootDir, filePath);
+    const rel = relative(this.rootDir, resolvedPath);
+    if (
+      !rel.startsWith('..') &&
+      !rel.includes('/') &&
+      !rel.includes('\\') &&
+      rel.endsWith('.md') &&
+      !rel.startsWith('.') &&
+      rel !== WORKSPACE_META_FILENAME
+    ) {
+      this.idToFilename.set(taskId, rel);
+    }
+  }
+
   getMetaFilePath(): string {
     return join(this.rootDir, WORKSPACE_META_FILENAME);
   }
@@ -181,7 +204,11 @@ export class FsTaskRepository implements TaskRepository {
             if (cached && cached.raw === content) {
               return cached.task ? { task: cached.task, name: entry.name } : { name: entry.name };
             }
-            if (isWorkspaceMetaMarkdown(content) || isAgendaExportMarkdown(content)) {
+            if (
+              isWorkspaceMetaMarkdown(content) ||
+              isAgendaExportMarkdown(content) ||
+              isLinkListMarkdown(content)
+            ) {
               this.parsedCache.set(entry.name, { raw: content, task: null });
               return { name: entry.name };
             }
@@ -318,8 +345,17 @@ export class FsTaskRepository implements TaskRepository {
    */
   async readMarkdownFile(filePath: string): Promise<{ readonly resolvedPath: string; readonly content: string }> {
     const resolvedPath = isAbsolute(filePath) ? filePath : resolve(this.rootDir, filePath);
-    const content = await readFile(resolvedPath, 'utf8');
-    return { resolvedPath, content };
+    try {
+      const content = await readFile(resolvedPath, 'utf8');
+      return { resolvedPath, content };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT' && !resolvedPath.endsWith('.md')) {
+        const withExt = `${resolvedPath}.md`;
+        const content = await readFile(withExt, 'utf8');
+        return { resolvedPath: withExt, content };
+      }
+      throw err;
+    }
   }
 
   /**
@@ -347,7 +383,7 @@ export class FsTaskRepository implements TaskRepository {
 
     if (isDirectRootChild) {
       await this.withSelfWriteGuard(rel, doWrite);
-      if (isAgendaExportMarkdown(content)) {
+      if (isAgendaExportMarkdown(content) || isLinkListMarkdown(content)) {
         this.parsedCache.set(rel, { raw: content, task: null });
       }
     } else {

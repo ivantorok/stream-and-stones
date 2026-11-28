@@ -1,5 +1,6 @@
 import {
   isAgendaExportMarkdown,
+  isLinkListMarkdown,
   isWorkspaceMetaMarkdown,
   LEGACY_WORKSPACE_META_FILENAME,
   parseLegacyWorkspaceMetaJson,
@@ -88,6 +89,17 @@ export class ObsidianVaultRepository implements TaskRepository {
 
   getTaskPath(taskId: string): string {
     return this.idToPath.get(taskId) ?? joinVaultPath(this.tasksFolder, toFilename(taskId));
+  }
+
+  /**
+   * Associates `taskId` with an existing managed `.md` path inside `tasksFolder`
+   * so an adopted semi-prepared Vault file is upgraded in-place rather than duplicated.
+   */
+  bindTaskFilePath(taskId: string, vaultPath: string): void {
+    const clean = vaultPath.trim().replace(/^\/+/, '');
+    if (this.isManagedMarkdownPath(clean) && clean !== this.getMetaPath()) {
+      this.idToPath.set(taskId, clean);
+    }
   }
 
   getMetaPath(): string {
@@ -292,7 +304,11 @@ export class ObsidianVaultRepository implements TaskRepository {
               }
               return cached.task ? { task: cached.task, path: file.path } : { path: file.path };
             }
-            if (isWorkspaceMetaMarkdown(content) || isAgendaExportMarkdown(content)) {
+            if (
+              isWorkspaceMetaMarkdown(content) ||
+              isAgendaExportMarkdown(content) ||
+              isLinkListMarkdown(content)
+            ) {
               this.parsedCache.set(file.path, {
                 raw: content,
                 task: null,
@@ -515,7 +531,9 @@ export class ObsidianVaultRepository implements TaskRepository {
     }
     const normalized = trimmed.endsWith('.md') ? trimmed : `${trimmed}.md`;
     const vaultPath =
-      normalized.includes('/') || this.tasksFolder.length === 0
+      normalized.includes('/') ||
+      this.tasksFolder.length === 0 ||
+      isTFile(this.vault.getAbstractFileByPath(normalized))
         ? normalized
         : joinVaultPath(this.tasksFolder, normalized);
     await this.ensureParentFoldersForPath(vaultPath);
@@ -527,7 +545,10 @@ export class ObsidianVaultRepository implements TaskRepository {
         await this.vault.create(vaultPath, content);
       }
     });
-    if (this.isManagedMarkdownPath(vaultPath) && isAgendaExportMarkdown(content)) {
+    if (
+      this.isManagedMarkdownPath(vaultPath) &&
+      (isAgendaExportMarkdown(content) || isLinkListMarkdown(content))
+    ) {
       const saved = this.vault.getAbstractFileByPath(vaultPath);
       const stat = isTFile(saved) ? saved.stat : undefined;
       this.parsedCache.set(vaultPath, {

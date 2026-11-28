@@ -1,9 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
-import { formatTimeline, type TaskNode } from '../../src/core/index.js';
+import { formatTimeline, parseTaskMarkdown, type TaskNode } from '../../src/core/index.js';
 import { BrowserMemoryVault } from '../../src/demo/browser-vault.js';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
@@ -396,5 +396,94 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
     await engine.redo();
     expect(engine.state.tasks[childB.id]?.title).toBe('Build Working Prototype');
     expect(engine.state.tasks[parent.id]?.body).toContain('- [ ] [[Build Working Prototype]]');
+  });
+
+  it('digests externally edited parent Markdown files (plain todos, uncreated wikilinks, semi-prepared files) and updates frontmatter head links on Sub-Agenda open (077)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-sub-digest-'));
+    tempDirs.push(dir);
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    const parent = await engine.captureThought('Master Project', at(14, 0));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+
+    // User creates a semi-prepared note on disk (without YAML frontmatter)
+    const semiChildPath = join(dir, 'semi-prepared-subtask.md');
+    await writeFile(
+      semiChildPath,
+      '# Semi Prepared Subtask\n\nDrafted in external editor without frontmatter.\n',
+      'utf8',
+    );
+
+    // User edits Master Project.md directly on disk (e.g. in Obsidian or $EDITOR):
+    // frontmatter still says `links: []`, while body has plain todos and wikilinks
+    const parentPath = repo.getTaskFilePath(parent.id);
+    await writeFile(
+      parentPath,
+      [
+        '---',
+        `id: "${parent.id}"`,
+        'title: "Master Project"',
+        'status: todo',
+        'anchored: false',
+        'duration: 30',
+        'links: []',
+        '---',
+        '',
+        '# Master Project',
+        '',
+        '- [ ] First plain todo',
+        '- [x] Second completed todo',
+        '- [ ] [[Third new wikilink subtask]]',
+        '- [[semi-prepared-subtask]]',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // User immediately opens Master Project as a Sub-Agenda ('>' in TUI) before any background reload
+    const controller = new TuiController(engine, dir, () => at(14, 0));
+    await controller.handleKey({ sequence: '>' });
+    expect(controller.getActiveSubAgendaParentId()).toBe(parent.id);
+
+    // All 4 items from the body were digested into real TaskNodes and appear in the Sub-Agenda timeline!
+    const slots = controller.getTimeline();
+    const titlesAndStatuses = slots
+      .filter((s) => s.kind === 'task')
+      .map((s) => {
+        const t = (s as { kind: 'task'; task: TaskNode }).task;
+        return `${t.title}:${t.status}:${s.durationMinutes}m`;
+      });
+    expect(titlesAndStatuses).toEqual([
+      'First plain todo:todo:30m',
+      'Second completed todo:done:0m',
+      'Third new wikilink subtask:todo:30m',
+      'Semi Prepared Subtask:todo:30m',
+    ]);
+
+    // The parent file on disk now has its frontmatter head `links: [...]` and plain `- [ ]` body lines updated!
+    const parentDiskRaw = await readFile(parentPath, 'utf8');
+    const parsedParentDisk = parseTaskMarkdown(parentDiskRaw);
+    expect(parsedParentDisk.links).toEqual([
+      'first-plain-todo',
+      'second-completed-todo',
+      'Third new wikilink subtask',
+      'semi-prepared-subtask',
+    ]);
+    expect(parentDiskRaw).toContain('- [ ] [[first-plain-todo|First plain todo]]');
+    expect(parentDiskRaw).toContain('- [x] [[second-completed-todo|Second completed todo]]');
+
+    // The semi-prepared child file on disk was upgraded in-place with full YAML frontmatter
+    const semiDiskRaw = await readFile(semiChildPath, 'utf8');
+    const parsedSemiDisk = parseTaskMarkdown(semiDiskRaw);
+    expect(parsedSemiDisk.id).toBe('semi-prepared-subtask');
+    expect(parsedSemiDisk.title).toBe('Semi Prepared Subtask');
+
+    // Reloading workspace emits zero warnings
+    const reloadRes = await engine.reload();
+    expect(reloadRes.warnings).toEqual([]);
   });
 });

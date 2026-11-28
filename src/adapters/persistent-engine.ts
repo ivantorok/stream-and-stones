@@ -3,13 +3,23 @@ import {
   CoreStateMachine,
   diffModifiedTasks,
   diffRemovedTaskIds,
+  extractLinksFromMarkdown,
+  isAgendaExportMarkdown,
+  isLinkListMarkdown,
+  isWorkspaceMetaMarkdown,
   reconcileEngineState,
+  resolveLinkedTask,
+  serializeTaskMarkdown,
+  toFilename,
+  toTaskMap,
   type CoreStateMachineOptions,
+  type DigestSubAgendaResult,
   type EngineState,
   type ExportAgendaOptions,
-  type ExtractSingleLayerOptions,
   type GhostSlot,
+  type LoadFromLinkFileOptions,
   type QuickAddPlacement,
+  type SemiPreparedFileInput,
   type SingleLayerLinkResult,
   type TaskNode,
   type TaskRepository,
@@ -615,6 +625,137 @@ export class PersistentEngine {
     return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp), onMutated);
   }
 
+  private bindAdoptedTaskPaths(adoptedTaskPaths?: Readonly<Record<string, string>>): void {
+    if (!adoptedTaskPaths) {
+      return;
+    }
+    const repoWithBind = this.repository as TaskRepository & {
+      bindTaskFilePath?(taskId: string, filePath: string): void;
+    };
+    if (!repoWithBind.bindTaskFilePath) {
+      return;
+    }
+    for (const [taskId, filePath] of Object.entries(adoptedTaskPaths)) {
+      if (filePath) {
+        repoWithBind.bindTaskFilePath(taskId, filePath);
+      }
+    }
+  }
+
+  private getRepositoryTaskPath(taskId: string): string {
+    const repoWithPaths = this.repository as TaskRepository & {
+      getTaskPath?(id: string): string;
+      getTaskFilePath?(id: string): string;
+    };
+    if (repoWithPaths.getTaskPath) {
+      return repoWithPaths.getTaskPath(taskId);
+    }
+    if (repoWithPaths.getTaskFilePath) {
+      return repoWithPaths.getTaskFilePath(taskId);
+    }
+    return toFilename(taskId);
+  }
+
+  private async collectSemiPreparedFiles(
+    markdown: string,
+  ): Promise<ReadonlyMap<string, SemiPreparedFileInput> | undefined> {
+    const repoWithRead = this.repository as TaskRepository & {
+      readMarkdownFile?(
+        path: string,
+      ): Promise<{ readonly vaultPath?: string; readonly resolvedPath?: string; readonly content: string }>;
+    };
+    if (!repoWithRead.readMarkdownFile) {
+      return undefined;
+    }
+    const { links } = extractLinksFromMarkdown(markdown);
+    if (links.length === 0) {
+      return undefined;
+    }
+    const taskMap = toTaskMap(Object.values(this.state.tasks));
+    const map = new Map<string, SemiPreparedFileInput>();
+    for (const rawLink of links) {
+      if (resolveLinkedTask(rawLink, taskMap)) {
+        continue;
+      }
+      try {
+        const readRes = await repoWithRead.readMarkdownFile(rawLink);
+        if (
+          isWorkspaceMetaMarkdown(readRes.content) ||
+          isAgendaExportMarkdown(readRes.content) ||
+          isLinkListMarkdown(readRes.content)
+        ) {
+          continue;
+        }
+        const path = readRes.vaultPath ?? readRes.resolvedPath;
+        const entry: SemiPreparedFileInput = { content: readRes.content, path };
+        map.set(rawLink, entry);
+        map.set(rawLink.toLowerCase(), entry);
+      } catch {
+        // File does not exist on disk/Vault yet; will be materialized if it is a todo/subtask link.
+      }
+    }
+    return map.size > 0 ? map : undefined;
+  }
+
+  /**
+   * Digests a parent task's Markdown file on-demand when opening it for Sub-Agenda view:
+   * - Reads fresh external edits from disk/Vault if the parent `.md` file changed outside the engine
+   * - Converts plain `- [ ] Title` / `- [x] Title` todos into real task `.md` files and `- [ ] [[id|Title]]` wikilinks
+   * - Adopts existing semi-prepared `.md` files or creates new task `.md` files for uncreated subtask links
+   * - Updates and persists `links: [...]` in the parent `.md` file's YAML frontmatter head.
+   */
+  async digestSubAgenda(
+    parentTaskId: string,
+    currentTime: Date = new Date(),
+    onMutated?: (result: DigestSubAgendaResult) => void,
+  ): Promise<DigestSubAgendaResult> {
+    const existingParent = this.state.tasks[parentTaskId];
+    if (!existingParent) {
+      return {
+        parentTaskId,
+        taskIds: [],
+        createdTaskIds: [],
+        adoptedTaskPaths: {},
+        changed: false,
+      };
+    }
+
+    let freshMarkdown: string | undefined;
+    const repoWithRead = this.repository as TaskRepository & {
+      hasUnchangedCachedFiles?(paths: Iterable<string>): Promise<boolean>;
+      readMarkdownFile?(
+        path: string,
+      ): Promise<{ readonly vaultPath?: string; readonly resolvedPath?: string; readonly content: string }>;
+    };
+    const taskPath = this.getRepositoryTaskPath(parentTaskId);
+    if (repoWithRead.readMarkdownFile) {
+      const unchangedOnDisk = repoWithRead.hasUnchangedCachedFiles
+        ? await repoWithRead.hasUnchangedCachedFiles([taskPath]).catch(() => false)
+        : false;
+      if (!unchangedOnDisk) {
+        try {
+          const readRes = await repoWithRead.readMarkdownFile(taskPath);
+          freshMarkdown = readRes.content;
+        } catch {
+          freshMarkdown = undefined;
+        }
+      }
+    }
+
+    const sourceMarkdown = freshMarkdown ?? serializeTaskMarkdown(existingParent);
+    const semiPreparedFiles = await this.collectSemiPreparedFiles(sourceMarkdown);
+
+    return this.run(() => {
+      const result = this.machine.digestSubAgenda(parentTaskId, {
+        freshMarkdown,
+        semiPreparedFiles,
+        timestamp: currentTime,
+      });
+      this.bindAdoptedTaskPaths(result.adoptedTaskPaths);
+      return result;
+    }, onMutated);
+  }
+
   async loadTaskIdsIntoPhase(
     taskIds: readonly string[],
     targetPhase: 'triage' | 'agenda',
@@ -634,14 +775,53 @@ export class PersistentEngine {
   async loadFromLinkFile(
     markdown: string,
     targetPhase: 'triage' | 'agenda',
-    options?: ExtractSingleLayerOptions,
+    options?: LoadFromLinkFileOptions & { readonly sourcePath?: string },
     onMutated?: (result: SingleLayerLinkResult) => void,
     currentTime: Date = new Date(),
   ): Promise<SingleLayerLinkResult> {
-    if (targetPhase === 'agenda' && this.state.nowOrder.length > 0) {
+    const semiPreparedFiles =
+      options?.semiPreparedFiles ??
+      (!isAgendaExportMarkdown(markdown)
+        ? await this.collectSemiPreparedFiles(markdown)
+        : undefined);
+    const effectiveOptions: LoadFromLinkFileOptions = {
+      ...options,
+      semiPreparedFiles,
+      timestamp: options?.timestamp ?? currentTime,
+    };
+
+    if (
+      targetPhase === 'agenda' &&
+      this.state.nowOrder.length > 0 &&
+      this.machine.previewLinkFile(markdown, targetPhase, effectiveOptions).taskIds.length > 0
+    ) {
       await this.createAgendaSnapshot(currentTime).catch(() => null);
     }
-    return this.run(() => this.machine.loadFromLinkFile(markdown, targetPhase, options), onMutated);
+
+    const result = await this.run(() => {
+      const r = this.machine.loadFromLinkFile(markdown, targetPhase, effectiveOptions);
+      this.bindAdoptedTaskPaths(r.adoptedTaskPaths);
+      return r;
+    }, onMutated);
+
+    if (options?.sourcePath && result.digestedContentChanged && result.digestedMarkdown) {
+      const repoWithWrite = this.repository as TaskRepository & {
+        writeMarkdownFile?(path: string, content: string): Promise<string>;
+      };
+      if (repoWithWrite.writeMarkdownFile) {
+        const cleanSource = options.sourcePath.trim().replace(/^\/+/, '');
+        const isManagedTaskAlreadySaved = Object.keys(this.state.tasks).some(
+          (id) => this.getRepositoryTaskPath(id).replace(/^\/+/, '') === cleanSource,
+        );
+        if (!isManagedTaskAlreadySaved) {
+          await repoWithWrite
+            .writeMarkdownFile(options.sourcePath, result.digestedMarkdown)
+            .catch(() => {});
+        }
+      }
+    }
+
+    return result;
   }
 
   exportAgendaMarkdown(

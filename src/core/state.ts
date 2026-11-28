@@ -1,13 +1,21 @@
 import { resolveLinkedTask, toTaskMap } from './graph.js';
 import {
+  digestMarkdownForTasks,
   exportAgendaMarkdown as buildAgendaExportMarkdown,
-  extractSingleLayerLinkedTaskIds,
   getDirectLinkedTaskIds,
+  isAgendaExportMarkdown,
+  type DigestMarkdownResult,
   type ExportAgendaOptions,
   type ExtractSingleLayerOptions,
+  type SemiPreparedFileInput,
   type SingleLayerLinkResult,
 } from './list-file.js';
-import { extractWikilinks } from './parser.js';
+import {
+  extractWikilinks,
+  parseSemiPreparedTaskMarkdown,
+  parseTaskMarkdown,
+  serializeTaskMarkdown,
+} from './parser.js';
 import {
   areTasksEqual,
   extractWorkspaceMeta,
@@ -75,6 +83,30 @@ export interface CoreStateMachineOptions {
   defaultDurationMinutes?: number;
   /** Timezone identifier (`'local'` or any IANA zone) used for task IDs, Stone anchors, and timelines. */
   timeZone?: TimeZoneId;
+}
+
+export interface LoadFromLinkFileOptions extends ExtractSingleLayerOptions {
+  /** Optional map of pre-read semi-prepared `.md` files to adopt when referenced by wikilinks. */
+  readonly semiPreparedFiles?: ReadonlyMap<string, SemiPreparedFileInput>;
+  /** Timestamp used when allocating IDs for newly materialized tasks from plain `- [ ]` todos or uncreated links. */
+  readonly timestamp?: Date;
+}
+
+export interface DigestSubAgendaOptions {
+  /** Optional fresh Markdown content read from disk/Vault for `parentTaskId`. */
+  readonly freshMarkdown?: string;
+  /** Optional map of pre-read semi-prepared `.md` files to adopt when referenced by wikilinks. */
+  readonly semiPreparedFiles?: ReadonlyMap<string, SemiPreparedFileInput>;
+  /** Timestamp used when allocating IDs for newly materialized child tasks. */
+  readonly timestamp?: Date;
+}
+
+export interface DigestSubAgendaResult {
+  readonly parentTaskId: string;
+  readonly taskIds: readonly string[];
+  readonly createdTaskIds: readonly string[];
+  readonly adoptedTaskPaths: Readonly<Record<string, string>>;
+  readonly changed: boolean;
 }
 
 interface MutableEngineState {
@@ -738,6 +770,25 @@ export class CoreStateMachine {
       suffix++;
     }
     return `${base}-${suffix}`;
+  }
+
+  private allocateUniqueIdWithReserved(
+    title: string,
+    timestamp: Date,
+    reservedIds: Set<string>,
+  ): string {
+    const base = this.idGenerator(title, timestamp);
+    if (!(base in this.current.tasks) && !reservedIds.has(base)) {
+      reservedIds.add(base);
+      return base;
+    }
+    let suffix = 2;
+    while (`${base}-${suffix}` in this.current.tasks || reservedIds.has(`${base}-${suffix}`)) {
+      suffix++;
+    }
+    const allocated = `${base}-${suffix}`;
+    reservedIds.add(allocated);
+    return allocated;
   }
 
   /**
@@ -1535,23 +1586,269 @@ export class CoreStateMachine {
   }
 
   /**
-   * Parses a single Markdown file's single-layer wikilinks (no recursive traversal)
-   * and loads the resolved tasks into Triage or Agenda without moving files.
+   * Digests a single Markdown file's single-layer links & todos (no recursive traversal):
+   * - Resolves existing tasks from wikilinks and plain `- [ ]` / `- [x]` todos in the body & head
+   * - Materializes new tasks (or adopts semi-prepared `.md` files) for plain `- [ ]` todos and uncreated `- [ ] [[...]]` links
+   * - Synchronizes the `links: [...]` list in the YAML frontmatter head and upgrades plain `- [ ]` lines to `- [ ] [[id|title]]`
+   * - Loads the resolved tasks into Triage or Agenda without moving files (with non-destructive empty-load guard).
    */
   loadFromLinkFile(
     markdown: string,
     targetPhase: 'triage' | 'agenda',
-    options?: ExtractSingleLayerOptions,
+    options?: LoadFromLinkFileOptions,
   ): SingleLayerLinkResult {
-    const extracted = extractSingleLayerLinkedTaskIds(
-      markdown,
-      Object.values(this.current.tasks),
-      options,
-    );
-    this.loadTaskIdsIntoPhase(extracted.taskIds, targetPhase, {
-      includeDone: options?.includeDone,
+    const includeDone = this.resolveLinkFileIncludeDone(markdown, targetPhase, options);
+    const digested = this.runLinkFileDigestion(markdown, includeDone, options);
+    const createdTaskIds = digested.createdTasks.map((t) => t.id);
+
+    let sourceTaskId: string | null = null;
+    if (!isAgendaExportMarkdown(markdown)) {
+      try {
+        const parsedTask = parseTaskMarkdown(markdown);
+        if (this.current.tasks[parsedTask.id]) {
+          sourceTaskId = parsedTask.id;
+        }
+      } catch {
+        sourceTaskId = null;
+      }
+    }
+
+    // Non-destructive guard: never wipe the current Agenda/Triage when nothing resolved.
+    if (digested.taskIds.length === 0) {
+      if (digested.createdTasks.length > 0 || sourceTaskId) {
+        const next = cloneState(this.current);
+        for (const created of digested.createdTasks) {
+          next.tasks[created.id] = created;
+        }
+        if (sourceTaskId && next.tasks[sourceTaskId]) {
+          const existingSource = next.tasks[sourceTaskId]!;
+          next.tasks[sourceTaskId] = {
+            ...cloneTaskNode(existingSource),
+            body: digested.updatedBody.replace(/^\r?\n/, ''),
+            links: [...digested.headLinks],
+          };
+        }
+        if (!areStatesEqual(this.current, next)) {
+          this.commit(next);
+        }
+      }
+      return {
+        taskIds: [],
+        unresolvedLinks: digested.unresolvedLinks,
+        sourceTitle: digested.sourceTitle,
+        skippedDoneIds: digested.skippedDoneIds,
+        createdTaskIds,
+        adoptedTaskPaths: digested.adoptedTaskPaths,
+        digestedMarkdown: digested.digestedMarkdown,
+        digestedContentChanged: digested.contentChanged,
+        applied: false,
+      };
+    }
+
+    const next = cloneState(this.current);
+    for (const created of digested.createdTasks) {
+      next.tasks[created.id] = created;
+    }
+    if (sourceTaskId && next.tasks[sourceTaskId]) {
+      const existingSource = next.tasks[sourceTaskId]!;
+      next.tasks[sourceTaskId] = {
+        ...cloneTaskNode(existingSource),
+        body: digested.updatedBody.replace(/^\r?\n/, ''),
+        links: [...digested.headLinks],
+      };
+    }
+
+    const allowDone = Boolean(includeDone && targetPhase === 'agenda');
+    const validIds: string[] = [];
+    const seen = new Set<string>();
+    for (const id of digested.taskIds) {
+      if (seen.has(id)) {
+        continue;
+      }
+      const task = next.tasks[id];
+      if (task && (task.status === 'todo' || (allowDone && task.status === 'done'))) {
+        seen.add(id);
+        validIds.push(id);
+      }
+    }
+
+    next.phase = targetPhase;
+    if (targetPhase === 'triage') {
+      next.triageQueue = validIds;
+      next.nowOrder = [];
+      next.laterOrder = [];
+    } else {
+      next.nowOrder = validIds;
+      next.triageQueue = [];
+      next.laterOrder = [];
+    }
+
+    if (!areStatesEqual(this.current, next)) {
+      this.commit(next);
+    }
+
+    return {
+      taskIds: digested.taskIds,
+      unresolvedLinks: digested.unresolvedLinks,
+      sourceTitle: digested.sourceTitle,
+      skippedDoneIds: digested.skippedDoneIds,
+      createdTaskIds,
+      adoptedTaskPaths: digested.adoptedTaskPaths,
+      digestedMarkdown: digested.digestedMarkdown,
+      digestedContentChanged: digested.contentChanged,
+      applied: true,
+    };
+  }
+
+  /**
+   * Resolves which tasks a single Markdown link file would load (pure, no commit).
+   */
+  previewLinkFile(
+    markdown: string,
+    targetPhase: 'triage' | 'agenda',
+    options?: LoadFromLinkFileOptions,
+  ): SingleLayerLinkResult {
+    const includeDone = this.resolveLinkFileIncludeDone(markdown, targetPhase, options);
+    const digested = this.runLinkFileDigestion(markdown, includeDone, options);
+    return {
+      taskIds: digested.taskIds,
+      unresolvedLinks: digested.unresolvedLinks,
+      sourceTitle: digested.sourceTitle,
+      skippedDoneIds: digested.skippedDoneIds,
+      createdTaskIds: digested.createdTasks.map((t) => t.id),
+      adoptedTaskPaths: digested.adoptedTaskPaths,
+      digestedMarkdown: digested.digestedMarkdown,
+      digestedContentChanged: digested.contentChanged,
+    };
+  }
+
+  private runLinkFileDigestion(
+    markdown: string,
+    includeDone: boolean,
+    options?: LoadFromLinkFileOptions,
+  ): DigestMarkdownResult {
+    const timestamp = options?.timestamp ?? new Date();
+    const reservedIds = new Set<string>();
+    const isExportSnapshot = isAgendaExportMarkdown(markdown);
+    let excludeTaskId = options?.excludeTaskId;
+    if (!excludeTaskId && !isExportSnapshot) {
+      try {
+        const parsed = parseTaskMarkdown(markdown);
+        if (this.current.tasks[parsed.id]) {
+          excludeTaskId = parsed.id;
+        }
+      } catch {
+        // Not a strict task file
+      }
+    }
+    return digestMarkdownForTasks(markdown, {
+      tasks: Object.values(this.current.tasks),
+      allocateId: (title) => this.allocateUniqueIdWithReserved(title, timestamp, reservedIds),
+      defaultDurationMinutes: this._defaultDurationMinutes,
+      excludeTaskId,
+      includeDone,
+      materializeCheckboxWikilinks: !isExportSnapshot,
+      materializeBulletWikilinks: false,
+      semiPreparedFiles: options?.semiPreparedFiles,
+      syncExistingCheckboxes: !isExportSnapshot,
     });
-    return extracted;
+  }
+
+  /**
+   * Digests a parent task's Markdown body and head when opening it for Sub-Agenda view:
+   * - Incorporates optional fresh Markdown read from disk/Vault
+   * - Converts plain `- [ ] Title` / `- [x] Title` todos into linked tasks (`- [ ] [[id|Title]]`)
+   * - Materializes or adopts uncreated `- [ ] [[Target]]` and `- [[Target]]` subtasks
+   * - Synchronizes the `links: [...]` array in the parent task's YAML frontmatter head.
+   */
+  digestSubAgenda(
+    parentTaskId: string,
+    options: DigestSubAgendaOptions = {},
+  ): DigestSubAgendaResult {
+    const existingParent = this.current.tasks[parentTaskId];
+    if (!existingParent) {
+      return {
+        parentTaskId,
+        taskIds: [],
+        createdTaskIds: [],
+        adoptedTaskPaths: {},
+        changed: false,
+      };
+    }
+
+    const timestamp = options.timestamp ?? new Date();
+    const reservedIds = new Set<string>([parentTaskId]);
+    let baseParent = cloneTaskNode(existingParent);
+
+    if (options.freshMarkdown !== undefined) {
+      const { task: parsedFresh } = parseSemiPreparedTaskMarkdown(options.freshMarkdown, {
+        fallbackTitle: existingParent.title,
+        allocateId: () => parentTaskId,
+        defaultStatus: existingParent.status,
+        defaultDurationMinutes: existingParent.duration,
+      });
+      baseParent = {
+        ...parsedFresh,
+        id: parentTaskId,
+      };
+    }
+
+    const parentMarkdown =
+      options.freshMarkdown !== undefined
+        ? options.freshMarkdown
+        : serializeTaskMarkdown(baseParent);
+
+    const digested = digestMarkdownForTasks(parentMarkdown, {
+      tasks: Object.values(this.current.tasks),
+      allocateId: (title) => this.allocateUniqueIdWithReserved(title, timestamp, reservedIds),
+      defaultDurationMinutes: this._defaultDurationMinutes,
+      excludeTaskId: parentTaskId,
+      includeDone: true,
+      materializeCheckboxWikilinks: true,
+      materializeBulletWikilinks: true,
+      semiPreparedFiles: options.semiPreparedFiles,
+      syncExistingCheckboxes: true,
+    });
+
+    const updatedParent: TaskNode = {
+      ...baseParent,
+      body: digested.updatedBody.replace(/^\r?\n/, ''),
+      links: [...digested.headLinks],
+    };
+
+    const changed =
+      digested.createdTasks.length > 0 || !areTasksEqual(existingParent, updatedParent);
+
+    if (changed) {
+      const next = cloneState(this.current);
+      for (const created of digested.createdTasks) {
+        next.tasks[created.id] = created;
+      }
+      next.tasks[parentTaskId] = updatedParent;
+      if (!areStatesEqual(this.current, next)) {
+        this.commit(next);
+      }
+    }
+
+    return {
+      parentTaskId,
+      taskIds: digested.taskIds,
+      createdTaskIds: digested.createdTasks.map((t) => t.id),
+      adoptedTaskPaths: digested.adoptedTaskPaths,
+      changed,
+    };
+  }
+
+  /**
+   * Exported Agenda files (`type: stream-and-stones-agenda`) reload faithfully into Agenda,
+   * including `done` tasks (shown at 0m per 060/063), unless the caller decides explicitly.
+   */
+  private resolveLinkFileIncludeDone(
+    markdown: string,
+    targetPhase: 'triage' | 'agenda',
+    options?: ExtractSingleLayerOptions,
+  ): boolean {
+    return options?.includeDone ?? (targetPhase === 'agenda' && isAgendaExportMarkdown(markdown));
   }
 
   /**

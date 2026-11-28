@@ -2,6 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  createE2eSettingsGuard,
+  restoreLivePluginSettings,
+  sanitizeE2eSettings,
+} from './lib/e2e-settings-guard.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
@@ -110,6 +115,26 @@ process.stdout.write(
 // Snapshot previous settings & leaves so we leave the vault clean
 let previousSettings = null;
 let openedTestLeaf = false;
+
+// Crash-safe settings guard: repair leftovers from crashed runs and snapshot real settings on disk
+const settingsGuard = createE2eSettingsGuard({ vaultPath, pluginId: PLUGIN_ID });
+const guardStart = settingsGuard.begin();
+if (guardStart.repairedLeftover) {
+  process.stdout.write('Repaired leaked temporary tasksFolder in data.json from a previous run.\n');
+  try {
+    obs(['plugin:reload', `id=${PLUGIN_ID}`]);
+  } catch {}
+}
+const restoreRealSettingsLive = () =>
+  restoreLivePluginSettings(evalObs, PLUGIN_ID, {
+    ...sanitizeE2eSettings(previousSettings ?? {}).settings,
+    ...(settingsGuard.original ?? {}),
+  });
+settingsGuard.installSignalHandlers(() => {
+  if (previousSettings) {
+    restoreRealSettingsLive();
+  }
+});
 
 try {
   // 1. Attach debugger, clear errors, verify plugin & commands
@@ -794,29 +819,33 @@ try {
 
   process.stdout.write('\nALL 9/9 LIVE OBSIDIAN CLI VERIFICATION CHECKS PASSED!\n');
 } finally {
-  // Always restore user settings, detach temporary test tab, and delete isolated temp folder
+  // Always restore user settings (with retries), detach temporary test tab, and delete isolated temp folder
+  if (previousSettings) {
+    restoreRealSettingsLive();
+  }
   try {
-    if (previousSettings) {
-      evalObs(`
-        const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
-        if (plugin && plugin.controller) {
-          await plugin.controller.updateSettings(${JSON.stringify(previousSettings)});
+    evalObs(`
+      if (${JSON.stringify(openedTestLeaf)}) {
+        for (const leaf of app.workspace.getLeavesOfType('stream-and-stones-view')) {
+          leaf.detach();
         }
-        if (${JSON.stringify(openedTestLeaf)}) {
-          for (const leaf of app.workspace.getLeavesOfType('stream-and-stones-view')) {
-            leaf.detach();
-          }
+      }
+      for (const f of app.vault.getFiles()) {
+        if (f.path === ${JSON.stringify(tempFolder)} || f.path.startsWith(${JSON.stringify(`${tempFolder}/`)})) {
+          await app.vault.delete(f).catch(() => {});
         }
-        for (const f of app.vault.getFiles()) {
-          if (f.path === ${JSON.stringify(tempFolder)} || f.path.startsWith(${JSON.stringify(`${tempFolder}/`)})) {
-            await app.vault.delete(f).catch(() => {});
-          }
-        }
-        await app.vault.adapter.rmdir?.(${JSON.stringify(tempFolder)}, true).catch(() => {});
-      `);
-    }
+      }
+      await app.vault.adapter.rmdir?.(${JSON.stringify(tempFolder)}, true).catch(() => {});
+    `);
   } catch {
-    // Best-effort restore
+    // Best-effort cleanup
   }
   await rm(tempFolderAbs, { recursive: true, force: true });
+  // Final on-disk verification: never leave data.json pointing at a temporary _sns-* folder
+  if (settingsGuard.finish()) {
+    process.stdout.write('Restored data.json tasksFolder from on-disk settings snapshot.\n');
+    try {
+      obs(['plugin:reload', `id=${PLUGIN_ID}`]);
+    } catch {}
+  }
 }

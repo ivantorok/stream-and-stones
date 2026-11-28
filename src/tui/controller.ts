@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import {
+  formatLinkFileLoadStatus,
   backspaceAtCursor,
   buildAgendaExportFilename,
   canReorderSubAgendaLiquidTask,
@@ -314,6 +315,8 @@ export class TuiController {
     if (currentParent === taskId) {
       return;
     }
+    await this.engine.digestSubAgenda(taskId, this.getNow());
+    const freshTask = this.engine.state.tasks[taskId] ?? task;
     const existingIdx = this.ui.subAgendaStack.indexOf(taskId);
     if (existingIdx !== -1) {
       this.ui.subAgendaStack.splice(existingIdx + 1);
@@ -326,7 +329,7 @@ export class TuiController {
     if (this.engine.state.phase !== 'agenda') {
       await this.engine.setPhase('agenda');
     }
-    this.setStatus(t('status.openedSubAgenda', { title: task.title }));
+    this.setStatus(t('status.openedSubAgenda', { title: freshTask.title }));
   }
 
   closeSubAgenda(): boolean {
@@ -1065,30 +1068,25 @@ export class TuiController {
             this.setStatus('File path cannot be empty.', 'error');
             return 'continue';
           }
-          const { content } = await this.readMarkdownFile(value);
+          const { resolvedPath, content } = await this.readMarkdownFile(value);
           const result = await this.engine.loadFromLinkFile(
             content,
             mode.targetPhase,
-            undefined,
+            { sourcePath: resolvedPath },
             undefined,
             this.getNow(),
           );
-          this.ui.subAgendaStack.length = 0;
-          this.ui.showLater = false;
-          this.ui.searchQuery = '';
-          this.ui.selectedIndex = 0;
-          const phaseLabel = mode.targetPhase === 'triage' ? 'Triage' : 'Agenda';
-          const unresolvedNote =
-            result.unresolvedLinks.length > 0
-              ? ` (${result.unresolvedLinks.length} unresolved link(s))`
-              : '';
-          this.setStatus(
-            `${t('status.loadedFile', {
-              count: result.taskIds.length,
-              source: result.sourceTitle ?? value,
-              phase: phaseLabel,
-            })}${unresolvedNote}`,
-          );
+          if (result.applied !== false) {
+            this.ui.subAgendaStack.length = 0;
+            this.ui.showLater = false;
+            this.ui.searchQuery = '';
+            this.ui.selectedIndex = 0;
+          }
+          const status = formatLinkFileLoadStatus(result, {
+            source: result.sourceTitle ?? value,
+            phase: mode.targetPhase === 'triage' ? 'Triage' : 'Agenda',
+          });
+          this.setStatus(status.message, status.level === 'warning' ? 'error' : 'info');
         }
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : String(err), 'error');

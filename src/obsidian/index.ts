@@ -57,3 +57,4 @@ export {
   type MobileUiEngineBenchmark,
   type RunMobileBenchmarkOptions,
 } from './mobile-benchmark.js';
+export { sortMarkdownFilesForLoadPicker } from './load-file-picker.js';

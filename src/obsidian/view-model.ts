@@ -2,6 +2,7 @@ import {
   canReorderSubAgendaLiquidTask,
   floorToMinute,
   formatHHMM,
+  formatLinkFileLoadStatus,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
   parseDueInput,
@@ -221,6 +222,8 @@ export class ObsidianViewModel {
     if (!task) {
       return;
     }
+    await this.engine.digestSubAgenda(taskId, this.nowFn());
+    const freshTask = this.engine.state.tasks[taskId] ?? task;
     const existingIdx = this.subAgendaStack.indexOf(taskId);
     if (existingIdx !== -1) {
       this.subAgendaStack = this.subAgendaStack.slice(0, existingIdx + 1);
@@ -230,7 +233,7 @@ export class ObsidianViewModel {
     if (this.engine.state.phase !== 'agenda') {
       await this.engine.setPhase('agenda');
     }
-    this.setStatus(t('status.openedSubAgenda', { title: task.title }));
+    this.setStatus(t('status.openedSubAgenda', { title: freshTask.title }));
     this.emit();
   }
 
@@ -1096,26 +1099,21 @@ export class ObsidianViewModel {
     targetPhase: 'triage' | 'agenda',
     sourceLabel?: string,
   ): Promise<SingleLayerLinkResult> {
-    this.subAgendaStack = [];
     const result = await this.engine.loadFromLinkFile(
       markdown,
       targetPhase,
-      undefined,
+      sourceLabel ? { sourcePath: sourceLabel } : undefined,
       undefined,
       this.getNow(),
     );
-    const phaseLabel = targetPhase === 'triage' ? 'Triage' : 'Agenda';
-    const unresolvedNote =
-      result.unresolvedLinks.length > 0
-        ? ` (${result.unresolvedLinks.length} unresolved link(s))`
-        : '';
-    this.setStatus(
-      `${t('status.loadedFile', {
-        count: result.taskIds.length,
-        source: result.sourceTitle ?? sourceLabel ?? 'file',
-        phase: phaseLabel,
-      })}${unresolvedNote}`,
-    );
+    if (result.applied !== false) {
+      this.subAgendaStack = [];
+    }
+    const status = formatLinkFileLoadStatus(result, {
+      source: result.sourceTitle ?? sourceLabel ?? 'file',
+      phase: targetPhase === 'triage' ? 'Triage' : 'Agenda',
+    });
+    this.setStatus(status.message, status.level === 'warning' ? 'error' : 'info');
     this.emit();
     return result;
   }

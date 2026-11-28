@@ -426,7 +426,21 @@ export async function runMobileBenchmark(
       remove?: (path: string) => Promise<void>;
       rmdir?: (path: string, recursive?: boolean) => Promise<void>;
     };
+    const remainingFiles = options.vault
+      .getMarkdownFiles()
+      .filter((f) => f.path.startsWith(`${tempFolder}/`));
+    for (const f of remainingFiles) {
+      await options.vault.delete(f).catch(() => {});
+      await adapterWithRemove.remove?.(f.path).catch(() => {});
+    }
     await adapterWithRemove.remove?.(repo.getMetaPath()).catch(() => {});
+    const folderObj = options.vault.getAbstractFileByPath(tempFolder);
+    if (folderObj) {
+      await (options.vault.delete as (file: unknown, force?: boolean) => Promise<void>)(
+        folderObj,
+        true,
+      ).catch(() => {});
+    }
     await adapterWithRemove.rmdir?.(tempFolder, true).catch(() => {});
   }
 }

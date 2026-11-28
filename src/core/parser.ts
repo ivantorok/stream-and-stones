@@ -347,7 +347,7 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
 
   const bodyLinks = extractWikilinks(body);
   const frontmatterLinks = Array.isArray(fields.links) ? deduplicate(fields.links) : [];
-  const links = bodyLinks.length > 0 ? bodyLinks : frontmatterLinks;
+  const links = deduplicate([...bodyLinks, ...frontmatterLinks]);
 
   const node: TaskNode = {
     id,
@@ -368,6 +368,142 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
   }
 
   return node;
+}
+
+export interface ParseSemiPreparedTaskOptions {
+  readonly fallbackTitle: string;
+  readonly allocateId: (title: string) => string;
+  readonly defaultStatus?: TaskStatus;
+  readonly defaultDurationMinutes?: number;
+}
+
+/**
+ * Parses either a full Checkpoint v1 task Markdown file or a random/semi-prepared
+ * Markdown file (missing frontmatter or missing `id`/`title`/`status`) into a valid TaskNode,
+ * preserving its body, heading/title, wikilinks, and any existing YAML frontmatter properties.
+ */
+export function parseSemiPreparedTaskMarkdown(
+  markdown: string,
+  options: ParseSemiPreparedTaskOptions,
+): { readonly task: TaskNode; readonly upgraded: boolean } {
+  try {
+    const task = parseTaskMarkdown(markdown);
+    return { task, upgraded: false };
+  } catch {
+    // Fall through to semi-prepared adoption
+  }
+
+  const cleanMarkdown = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+  const match = cleanMarkdown.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
+
+  let fields: Record<string, string | string[]> = {};
+  let extraLines: string[] = [];
+  let rawBody = cleanMarkdown.replace(/^\r?\n/, '');
+
+  if (match) {
+    rawBody = (match[2] ?? '').replace(/^\r?\n/, '');
+    try {
+      const parsedYaml = parseYamlBlock(match[1]!);
+      fields = parsedYaml.fields;
+      extraLines = parsedYaml.extraLines;
+    } catch {
+      fields = {};
+      extraLines = [];
+    }
+  }
+
+  let title = '';
+  if (typeof fields.title === 'string') {
+    title = unquoteYamlString(fields.title).trim();
+  }
+  if (title.length === 0) {
+    const headingMatch = rawBody.match(/^[ \t]*#[ \t]+(.+?)[ \t]*$/m);
+    if (headingMatch?.[1]) {
+      title = headingMatch[1].trim();
+    }
+  }
+  if (title.length === 0) {
+    title = options.fallbackTitle.trim() || 'Untitled';
+  }
+
+  let id = '';
+  if (typeof fields.id === 'string') {
+    id = unquoteYamlString(fields.id).trim();
+  }
+  if (id.length === 0) {
+    id = options.allocateId(title);
+  }
+
+  let status: TaskStatus = options.defaultStatus ?? 'todo';
+  try {
+    if (fields.status !== undefined) {
+      status = parseStatus(fields.status);
+    }
+  } catch {
+    status = options.defaultStatus ?? 'todo';
+  }
+
+  let duration =
+    options.defaultDurationMinutes !== undefined &&
+    Number.isFinite(options.defaultDurationMinutes) &&
+    options.defaultDurationMinutes >= 1
+      ? Math.round(options.defaultDurationMinutes)
+      : DEFAULT_DURATION_MINUTES;
+  if (typeof fields.duration === 'string' && fields.duration.length > 0) {
+    const rawDuration = unquoteYamlString(fields.duration);
+    const parsedDuration = Number(rawDuration);
+    if (Number.isFinite(parsedDuration) && parsedDuration >= 1) {
+      duration = Math.round(parsedDuration);
+    }
+  }
+
+  let anchored = false;
+  let due: string | undefined;
+  try {
+    if (fields.anchored !== undefined) {
+      anchored = parseBoolean(fields.anchored, 'anchored');
+    }
+    if (typeof fields.due === 'string') {
+      const unquotedDue = unquoteYamlString(fields.due);
+      const lowerDue = unquotedDue.toLowerCase();
+      if (
+        unquotedDue.length > 0 &&
+        lowerDue !== 'null' &&
+        lowerDue !== '~' &&
+        !Number.isNaN(Date.parse(unquotedDue))
+      ) {
+        due = unquotedDue;
+      }
+    }
+    if (anchored && !due) {
+      anchored = false;
+    }
+  } catch {
+    anchored = false;
+    due = undefined;
+  }
+
+  const body = rawBody.trim().length > 0 ? rawBody : `# ${title}\n`;
+  const bodyLinks = extractWikilinks(body);
+  const frontmatterLinks = Array.isArray(fields.links) ? deduplicate(fields.links) : [];
+  const links = deduplicate([...bodyLinks, ...frontmatterLinks]);
+
+  const node: TaskNode = {
+    id,
+    title,
+    status,
+    anchored,
+    duration,
+    links,
+    body,
+  };
+  if (due !== undefined) {
+    node.due = due;
+  }
+  if (extraLines.length > 0) {
+    node.extraFrontmatter = extraLines;
+  }
+  return { task: node, upgraded: true };
 }
 
 function escapeYamlString(value: string): string {
@@ -392,7 +528,7 @@ export function serializeTaskMarkdown(task: TaskNode): string {
 
   const body = task.body !== undefined && task.body.length > 0 ? task.body : `# ${task.title}\n`;
   const bodyLinks = extractWikilinks(body);
-  const effectiveLinks = bodyLinks.length > 0 ? bodyLinks : deduplicate(task.links);
+  const effectiveLinks = deduplicate([...bodyLinks, ...task.links]);
 
   const lines: string[] = [
     '---',

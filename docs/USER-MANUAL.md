@@ -207,8 +207,11 @@ links:
 - [[2026-11-21-1705-i9j0-verify-install-steps|Verify install steps]]
 ```
 
-### Automatic Subtask Rollup Duration
-- Add any `[[subtask-id]]` or `- [ ] [[Task Title]]` wikilink in a task's body.
+### Automatic Subtask Rollup & Unified Markdown Digestion
+- Add any `[[subtask-id]]`, `- [ ] [[Task Title]]`, or plain `- [ ] Subtask title` / `- [x] Completed subtask` checkbox in a task's body (or in any semi-prepared `.md` note).
+- **On-Demand Boundary Digestion**: Whenever you load an `.md` file into Agenda/Triage (via the Agenda **`Load .md file…`** button, **`f`** / **`F`** shortcuts, or Command Palette **`Load Markdown file into Agenda…`**) or open a task as a **Sub-Agenda** (**`O`** / **`>`** / **`↳`**):
+  - Plain `- [ ] Title` / `- [x] Title` checkboxes and uncreated or semi-prepared `[[Subtask]]` links in the body are automatically resolved or materialized into flat `.md` task files in your tasks folder.
+  - Plain `- [ ] Title` lines are upgraded in-place to `- [ ] [[task-id|Title]]`, and the YAML frontmatter **`links: [...]`** list in the head of the file is automatically updated to stay in sync with the body.
 - Workspace ordering and active phase are persisted cleanly in a syncable plain-Markdown `stream-and-stones.md` file inside your tasks folder (zero hidden JSON sync conflicts).
 - Stream & Stones walks all reachable linked tasks with `status: todo` and dynamically sums their durations (`20m own + 15m + 15m = 50m`).
 - The calculated rollup is **never written back into the YAML** (your own `duration: 20` stays clean).

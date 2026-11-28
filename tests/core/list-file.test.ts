@@ -8,8 +8,11 @@ import {
   CoreStateMachine,
   exportAgendaMarkdown,
   extractSingleLayerLinkedTaskIds,
+  formatLinkFileLoadStatus,
   formatTimeline,
   isAgendaExportMarkdown,
+  isLinkListMarkdown,
+  parseTaskMarkdown,
   type TaskNode,
 } from '../../src/core/index.js';
 import { TuiController } from '../../src/tui/index.js';
@@ -230,5 +233,179 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
     });
     expect(rawExport).toContain(`- [ ] [[${a.id}|Draft Spec]]`);
     expect(rawExport).toContain(`- [ ] [[${b.id}|Ship Patch]]`);
+    expect(rawExport).toContain(`links: ["${a.id}", "${b.id}"]`);
+  });
+
+  it('reloads exported stream-and-stones-agenda files with done tasks into Agenda and guards non-destructively on 0 resolved tasks (076)', () => {
+    const machine = new CoreStateMachine({
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    const t1 = machine.captureThought('Morning Standup', at(9, 0));
+    const t2 = machine.captureThought('Code Review', at(9, 0));
+    const t3 = machine.captureThought('Deploy Release', at(9, 0));
+    machine.finishDump();
+    machine.acceptAllTriage();
+
+    const exportedDaily = machine.exportAgendaMarkdown(at(9, 0), {
+      title: 'Agenda 2026-11-24',
+    });
+
+    // Later, 2 of the 3 tasks are marked done on disk, and the active Agenda is cleared
+    machine.setStatus(t1.id, 'done');
+    machine.setStatus(t2.id, 'done');
+    machine.clearDoneFromAgenda();
+    machine.deferNowToLater(t3.id);
+    expect(machine.state.nowOrder).toEqual([]);
+
+    // Loading the past exported Agenda file into 'triage' only queues the 1 remaining 'todo' task
+    // and reports the 2 done tasks in skippedDoneIds
+    const triageResult = machine.loadFromLinkFile(exportedDaily, 'triage');
+    expect(triageResult.applied).toBe(true);
+    expect(triageResult.taskIds).toEqual([t3.id]);
+    expect(triageResult.skippedDoneIds).toEqual([t1.id, t2.id]);
+    expect(
+      formatLinkFileLoadStatus(triageResult, {
+        source: triageResult.sourceTitle ?? 'agenda-2026-11-24.md',
+        phase: 'Triage',
+      }),
+    ).toEqual({
+      level: 'info',
+      message: 'Loaded 1 task(s) from "Agenda 2026-11-24" into Triage. (2 done task(s) skipped)',
+    });
+
+    // Loading the past exported Agenda file into 'agenda' includes BOTH done and todo tasks
+    // so completed items remain visible at 0m duration
+    const agendaResult = machine.loadFromLinkFile(exportedDaily, 'agenda');
+    expect(agendaResult.applied).toBe(true);
+    expect(agendaResult.taskIds).toEqual([t1.id, t2.id, t3.id]);
+    expect(machine.state.nowOrder).toEqual([t1.id, t2.id, t3.id]);
+
+    // Even when ALL tasks in an exported Agenda are 'done', loading into 'agenda' still shows them
+    machine.setStatus(t3.id, 'done');
+    const allDoneAgenda = machine.loadFromLinkFile(exportedDaily, 'agenda');
+    expect(allDoneAgenda.applied).toBe(true);
+    expect(allDoneAgenda.taskIds).toEqual([t1.id, t2.id, t3.id]);
+
+    // Non-destructive guard: loading a file with 0 resolvable tasks into Agenda does NOT wipe nowOrder
+    const brokenExport = [
+      '---',
+      `type: ${AGENDA_EXPORT_FRONTMATTER_TYPE}`,
+      'title: "Wrong Folder Agenda"',
+      '---',
+      '',
+      '- [ ] [[non-existent-id-1|Missing 1]]',
+      '- [ ] [[non-existent-id-2|Missing 2]]',
+    ].join('\n');
+    const emptyResult = machine.loadFromLinkFile(brokenExport, 'agenda');
+    expect(emptyResult.applied).toBe(false);
+    expect(emptyResult.taskIds).toEqual([]);
+    expect(emptyResult.unresolvedLinks).toEqual(['non-existent-id-1', 'non-existent-id-2']);
+    expect(machine.state.nowOrder).toEqual([t1.id, t2.id, t3.id]);
+    const emptyStatus = formatLinkFileLoadStatus(emptyResult, {
+      source: emptyResult.sourceTitle ?? 'broken.md',
+      phase: 'Agenda',
+    });
+    expect(emptyStatus.level).toBe('warning');
+    expect(emptyStatus.message).toContain('No loadable tasks in "Wrong Folder Agenda" — Agenda left unchanged.');
+    expect(emptyStatus.message).toContain('2 unresolved link(s) — check the Tasks folder setting');
+  });
+
+  it('digests random and semi-prepared Markdown files (plain todos, uncreated checkbox wikilinks, semi-prepared files, and frontmatter head links) on Agenda load (077)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-digest-file-'));
+    tempDirs.push(dir);
+
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+
+    const existingTask = await engine.captureThought('Existing Task', at(10, 0));
+    const headOnlyTask = await engine.captureThought('Head Only Task', at(10, 0));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+
+    // Create a semi-prepared .md file in the workspace directory (no YAML frontmatter head yet)
+    const semiPreparedPath = join(dir, 'semi-prepared-note.md');
+    await writeFile(
+      semiPreparedPath,
+      '# Semi Prepared Note\n\nNotes written in Obsidian before frontmatter existed.\n',
+      'utf8',
+    );
+
+    // Create a semi-prepared plan file with head links, plain todos, checkbox wikilinks, and existing links
+    const planPath = join(dir, 'sprint-notes.md');
+    await writeFile(
+      planPath,
+      [
+        '---',
+        'type: stream-and-stones-list',
+        'title: "Sprint Notes"',
+        `links: ["${headOnlyTask.id}"]`,
+        '---',
+        '',
+        '# Sprint Notes',
+        '',
+        '- [ ] Write migration script',
+        '- [x] Already finished setup',
+        '- [ ] [[Existing Task]]',
+        '- [ ] [[New Wikilink Task|Custom Alias Title]]',
+        '- [ ] [[semi-prepared-note]]',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // Load sprint-notes.md into Agenda via TUI 'f'
+    const controller = new TuiController(engine, dir, () => at(10, 0));
+    await controller.handleKey({ sequence: 'f' });
+    for (const ch of 'sprint-notes.md') {
+      await controller.handleKey({ sequence: ch });
+    }
+    await controller.handleKey({ name: 'return' });
+
+    // 1. New tasks were materialized for plain todos and uncreated checkbox wikilink,
+    //    and semi-prepared-note.md was adopted and upgraded in-place with full YAML frontmatter
+    expect(engine.state.tasks['write-migration-script']?.title).toBe('Write migration script');
+    expect(engine.state.tasks['write-migration-script']?.status).toBe('todo');
+    expect(engine.state.tasks['already-finished-setup']?.title).toBe('Already finished setup');
+    expect(engine.state.tasks['already-finished-setup']?.status).toBe('done');
+    expect(engine.state.tasks['custom-alias-title']?.title).toBe('Custom Alias Title');
+    expect(engine.state.tasks['semi-prepared-note']?.title).toBe('Semi Prepared Note');
+    expect(engine.state.tasks['semi-prepared-note']?.body).toContain(
+      'Notes written in Obsidian before frontmatter existed.',
+    );
+
+    // 2. Active todo tasks from body + head were loaded into Agenda in document order
+    expect(engine.state.nowOrder).toEqual([
+      'write-migration-script',
+      existingTask.id,
+      'custom-alias-title',
+      'semi-prepared-note',
+      headOnlyTask.id,
+    ]);
+
+    // 3. The source file sprint-notes.md has its head `links:` list and plain `- [ ]` lines updated on disk
+    const updatedPlanRaw = await readFile(planPath, 'utf8');
+    expect(isLinkListMarkdown(updatedPlanRaw)).toBe(true);
+    expect(updatedPlanRaw).toContain(
+      '- [ ] [[write-migration-script|Write migration script]]',
+    );
+    expect(updatedPlanRaw).toContain(
+      '- [x] [[already-finished-setup|Already finished setup]]',
+    );
+    expect(updatedPlanRaw).toContain(
+      `links: ["write-migration-script", "already-finished-setup", "Existing Task", "New Wikilink Task", "semi-prepared-note", "${headOnlyTask.id}"]`,
+    );
+
+    // 4. The adopted semi-prepared file was upgraded in-place on disk with valid task YAML frontmatter
+    const upgradedSemiRaw = await readFile(semiPreparedPath, 'utf8');
+    const parsedSemi = parseTaskMarkdown(upgradedSemiRaw);
+    expect(parsedSemi.id).toBe('semi-prepared-note');
+    expect(parsedSemi.title).toBe('Semi Prepared Note');
+
+    // 5. Reloading workspace from disk produces ZERO warnings
+    const reloadRes = await engine.reload();
+    expect(reloadRes.warnings).toEqual([]);
   });
 });

@@ -72,6 +72,7 @@ export interface StreamAndStonesRendererOptions {
   readonly mobile?: Partial<MobileGestureSettings>;
   readonly onOpenTask?: (taskId: string) => void | Promise<void>;
   readonly onExportAgenda?: () => void | Promise<unknown>;
+  readonly onLoadFile?: (targetPhase: 'triage' | 'agenda') => void | Promise<unknown>;
   readonly onShowTaskMenu?: (
     task: TaskNode,
     pos?: { x: number; y: number },
@@ -96,6 +97,7 @@ export class StreamAndStonesViewRenderer {
   private mobile: MobileGestureSettings;
   private onOpenTask?: (taskId: string) => void | Promise<void>;
   private onExportAgenda?: () => void | Promise<unknown>;
+  private onLoadFile?: StreamAndStonesRendererOptions['onLoadFile'];
   private onShowTaskMenu?: StreamAndStonesRendererOptions['onShowTaskMenu'];
   private disposed = false;
   private hasRenderedOnce = false;
@@ -154,6 +156,7 @@ export class StreamAndStonesViewRenderer {
     this.mouse = sanitizeMouseControls(options.mouse, DEFAULT_MOUSE_CONTROLS);
     this.onOpenTask = options.onOpenTask;
     this.onExportAgenda = options.onExportAgenda;
+    this.onLoadFile = options.onLoadFile;
     this.onShowTaskMenu = options.onShowTaskMenu;
     this.host = this.createHostBridge();
     this.container.addEventListener('keydown', this.boundKeyDown);
@@ -191,6 +194,9 @@ export class StreamAndStonesViewRenderer {
       },
       get onExportAgenda() {
         return self.onExportAgenda;
+      },
+      get onLoadFile() {
+        return self.onLoadFile;
       },
       get dom() {
         return self.dom;
@@ -417,6 +423,9 @@ export class StreamAndStonesViewRenderer {
     }
     if ('onExportAgenda' in options) {
       this.onExportAgenda = options.onExportAgenda;
+    }
+    if ('onLoadFile' in options) {
+      this.onLoadFile = options.onLoadFile;
     }
     if (!this.disposed && this.dom.rootEl) {
       this.dom.rootEl.classList.toggle('sns-no-hover-actions', !this.mouse.enableHoverActions);
@@ -888,6 +897,18 @@ export class StreamAndStonesViewRenderer {
           this.runAsync(() => this.viewModel.removeFromAgenda(slot.task.id));
         },
       },
+      ...(this.onLoadFile && !this.viewModel.activeSubAgendaParentId
+        ? [
+            {
+              id: 'load-file',
+              label: 'Load .md file into Agenda…',
+              icon: 'folder-open',
+              action: () => {
+                this.runAsync(async () => this.onLoadFile!('agenda'));
+              },
+            },
+          ]
+        : []),
     ];
 
     this.onShowTaskMenu?.(slot.task, pos, actions);

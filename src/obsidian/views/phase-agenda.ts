@@ -226,6 +226,19 @@ export function renderAgendaPhase(
           { title: `Quick-add task (${k('task.quickAdd')})` },
         ),
       );
+      if (host.onLoadFile) {
+        emptyWrap.appendChild(
+          host.button(
+            'Load .md file…',
+            'sns-ghost-btn',
+            'agenda-load-file',
+            () => {
+              host.runAsync(async () => host.onLoadFile!('agenda'));
+            },
+            { title: `Load a Markdown file into Agenda (${k('agenda.loadFile')})` },
+          ),
+        );
+      }
     }
     section.appendChild(emptyWrap);
     return section;
@@ -284,6 +297,19 @@ export function renderAgendaPhase(
       { title: `Quick-add task (${k('task.quickAdd')})` },
     ),
   );
+  if (!snapshot.activeSubAgendaParentId && host.onLoadFile) {
+    addWrap.appendChild(
+      host.button(
+        'Load .md file…',
+        'sns-ghost-btn sns-agenda-add-btn',
+        'agenda-load-file',
+        () => {
+          host.runAsync(async () => host.onLoadFile!('agenda'));
+        },
+        { title: `Load a Markdown file into Agenda (${k('agenda.loadFile')})` },
+      ),
+    );
+  }
   section.appendChild(addWrap);
 
   return section;

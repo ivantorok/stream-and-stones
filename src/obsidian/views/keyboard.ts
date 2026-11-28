@@ -226,6 +226,19 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
+  if (host.onLoadFile && !host.hasOpenInlineEditor()) {
+    if (isCustomBound('agenda.loadFile')) {
+      ev.preventDefault();
+      host.runAsync(async () => host.onLoadFile!('agenda'));
+      return;
+    }
+    if (isCustomBound('triage.loadFile')) {
+      ev.preventDefault();
+      host.runAsync(async () => host.onLoadFile!('triage'));
+      return;
+    }
+  }
+
   if (isCustomBound('agenda.clearDone') && snapshot.phase === 'agenda' && !host.laterDrawerOpen) {
     ev.preventDefault();
     host.pendingFocusTarget = 'root';

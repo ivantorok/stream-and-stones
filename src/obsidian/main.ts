@@ -7,11 +7,13 @@ import {
   PluginSettingTab,
   Setting,
   type App,
+  type TFile,
   type WorkspaceLeaf,
 } from 'obsidian';
 import {
   DEFAULT_KEYBINDINGS,
   formatKeybindingList,
+  formatLinkFileLoadStatus,
   isValidTimeZone,
   parseKeybindingListInput,
   type ControlActionId,
@@ -25,6 +27,7 @@ import {
   type MouseTitleDoubleClickAction,
   type TaskNode,
 } from '../core/index.js';
+import { sortMarkdownFilesForLoadPicker } from './load-file-picker.js';
 import { StreamAndStonesPluginController } from './plugin-controller.js';
 import type { StreamAndStonesViewRenderer } from './renderer.js';
 import {
@@ -56,6 +59,30 @@ class TaskReaddSuggestModal extends FuzzySuggestModal<TaskNode> {
 
   onChooseItem(task: TaskNode, _evt: MouseEvent | KeyboardEvent): void {
     this.onChoose(task);
+  }
+}
+
+class MarkdownFileSuggestModal extends FuzzySuggestModal<TFile> {
+  constructor(
+    app: App,
+    private readonly files: TFile[],
+    private readonly onChoose: (file: TFile) => void,
+    placeholder: string,
+  ) {
+    super(app);
+    this.setPlaceholder?.(placeholder);
+  }
+
+  getItems(): TFile[] {
+    return this.files;
+  }
+
+  getItemText(file: TFile): string {
+    return file.path;
+  }
+
+  onChooseItem(file: TFile, _evt: MouseEvent | KeyboardEvent): void {
+    this.onChoose(file);
   }
 }
 
@@ -635,6 +662,7 @@ export default class StreamAndStonesPlugin extends Plugin {
           menu.showAtPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
         }
       },
+      onLoadFile: (targetPhase) => this.openLoadFilePicker(targetPhase),
     });
 
     await this.controller.load();
@@ -762,14 +790,7 @@ export default class StreamAndStonesPlugin extends Plugin {
       id: 'load-active-file-triage',
       name: 'Load active Markdown file into Triage',
       callback: async () => {
-        const activeFile = this.app.workspace.getActiveFile?.();
-        if (!activeFile || activeFile.extension !== 'md') {
-          new Notice('Open a Markdown (.md) file first to load it into Triage.');
-          return;
-        }
-        const result = await this.controller.loadInputFile(activeFile.path, 'triage');
-        await this.activateView();
-        new Notice(`Loaded ${result.taskIds.length} task(s) from ${activeFile.name} into Triage.`);
+        await this.loadActiveFileOrPick('triage');
       },
     });
 
@@ -777,14 +798,23 @@ export default class StreamAndStonesPlugin extends Plugin {
       id: 'load-active-file-agenda',
       name: 'Load active Markdown file into Agenda',
       callback: async () => {
-        const activeFile = this.app.workspace.getActiveFile?.();
-        if (!activeFile || activeFile.extension !== 'md') {
-          new Notice('Open a Markdown (.md) file first to load it into Agenda.');
-          return;
-        }
-        const result = await this.controller.loadInputFile(activeFile.path, 'agenda');
-        await this.activateView();
-        new Notice(`Loaded ${result.taskIds.length} task(s) from ${activeFile.name} into Agenda.`);
+        await this.loadActiveFileOrPick('agenda');
+      },
+    });
+
+    this.addCommand({
+      id: 'load-file-agenda',
+      name: 'Load Markdown file into Agenda…',
+      callback: () => {
+        this.openLoadFilePicker('agenda');
+      },
+    });
+
+    this.addCommand({
+      id: 'load-file-triage',
+      name: 'Load Markdown file into Triage…',
+      callback: () => {
+        this.openLoadFilePicker('triage');
       },
     });
 
@@ -882,6 +912,57 @@ export default class StreamAndStonesPlugin extends Plugin {
     this.app.workspace.revealLeaf(leaf);
     if (leaf.view instanceof StreamAndStonesItemView) {
       leaf.view.scheduleFocusPrimary();
+    }
+  }
+
+  /**
+   * Loads the active `.md` file into Triage/Agenda, or falls back to the Vault Markdown
+   * picker when no Markdown file is active (e.g. while the Stream & Stones tab is focused).
+   */
+  async loadActiveFileOrPick(targetPhase: 'triage' | 'agenda'): Promise<void> {
+    const activeFile = this.app.workspace.getActiveFile?.();
+    if (!activeFile || activeFile.extension !== 'md') {
+      this.openLoadFilePicker(targetPhase);
+      return;
+    }
+    await this.loadFileAndNotify(activeFile, targetPhase);
+  }
+
+  /**
+   * Opens a fuzzy Vault Markdown file picker (exported `agenda-*.md` first) and loads the
+   * chosen file into Triage or Agenda.
+   */
+  openLoadFilePicker(targetPhase: 'triage' | 'agenda'): void {
+    const files = sortMarkdownFilesForLoadPicker(this.app.vault.getMarkdownFiles());
+    if (files.length === 0) {
+      new Notice('No Markdown (.md) files found in Vault.');
+      return;
+    }
+    const phaseLabel = targetPhase === 'triage' ? 'Triage' : 'Agenda';
+    new MarkdownFileSuggestModal(
+      this.app,
+      files,
+      (file) => {
+        void this.loadFileAndNotify(file, targetPhase);
+      },
+      `Select Markdown file to load into ${phaseLabel}…`,
+    ).open();
+  }
+
+  private async loadFileAndNotify(file: TFile, targetPhase: 'triage' | 'agenda'): Promise<void> {
+    const phaseLabel = targetPhase === 'triage' ? 'Triage' : 'Agenda';
+    try {
+      const result = await this.controller.loadInputFile(file.path, targetPhase);
+      await this.activateView();
+      const status = formatLinkFileLoadStatus(result, {
+        source: result.sourceTitle ?? file.name,
+        phase: phaseLabel,
+      });
+      new Notice(status.message, status.level === 'warning' ? 8000 : undefined);
+    } catch (err) {
+      new Notice(
+        `Could not load ${file.name} into ${phaseLabel}: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 }

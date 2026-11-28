@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   isAgendaExportMarkdown,
+  isLinkListMarkdown,
+  parseTaskMarkdown,
   type TaskNode,
 } from '../../src/core/index.js';
 import { BrowserMemoryVault } from '../../src/demo/browser-vault.js';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
+  sortMarkdownFilesForLoadPicker,
   StreamAndStonesPluginController,
 } from '../../src/obsidian/index.js';
 
@@ -81,6 +84,109 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
     expect(vault.getAbstractFileByPath(`StreamAndStones/${a.id}.md`)).not.toBeNull();
     expect(vault.getAbstractFileByPath(`StreamAndStones/${b.id}.md`)).not.toBeNull();
     expect(vault.getAbstractFileByPath(`StreamAndStones/${sub.id}.md`)).not.toBeNull();
+
+    controller.unload();
+  });
+
+  it('orders agenda-*.md files first in the Load .md file picker, reloads exported done tasks into Agenda, and digests semi-prepared Vault notes on load and Sub-Agenda open (076, 077)', async () => {
+    const sorted = sortMarkdownFilesForLoadPicker([
+      { path: 'Notes/alpha.md', name: 'alpha.md', basename: 'alpha', extension: 'md', stat: { mtime: 500, size: 10 } },
+      { path: 'StreamAndStones/agenda-2026-11-22.md', name: 'agenda-2026-11-22.md', basename: 'agenda-2026-11-22', extension: 'md', stat: { mtime: 100, size: 10 } },
+      { path: 'StreamAndStones/agenda-2026-11-24.md', name: 'agenda-2026-11-24.md', basename: 'agenda-2026-11-24', extension: 'md', stat: { mtime: 300, size: 10 } },
+      { path: 'Notes/beta.md', name: 'beta.md', basename: 'beta', extension: 'md', stat: { mtime: 900, size: 10 } },
+    ]);
+    expect(sorted.map((f) => f.path)).toEqual([
+      'StreamAndStones/agenda-2026-11-24.md',
+      'StreamAndStones/agenda-2026-11-22.md',
+      'Notes/beta.md',
+      'Notes/alpha.md',
+    ]);
+
+    const vault = new BrowserMemoryVault();
+    let savedSettings = { ...DEFAULT_OBSIDIAN_SETTINGS };
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => savedSettings,
+      saveSettings: async (next) => {
+        savedSettings = next;
+      },
+      nowFn: () => at(17, 23),
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+    await controller.load();
+
+    const t1 = (await controller.quickCapture('Done Task 1')) as TaskNode;
+    const t2 = (await controller.quickCapture('Done Task 2')) as TaskNode;
+    const t3 = (await controller.quickCapture('Active Task 3')) as TaskNode;
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+
+    const { path: exportedPath } = await controller.exportAgendaToFile();
+    await controller.viewModel.setTaskStatus(t1.id, 'done');
+    await controller.viewModel.setTaskStatus(t2.id, 'done');
+    await controller.viewModel.clearDoneFromAgenda();
+    await controller.viewModel.deferToLater(t3.id);
+    expect(controller.engine.state.nowOrder).toEqual([]);
+
+    // Loading exported agenda into Agenda restores both done tasks (at 0m) and the active todo task
+    const loadedExport = await controller.loadInputFile(exportedPath, 'agenda');
+    expect(loadedExport.applied).toBe(true);
+    expect(loadedExport.taskIds).toEqual([t1.id, t2.id, t3.id]);
+    expect(controller.engine.state.nowOrder).toEqual([t1.id, t2.id, t3.id]);
+
+    // Digesting a semi-prepared Vault note with plain todos and uncreated checkbox wikilink
+    await vault.create(
+      'SemiPlan.md',
+      '# Semi Plan\n\n- [ ] Call supplier\n- [x] Send receipt\n- [ ] [[Draft contract]]\n',
+    );
+    const loadedSemi = await controller.loadInputFile('SemiPlan.md', 'agenda');
+    expect(loadedSemi.applied).toBe(true);
+    expect(loadedSemi.taskIds).toEqual(['call-supplier', 'draft-contract']);
+    expect(loadedSemi.skippedDoneIds).toEqual(['send-receipt']);
+
+    const semiFile = vault.getAbstractFileByPath('SemiPlan.md') as any;
+    const updatedSemiRaw = await vault.read(semiFile);
+    expect(isLinkListMarkdown(updatedSemiRaw)).toBe(true);
+    expect(updatedSemiRaw).toContain('- [ ] [[call-supplier|Call supplier]]');
+    expect(updatedSemiRaw).toContain('- [x] [[send-receipt|Send receipt]]');
+    expect(updatedSemiRaw).toContain('links: ["call-supplier", "send-receipt", "Draft contract"]');
+
+    // Editing a parent task note in the Vault and opening it as a Sub-Agenda digests its body & head
+    const parentFile = vault.getAbstractFileByPath(`StreamAndStones/${t3.id}.md`) as any;
+    await vault.modify(
+      parentFile,
+      [
+        '---',
+        `id: "${t3.id}"`,
+        `title: "${t3.title}"`,
+        'status: todo',
+        'anchored: false',
+        'duration: 30',
+        'links: []',
+        '---',
+        '',
+        `# ${t3.title}`,
+        '',
+        '- [ ] Subtask from Obsidian body',
+        '- [[Another uncreated subtask]]',
+        '',
+      ].join('\n'),
+    );
+
+    await controller.viewModel.openSubAgenda(t3.id);
+    const subTimeline = controller.viewModel.getSnapshot().timeline;
+    expect(
+      subTimeline
+        .filter((s) => s.kind === 'task')
+        .map((s) => (s as { kind: 'task'; task: TaskNode }).task.title),
+    ).toEqual(['Subtask from Obsidian body', 'Another uncreated subtask']);
+
+    const updatedParentRaw = await vault.read(parentFile);
+    const parsedParent = parseTaskMarkdown(updatedParentRaw);
+    expect(parsedParent.links).toEqual([
+      'subtask-from-obsidian-body',
+      'Another uncreated subtask',
+    ]);
 
     controller.unload();
   });

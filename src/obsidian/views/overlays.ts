@@ -927,6 +927,7 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         [k('task.openEdit', 2), 'Open note / Materialize ghost'],
         [`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`, 'Open task as sub-agenda / Back'],
         [k('agenda.export'), 'Export Agenda to standalone .md'],
+        [`${k('agenda.loadFile')} / ${k('triage.loadFile')}`, 'Load .md file → Agenda / Triage'],
       ],
     },
   ];

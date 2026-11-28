@@ -2713,4 +2713,80 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('wires Load .md file… button in empty and populated Agenda, Local Menu action, and f/F keyboard shortcuts (076)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const loadedPhases: Array<'triage' | 'agenda'> = [];
+    let capturedMenuActions: Array<{ id: string; label: string; action: () => void }> = [];
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        tickIntervalMs: 60_000,
+      }),
+      saveSettings: async () => {},
+      nowFn: () => new Date(2026, 10, 22, 17, 23),
+      onLoadFile: (targetPhase) => {
+        loadedPhases.push(targetPhase);
+      },
+      onShowTaskMenu: (_task, _pos, actions) => {
+        capturedMenuActions = (actions ?? []).map((a) => ({
+          id: a.id,
+          label: a.label,
+          action: a.action,
+        }));
+      },
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // Switch to empty Agenda: 'Load .md file…' button is rendered and clickable
+    await controller.openPhase('agenda');
+    await flushMicrotasks();
+    const emptyLoadBtn = container.queryOne(
+      (el) => el.getAttribute('data-action') === 'agenda-load-file',
+    );
+    expect(emptyLoadBtn).toBeDefined();
+    expect(emptyLoadBtn.textContent).toBe('Load .md file…');
+    emptyLoadBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(loadedPhases).toEqual(['agenda']);
+
+    // Keyboard shortcuts 'f' (agenda.loadFile) and 'F' (triage.loadFile) trigger onLoadFile
+    container.dispatch('keydown', { key: 'f', preventDefault: () => {} });
+    await flushMicrotasks();
+    expect(loadedPhases).toEqual(['agenda', 'agenda']);
+
+    container.dispatch('keydown', { key: 'F', shiftKey: true, preventDefault: () => {} });
+    await flushMicrotasks();
+    expect(loadedPhases).toEqual(['agenda', 'agenda', 'triage']);
+
+    // Populate Agenda: 'Load .md file…' button in addWrap and Local Menu 'load-file' action are present
+    await controller.viewModel.appendThought('Populated Task', { target: 'now-after' });
+    await flushMicrotasks();
+    const populatedLoadBtn = container.queryOne(
+      (el) => el.getAttribute('data-action') === 'agenda-load-file',
+    );
+    expect(populatedLoadBtn).toBeDefined();
+    populatedLoadBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(loadedPhases).toEqual(['agenda', 'agenda', 'triage', 'agenda']);
+
+    const menuBtn = container.queryOne((el) => el.getAttribute('data-action') === 'task-menu');
+    expect(menuBtn).toBeDefined();
+    menuBtn.dispatch('click');
+    const loadMenuAction = capturedMenuActions.find((a) => a.id === 'load-file');
+    expect(loadMenuAction?.label).toBe('Load .md file into Agenda…');
+    loadMenuAction?.action();
+    await flushMicrotasks();
+    expect(loadedPhases).toEqual(['agenda', 'agenda', 'triage', 'agenda', 'agenda']);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

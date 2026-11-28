@@ -52,6 +52,11 @@ export interface PluginControllerOptions {
     pos?: { x: number; y: number },
     actions?: readonly TaskMenuAction[],
   ) => void;
+  /**
+   * Optional in-view "Load .md file…" handler (e.g. Obsidian Vault Markdown FuzzySuggestModal)
+   * wired to the empty Agenda button and the `agenda.loadFile` / `triage.loadFile` shortcuts.
+   */
+  readonly onLoadFile?: (targetPhase: 'triage' | 'agenda') => void | Promise<unknown>;
 }
 
 /**
@@ -275,6 +280,7 @@ export class StreamAndStonesPluginController {
       onOpenTask: (taskId) => this.openTask(taskId),
       onExportAgenda: () => this.exportAgendaToFile(),
       onShowTaskMenu: this.options.onShowTaskMenu,
+      onLoadFile: this.options.onLoadFile,
     });
     this.mountedViews.add(renderer);
     return renderer;

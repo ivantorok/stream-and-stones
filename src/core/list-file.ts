@@ -1,15 +1,22 @@
 import { resolveLinkedTask, toTaskMap, type TaskCollection } from './graph.js';
 import { t, type Translator } from './i18n.js';
-import { extractWikilinks } from './parser.js';
+import { extractWikilinks, parseSemiPreparedTaskMarkdown } from './parser.js';
 import {
   formatHHMM,
   formatLocalIsoDate,
   formatLocalIsoDateTime,
   type TimeFormatOptions,
 } from './time.js';
-import { sanitizeSlug, type TaskNode, type TimelineSlot } from './types.js';
+import {
+  DEFAULT_DURATION_MINUTES,
+  sanitizeSlug,
+  type TaskNode,
+  type TaskStatus,
+  type TimelineSlot,
+} from './types.js';
 
 export const AGENDA_EXPORT_FRONTMATTER_TYPE = 'stream-and-stones-agenda';
+export const LINK_LIST_FRONTMATTER_TYPE = 'stream-and-stones-list';
 
 /**
  * Builds a default standalone Agenda export filename.
@@ -60,6 +67,119 @@ export interface SingleLayerLinkResult {
   readonly taskIds: readonly string[];
   readonly unresolvedLinks: readonly string[];
   readonly sourceTitle: string | null;
+  /** Resolved task IDs skipped because they are not `todo` (and `includeDone` was false). */
+  readonly skippedDoneIds?: readonly string[];
+  /** Task IDs newly materialized or adopted during digestion (e.g. from `- [ ]` todos or uncreated links). */
+  readonly createdTaskIds?: readonly string[];
+  /** Updated Markdown content with synchronized frontmatter `links:` head and upgraded `- [ ] [[id|title]]` lines. */
+  readonly digestedMarkdown?: string;
+  /** True when `digestedMarkdown` differs from the input Markdown and should be persisted back to the source file. */
+  readonly digestedContentChanged?: boolean;
+  /** Map from newly adopted task ID to its existing file path (when adopted from a semi-prepared file). */
+  readonly adoptedTaskPaths?: Readonly<Record<string, string>>;
+  /**
+   * Set by `loadFromLinkFile`: false when 0 tasks resolved and the target phase was left
+   * untouched (non-destructive empty-load guard).
+   */
+  readonly applied?: boolean;
+}
+
+export interface SemiPreparedFileInput {
+  readonly content: string;
+  readonly path?: string;
+}
+
+export interface DigestMarkdownOptions {
+  /** Existing tasks in the workspace. */
+  readonly tasks: TaskCollection;
+  /** Allocates a unique task ID for a newly materialized or adopted task. */
+  readonly allocateId: (title: string) => string;
+  /** Default duration in minutes for newly materialized tasks (defaults to 30). */
+  readonly defaultDurationMinutes?: number;
+  /** Optional task ID to exclude from taskIds (e.g. parentTaskId to prevent self-links). */
+  readonly excludeTaskId?: string;
+  /** Whether to include completed (`status === 'done'`) tasks in the returned `taskIds`. */
+  readonly includeDone?: boolean;
+  /**
+   * Whether to materialize uncreated checkbox wikilinks (`- [ ] [[New Task]]`).
+   * True for sub-agendas and non-export user Markdown files; false for `stream-and-stones-agenda` snapshots.
+   */
+  readonly materializeCheckboxWikilinks?: boolean;
+  /**
+   * Whether to materialize uncreated bullet-list wikilinks (`- [[New Subtask]]`).
+   * True when opening a task for Sub-Agenda view or when a semi-prepared file exists in `semiPreparedFiles`.
+   */
+  readonly materializeBulletWikilinks?: boolean;
+  /**
+   * Optional map of pre-read semi-prepared `.md` files (keyed by raw link target or normalized target)
+   * that exist on disk/Vault but weren't in `state.tasks` yet because they lacked full YAML frontmatter.
+   */
+  readonly semiPreparedFiles?: ReadonlyMap<string, SemiPreparedFileInput>;
+  /**
+   * Whether to sync checkbox `[ ]`/`[x]` characters on existing checkbox wikilink lines
+   * to match the resolved task's current status.
+   */
+  readonly syncExistingCheckboxes?: boolean;
+}
+
+export interface DigestMarkdownResult {
+  readonly taskIds: readonly string[];
+  readonly unresolvedLinks: readonly string[];
+  readonly skippedDoneIds: readonly string[];
+  readonly createdTasks: readonly TaskNode[];
+  readonly adoptedTaskPaths: Readonly<Record<string, string>>;
+  readonly headLinks: readonly string[];
+  readonly updatedBody: string;
+  readonly digestedMarkdown: string;
+  readonly contentChanged: boolean;
+  readonly sourceTitle: string | null;
+}
+
+export interface LinkFileLoadStatus {
+  readonly message: string;
+  readonly level: 'info' | 'warning';
+}
+
+/**
+ * Builds a human-readable, diagnostic status line for a single-file load result:
+ * how many tasks were loaded vs. links unresolved vs. skipped as done. When nothing
+ * was loaded, emits a warning that the phase was left unchanged (with a Tasks folder hint
+ * when links could not be resolved).
+ */
+export function formatLinkFileLoadStatus(
+  result: SingleLayerLinkResult,
+  params: { readonly source: string; readonly phase: string; readonly translate?: Translator },
+): LinkFileLoadStatus {
+  const translate = params.translate ?? t;
+  const unresolved = result.unresolvedLinks.length;
+  const skippedDone = result.skippedDoneIds?.length ?? 0;
+  const empty = result.taskIds.length === 0;
+  const notes: string[] = [];
+  if (unresolved > 0) {
+    notes.push(
+      translate(empty ? 'status.loadedFile.unresolvedHint' : 'status.loadedFile.unresolved', {
+        count: unresolved,
+      }),
+    );
+  }
+  if (skippedDone > 0) {
+    notes.push(translate('status.loadedFile.skippedDone', { count: skippedDone }));
+  }
+  const suffix = notes.length > 0 ? ` (${notes.join('; ')})` : '';
+  if (empty) {
+    return {
+      message: `${translate('status.loadedFileEmpty', { source: params.source, phase: params.phase })}${suffix}`,
+      level: 'warning',
+    };
+  }
+  return {
+    message: `${translate('status.loadedFile', {
+      count: result.taskIds.length,
+      source: params.source,
+      phase: params.phase,
+    })}${suffix}`,
+    level: 'info',
+  };
 }
 
 export interface ExtractSingleLayerOptions {
@@ -199,8 +319,437 @@ export function isAgendaExportMarkdown(markdown: string): boolean {
 }
 
 /**
+ * Returns true if the Markdown file is a digested Stream & Stones link-list note
+ * (`type: stream-and-stones-list`) so task repositories skip it without warnings.
+ */
+export function isLinkListMarkdown(markdown: string): boolean {
+  const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+  const match = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
+  if (!match) {
+    return false;
+  }
+  const meta = parseFrontmatterMetadata(match[1]!);
+  return meta.type === LINK_LIST_FRONTMATTER_TYPE;
+}
+
+function stripPathAndMdExtension(raw: string): string {
+  let candidate = raw.trim();
+  const slashIdx = candidate.lastIndexOf('/');
+  if (slashIdx !== -1) {
+    candidate = candidate.slice(slashIdx + 1);
+  }
+  if (candidate.toLowerCase().endsWith('.md')) {
+    candidate = candidate.slice(0, -3);
+  }
+  return candidate.trim();
+}
+
+function cleanPlainTodoText(raw: string): string {
+  return raw
+    .replace(
+      /\s+—\s+(?:\[[^\]]+\]\s+)*(?:\d{1,2}:\d{2}[–-]\d{1,2}:\d{2}\s+)?\(\d+m\)\s*$/,
+      '',
+    )
+    .trim();
+}
+
+const PLAIN_CHECKBOX_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.+?)\s*$/;
+const BULLET_LINE_REGEX = /^\s*[-*+]\s+/;
+const CODE_FENCE_LINE_REGEX = /^[ \t]*(`{3,}|~{3,})/;
+
+function serializeYamlLinksInline(links: readonly string[]): string {
+  if (links.length === 0) {
+    return 'links: []';
+  }
+  const items = links.map((link) => `"${escapeYamlDoubleQuoted(link)}"`).join(', ');
+  return `links: [${items}]`;
+}
+
+/**
+ * Updates or inserts the `links: [...]` list in the YAML frontmatter head of a Markdown file
+ * and replaces its body with `updatedBody`. If the file had no YAML frontmatter head yet,
+ * prepends a minimal `type: stream-and-stones-list` frontmatter head so the head and body stay synchronized.
+ */
+export function upsertMarkdownFrontmatterLinks(
+  markdown: string,
+  updatedBody: string,
+  headLinks: readonly string[],
+  fallbackTitle?: string | null,
+): string {
+  const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+  const fmMatch = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
+  const linksLine = serializeYamlLinksInline(headLinks);
+
+  if (fmMatch) {
+    const rawLines = fmMatch[1]!.split(/\r?\n/);
+    const nextYamlLines: string[] = [];
+    let replacedLinks = false;
+    let skippingLinksList = false;
+
+    for (const rawLine of rawLines) {
+      const trimmed = rawLine.trim();
+      if (skippingLinksList) {
+        if (trimmed.length === 0) {
+          skippingLinksList = false;
+          nextYamlLines.push(rawLine);
+          continue;
+        }
+        if (/^\s*-(?:\s+.*)?$/.test(rawLine) || (/^[ \t]+/.test(rawLine) && trimmed.startsWith('#'))) {
+          continue;
+        }
+        skippingLinksList = false;
+      }
+
+      if (!/^[ \t]+/.test(rawLine)) {
+        const colonIdx = rawLine.indexOf(':');
+        if (colonIdx !== -1) {
+          const key = rawLine.slice(0, colonIdx).trim();
+          const rawVal = rawLine.slice(colonIdx + 1).trim();
+          if (key === 'links') {
+            if (!replacedLinks) {
+              nextYamlLines.push(linksLine);
+              replacedLinks = true;
+            }
+            if (rawVal === '') {
+              skippingLinksList = true;
+            }
+            continue;
+          }
+        }
+      }
+
+      nextYamlLines.push(rawLine);
+    }
+
+    if (!replacedLinks) {
+      nextYamlLines.push(linksLine);
+    }
+
+    const cleanBody = updatedBody.replace(/^\r?\n/, '');
+    return ['---', ...nextYamlLines, '---', '', cleanBody].join('\n');
+  }
+
+  const title = (fallbackTitle ?? '').trim() || 'Task List';
+  const cleanBody = updatedBody.replace(/^\r?\n/, '');
+  return [
+    '---',
+    `type: ${LINK_LIST_FRONTMATTER_TYPE}`,
+    `title: "${escapeYamlDoubleQuoted(title)}"`,
+    linksLine,
+    '---',
+    '',
+    cleanBody,
+  ].join('\n');
+}
+
+function findSemiPreparedFile(
+  rawTarget: string,
+  semiPreparedFiles?: ReadonlyMap<string, SemiPreparedFileInput>,
+): SemiPreparedFileInput | undefined {
+  if (!semiPreparedFiles || semiPreparedFiles.size === 0) {
+    return undefined;
+  }
+  const trimmed = rawTarget.trim();
+  const stripped = stripPathAndMdExtension(trimmed);
+  const candidates = [trimmed, stripped, trimmed.toLowerCase(), stripped.toLowerCase()];
+  for (const key of candidates) {
+    const match = semiPreparedFiles.get(key);
+    if (match) {
+      return match;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Unified Markdown Digestion Engine:
+ * Reads both the body (plain `- [ ]` / `- [x]` todos, checkbox wikilinks `- [ ] [[...]]`,
+ * bullet wikilinks `- [[...]]`, inline wikilinks `[[...]]`) and the YAML frontmatter head (`links: [...]`),
+ * resolves or materializes/adopts tasks in single-layer file order, upgrades plain `- [ ] Title` lines
+ * in the body to `- [ ] [[id|Title]]`, and keeps the `links: [...]` list in the head up to date.
+ */
+export function digestMarkdownForTasks(
+  markdown: string,
+  options: DigestMarkdownOptions,
+): DigestMarkdownResult {
+  const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+  const fmMatch = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
+
+  let sourceTitle: string | null = null;
+  let frontmatterLinks: string[] = [];
+  let body = clean;
+
+  if (fmMatch) {
+    const meta = parseFrontmatterMetadata(fmMatch[1]!);
+    sourceTitle = meta.title;
+    frontmatterLinks = meta.links;
+    body = fmMatch[2] ?? '';
+  }
+
+  if (!sourceTitle) {
+    const headingMatch = body.match(/^[ \t]*#[ \t]+(.+?)[ \t]*$/m);
+    if (headingMatch?.[1]) {
+      sourceTitle = headingMatch[1].trim();
+    }
+  }
+
+  const mutableTasks = new Map<string, TaskNode>(toTaskMap(options.tasks));
+  const createdTasks: TaskNode[] = [];
+  const adoptedTaskPaths: Record<string, string> = {};
+  const orderedResolvedTasks: TaskNode[] = [];
+  const seenTaskIds = new Set<string>();
+  const headLinks: string[] = [];
+  const seenHeadLinks = new Set<string>();
+  const unresolvedLinks: string[] = [];
+  const seenUnresolved = new Set<string>();
+  const defaultDuration =
+    options.defaultDurationMinutes !== undefined &&
+    Number.isFinite(options.defaultDurationMinutes) &&
+    options.defaultDurationMinutes >= 1
+      ? Math.round(options.defaultDurationMinutes)
+      : DEFAULT_DURATION_MINUTES;
+
+  const addHeadLink = (rawLink: string): void => {
+    const target = normalizeFrontmatterLink(rawLink);
+    if (target.length > 0 && !seenHeadLinks.has(target)) {
+      seenHeadLinks.add(target);
+      headLinks.push(target);
+    }
+  };
+
+  const recordResolvedTask = (task: TaskNode): void => {
+    if (options.excludeTaskId && task.id === options.excludeTaskId) {
+      return;
+    }
+    if (!seenTaskIds.has(task.id)) {
+      seenTaskIds.add(task.id);
+      orderedResolvedTasks.push(task);
+    }
+  };
+
+  const materializeOrAdoptTask = (
+    rawTarget: string,
+    rawAlias: string | null,
+    status: TaskStatus,
+  ): TaskNode => {
+    const semiFile = findSemiPreparedFile(rawTarget, options.semiPreparedFiles);
+    const fallbackTitle =
+      (rawAlias && rawAlias.trim().length > 0
+        ? rawAlias.trim()
+        : stripPathAndMdExtension(rawTarget)) || 'Untitled';
+    if (semiFile) {
+      const { task } = parseSemiPreparedTaskMarkdown(semiFile.content, {
+        fallbackTitle,
+        allocateId: options.allocateId,
+        defaultStatus: status,
+        defaultDurationMinutes: defaultDuration,
+      });
+      mutableTasks.set(task.id, task);
+      createdTasks.push(task);
+      if (semiFile.path) {
+        adoptedTaskPaths[task.id] = semiFile.path;
+      }
+      return task;
+    }
+
+    const id = options.allocateId(fallbackTitle);
+    const childBody = `# ${fallbackTitle}\n`;
+    const newTask: TaskNode = {
+      id,
+      title: fallbackTitle,
+      status,
+      anchored: false,
+      duration: defaultDuration,
+      links: [],
+      body: childBody,
+    };
+    mutableTasks.set(id, newTask);
+    createdTasks.push(newTask);
+    return newTask;
+  };
+
+  const parts = body.split(/(\r?\n)/);
+  let inCodeFence = false;
+  let bodyChanged = false;
+
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i]!;
+    if (CODE_FENCE_LINE_REGEX.test(line)) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence) {
+      continue;
+    }
+
+    const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
+    if (cbMatch) {
+      const lead = cbMatch[1]!;
+      const checkChar = cbMatch[2]!;
+      const mid = cbMatch[3]!;
+      const rest = cbMatch[4]!;
+      const isChecked = checkChar.toLowerCase() === 'x';
+      const wikilinkMatches = Array.from(rest.matchAll(/\[\[([^[\]]+)\]\]/g));
+
+      if (wikilinkMatches.length === 0) {
+        const todoTitle = cleanPlainTodoText(rest);
+        if (todoTitle.length === 0) {
+          continue;
+        }
+        let resolved = resolveLinkedTask(todoTitle, mutableTasks);
+        if (resolved && options.excludeTaskId && resolved.id === options.excludeTaskId) {
+          continue;
+        }
+        if (!resolved) {
+          resolved = materializeOrAdoptTask(todoTitle, null, isChecked ? 'done' : 'todo');
+        }
+        recordResolvedTask(resolved);
+        addHeadLink(resolved.id);
+        const effectiveCheck =
+          resolved.status === 'done' || isChecked ? 'x' : ' ';
+        const upgradedLine = `${lead}${effectiveCheck}${mid}[[${resolved.id}|${resolved.title}]]`;
+        if (parts[i] !== upgradedLine) {
+          parts[i] = upgradedLine;
+          bodyChanged = true;
+        }
+        continue;
+      }
+
+      const lineTasks: TaskNode[] = [];
+      for (const wm of wikilinkMatches) {
+        const inner = wm[1] ?? '';
+        const aliasParts = inner.split('|');
+        const targetPart = aliasParts[0] ?? '';
+        const aliasPart = aliasParts.length > 1 ? aliasParts.slice(1).join('|').trim() : null;
+        const target = (targetPart.split('#')[0] ?? '').trim();
+        if (target.length === 0) {
+          continue;
+        }
+        let resolved = resolveLinkedTask(target, mutableTasks);
+        if (!resolved && aliasPart && aliasPart.length > 0) {
+          resolved = resolveLinkedTask(aliasPart, mutableTasks);
+        }
+        if (!resolved && (options.materializeCheckboxWikilinks || findSemiPreparedFile(target, options.semiPreparedFiles))) {
+          resolved = materializeOrAdoptTask(target, aliasPart, isChecked ? 'done' : 'todo');
+        }
+        if (resolved) {
+          lineTasks.push(resolved);
+          recordResolvedTask(resolved);
+          addHeadLink(target);
+        } else {
+          addHeadLink(target);
+          if (!seenUnresolved.has(target)) {
+            seenUnresolved.add(target);
+            unresolvedLinks.push(target);
+          }
+        }
+      }
+
+      if (options.syncExistingCheckboxes && lineTasks.length > 0) {
+        const allDone = lineTasks.every((t) => t.status === 'done');
+        const desiredCheck = allDone ? 'x' : ' ';
+        if (checkChar.toLowerCase() !== desiredCheck) {
+          parts[i] = `${lead}${desiredCheck}${mid}${rest}`;
+          bodyChanged = true;
+        }
+      }
+      continue;
+    }
+
+    if (!line.includes('[[')) {
+      continue;
+    }
+
+    const isBulletLine = BULLET_LINE_REGEX.test(line);
+    const wikilinkMatches = Array.from(line.matchAll(/\[\[([^[\]]+)\]\]/g));
+    for (const wm of wikilinkMatches) {
+      const inner = wm[1] ?? '';
+      const aliasParts = inner.split('|');
+      const targetPart = aliasParts[0] ?? '';
+      const aliasPart = aliasParts.length > 1 ? aliasParts.slice(1).join('|').trim() : null;
+      const target = (targetPart.split('#')[0] ?? '').trim();
+      if (target.length === 0) {
+        continue;
+      }
+      let resolved = resolveLinkedTask(target, mutableTasks);
+      if (!resolved && aliasPart && aliasPart.length > 0) {
+        resolved = resolveLinkedTask(aliasPart, mutableTasks);
+      }
+      if (
+        !resolved &&
+        isBulletLine &&
+        (options.materializeBulletWikilinks ||
+          Boolean(findSemiPreparedFile(target, options.semiPreparedFiles)))
+      ) {
+        resolved = materializeOrAdoptTask(target, aliasPart, 'todo');
+      }
+      if (resolved) {
+        recordResolvedTask(resolved);
+        addHeadLink(target);
+      } else {
+        addHeadLink(target);
+        if (!seenUnresolved.has(target)) {
+          seenUnresolved.add(target);
+          unresolvedLinks.push(target);
+        }
+      }
+    }
+  }
+
+  for (const fmLink of frontmatterLinks) {
+    let resolved = resolveLinkedTask(fmLink, mutableTasks);
+    if (!resolved && findSemiPreparedFile(fmLink, options.semiPreparedFiles)) {
+      resolved = materializeOrAdoptTask(fmLink, null, 'todo');
+    }
+    if (resolved) {
+      recordResolvedTask(resolved);
+      addHeadLink(fmLink);
+    } else {
+      addHeadLink(fmLink);
+      if (!seenUnresolved.has(fmLink)) {
+        seenUnresolved.add(fmLink);
+        unresolvedLinks.push(fmLink);
+      }
+    }
+  }
+
+  const taskIds: string[] = [];
+  const skippedDoneIds: string[] = [];
+  for (const task of orderedResolvedTasks) {
+    if (!options.includeDone && task.status !== 'todo') {
+      skippedDoneIds.push(task.id);
+    } else {
+      taskIds.push(task.id);
+    }
+  }
+
+  const updatedBody = bodyChanged ? parts.join('') : body;
+  const headLinksChanged =
+    frontmatterLinks.length !== headLinks.length ||
+    frontmatterLinks.some((l, idx) => l !== headLinks[idx]);
+  const shouldUpdateFile =
+    bodyChanged || (headLinksChanged && (headLinks.length > 0 || fmMatch !== null));
+  const digestedMarkdown = shouldUpdateFile
+    ? upsertMarkdownFrontmatterLinks(clean, updatedBody, headLinks, sourceTitle)
+    : markdown;
+
+  return {
+    taskIds,
+    unresolvedLinks,
+    skippedDoneIds,
+    createdTasks,
+    adoptedTaskPaths,
+    headLinks,
+    updatedBody,
+    digestedMarkdown,
+    contentChanged: shouldUpdateFile && digestedMarkdown !== markdown,
+    sourceTitle,
+  };
+}
+
+/**
  * Extracts the title and single-layer list of wikilinks from any Markdown file
- * (with or without YAML frontmatter).
+ * (with or without YAML frontmatter), merging body wikilinks and frontmatter `links:`.
  */
 export function extractLinksFromMarkdown(markdown: string): ParsedLinkFile {
   const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
@@ -225,56 +774,102 @@ export function extractLinksFromMarkdown(markdown: string): ParsedLinkFile {
   }
 
   const bodyLinks = extractWikilinks(body);
+  const mergedLinks: string[] = [...bodyLinks];
+  for (const fmLink of frontmatterLinks) {
+    if (!mergedLinks.includes(fmLink)) {
+      mergedLinks.push(fmLink);
+    }
+  }
   return {
     title,
-    links: bodyLinks.length > 0 ? bodyLinks : frontmatterLinks,
+    links: mergedLinks,
   };
 }
 
 /**
- * Resolves a single-layer list of task IDs linked from a single Markdown file.
+ * Resolves a single-layer list of task IDs linked from a single Markdown file
+ * (including plain `- [ ] Title` todos that match existing tasks as well as wikilinks in body and head).
  * Strictly non-recursive (no iteration into linked files' own links).
- * Preserves the exact order in which links appear in the file.
+ * Preserves the exact order in which items appear in the file.
  */
 export function extractSingleLayerLinkedTaskIds(
   markdown: string,
   tasks: TaskCollection,
   options: ExtractSingleLayerOptions = {},
 ): SingleLayerLinkResult {
+  const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+  const fmMatch = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
+  const body = fmMatch ? (fmMatch[2] ?? '') : clean;
   const parsed = extractLinksFromMarkdown(markdown);
   const taskMap = toTaskMap(tasks);
   const taskIds: string[] = [];
   const unresolvedLinks: string[] = [];
+  const skippedDoneIds: string[] = [];
   const seenIds = new Set<string>();
+  const seenUnresolved = new Set<string>();
 
-  for (const rawLink of parsed.links) {
-    const resolved = resolveLinkedTask(rawLink, taskMap);
+  const recordCandidate = (rawTarget: string, reportUnresolved: boolean): void => {
+    const resolved = resolveLinkedTask(rawTarget, taskMap);
     if (!resolved) {
-      unresolvedLinks.push(rawLink);
-      continue;
+      if (reportUnresolved && !seenUnresolved.has(rawTarget)) {
+        seenUnresolved.add(rawTarget);
+        unresolvedLinks.push(rawTarget);
+      }
+      return;
     }
     if (options.excludeTaskId && resolved.id === options.excludeTaskId) {
-      continue;
-    }
-    if (!options.includeDone && resolved.status !== 'todo') {
-      continue;
+      return;
     }
     if (seenIds.has(resolved.id)) {
-      continue;
+      return;
     }
     seenIds.add(resolved.id);
+    if (!options.includeDone && resolved.status !== 'todo') {
+      skippedDoneIds.push(resolved.id);
+      return;
+    }
     taskIds.push(resolved.id);
+  };
+
+  let inCodeFence = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (CODE_FENCE_LINE_REGEX.test(line)) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence) {
+      continue;
+    }
+    const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
+    if (cbMatch && !cbMatch[4]!.includes('[[')) {
+      const todoTitle = cleanPlainTodoText(cbMatch[4]!);
+      if (todoTitle.length > 0) {
+        recordCandidate(todoTitle, false);
+      }
+      continue;
+    }
+    if (line.includes('[[')) {
+      for (const link of extractWikilinks(line)) {
+        recordCandidate(link, true);
+      }
+    }
+  }
+
+  for (const rawLink of parsed.links) {
+    recordCandidate(rawLink, true);
   }
 
   return {
     taskIds,
     unresolvedLinks,
     sourceTitle: parsed.title,
+    skippedDoneIds,
   };
 }
 
 /**
- * Resolves direct single-layer linked task IDs from a TaskNode's own `links` array
+ * Resolves direct single-layer linked task IDs from a TaskNode's body (wikilinks and plain
+ * `- [ ] Title` todos matching existing tasks) and frontmatter `links` array
  * (used when opening a task as a sub-agenda without recursive traversal).
  */
 export function getDirectLinkedTaskIds(
@@ -286,16 +881,46 @@ export function getDirectLinkedTaskIds(
   const seen = new Set<string>([parentTask.id]);
   const ids: string[] = [];
 
-  for (const rawLink of parentTask.links) {
-    const resolved = resolveLinkedTask(rawLink, taskMap);
+  const tryAdd = (rawTarget: string): void => {
+    const resolved = resolveLinkedTask(rawTarget, taskMap);
     if (!resolved || seen.has(resolved.id)) {
-      continue;
+      return;
     }
     if (!options.includeDone && resolved.status !== 'todo') {
-      continue;
+      return;
     }
     seen.add(resolved.id);
     ids.push(resolved.id);
+  };
+
+  if (parentTask.body) {
+    let inCodeFence = false;
+    for (const line of parentTask.body.split(/\r?\n/)) {
+      if (CODE_FENCE_LINE_REGEX.test(line)) {
+        inCodeFence = !inCodeFence;
+        continue;
+      }
+      if (inCodeFence) {
+        continue;
+      }
+      const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
+      if (cbMatch && !cbMatch[4]!.includes('[[')) {
+        const todoTitle = cleanPlainTodoText(cbMatch[4]!);
+        if (todoTitle.length > 0) {
+          tryAdd(todoTitle);
+        }
+        continue;
+      }
+      if (line.includes('[[')) {
+        for (const link of extractWikilinks(line)) {
+          tryAdd(link);
+        }
+      }
+    }
+  }
+
+  for (const rawLink of parentTask.links) {
+    tryAdd(rawLink);
   }
 
   return ids;
@@ -303,7 +928,7 @@ export function getDirectLinkedTaskIds(
 
 /**
  * Exports an Agenda (either calculated TimelineSlots or ordered task IDs) into a standalone
- * Markdown file containing single-layer wikilinks (`- [[task-id|Title]]`).
+ * Markdown file containing single-layer wikilinks (`- [[task-id|Title]]`) and `links: [...]` in the head.
  * The exported file can be loaded back into Triage or Agenda later with zero file movement.
  */
 export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
@@ -316,6 +941,7 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
   const title = (options.title ?? defaultTitle).trim() || defaultTitle;
 
   const entryLines: string[] = [];
+  const exportedLinkIds: string[] = [];
   if (options.slots) {
     const stoneTag = translate('timeline.stoneTag');
     const doneTag = translate('timeline.doneTag');
@@ -325,6 +951,9 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
       }
       if (!includeDone && slot.task.status !== 'todo') {
         continue;
+      }
+      if (!exportedLinkIds.includes(slot.task.id)) {
+        exportedLinkIds.push(slot.task.id);
       }
       const check = slot.task.status === 'done' ? '- [x] ' : '- [ ] ';
       const wikilink = `[[${slot.task.id}|${slot.task.title}]]`;
@@ -343,6 +972,9 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
       const task = taskMap.get(id);
       if (!task || (!includeDone && task.status !== 'todo')) {
         continue;
+      }
+      if (!exportedLinkIds.includes(task.id)) {
+        exportedLinkIds.push(task.id);
       }
       const check = task.status === 'done' ? '- [x] ' : '- [ ] ';
       const wikilink = `[[${task.id}|${task.title}]]`;
@@ -363,6 +995,7 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
     `title: "${escapeYamlDoubleQuoted(title)}"`,
     `exportedAt: "${formatLocalIsoDateTime(exportedAt, timeOptions)}"`,
     `count: ${entryLines.length}`,
+    serializeYamlLinksInline(exportedLinkIds),
     '---',
     '',
     `# ${title}`,

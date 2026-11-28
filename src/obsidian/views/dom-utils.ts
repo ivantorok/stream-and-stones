@@ -121,6 +121,8 @@ export interface RendererHost {
   readonly mobile: MobileGestureSettings;
   readonly onOpenTask?: (taskId: string) => void | Promise<void>;
   readonly onExportAgenda?: () => void | Promise<unknown>;
+  /** Opens a Vault Markdown file picker and loads the chosen file into Triage or Agenda. */
+  readonly onLoadFile?: (targetPhase: 'triage' | 'agenda') => void | Promise<unknown>;
   readonly dom: RendererDomRefs;
 
   selectedIndex: number;

@@ -30,14 +30,23 @@ export {
   AGENDA_EXPORT_FRONTMATTER_TYPE,
   buildAgendaExportFilename,
   buildAgendaSnapshotFilename,
+  digestMarkdownForTasks,
   exportAgendaMarkdown,
   extractLinksFromMarkdown,
   extractSingleLayerLinkedTaskIds,
+  formatLinkFileLoadStatus,
   getDirectLinkedTaskIds,
   isAgendaExportMarkdown,
+  isLinkListMarkdown,
+  LINK_LIST_FRONTMATTER_TYPE,
+  upsertMarkdownFrontmatterLinks,
+  type DigestMarkdownOptions,
+  type DigestMarkdownResult,
   type ExportAgendaOptions,
   type ExtractSingleLayerOptions,
+  type LinkFileLoadStatus,
   type ParsedLinkFile,
+  type SemiPreparedFileInput,
   type SingleLayerLinkResult,
 } from './list-file.js';
 
@@ -56,8 +65,10 @@ export {
 
 export {
   extractWikilinks,
+  parseSemiPreparedTaskMarkdown,
   parseTaskMarkdown,
   serializeTaskMarkdown,
+  type ParseSemiPreparedTaskOptions,
 } from './parser.js';
 
 export {
@@ -65,7 +76,10 @@ export {
   createEmptyState,
   DEFAULT_MAX_HISTORY_SIZE,
   type CoreStateMachineOptions,
+  type DigestSubAgendaOptions,
+  type DigestSubAgendaResult,
   type EngineState,
+  type LoadFromLinkFileOptions,
   type QuickAddPlacement,
   type WorkflowPhase,
 } from './state.js';
