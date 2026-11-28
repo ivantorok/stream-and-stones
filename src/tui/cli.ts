@@ -22,7 +22,7 @@ function printHelp(): void {
       '  --dump-timeline         Print the current calculated Agenda timeline and exit',
       '  --json                  Emit JSON output (with --dump-timeline or --add)',
       '  --add <thought>         Capture a thought immediately into a flat .md file and exit',
-      '  --input <file.md>       Load single-layer wikilinks from a .md file into Agenda or Triage',
+      '  --input <file.md>       Digest Markdown file (wikilinks, checkboxes, agenda snapshots) into Agenda or Triage',
       '  --phase <triage|agenda> Target phase for --input (defaults to agenda)',
       '  --export-agenda <file>  Export the current Agenda timeline to a standalone .md file and exit',
       '  --config <file.json>    Load custom TUI settings (shortcuts, folders, tick interval)',

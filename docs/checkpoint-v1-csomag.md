@@ -1,6 +1,6 @@
 # Checkpoint v1 Csomag: Rendszerterv, Architektúra és Verifikált Specifikáció
 
-Ez a dokumentum a **Stream & Stones** rendszer kőbe vésett referenciapontja és élő architektúrális specifikációja. A kiinduló **Checkpoint v1 (Release Candidate 1)** matematikai és adatmodell-invariánsaira építve tükrözi a rendszer jelenlegi, élesben verifikált állapotát (**v0.1.5**, `kanban/done/001`–`070`, valamint az automatizált futási naplók alapján). *(Megjegyzés a `044` angol nyelvű kód- és dokumentációs szabványhoz: a kódbázis, UI, CLI, tesztek és felhasználói útmutatók 100%-ban angol nyelvűek; ez a kanonikus rendszerterv a szerző eredeti tervezési nyelvén, magyarul vezetett elsődleges architektúrális referencia.)*
+Ez a dokumentum a **Stream & Stones** rendszer kőbe vésett referenciapontja és élő architektúrális specifikációja. A kiinduló **Checkpoint v1 (Release Candidate 1)** matematikai és adatmodell-invariánsaira építve tükrözi a rendszer jelenlegi, élesben verifikált állapotát (**v0.1.7**, `kanban/done/001`–`080`, valamint az automatizált futási naplók alapján). *(Megjegyzés a `044` angol nyelvű kód- és dokumentációs szabványhoz: a kódbázis, UI, CLI, tesztek és felhasználói útmutatók 100%-ban angol nyelvűek; ez a kanonikus rendszerterv a szerző eredeti tervezési nyelvén, magyarul vezetett elsődleges architektúrális referencia.)*
 
 Célja, hogy teljes, önmagában megálló specifikációt és architektúrális védőhálót biztosítson mind emberi fejlesztők, mind AI kódoló ágensek számára, garantálva a determinisztikus működést és a regressziómentes továbbfejlesztést.
 
@@ -85,18 +85,23 @@ links: []                         # A törzsből kinyert wikilinkek deduplikált
   - A `resolveLinkedTask()` támogatja mind a közvetlen ID-kat, az útvonalas és `.md` végződésű wikilinkeket (`folder/task-id.md`), mind a törzsben lévő checkboxos és cím-alapú hivatkozásokat (`- [ ] [[Task Title]]`), determinisztikus rangsorolással (`exact case todo > exact case done > case-insensitive todo > case-insensitive done`) (`069`, `070`).
   - A kiszámított `linkedTodoCount` mezőt a `TaskSlot` közvetlenül hordozza (nincs másodlagos gráfbejárás rendereléskor).
 
-### 2.5 Egy-Fájlos Bemenet, Egységes Markdown Emésztés (Digestion) és Önálló Agenda Export (`src/core/list-file.ts`) (`045`, `048`, `052`, `061`, `063`, `076`, `077`)
-- **Egységes Markdown Emésztés Határpontokon (Unified Boundary Digestion, `077`):**
+### 2.5 Egy-Fájlos Bemenet, Egységes Markdown Emésztés (Digestion) és Önálló Agenda Export (`src/core/list-file.ts`) (`045`, `048`, `052`, `061`, `063`, `076`–`080`)
+- **Egységes Markdown Emésztés Határpontokon (Unified Boundary Digestion, `077`–`079`):**
   - Teljesítmény-okokból (mobil flash-I/O és hátteres óra-tickek védelme) a rendszer **nem** végez folyamatos törzs-emésztést minden háttér-fájlszkenneléskor (`loadTasks()`), hanem pontosan a két szándékolt felhasználói határponton futtatja a `digestMarkdownForTasks()` / `digestSubAgenda()` motort:
-    1. **Markdown fájl betöltésekor az Agenda (vagy Triage) nézetbe** (`loadFromLinkFile` / `loadInputFile`, az Agenda `Load .md file…` gombjával, `f`/`F` billentyűvel, Command Palette fájlválasztóval vagy CLI `--input` kapcsolóval), valamint
+    1. **Markdown fájl betöltésekor az Agenda (vagy Triage) nézetbe** (`loadFromLinkFile` / `loadInputFile`, az Agenda `Load .md file…` gombjával, `f`/`F` interaktív fuzzy választóval vagy parancssori `--input` kapcsolóval), valamint
     2. **Feladat megnyitásakor Al-agenda (Sub-Agenda) nézetre** (`openSubAgenda` / `digestSubAgenda`, `O` / `>` / `↳`).
-  - **Törzs (Body) és Fejléc (Head `links: [...]`) egységes értelmezése és szinkronizálása:**
+  - **Törzs (Body) és Fejléc (Head `links: [...]`) egységes értelmezése és szinkronizálása (`077`, `078`, `079`):**
     - A törzsben lévő sima Markdown teendő-sorok (`- [ ] Feladat címe` / `- [x] Kész feladat` wikilink nélkül) automatikusan feloldódnak meglévő feladatra (ID vagy cím szerint), vagy új lapos `.md` feladatként materializálódnak (`[x]` esetén `status: done`, `[ ]` esetén `status: todo`), a forrásfájl sora pedig helyben `- [ ] [[task-id|Feladat címe]]` formára frissül.
-    - A még nem létező vagy félig előkészített (frontmatter nélküli) `.md` fájlokra mutató checkboxos (`- [ ] [[Cél]]`) és al-agenda listás (`- [[Cél]]`) wikilinkek adoptálják és teljes YAML frontmatterrel látják el a meglévő félig kész `.md` fájlt, vagy létrehozzák az új feladatfájlt.
+    - A még nem létező vagy félig előkészített (frontmatter nélküli) `.md` fájlokra mutató checkboxos (`- [ ] [[Cél]]`) és al-agenda listás (`- [[Cél]]`) wikilinkek adoptálják és teljes YAML frontmatterrel látják el a meglévő félig kész `.md` fájlt, vagy létrehozzák az új feladatfájlt (`079`).
+    - A kódblokkokban (fenced code blocks ` ``` `) lévő hivatkozásokat a motor figyelmen kívül hagyja, megvédve a dokumentációs és példakódokat a véletlen feladatképzéstől (`079`).
     - A törzsből kinyert linkek (dokumentum-sorrendben) és a YAML frontmatter fejlécben (`links: [...]`) szereplő linkek veszteségmentesen egyesülnek (`deduplicate([...bodyLinks, ...frontmatterLinks])`), majd a frissített `links: [...]` lista visszaíródik a fájl YAML frontmatter **fejlécébe** (frontmatter nélküli listafájloknál `type: stream-and-stones-list` fejléccel).
-- **Egy-rétegű bemenet és Üres Betöltés Védelem (`045`, `076`):**
+    - A szülő feladat törzsében lévő `- [ ] [[Title]]` checkboxok automatikusan kétirányúan szinkronizálódnak az alfeladatok állapotváltozásával (`- [x] [[Title]]` ha az alfeladat kész, `- [ ]` ha újranyitják) (`073`).
+- **TUI Interaktív Fuzzy Markdown Fájlválasztó (`f` / `F`, `079`):**
+  - A TUI Agenda (`f`, `agenda.loadFile`) és Triage (`F`, `triage.loadFile`) nézetekben teljes funkcionalitású interaktív modális fájlválasztó áll rendelkezésre billentyűzet-navigációval (`↓`/`j`, `↑`/`k`), `Tab` kiegészítéssel, lekérdezés-szűréssel és rangsorolással (az `agenda-*.md` exportok prioritást élveznek legfrissebb dátum szerint).
+- **Egy-rétegű bemenet és Nem-Destruktív Üres Betöltés Védelem (`045`, `076`, `078`):**
   - Szigorúan **nem rekurzív** (egyrétegű), megőrzi a fájl sorrendjét. A tiszta `extractSingleLayerLinkedTaskIds()` alapértelmezetten (`includeDone: false`) kihagyja a `done` feladatokat, míg az exportált `type: stream-and-stones-agenda` fájlok Agenda nézetbe való visszatöltésekor (`loadFromLinkFile(..., 'agenda')`) alapértelmezetten tartalmazza a `done` feladatokat is (`includeDone: true`, `076`), hogy a korábbi napi agendák elvégzett elemei is láthatóak maradjanak `0m` időtartammal (`060`, `063`).
-  - Ha egy fájlból 0 feladat oldható fel (`taskIds.length === 0`), a nem-destruktív védőkorlát (`applied: false`) érintetlenül hagyja az aktuális Agenda/Triage állapotot, és diagnosztikai figyelmeztetést ad a feloldatlan linkek (`Tasks folder` tippel) és az átugrott `done` feladatok számáról (`formatLinkFileLoadStatus`, `076`).
+  - Ha egy fájlból 0 feladat oldható fel (`taskIds.length === 0`) vagy a fájl üres, a nem-destruktív védőkorlát (`applied: false`) **érintetlenül hagyja az aktuális Agenda/Triage állapotot**, megelőzve az üres törlést (`078`), és diagnosztikai figyelmeztetést ad a feloldatlan linkek (`Tasks folder` tippel) és az átugrott `done` feladatok számáról (`formatLinkFileLoadStatus`, `076`).
+  - CLI szinten a `--input` kapcsolóval betöltött fájl tartósan perzisztálódik a `stream-and-stones.md` munkaterület-állapotba (`078`).
 - **Önálló Agenda Export (`exportAgendaMarkdown`):**
   - Az aktuális Agenda vagy Al-agenda kiexportálható önálló Markdown fájlba `type: stream-and-stones-agenda` (`AGENDA_EXPORT_FRONTMATTER_TYPE`) és `links: [...]` frontmatterrel, valamint `- [ ] [[task-id|Title]]` / `- [x] [[task-id|Title]]` listaelemekkel (`includeDone: true` alapértelmezéssel a teljes napi pillanatképhez, `063`).
   - Alapértelmezett fájlnév (`buildAgendaExportFilename`): gyökérnél `agenda-YYYY-MM-DD.md`, al-agendánál `agenda-<slug>-YYYY-MM-DD.md`.
@@ -106,7 +111,10 @@ links: []                         # A törzsből kinyert wikilinkek deduplikált
 
 ## 3. A "Stream & Stones" (Patak és Kövek) Agenda Motor Szabályrendszere
 
-1. **Egységes Kártyaméret:** A feladatok grafikus megjelenítése a nézetben egységnyi méretű (nem naptár-szerűen nyújtott dobozok). Az időtartamot és a határokat numerikusan a rollup idő határozza meg.
+1. **Egységes Kártyaméret, Kezdési Idő Kijelzés és Címtördelés (`071`, `072`, `073`):**
+   - A feladatok grafikus megjelenítése a nézetben egységnyi méretű (nem naptár-szerűen nyújtott dobozok). Az időtartamot és a határokat numerikusan a rollup idő határozza meg.
+   - Az Agenda idővonal a kognitív terhelés minimalizálása érdekében **kizárólag a kezdési időpontot (`HH:MM`) jelzi ki** (`071`), felesleges és redundáns befejezési időintervallumok nélkül.
+   - A kiválasztott feladat címe keskeny terminálon vagy mobil nézetben automatikusan több sorba tördelődik (`072`), így a teljes cím levágás nélkül olvasható marad mind az Agendában, mind a Később (Later) fiókban és a TUI Triage kártyáján (`073`).
 2. **A Jelen Idő Primátusa:** A valós jelen idő (`now()`) folyamatosan folyik és minden elemet maga előtt tol. Ha egy Kő (`[STONE]`) `due` ideje a múltba kerül, a jelen idő azonnal eltolja azt is `now()`-ra.
 3. **Szigorú Sorrendtartás:** A folyékony (Liquid) feladatok sorrendje sérthetetlen; nincs Tetris-típusú előreugrás.
 4. **Teljes Átugrás és Ghost Elemek:**
@@ -174,10 +182,11 @@ A rendszer szigorúan leválasztott rétegekből épül fel, **zéró UI-keretre
 ### Rétegszabályok és Teljesítmény-Garanciák
 - **A Mag Szabálya (`tests/core/purity.test.ts` által kikényszerítve):** A `src/core/` nem tartalmazhat `import from 'obsidian'`, `node:*` / `fs` / `path` importot, sem globális böngésző/Node objektumokat (`window`, `document`, `process`).
 - **Angol nyelvű kódbázis + aktív IANA időzóna és i18n bővítési pontok (`044`, `067`, `070`):** A kód, UI, CLI és tesztek egységesen angol nyelvűek (`[TASK]`, `[STONE]`, `[GHOST]`). A `src/core/i18n.ts` (`DEFAULT_LOCALE = 'en'`, `EN_MESSAGES`, `createTranslator`) és a `src/core/time.ts` (`DEFAULT_TIME_ZONE = 'local'`, `getDateParts`, `isValidTimeZone`, `parseTimestampInTimeZone`, `TimeFormatOptions`) központi IANA időzóna-kezelést biztosít (`Intl.DateTimeFormat`) végponttól végpontig a Core, TUI és Obsidian rétegekben.
-- **Adapter & Sync teljesítmény (`022`, `028`, `029`, `032`, `035`, `052`, `055`, `062`):**
+- **Adapter & Sync teljesítmény (`022`, `028`, `029`, `032`, `035`, `052`, `055`, `062`, `074`, `075`):**
   - Stat-gated `O(changed)` fájlolvasás és exportált Agenda cache (`task: null`) a felesleges mobil flash-I/O elkerülésére.
   - Self-write és self-delete echo-szűrés mind `FsTaskRepository` (`fs.watch`), mind `ObsidianVaultRepository` (`VaultSyncController`) oldalon; sorosított `VaultSync` újratöltések.
   - `PersistentEngine`: párhuzamos (`Promise.all`) task `.md` és `stream-and-stones.md` írás (debounced `metaDebounceMs` opcióval) + szinkron `onMutated` callback, így az `ObsidianViewModel` `< 1 ms` alatt frissíti a DOM-ot még `4×` lassított CPU és `10 ms` Android Capacitor flash-késleltetés mellett is.
+  - Függőben lévő debounced metaírások (`stream-and-stones.md`) biztonságos ürítése (`flushPendingMetaWrites`) TUI kilépéskor, munkamappák váltásakor és vegyes feladatmódosításoknál (`074`, `075`).
 - **Obsidian Desktop & Mobile UI architektúra (`013`, `019`, `025`, `034`, `050`, `052`, `055`, `058`, `059`, `065`, `068`):**
   - Fázisokra bontott nézetmodulok (`views/{phase-dump,phase-triage,phase-agenda,overlays,keyboard,dom-utils}.ts`).
   - Kétlépcsős `O(1)` derived `(state, minuteMs, timeZone)` + snapshot memoizálás, in-place DOM óra/Ghost frissítések, `O(N)` lineáris Agenda kártya render (`nowOrderSet`), inaktív nézeteknél tick kihagyás, rögzített fejléc és lábléc görgethető `.sns-body` mellett.
@@ -194,7 +203,7 @@ A rendszer szigorúan leválasztott rétegekből épül fel, **zéró UI-keretre
 A TUI (`src/tui/settings.ts`, `--config`, `--init-settings`, `--show-settings`) és az Obsidian Plugin (`StreamAndStonesSettingTab`) közös, tiszta sémára (`CoreSettings`, `sanitizeCoreSettings`) épül (`047`, `048`, `049`, `051`):
 
 - **Munkaterület és Alapok:** `homeFolder` (Obsidian `tasksFolder` alias kompatibilitással), `exportFolder`, `locale` (`'en'`), `timeZone` (`'local'` vagy tetszőleges érvényes IANA zóna, pl. `'America/New_York'`), `tickIntervalMs` (`1000–300000`, alap: `5000`), `defaultDurationMinutes` (`1–1440`, alap: `30`).
-- **Billentyűzet (`KeybindingMap` — 43 `ControlActionId`):** Minden navigációs, fázisváltó, Triage, Agenda, Later, Sub-Agenda, export/betöltés, kész feladatok takarítása (`agenda.clearDone`: `X`) és Undo/Redo művelet szabadon átköthető; a módosított billentyűk dinamikusan megjelennek a gombokon, lábléc-tippekben és Help overlay-ekben (`formatActionKeyLabel`).
+- **Billentyűzet (`KeybindingMap` — 44 `ControlActionId`):** Minden navigációs, fázisváltó, Triage, Agenda, Later, Sub-Agenda, export/betöltés (`agenda.loadFile`: `f`, `triage.loadFile`: `F`), kész feladatok takarítása (`agenda.clearDone`: `X`) és Undo/Redo művelet szabadon átköthető; a módosított billentyűk dinamikusan megjelennek a gombokon, lábléc-tippekben és Help overlay-ekben (`formatActionKeyLabel`).
 - **Desktop Egér (`MouseControlSettings`):** `titleClickAction` (`open-edit` | `open-sub-agenda` | `select-only`), `titleDoubleClickAction` (`open-edit` | `open-sub-agenda` | `rename` | `none`), `middleClickAction` (`open-sub-agenda` | `open-edit` | `done` | `none`), `timeClickAction` (`set-stone-time` | `toggle-stone` | `none`), `enableHoverActions`.
 - **Mobil Gesztusok (`MobileGestureSettings`):** `swipeThresholdPx` (`24–300`, alap: `72`), `swipeRightAction` / `swipeLeftAction` (`now` | `later` | `done` | `none`), `touchEdgeGuardPx` (`0–100`, alap: `24`), `dragStartSlopPx` (`2–32`, alap: `6`), `twoTapTitleOpen` (`true`), `tapTitleAction` (`open-edit` | `open-sub-agenda`), `agendaSwipeRightAction` (`done` | `remove` | `defer` | `toggle-stone` | `open-sub-agenda` | `quick-add` | `menu` | `none`, alap: `'done'`), `agendaSwipeLeftAction` (alap: `'remove'`), `agendaLongPressAction` (`menu` | `done` | `toggle-stone` | `rename` | `open-sub-agenda` | `quick-add` | `none`, alap: `'menu'`).
 
@@ -244,7 +253,7 @@ export function calculateTimeline(
   5. **On-Device Mobil Benchmark (`src/obsidian/mobile-benchmark.ts`, `057`):** Valódi telefonon futtatható `stream-and-stones:run-mobile-benchmark` parancs (és Settings gomb), amely izolált `_sns_mobile_bench_*` mappában méri a tényleges Android/iOS flash-I/O és UI késleltetést + DOM geometriát, takarít, és kiírja a `StreamAndStones-Mobile-Report.md` riportot a Vaultba.
 
 ### 6.3 Folyamatos Kiadás Mobilra (Obsidian BRAT) (`053`)
-- `npm run release:brat` (`scripts/release-brat.mjs`) és `.github/workflows/release.yml`: szinkronban tartja a `package.json`, a gyökér `manifest.json`, az `obsidian/manifest.json` és a `versions.json` fájlokat, validálja a 3 BRAT csatolmányt (`main.js`, `manifest.json`, `styles.css`, `isDesktopOnly: false`), és publikálja a GitHub Release-t (aktuális kiadások: `0.1.1`, `0.1.2`, `0.1.3`, `0.1.4`, `0.1.5`).
+- `npm run release:brat` (`scripts/release-brat.mjs`) és `.github/workflows/release.yml`: szinkronban tartja a `package.json`, a gyökér `manifest.json`, az `obsidian/manifest.json` és a `versions.json` fájlokat, validálja a 3 BRAT csatolmányt (`main.js`, `manifest.json`, `styles.css`, `isDesktopOnly: false`), és publikálja a GitHub Release-t (aktuális kiadások: `0.1.1`, `0.1.2`, `0.1.3`, `0.1.4`, `0.1.5`, `0.1.6`, `0.1.7`).
 
 ---
 
