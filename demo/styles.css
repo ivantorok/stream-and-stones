@@ -928,13 +928,15 @@
   opacity: 0;
 }
 
-.sns-root.sns-no-hover-actions .sns-slot-card:hover:not(.is-editing) .sns-slot-actions {
-  opacity: 0;
-  pointer-events: none;
-}
+@media (hover: hover) and (pointer: fine) {
+  body:not(.is-mobile) .sns-root.sns-no-hover-actions .sns-slot-card:hover:not(.is-editing) .sns-slot-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
 
-.sns-root.sns-no-hover-actions .sns-slot-card:hover:not(.is-editing) .sns-slot-duration {
-  opacity: 1;
+  body:not(.is-mobile) .sns-root.sns-no-hover-actions .sns-slot-card:hover:not(.is-editing) .sns-slot-duration {
+    opacity: 1;
+  }
 }
 
 .sns-slot-card.is-editing .sns-slot-actions {
@@ -1449,18 +1451,30 @@ body.is-phone:not(.is-hidden-nav) .sns-help-backdrop {
     gap: 7px;
   }
 
-  body.is-mobile .sns-slot-card.is-selected .sns-slot-actions,
-  .sns-slot-card.is-selected .sns-slot-actions {
+  body.is-mobile .sns-slot-card.is-selected .sns-slot-actions {
     gap: 6px;
     flex-wrap: nowrap;
   }
 
-  body.is-mobile .sns-slot-card.is-selected .sns-slot-actions button.sns-icon-btn,
-  .sns-slot-card.is-selected .sns-slot-actions button.sns-icon-btn {
+  body.is-mobile .sns-slot-card.is-selected .sns-slot-actions button.sns-icon-btn {
     min-width: 44px;
     min-height: 38px;
     padding: 4px 6px;
     font-size: 1.05em;
+  }
+
+  @media (hover: none) and (pointer: coarse) {
+    .sns-slot-card.is-selected .sns-slot-actions {
+      gap: 6px;
+      flex-wrap: nowrap;
+    }
+
+    .sns-slot-card.is-selected .sns-slot-actions button.sns-icon-btn {
+      min-width: 44px;
+      min-height: 38px;
+      padding: 4px 6px;
+      font-size: 1.05em;
+    }
   }
 
   .sns-slot-card.is-editing .sns-slot-main {

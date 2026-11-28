@@ -642,6 +642,27 @@ export class StreamAndStonesViewRenderer {
     }
   }
 
+  /**
+   * Dismisses transient drawers/overlays/editors when navigating via Command Palette
+   * (e.g. Open Phase 1/2/3 or Load Markdown file) so the target phase is never hidden behind Later/Help.
+   */
+  dismissOverlaysForNavigation(rerender = false): void {
+    const hadOverlay =
+      this.laterDrawerOpen ||
+      this.helpOpen ||
+      this.searchQuery.length > 0 ||
+      this.hasOpenInlineEditor();
+    this.laterDrawerOpen = false;
+    this.helpOpen = false;
+    this.searchQuery = '';
+    this.dumpNormalMode = false;
+    this.clearInlineEditors();
+    this.pendingFocusTarget = 'root';
+    if (rerender && hadOverlay && !this.disposed) {
+      this.render(this.viewModel.getSnapshot());
+    }
+  }
+
   private selectSlotAt(index: number, snapshot: ObsidianViewSnapshot): void {
     if (snapshot.timeline.length === 0) {
       return;
@@ -650,6 +671,14 @@ export class StreamAndStonesViewRenderer {
     const clamped = Math.max(0, Math.min(snapshot.timeline.length - 1, index));
     this.selectedIndex = clamped;
     this.selectedSlotKey = slotKey(snapshot.timeline[clamped]!);
+
+    if (this.laterDrawerOpen) {
+      this.laterDrawerOpen = false;
+      this.clearInlineEditors();
+      this.pendingFocusTarget = 'root';
+      this.render(snapshot);
+      return;
+    }
 
     if (this.hasOpenInlineEditor()) {
       this.clearInlineEditors();
@@ -751,6 +780,7 @@ export class StreamAndStonesViewRenderer {
   }
 
   private openAnchorEditor(slot: ObsidianTaskSlotView): void {
+    this.laterDrawerOpen = false;
     this.clearInlineEditors();
     this.anchoringTaskId = slot.task.id;
     this.anchorDraft = slot.startFormatted;
@@ -761,6 +791,9 @@ export class StreamAndStonesViewRenderer {
   }
 
   private openRenameEditorForTask(task: TaskNode, selectAgendaSlot = false): void {
+    if (selectAgendaSlot) {
+      this.laterDrawerOpen = false;
+    }
     this.clearInlineEditors();
     this.renamingTaskId = task.id;
     this.renameDraft = task.title;
@@ -776,8 +809,16 @@ export class StreamAndStonesViewRenderer {
   }
 
   private openTaskMenu(slot: ObsidianTaskSlotView, pos?: { x: number; y: number }): void {
-    const isDone = slot.task.status === 'done';
-    const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(slot.task.id);
+    const resolveFreshSlot = (): ObsidianTaskSlotView => {
+      const snap = this.viewModel.getSnapshot();
+      const found = snap.timeline.find(
+        (s): s is ObsidianTaskSlotView => s.kind === 'task' && s.task.id === slot.task.id,
+      );
+      return found ?? slot;
+    };
+    const liveSlot = resolveFreshSlot();
+    const isDone = liveSlot.task.status === 'done';
+    const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(liveSlot.task.id);
     const actions: TaskMenuAction[] = [
       {
         id: 'toggle-done',
@@ -785,23 +826,25 @@ export class StreamAndStonesViewRenderer {
         icon: isDone ? 'rotate-ccw' : 'check',
         action: () => {
           this.clearInlineEditors();
-          this.selectedSlotKey = `task:${slot.task.id}`;
+          this.selectedSlotKey = `task:${liveSlot.task.id}`;
           this.pendingFocusTarget = 'root';
-          this.runAsync(() => this.viewModel.setTaskStatus(slot.task.id, isDone ? 'todo' : 'done'));
+          this.runAsync(() =>
+            this.viewModel.setTaskStatus(liveSlot.task.id, isDone ? 'todo' : 'done'),
+          );
         },
       },
       {
         id: 'toggle-stone',
-        label: slot.anchored ? 'Unanchor back to liquid' : 'Anchor as Stone',
-        icon: slot.anchored ? 'sun' : 'anchor',
+        label: liveSlot.anchored ? 'Unanchor back to liquid' : 'Anchor as Stone',
+        icon: liveSlot.anchored ? 'sun' : 'anchor',
         action: () => {
           this.clearInlineEditors();
-          this.selectedSlotKey = `task:${slot.task.id}`;
+          this.selectedSlotKey = `task:${liveSlot.task.id}`;
           this.pendingFocusTarget = 'root';
-          if (slot.anchored) {
-            this.runAsync(() => this.viewModel.unanchorStone(slot.task.id));
+          if (liveSlot.anchored) {
+            this.runAsync(() => this.viewModel.unanchorStone(liveSlot.task.id));
           } else {
-            this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
+            this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(liveSlot.task.id));
           }
         },
       },
@@ -810,7 +853,7 @@ export class StreamAndStonesViewRenderer {
         label: 'Set Stone time…',
         icon: 'clock',
         action: () => {
-          this.openAnchorEditor(slot);
+          this.openAnchorEditor(resolveFreshSlot());
         },
       },
       {
@@ -818,7 +861,7 @@ export class StreamAndStonesViewRenderer {
         label: 'Open sub-agenda',
         icon: 'folder-tree',
         action: () => {
-          this.openSubAgenda(slot.task.id);
+          this.openSubAgenda(liveSlot.task.id);
         },
       },
       {
@@ -826,11 +869,12 @@ export class StreamAndStonesViewRenderer {
         label: 'Add task below…',
         icon: 'plus',
         action: () => {
+          this.laterDrawerOpen = false;
           this.clearInlineEditors();
-          this.selectedSlotKey = `task:${slot.task.id}`;
+          this.selectedSlotKey = `task:${liveSlot.task.id}`;
           const fresh = this.viewModel.getSnapshot();
           const idx = fresh.timeline.findIndex(
-            (s) => s.kind === 'task' && s.task.id === slot.task.id,
+            (s) => s.kind === 'task' && s.task.id === liveSlot.task.id,
           );
           if (idx !== -1) {
             this.selectSlotAt(idx, fresh);
@@ -1017,14 +1061,26 @@ export class StreamAndStonesViewRenderer {
     // bail out so the orphaned editor is dismissed cleanly instead of letting Enter fail on a missing task.
     const inlineEditorTargetMissing =
       (this.anchoringTaskId !== null &&
-        !snapshot.timeline.some(
-          (slot) => slot.kind === 'task' && slot.task.id === this.anchoringTaskId,
+        !(
+          snapshot.phase === 'agenda' &&
+          !this.laterDrawerOpen &&
+          snapshot.timeline.some(
+            (slot) => slot.kind === 'task' && slot.task.id === this.anchoringTaskId,
+          )
         )) ||
       (this.renamingTaskId !== null &&
-        !snapshot.timeline.some(
-          (slot) => slot.kind === 'task' && slot.task.id === this.renamingTaskId,
+        !(
+          snapshot.phase === 'agenda' &&
+          !this.laterDrawerOpen &&
+          snapshot.timeline.some(
+            (slot) => slot.kind === 'task' && slot.task.id === this.renamingTaskId,
+          )
         ) &&
-        snapshot.triageCard?.id !== this.renamingTaskId &&
+        !(
+          snapshot.phase === 'triage' &&
+          !this.laterDrawerOpen &&
+          snapshot.triageCard?.id === this.renamingTaskId
+        ) &&
         !(
           this.laterDrawerOpen &&
           snapshot.laterTasks.some((task) => task.id === this.renamingTaskId)
@@ -1154,11 +1210,22 @@ export class StreamAndStonesViewRenderer {
 
     this.syncSelection(snapshot);
 
-    // Clear stale inline editors if their target disappeared
+    // Clear stale inline editors if their target disappeared or phase changed externally
+    if (
+      this.dom.lastRenderedPhase !== null &&
+      this.dom.lastRenderedPhase !== snapshot.phase &&
+      this.appendOpen
+    ) {
+      this.appendOpen = false;
+      this.appendDraft = '';
+    }
     if (this.anchoringTaskId) {
-      const exists = snapshot.timeline.some(
-        (slot) => slot.kind === 'task' && slot.task.id === this.anchoringTaskId,
-      );
+      const exists =
+        snapshot.phase === 'agenda' &&
+        !this.laterDrawerOpen &&
+        snapshot.timeline.some(
+          (slot) => slot.kind === 'task' && slot.task.id === this.anchoringTaskId,
+        );
       if (!exists) {
         this.anchoringTaskId = null;
         this.anchorDraft = '';
@@ -1166,10 +1233,16 @@ export class StreamAndStonesViewRenderer {
       }
     }
     if (this.renamingTaskId) {
-      const existsInTimeline = snapshot.timeline.some(
-        (slot) => slot.kind === 'task' && slot.task.id === this.renamingTaskId,
-      );
-      const existsInTriage = snapshot.triageCard?.id === this.renamingTaskId;
+      const existsInTimeline =
+        snapshot.phase === 'agenda' &&
+        !this.laterDrawerOpen &&
+        snapshot.timeline.some(
+          (slot) => slot.kind === 'task' && slot.task.id === this.renamingTaskId,
+        );
+      const existsInTriage =
+        snapshot.phase === 'triage' &&
+        !this.laterDrawerOpen &&
+        snapshot.triageCard?.id === this.renamingTaskId;
       const existsInLater =
         this.laterDrawerOpen &&
         snapshot.laterTasks.some((task) => task.id === this.renamingTaskId);

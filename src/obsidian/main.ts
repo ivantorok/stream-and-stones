@@ -172,6 +172,14 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
     }
   }
 
+  dispose(): void {
+    if (this.folderDebounceTimer !== null) {
+      clearTimeout(this.folderDebounceTimer);
+      this.folderDebounceTimer = null;
+    }
+    this.pendingTasksFolder = null;
+  }
+
   display(): void {
     this.hide();
     const { containerEl } = this;
@@ -446,6 +454,9 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .setPlaceholder(String(DEFAULT_OBSIDIAN_SETTINGS.mobile.touchEdgeGuardPx))
           .setValue(String(this.controller.settings.mobile.touchEdgeGuardPx))
           .onChange(async (value) => {
+            if (value.trim().length === 0) {
+              return;
+            }
             const parsed = Number(value);
             if (Number.isFinite(parsed)) {
               await this.controller.updateSettings({
@@ -632,6 +643,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
 
 export default class StreamAndStonesPlugin extends Plugin {
   public controller!: StreamAndStonesPluginController;
+  private settingTab: StreamAndStonesSettingTab | null = null;
   private visibilityListener: (() => void) | null = null;
   private pageHideListener: (() => void) | null = null;
   private blurListener: (() => void) | null = null;
@@ -885,10 +897,13 @@ export default class StreamAndStonesPlugin extends Plugin {
       },
     });
 
-    this.addSettingTab(new StreamAndStonesSettingTab(this.app, this, this.controller));
+    this.settingTab = new StreamAndStonesSettingTab(this.app, this, this.controller);
+    this.addSettingTab(this.settingTab);
   }
 
   onunload(): void {
+    this.settingTab?.dispose();
+    this.settingTab = null;
     if (this.visibilityListener && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visibilityListener);
       this.visibilityListener = null;

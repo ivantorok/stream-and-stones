@@ -202,11 +202,16 @@ export class ObsidianViewModel {
   }
 
   private pruneSubAgendaStack(state: EngineState = this.engine.state): void {
-    while (
-      this.subAgendaStack.length > 0 &&
-      !state.tasks[this.subAgendaStack[this.subAgendaStack.length - 1]!]
-    ) {
-      this.subAgendaStack.pop();
+    if (this.subAgendaStack.length === 0) {
+      return;
+    }
+    if (state.phase !== 'agenda') {
+      this.subAgendaStack = [];
+      return;
+    }
+    const missingIdx = this.subAgendaStack.findIndex((id) => !state.tasks[id]);
+    if (missingIdx !== -1) {
+      this.subAgendaStack = this.subAgendaStack.slice(0, missingIdx);
     }
   }
 
@@ -493,7 +498,8 @@ export class ObsidianViewModel {
   }
 
   async finishDump(): Promise<void> {
-    this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+    this.triageBaselineNowIds =
+      this.engine.state.triageQueue.length > 0 ? [...this.engine.state.nowOrder] : null;
     this.pendingTriagePrompt = null;
     let emitted = false;
     await this.engine.finishDump(() => {
@@ -535,12 +541,15 @@ export class ObsidianViewModel {
     }
   }
 
-  async triageDecision(decision: 'now' | 'later'): Promise<void> {
-    this.initTriageTracking();
+  async triageDecision(decision: 'now' | 'later', expectedTaskId?: string): Promise<boolean> {
     const topId = this.engine.state.triageQueue[0];
     if (!topId) {
-      return;
+      return false;
     }
+    if (expectedTaskId !== undefined && topId !== expectedTaskId) {
+      return false;
+    }
+    this.initTriageTracking();
     const title = this.engine.state.tasks[topId]?.title ?? topId;
     let emitted = false;
     await this.engine.triageNext(decision, () => {
@@ -554,6 +563,7 @@ export class ObsidianViewModel {
       this.setStatus(decision === 'now' ? `→ Now: "${title}"` : `← Later: "${title}"`);
       this.emit();
     }
+    return true;
   }
 
   async handleSwipeEnd(
@@ -1071,10 +1081,12 @@ export class ObsidianViewModel {
     let emitted = false;
     await this.engine.undo(() => {
       emitted = true;
+      this.pruneSubAgendaStack();
       this.setStatus('Undid last action.');
       this.emit();
     });
     if (!emitted) {
+      this.pruneSubAgendaStack();
       this.setStatus('Undid last action.');
       this.emit();
     }
@@ -1089,10 +1101,12 @@ export class ObsidianViewModel {
     let emitted = false;
     await this.engine.redo(() => {
       emitted = true;
+      this.pruneSubAgendaStack();
       this.setStatus('Redid action.');
       this.emit();
     });
     if (!emitted) {
+      this.pruneSubAgendaStack();
       this.setStatus('Redid action.');
       this.emit();
     }
@@ -1161,6 +1175,7 @@ export class ObsidianViewModel {
       warnings.length !== prevWarnings.length ||
       warnings.some((w, idx) => w !== prevWarnings[idx]);
     if (changed) {
+      this.pruneSubAgendaStack();
       if (this.pendingTriagePrompt !== null) {
         this.pendingTriagePrompt = null;
         this.triageBaselineNowIds = null;

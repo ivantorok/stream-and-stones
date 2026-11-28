@@ -76,6 +76,8 @@ export class StreamAndStonesPluginController {
   private readonly mountedViews = new Set<StreamAndStonesViewRenderer>();
   private unloaded = false;
   private layoutReady = false;
+  private workspaceInitSeq = 0;
+  private workspaceInitQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: PluginControllerOptions) {}
 
@@ -137,45 +139,58 @@ export class StreamAndStonesPluginController {
     }
   }
 
-  private async initializeWorkspace(): Promise<void> {
-    if (this._syncController) {
-      this._syncController.dispose();
-      this._syncController = null;
-    }
-    if (this._engine) {
-      await this._engine.flush().catch(() => {});
-    }
+  private initializeWorkspace(): Promise<void> {
+    const seq = ++this.workspaceInitSeq;
+    const runInit = async (): Promise<void> => {
+      if (this.unloaded || seq !== this.workspaceInitSeq) {
+        return;
+      }
+      if (this._syncController) {
+        this._syncController.dispose();
+        this._syncController = null;
+      }
+      if (this._engine) {
+        await this._engine.flush().catch(() => {});
+      }
+      if (this.unloaded || seq !== this.workspaceInitSeq) {
+        return;
+      }
 
-    const repo = new ObsidianVaultRepository(this.options.vault, this._settings.tasksFolder);
-    const { engine, warnings } = await PersistentEngine.open(repo, {
-      idGenerator: this.options.idGenerator,
-      defaultDurationMinutes: this._settings.defaultDurationMinutes,
-      timeZone: this._settings.timeZone,
-      metaDebounceMs: 350,
-      metaMaxWaitMs: 1_000,
-    });
-    if (this.unloaded) {
-      return;
-    }
-    const vm = new ObsidianViewModel(engine, {
-      nowFn: this.options.nowFn,
-      initialWarnings: warnings,
-    });
-    const sync = new VaultSyncController(this.options.vault, repo, vm, {
-      debounceMs: this.options.syncDebounceMs,
-    });
-    if (this.layoutReady) {
-      sync.start();
-    }
+      const repo = new ObsidianVaultRepository(this.options.vault, this._settings.tasksFolder);
+      const { engine, warnings } = await PersistentEngine.open(repo, {
+        idGenerator: this.options.idGenerator,
+        defaultDurationMinutes: this._settings.defaultDurationMinutes,
+        timeZone: this._settings.timeZone,
+        metaDebounceMs: 350,
+        metaMaxWaitMs: 1_000,
+      });
+      if (this.unloaded || seq !== this.workspaceInitSeq) {
+        return;
+      }
+      const vm = new ObsidianViewModel(engine, {
+        nowFn: this.options.nowFn,
+        initialWarnings: warnings,
+      });
+      const sync = new VaultSyncController(this.options.vault, repo, vm, {
+        debounceMs: this.options.syncDebounceMs,
+      });
+      if (this.layoutReady) {
+        sync.start();
+      }
 
-    this._repository = repo;
-    this._engine = engine;
-    this._viewModel = vm;
-    this._syncController = sync;
+      this._repository = repo;
+      this._engine = engine;
+      this._viewModel = vm;
+      this._syncController = sync;
 
-    for (const view of this.mountedViews) {
-      view.rebindViewModel(vm);
-    }
+      for (const view of this.mountedViews) {
+        view.rebindViewModel(vm);
+      }
+    };
+
+    const next = this.workspaceInitQueue.then(runInit, runInit);
+    this.workspaceInitQueue = next.catch(() => {});
+    return next;
   }
 
   private restartTickTimer(): void {
@@ -215,6 +230,9 @@ export class StreamAndStonesPluginController {
   }
 
   async updateSettings(patch: Partial<ObsidianPluginSettings>): Promise<ObsidianPluginSettings> {
+    if (this.unloaded) {
+      return this._settings;
+    }
     const prev = this._settings;
     const mergedMobile = {
       ...prev.mobile,
@@ -317,6 +335,9 @@ export class StreamAndStonesPluginController {
   }
 
   async openPhase(phase: WorkflowPhase): Promise<void> {
+    for (const view of this.mountedViews) {
+      view.dismissOverlaysForNavigation();
+    }
     await this.viewModel.setPhase(phase);
   }
 
@@ -362,7 +383,13 @@ export class StreamAndStonesPluginController {
     targetPhase: 'triage' | 'agenda',
   ): Promise<SingleLayerLinkResult> {
     const { vaultPath: resolvedPath, content } = await this.repository.readMarkdownFile(vaultPath);
-    return this.viewModel.loadFromLinkFile(content, targetPhase, resolvedPath);
+    const result = await this.viewModel.loadFromLinkFile(content, targetPhase, resolvedPath);
+    if (result.applied !== false) {
+      for (const view of this.mountedViews) {
+        view.dismissOverlaysForNavigation(true);
+      }
+    }
+    return result;
   }
 
   /**

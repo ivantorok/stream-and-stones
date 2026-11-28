@@ -142,14 +142,9 @@
     }
     return { year, month, day, hours, minutes };
   }
-  function floorToMinute(date, options) {
-    const tz = options?.timeZone;
-    if (!tz || tz === "local") {
-      const parts = getDateParts(date);
-      return new Date(parts.year, parts.month - 1, parts.day, parts.hours, parts.minutes, 0, 0);
-    }
+  function floorToMinute(date, _options) {
     const ms = date.getTime();
-    return new Date(ms - ms % 6e4);
+    return new Date(Math.floor(ms / 6e4) * 6e4);
   }
   function formatHHMM(date, options) {
     const parts = getDateParts(date, options);
@@ -161,6 +156,29 @@
   }
   function formatLocalIsoDateTime(date, options) {
     return `${formatLocalIsoDate(date, options)}T${formatHHMM(date, options)}:00`;
+  }
+  function isValidCalendarDate(year, month, day) {
+    if (month < 1 || month > 12 || day < 1 || day > 31) {
+      return false;
+    }
+    const verify = new Date(Date.UTC(year, month - 1, day));
+    return verify.getUTCFullYear() === year && verify.getUTCMonth() === month - 1 && verify.getUTCDate() === day;
+  }
+  function isValidIsoTimestamp(raw) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || Number.isNaN(Date.parse(trimmed))) {
+      return false;
+    }
+    const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/);
+    if (ymdMatch) {
+      const year = Number(ymdMatch[1]);
+      const month = Number(ymdMatch[2]);
+      const day = Number(ymdMatch[3]);
+      if (!isValidCalendarDate(year, month, day)) {
+        return false;
+      }
+    }
+    return true;
   }
   function parseDueInput(raw, referenceDate, options) {
     const trimmed = raw.trim();
@@ -182,18 +200,22 @@
     if (!isoDateTimeMatch || Number.isNaN(Date.parse(trimmed))) {
       throw new Error(t("error.invalidDue", { input: trimmed }));
     }
+    const year = Number(isoDateTimeMatch[1]);
     const month = Number(isoDateTimeMatch[2]);
     const day = Number(isoDateTimeMatch[3]);
     const hours = Number(isoDateTimeMatch[4]);
     const minutes = Number(isoDateTimeMatch[5]);
     const seconds = isoDateTimeMatch[6] !== void 0 ? Number(isoDateTimeMatch[6]) : 0;
-    if (month < 1 || month > 12 || day < 1 || day > 31 || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
+    if (!isValidCalendarDate(year, month, day) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
       throw new Error(t("error.invalidDue", { input: trimmed }));
     }
     return trimmed;
   }
   function parseTimestampInTimeZone(raw, options) {
     const trimmed = raw.trim();
+    if (!isValidIsoTimestamp(trimmed)) {
+      return Number.NaN;
+    }
     const tz = options?.timeZone;
     if (!tz || tz === DEFAULT_TIME_ZONE) {
       return Date.parse(trimmed);
@@ -202,7 +224,7 @@
       return Date.parse(trimmed);
     }
     const match = trimmed.match(
-      /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/
+      /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/
     );
     if (!match) {
       return Date.parse(trimmed);
@@ -213,15 +235,11 @@
     const hours = Number(match[4]);
     const minutes = Number(match[5]);
     const seconds = match[6] !== void 0 ? Number(match[6]) : 0;
-    const ms = match[7] !== void 0 ? Number(match[7].padEnd(3, "0")) : 0;
-    if (month < 1 || month > 12 || day < 1 || day > 31 || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
+    const ms = match[7] !== void 0 ? Number(match[7].slice(0, 3).padEnd(3, "0")) : 0;
+    if (!isValidCalendarDate(year, month, day) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
       return Number.NaN;
     }
     const targetWallUtc = Date.UTC(year, month - 1, day, hours, minutes, seconds, ms);
-    const verifyCalendar = new Date(targetWallUtc);
-    if (verifyCalendar.getUTCFullYear() !== year || verifyCalendar.getUTCMonth() !== month - 1 || verifyCalendar.getUTCDate() !== day) {
-      return Number.NaN;
-    }
     let instantMs = targetWallUtc;
     for (let i = 0; i < 3; i++) {
       const parts = getDateParts(new Date(instantMs), options);
@@ -341,7 +359,39 @@
     }
     return map;
   }
-  function resolveLinkedTask(link, taskMap) {
+  function buildTaskLinkIndex(taskMap) {
+    const byExactTitle = /* @__PURE__ */ new Map();
+    const byLowerTitle = /* @__PURE__ */ new Map();
+    let order = 0;
+    for (const task of taskMap.values()) {
+      const idx = order++;
+      const existingExact = byExactTitle.get(task.title);
+      if (!existingExact || existingExact.task.status !== "todo" && task.status === "todo") {
+        byExactTitle.set(task.title, { task, order: idx });
+      }
+      const lowerTitle = task.title.toLowerCase();
+      const existingLower = byLowerTitle.get(lowerTitle);
+      if (!existingLower || existingLower.task.status !== "todo" && task.status === "todo") {
+        byLowerTitle.set(lowerTitle, { task, order: idx });
+      }
+    }
+    return {
+      byId: taskMap,
+      byExactTitle,
+      byLowerTitle
+    };
+  }
+  function pickHigherScoredCandidate(a, b) {
+    if (!a) return b?.task;
+    if (!b) return a.task;
+    const aTodo = a.task.status === "todo" ? 1 : 0;
+    const bTodo = b.task.status === "todo" ? 1 : 0;
+    if (aTodo !== bTodo) {
+      return aTodo > bTodo ? a.task : b.task;
+    }
+    return a.order <= b.order ? a.task : b.task;
+  }
+  function resolveLinkedTask(link, taskMap, linkIndex) {
     const direct = taskMap.get(link);
     if (direct) {
       return direct;
@@ -364,6 +414,17 @@
     const trimmedCandidate = candidate.trim();
     const lowerLink = trimmedLink.toLowerCase();
     const lowerCandidate = trimmedCandidate.toLowerCase();
+    if (linkIndex) {
+      const exactA = trimmedLink.length > 0 ? linkIndex.byExactTitle.get(trimmedLink) : void 0;
+      const exactB = trimmedCandidate.length > 0 && trimmedCandidate !== trimmedLink ? linkIndex.byExactTitle.get(trimmedCandidate) : void 0;
+      const exactMatch = pickHigherScoredCandidate(exactA, exactB);
+      if (exactMatch) {
+        return exactMatch;
+      }
+      const ciA = lowerLink.length > 0 ? linkIndex.byLowerTitle.get(lowerLink) : void 0;
+      const ciB = lowerCandidate.length > 0 && lowerCandidate !== lowerLink ? linkIndex.byLowerTitle.get(lowerCandidate) : void 0;
+      return pickHigherScoredCandidate(ciA, ciB);
+    }
     if (lowerLink.length > 0 || lowerCandidate.length > 0) {
       let bestTask;
       let bestScore = 0;
@@ -389,7 +450,7 @@
     }
     return void 0;
   }
-  function calculateRollupSummary(rootId, tasks) {
+  function calculateRollupSummary(rootId, tasks, linkIndex) {
     const taskMap = toTaskMap(tasks);
     const root = taskMap.get(rootId);
     if (!root) {
@@ -399,10 +460,14 @@
     const visited = /* @__PURE__ */ new Set([root.id]);
     const descendants = [];
     const queue = [...root.links];
+    let activeIndex = linkIndex;
     let head = 0;
     while (head < queue.length) {
       const rawLink = queue[head++];
-      const node = resolveLinkedTask(rawLink, taskMap);
+      if (!activeIndex && !taskMap.has(rawLink)) {
+        activeIndex = buildTaskLinkIndex(taskMap);
+      }
+      const node = resolveLinkedTask(rawLink, taskMap, activeIndex);
       if (!node) {
         continue;
       }
@@ -427,8 +492,100 @@
   }
 
   // src/core/parser.ts
-  var WIKILINK_REGEX = /\[\[([^[\]]+)\]\]/g;
   var CODE_FENCE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+  function findWikilinks(text) {
+    const matches = [];
+    let i = 0;
+    while (i < text.length) {
+      const open = text.indexOf("[[", i);
+      if (open === -1) {
+        break;
+      }
+      let j = open + 2;
+      let bracketDepth = 0;
+      let closedAt = -1;
+      let nestedOpen = -1;
+      while (j < text.length) {
+        const ch = text[j];
+        if (ch === "\r" || ch === "\n") {
+          break;
+        }
+        if (ch === "[" && text[j + 1] === "[") {
+          nestedOpen = j;
+          break;
+        }
+        if (ch === "[") {
+          bracketDepth++;
+          j++;
+          continue;
+        }
+        if (ch === "]") {
+          if (bracketDepth > 0) {
+            if (text[j + 1] === "]" && text[j + 2] !== "]") {
+              closedAt = j;
+              break;
+            }
+            bracketDepth--;
+            j++;
+            continue;
+          }
+          if (text[j + 1] === "]") {
+            closedAt = j;
+            break;
+          }
+        }
+        j++;
+      }
+      if (nestedOpen !== -1) {
+        i = nestedOpen;
+        continue;
+      }
+      if (closedAt !== -1 && closedAt > open + 2) {
+        const end = closedAt + 2;
+        matches.push({
+          start: open,
+          end,
+          full: text.slice(open, end),
+          inner: text.slice(open + 2, closedAt)
+        });
+        i = end;
+      } else {
+        i = open + 2;
+      }
+    }
+    return matches;
+  }
+  function hasWikilink(text) {
+    return text.includes("[[") && findWikilinks(text).length > 0;
+  }
+  function replaceWikilinks(text, replacer) {
+    if (!text.includes("[[")) {
+      return text;
+    }
+    const matches = findWikilinks(text);
+    if (matches.length === 0) {
+      return text;
+    }
+    let out = "";
+    let cursor = 0;
+    for (const m of matches) {
+      out += text.slice(cursor, m.start);
+      out += replacer(m.full, m.inner);
+      cursor = m.end;
+    }
+    out += text.slice(cursor);
+    return out;
+  }
+  function sanitizeWikilinkAlias(alias) {
+    let clean = alias.replace(/[\r\n]+/g, " ").trim();
+    while (clean.includes("[[")) {
+      clean = clean.replace(/\[\[/g, "[");
+    }
+    while (clean.includes("]]")) {
+      clean = clean.replace(/\]\]/g, "]");
+    }
+    return clean;
+  }
   function extractWikilinks(markdownBody) {
     const seen = /* @__PURE__ */ new Set();
     const links = [];
@@ -456,8 +613,8 @@
       if (openFenceChar !== null || !line.includes("[[")) {
         continue;
       }
-      for (const match of line.matchAll(WIKILINK_REGEX)) {
-        const raw = match[1];
+      for (const match of findWikilinks(line)) {
+        const raw = match.inner;
         if (!raw) {
           continue;
         }
@@ -507,20 +664,43 @@
   function stripInlineComment(raw) {
     let inDouble = false;
     let inSingle = false;
+    let tokenStart = true;
     for (let i = 0; i < raw.length; i++) {
       const ch = raw[i];
-      if (inDouble && ch === "\\" && i + 1 < raw.length) {
-        i++;
+      if (inDouble) {
+        if (ch === "\\" && i + 1 < raw.length) {
+          i++;
+          continue;
+        }
+        if (ch === '"') {
+          inDouble = false;
+          tokenStart = false;
+        }
         continue;
       }
-      if (ch === '"' && !inSingle) {
-        inDouble = !inDouble;
-      } else if (ch === "'" && !inDouble) {
-        inSingle = !inSingle;
-      } else if (ch === "#" && !inDouble && !inSingle) {
-        if (i === 0 || raw[i - 1] === " " || raw[i - 1] === "	") {
-          return raw.slice(0, i).trim();
+      if (inSingle) {
+        if (ch === "'" && raw[i + 1] === "'") {
+          i++;
+          continue;
         }
+        if (ch === "'") {
+          inSingle = false;
+          tokenStart = false;
+        }
+        continue;
+      }
+      if (ch === '"' && tokenStart) {
+        inDouble = true;
+        tokenStart = false;
+      } else if (ch === "'" && tokenStart) {
+        inSingle = true;
+        tokenStart = false;
+      } else if (ch === "#" && (i === 0 || raw[i - 1] === " " || raw[i - 1] === "	")) {
+        return raw.slice(0, i).trim();
+      } else if (ch === "[" || ch === ",") {
+        tokenStart = true;
+      } else if (ch !== " " && ch !== "	") {
+        tokenStart = false;
       }
     }
     return raw.trim();
@@ -536,18 +716,37 @@
     let inSingle = false;
     for (let i = 0; i < inner.length; i++) {
       const ch = inner[i];
-      if (inDouble && ch === "\\" && i + 1 < inner.length) {
-        current += ch + inner[i + 1];
-        i++;
+      if (inDouble) {
+        if (ch === "\\" && i + 1 < inner.length) {
+          current += ch + inner[i + 1];
+          i++;
+          continue;
+        }
+        if (ch === '"') {
+          inDouble = false;
+        }
+        current += ch;
         continue;
       }
-      if (ch === '"' && !inSingle) {
-        inDouble = !inDouble;
+      if (inSingle) {
+        if (ch === "'" && inner[i + 1] === "'") {
+          current += "''";
+          i++;
+          continue;
+        }
+        if (ch === "'") {
+          inSingle = false;
+        }
         current += ch;
-      } else if (ch === "'" && !inDouble) {
-        inSingle = !inSingle;
+        continue;
+      }
+      if (ch === '"' && current.trim().length === 0) {
+        inDouble = true;
         current += ch;
-      } else if (ch === "," && !inDouble && !inSingle) {
+      } else if (ch === "'" && current.trim().length === 0) {
+        inSingle = true;
+        current += ch;
+      } else if (ch === ",") {
         const value = unquoteYamlString(current);
         if (value.length > 0) {
           items.push(value);
@@ -726,7 +925,7 @@
       const lowerDue = unquotedDue.toLowerCase();
       if (unquotedDue.length > 0 && lowerDue !== "null" && lowerDue !== "~") {
         due = unquotedDue;
-        if (Number.isNaN(Date.parse(due))) {
+        if (!isValidIsoTimestamp(due)) {
           throw new Error(`Frontmatter field "due" is not a valid ISO timestamp: "${due}".`);
         }
       }
@@ -840,7 +1039,7 @@
       if (typeof fields.due === "string") {
         const unquotedDue = unquoteYamlString(fields.due);
         const lowerDue = unquotedDue.toLowerCase();
-        if (unquotedDue.length > 0 && lowerDue !== "null" && lowerDue !== "~" && !Number.isNaN(Date.parse(unquotedDue))) {
+        if (unquotedDue.length > 0 && lowerDue !== "null" && lowerDue !== "~" && isValidIsoTimestamp(unquotedDue)) {
           due = unquotedDue;
         }
       }
@@ -886,9 +1085,8 @@
     const body = task.body !== void 0 && task.body.length > 0 ? task.body : `# ${task.title}
 `;
     const bodyLinks = extractWikilinks(body);
-    const effectiveLinks = deduplicate(task.links.length > 0 ? task.links : bodyLinks).filter(
-      (link) => link !== task.id
-    );
+    const rawLinks = task.body === void 0 ? task.links.length > 0 ? task.links : bodyLinks : task.links;
+    const effectiveLinks = deduplicate(rawLinks).filter((link) => link !== task.id);
     const lines = [
       "---",
       `id: "${escapeYamlString(task.id)}"`,
@@ -997,20 +1195,43 @@
   function stripInlineYamlComment(raw) {
     let inDouble = false;
     let inSingle = false;
+    let tokenStart = true;
     for (let i = 0; i < raw.length; i++) {
       const ch = raw[i];
-      if (inDouble && ch === "\\" && i + 1 < raw.length) {
-        i++;
+      if (inDouble) {
+        if (ch === "\\" && i + 1 < raw.length) {
+          i++;
+          continue;
+        }
+        if (ch === '"') {
+          inDouble = false;
+          tokenStart = false;
+        }
         continue;
       }
-      if (ch === '"' && !inSingle) {
-        inDouble = !inDouble;
-      } else if (ch === "'" && !inDouble) {
-        inSingle = !inSingle;
-      } else if (ch === "#" && !inDouble && !inSingle) {
-        if (i === 0 || raw[i - 1] === " " || raw[i - 1] === "	") {
-          return raw.slice(0, i).trim();
+      if (inSingle) {
+        if (ch === "'" && raw[i + 1] === "'") {
+          i++;
+          continue;
         }
+        if (ch === "'") {
+          inSingle = false;
+          tokenStart = false;
+        }
+        continue;
+      }
+      if (ch === '"' && tokenStart) {
+        inDouble = true;
+        tokenStart = false;
+      } else if (ch === "'" && tokenStart) {
+        inSingle = true;
+        tokenStart = false;
+      } else if (ch === "#" && (i === 0 || raw[i - 1] === " " || raw[i - 1] === "	")) {
+        return raw.slice(0, i).trim();
+      } else if (ch === "[" || ch === ",") {
+        tokenStart = true;
+      } else if (ch !== " " && ch !== "	") {
+        tokenStart = false;
       }
     }
     return raw.trim();
@@ -1026,18 +1247,37 @@
     let inSingle = false;
     for (let i = 0; i < inner.length; i++) {
       const ch = inner[i];
-      if (inDouble && ch === "\\" && i + 1 < inner.length) {
-        current += ch + inner[i + 1];
-        i++;
+      if (inDouble) {
+        if (ch === "\\" && i + 1 < inner.length) {
+          current += ch + inner[i + 1];
+          i++;
+          continue;
+        }
+        if (ch === '"') {
+          inDouble = false;
+        }
+        current += ch;
         continue;
       }
-      if (ch === '"' && !inSingle) {
-        inDouble = !inDouble;
+      if (inSingle) {
+        if (ch === "'" && inner[i + 1] === "'") {
+          current += "''";
+          i++;
+          continue;
+        }
+        if (ch === "'") {
+          inSingle = false;
+        }
         current += ch;
-      } else if (ch === "'" && !inDouble) {
-        inSingle = !inSingle;
+        continue;
+      }
+      if (ch === '"' && current.trim().length === 0) {
+        inDouble = true;
         current += ch;
-      } else if (ch === "," && !inDouble && !inSingle) {
+      } else if (ch === "'" && current.trim().length === 0) {
+        inSingle = true;
+        current += ch;
+      } else if (ch === ",") {
         const normalized = normalizeFrontmatterLink(current);
         if (normalized.length > 0) {
           items.push(normalized);
@@ -1378,7 +1618,7 @@
     };
     const processWikilinkSegment = (text, config) => {
       let modified = false;
-      const nextText = text.replace(/\[\[([^[\]]+)\]\]/g, (fullMatch, inner) => {
+      const nextText = replaceWikilinks(text, (fullMatch, inner) => {
         const aliasParts = inner.split("|");
         const targetPart = aliasParts[0] ?? "";
         const aliasPart = aliasParts.length > 1 ? aliasParts.slice(1).join("|").trim() : null;
@@ -1403,7 +1643,7 @@
           const targetResolves = resolveLinkedTask(target, mutableTasks)?.id === resolved.id;
           if (!outcome.adoptedInPlace || !targetResolves) {
             addHeadLink(resolved.id, resolved.id);
-            const upgraded = `[[${resolved.id}${headingPart}|${resolved.title}]]`;
+            const upgraded = `[[${resolved.id}${headingPart}|${sanitizeWikilinkAlias(resolved.title)}]]`;
             if (upgraded !== fullMatch) {
               modified = true;
             }
@@ -1450,7 +1690,7 @@
         const mid = cbMatch[3];
         const rest = cbMatch[4];
         const isChecked = checkChar.toLowerCase() === "x";
-        if (!/\[\[[^[\]]+\]\]/.test(rest)) {
+        if (!hasWikilink(rest)) {
           const todoTitle = cleanPlainTodoText(rest);
           if (todoTitle.length === 0) {
             continue;
@@ -1465,7 +1705,7 @@
           recordResolvedTask(resolved);
           addHeadLink(resolved.id, resolved.id);
           const effectiveCheck = options.syncExistingCheckboxes ? resolved.status === "done" ? "x" : " " : resolved.status === "done" || isChecked ? "x" : " ";
-          const upgradedLine = `${lead}${effectiveCheck}${mid}[[${resolved.id}|${resolved.title}]]`;
+          const upgradedLine = `${lead}${effectiveCheck}${mid}[[${resolved.id}|${sanitizeWikilinkAlias(resolved.title)}]]`;
           if (parts[i] !== upgradedLine) {
             parts[i] = upgradedLine;
             bodyChanged = true;
@@ -1569,14 +1809,20 @@
         continue;
       }
       const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
-      if (cbMatch && !cbMatch[4].includes("[[")) {
-        const todoTitle = cleanPlainTodoText(cbMatch[4]);
-        if (todoTitle.length > 0) {
-          add(todoTitle);
+      if (cbMatch) {
+        if (!hasWikilink(cbMatch[4])) {
+          const todoTitle = cleanPlainTodoText(cbMatch[4]);
+          if (todoTitle.length > 0) {
+            add(todoTitle);
+          }
+        } else {
+          for (const link of extractWikilinks(cbMatch[4])) {
+            add(link);
+          }
         }
         continue;
       }
-      if (line.includes("[[")) {
+      if (BULLET_LINE_REGEX.test(line) && line.includes("[[")) {
         for (const link of extractWikilinks(line)) {
           add(link);
         }
@@ -1589,10 +1835,11 @@
   }
   function getDirectLinkedTaskIds(parentTask, tasks, options = {}) {
     const taskMap = toTaskMap(tasks);
+    const linkIndex = buildTaskLinkIndex(taskMap);
     const seen = /* @__PURE__ */ new Set([parentTask.id]);
     const ids = [];
     const tryAdd = (rawTarget) => {
-      const resolved = resolveLinkedTask(rawTarget, taskMap);
+      const resolved = resolveLinkedTask(rawTarget, taskMap, linkIndex);
       if (!resolved || seen.has(resolved.id)) {
         return;
       }
@@ -1609,7 +1856,7 @@
           continue;
         }
         const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
-        if (cbMatch && !cbMatch[4].includes("[[")) {
+        if (cbMatch && !hasWikilink(cbMatch[4])) {
           const todoTitle = cleanPlainTodoText(cbMatch[4]);
           if (todoTitle.length > 0) {
             tryAdd(todoTitle);
@@ -1652,7 +1899,7 @@
           exportedLinkIds.push(slot.task.id);
         }
         const check = slot.task.status === "done" ? "- [x] " : "- [ ] ";
-        const wikilink = `[[${slot.task.id}|${slot.task.title}]]`;
+        const wikilink = `[[${slot.task.id}|${sanitizeWikilinkAlias(slot.task.title)}]]`;
         if (includeScheduleInfo) {
           const range = `${formatHHMM(slot.start, timeOptions)}\u2013${formatHHMM(slot.end, timeOptions)}`;
           const donePrefix = slot.task.status === "done" ? `${doneTag} ` : "";
@@ -1673,7 +1920,7 @@
           exportedLinkIds.push(task.id);
         }
         const check = task.status === "done" ? "- [x] " : "- [ ] ";
-        const wikilink = `[[${task.id}|${task.title}]]`;
+        const wikilink = `[[${task.id}|${sanitizeWikilinkAlias(task.title)}]]`;
         if (includeScheduleInfo) {
           const donePrefix = task.status === "done" ? `${translate("timeline.doneTag")} ` : "";
           const stonePrefix = task.anchored ? `${translate("timeline.stoneTag")} ` : "";
@@ -1747,6 +1994,13 @@
     const lookupMap = toTaskMap(taskLookup ?? tasks);
     const rawStones = [];
     const liquidTasks = [];
+    let linkIndex;
+    const getLinkIndex = () => {
+      if (!linkIndex) {
+        linkIndex = buildTaskLinkIndex(lookupMap);
+      }
+      return linkIndex;
+    };
     for (let i = 0; i < tasks.length; i++) {
       const task = tasks[i];
       const isDone = task.status === "done";
@@ -1756,7 +2010,11 @@
         if (task.anchored) {
           parseStoneDueMs(task, timeOptions);
         }
-        const summary = calculateRollupSummary(task.id, lookupMap);
+        const summary = calculateRollupSummary(
+          task.id,
+          lookupMap,
+          task.links.length > 0 ? getLinkIndex() : void 0
+        );
         liquidTasks.push({
           task,
           durationMinutes: isDone ? 0 : summary.rollupMinutes,
@@ -1769,7 +2027,11 @@
     let stoneCursorMs = nowMs;
     for (const entry of rawStones) {
       const isDone = entry.task.status === "done";
-      const summary = calculateRollupSummary(entry.task.id, lookupMap);
+      const summary = calculateRollupSummary(
+        entry.task.id,
+        lookupMap,
+        entry.task.links.length > 0 ? getLinkIndex() : void 0
+      );
       const durationMinutes = isDone ? 0 : summary.rollupMinutes;
       const startMs = Math.max(entry.dueMs, stoneCursorMs);
       const endMs = startMs + durationMinutes * MS_PER_MINUTE;
@@ -2501,75 +2763,118 @@
       }
     }
   }
-  function syncReferencingBodyWikilinks(tasks, targetTaskId, oldTitle, newTitle) {
+  function stripPathAndMdSuffix(raw) {
+    let candidate = raw.trim();
+    const slashIdx = candidate.lastIndexOf("/");
+    if (slashIdx !== -1) {
+      candidate = candidate.slice(slashIdx + 1);
+    }
+    if (candidate.toLowerCase().endsWith(".md")) {
+      candidate = candidate.slice(0, -3);
+    }
+    return candidate;
+  }
+  function syncReferencingBodyWikilinks(tasks, targetTaskId, oldTitle, newTitle, preRenameTasksMap) {
     if (oldTitle === newTitle) {
       return;
     }
     const cleanOldTitle = oldTitle.trim();
     const cleanNewTitle = newTitle.trim();
+    const safeNewAlias = sanitizeWikilinkAlias(cleanNewTitle);
     const lowerOldTitle = cleanOldTitle.toLowerCase();
-    let allTasksMap = null;
+    const preRenameLinkIndex = buildTaskLinkIndex(preRenameTasksMap);
+    const postRenameTasksMap = toTaskMap(Object.values(tasks));
     for (const candidate of Object.values(tasks)) {
-      if (candidate.id === targetTaskId || !candidate.body || !candidate.body.includes("[[")) {
+      if (candidate.id === targetTaskId) {
         continue;
       }
-      if (!allTasksMap) {
-        allTasksMap = toTaskMap(Object.values(tasks));
-      }
-      const candidateLinks = candidate.links;
-      const mayReference = candidateLinks.some((l) => {
-        const trimmed = l.trim();
-        return trimmed === targetTaskId || trimmed.toLowerCase() === lowerOldTitle || resolveLinkedTask(l, allTasksMap)?.id === targetTaskId;
-      }) || candidate.body.toLowerCase().includes(lowerOldTitle);
+      const hasBodyWikilinks = Boolean(candidate.body && candidate.body.includes("[["));
+      const hasMatchingHeadLink = candidate.links.some((l) => {
+        const stripped = stripPathAndMdSuffix(l);
+        if (l.trim() === targetTaskId || stripped === targetTaskId) {
+          return true;
+        }
+        return resolveLinkedTask(l, preRenameTasksMap, preRenameLinkIndex)?.id === targetTaskId;
+      });
+      const mayReference = hasMatchingHeadLink || hasBodyWikilinks && candidate.body.toLowerCase().includes(lowerOldTitle);
       if (!mayReference) {
         continue;
       }
-      let changed = false;
-      const bodyParts = candidate.body.split(/(\r?\n)/);
-      const fenceState = { char: null, len: 0 };
-      for (let i = 0; i < bodyParts.length; i += 2) {
-        const line = bodyParts[i];
-        if (advanceCodeFenceState2(line, fenceState) || !line.includes("[[")) {
-          continue;
-        }
-        const nextLine = line.replace(
-          /\[\[([^[\]]+)\]\]/g,
-          (fullMatch, inner) => {
+      let bodyChanged = false;
+      let updatedBody = candidate.body;
+      if (hasBodyWikilinks && candidate.body) {
+        const bodyParts = candidate.body.split(/(\r?\n)/);
+        const fenceState = { char: null, len: 0 };
+        for (let i = 0; i < bodyParts.length; i += 2) {
+          const line = bodyParts[i];
+          if (advanceCodeFenceState2(line, fenceState) || !line.includes("[[")) {
+            continue;
+          }
+          const nextLine = replaceWikilinks(line, (fullMatch, inner) => {
             const parts = inner.split("|");
             const targetPart = parts[0] ?? "";
             const aliasPart = parts.length > 1 ? parts.slice(1).join("|") : null;
             const withoutHeading = (targetPart.split("#")[0] ?? "").trim();
             const headingPart = targetPart.includes("#") ? "#" + targetPart.split("#").slice(1).join("#") : "";
-            const isOldTitle = withoutHeading.toLowerCase() === lowerOldTitle;
-            const isTargetId = withoutHeading === targetTaskId || resolveLinkedTask(withoutHeading, allTasksMap)?.id === targetTaskId;
-            if (!isOldTitle && !isTargetId) {
+            const strippedTarget = stripPathAndMdSuffix(withoutHeading);
+            const isDirectIdMatch = withoutHeading === targetTaskId || strippedTarget === targetTaskId;
+            const resolvedBeforeRename = resolveLinkedTask(
+              withoutHeading,
+              preRenameTasksMap,
+              preRenameLinkIndex
+            );
+            const resolvesToTarget = resolvedBeforeRename?.id === targetTaskId;
+            if (!isDirectIdMatch && !resolvesToTarget) {
               return fullMatch;
             }
-            if (isOldTitle) {
-              changed = true;
-              const nextTarget = `${cleanNewTitle}${headingPart}`;
-              const nextAlias = aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle ? `|${aliasPart}` : "";
-              return `[[${nextTarget}${nextAlias}]]`;
+            if (isDirectIdMatch) {
+              if (aliasPart !== null && aliasPart.trim().toLowerCase() === lowerOldTitle) {
+                bodyChanged = true;
+                return `[[${targetPart}|${safeNewAlias}]]`;
+              }
+              if (aliasPart === null && withoutHeading.toLowerCase() === lowerOldTitle) {
+                bodyChanged = true;
+                return `[[${targetPart}|${safeNewAlias}]]`;
+              }
+              return fullMatch;
             }
-            if (aliasPart !== null && aliasPart.trim().toLowerCase() === lowerOldTitle) {
-              changed = true;
-              return `[[${targetPart}|${cleanNewTitle}]]`;
-            }
-            return fullMatch;
-          }
-        );
-        bodyParts[i] = nextLine;
+            bodyChanged = true;
+            const nextTarget = `${safeNewAlias}${headingPart}`;
+            const nextAlias = aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle ? `|${aliasPart}` : "";
+            return `[[${nextTarget}${nextAlias}]]`;
+          });
+          bodyParts[i] = nextLine;
+        }
+        if (bodyChanged) {
+          updatedBody = bodyParts.join("");
+        }
       }
-      if (changed) {
-        const updatedBody = bodyParts.join("");
-        const nextLinks = extractWikilinks(updatedBody);
+      let headChanged = false;
+      const remappedHeadLinks = candidate.links.map((l) => {
+        const trimmed = l.trim();
+        const stripped = stripPathAndMdSuffix(trimmed);
+        if (trimmed === targetTaskId || stripped === targetTaskId) {
+          return l;
+        }
+        if (resolveLinkedTask(trimmed, preRenameTasksMap, preRenameLinkIndex)?.id === targetTaskId) {
+          headChanged = true;
+          return cleanNewTitle;
+        }
+        return l;
+      });
+      if (bodyChanged || headChanged) {
+        const nextBodyLinks = updatedBody ? extractWikilinks(updatedBody) : [];
+        const prevBodySet = new Set(candidate.body ? extractWikilinks(candidate.body) : []);
+        const preservedHead = remappedHeadLinks.filter(
+          (l, idx) => !prevBodySet.has(candidate.links[idx])
+        );
         tasks[candidate.id] = {
           ...cloneTaskNode(candidate),
           body: updatedBody,
           links: mergeParentBodyAndHeadLinks(
-            nextLinks,
-            candidate.links.map((l) => l.trim().toLowerCase() === lowerOldTitle ? cleanNewTitle : l),
-            allTasksMap,
+            nextBodyLinks,
+            bodyChanged ? remappedHeadLinks : preservedHead,
+            postRenameTasksMap,
             /* @__PURE__ */ new Set([candidate.id])
           )
         };
@@ -2628,7 +2933,8 @@
     }
     const useCheckbox = anchorIdx !== -1 ? CHECKBOX_LINE_REGEX.test(lines[anchorIdx]) : hasCheckboxLinkOutsideFence;
     const checkChar = newTaskStatus === "done" ? "x" : " ";
-    const newLine = useCheckbox ? `- [${checkChar}] [[${newTaskId}|${newTaskTitle}]]` : `- [[${newTaskId}|${newTaskTitle}]]`;
+    const safeAlias = sanitizeWikilinkAlias(newTaskTitle);
+    const newLine = useCheckbox ? `- [${checkChar}] [[${newTaskId}|${safeAlias}]]` : `- [[${newTaskId}|${safeAlias}]]`;
     if (insertAtIdx !== -1) {
       lines.splice(insertAtIdx, 0, newLine);
       return lines.join("\n") + (hasTrailingNewline ? "\n" : "");
@@ -2654,10 +2960,20 @@
         continue;
       }
       const lineLinks = extractWikilinks(line);
-      if (lineLinks.length !== 1) {
+      if (lineLinks.length === 0) {
         continue;
       }
-      const resolvedId = resolveLinkedTask(lineLinks[0], allTasks)?.id;
+      const resolvedTaskIds = [];
+      for (const rawLink of lineLinks) {
+        const resolvedId2 = resolveLinkedTask(rawLink, allTasks)?.id;
+        if (resolvedId2 && !resolvedTaskIds.includes(resolvedId2)) {
+          resolvedTaskIds.push(resolvedId2);
+        }
+      }
+      if (resolvedTaskIds.length !== 1) {
+        continue;
+      }
+      const resolvedId = resolvedTaskIds[0];
       if (resolvedId === taskIdA && idxA === -1) {
         idxA = i;
       } else if (resolvedId === taskIdB && idxB === -1) {
@@ -2678,20 +2994,29 @@
     for (let i = 0; i < inlineParts.length; i++) {
       const segment = inlineParts[i];
       if (i % 2 === 0 && !advanceCodeFenceState2(segment, inlineFenceState) && segment.includes("[[")) {
-        for (const m of segment.matchAll(/\[\[([^[\]]+)\]\]/g)) {
-          const inner = m[1] ?? "";
+        const isCb = CHECKBOX_LINE_REGEX.test(segment);
+        for (const m of findWikilinks(segment)) {
+          const inner = m.inner;
           const target = ((inner.split("|")[0] ?? "").split("#")[0] ?? "").trim();
           const resolvedId = resolveLinkedTask(target, allTasks)?.id;
-          if (resolvedId === taskIdA && !matchA && m.index !== void 0) {
-            matchA = { index: offset + m.index, text: m[0] };
-          } else if (resolvedId === taskIdB && !matchB && m.index !== void 0) {
-            matchB = { index: offset + m.index, text: m[0] };
+          if (resolvedId === taskIdA && !matchA) {
+            matchA = { index: offset + m.start, text: m.full, lineIndex: i, isCheckbox: isCb };
+          } else if (resolvedId === taskIdB && !matchB) {
+            matchB = { index: offset + m.start, text: m.full, lineIndex: i, isCheckbox: isCb };
           }
         }
       }
       offset += segment.length;
     }
     if (matchA && matchB) {
+      if (matchA.lineIndex !== matchB.lineIndex && (matchA.isCheckbox || matchB.isCheckbox)) {
+        const lineIdxA = matchA.lineIndex / 2;
+        const lineIdxB = matchB.lineIndex / 2;
+        const temp = lines[lineIdxA];
+        lines[lineIdxA] = lines[lineIdxB];
+        lines[lineIdxB] = temp;
+        return lines.join("\n") + (hasTrailingNewline ? "\n" : "");
+      }
       const first = matchA.index < matchB.index ? matchA : matchB;
       const second = matchA.index < matchB.index ? matchB : matchA;
       return body.slice(0, first.index) + second.text + body.slice(first.index + first.text.length, second.index) + first.text + body.slice(second.index + second.text.length);
@@ -3228,6 +3553,12 @@
       if (idx === -1) {
         throw new Error(`Task "${taskId}" is not in the Now agenda.`);
       }
+      const existing = this.current.tasks[taskId];
+      if (existing?.status === "done") {
+        throw new Error(
+          `Cannot defer completed task "${existing.title}" to Later (reopen or clear it instead).`
+        );
+      }
       const next = cloneState(this.current);
       next.nowOrder.splice(idx, 1);
       if (!next.laterOrder.includes(taskId)) {
@@ -3266,6 +3597,7 @@
       if (existing.title === title) {
         return this.current;
       }
+      const preRenameTasksMap = toTaskMap(Object.values(this.current.tasks));
       const updated = cloneTaskNode(existing);
       updated.title = title;
       if (updated.body !== void 0) {
@@ -3279,13 +3611,20 @@
           updated.body = `# ${title}${lineEnding}${rest}`;
           const nextBodyLinks = extractWikilinks(updated.body);
           if (nextBodyLinks.length > 0 || prevBodyLinks.length > 0) {
-            updated.links = nextBodyLinks;
+            const prevBodySet = new Set(prevBodyLinks);
+            const headOnlyLinks = existing.links.filter((l) => !prevBodySet.has(l));
+            updated.links = mergeParentBodyAndHeadLinks(
+              nextBodyLinks,
+              headOnlyLinks,
+              preRenameTasksMap,
+              /* @__PURE__ */ new Set([taskId])
+            );
           }
         }
       }
       const next = cloneState(this.current);
       next.tasks[taskId] = updated;
-      syncReferencingBodyWikilinks(next.tasks, taskId, existing.title, title);
+      syncReferencingBodyWikilinks(next.tasks, taskId, existing.title, title, preRenameTasksMap);
       return this.commit(next);
     }
     /**
@@ -3385,8 +3724,6 @@
         if (next.phase === "triage" && next.triageQueue.length === 0) {
           next.phase = "agenda";
         }
-      } else if (!next.nowOrder.includes(taskId) && !next.laterOrder.includes(taskId) && !next.triageQueue.includes(taskId)) {
-        next.nowOrder.push(taskId);
       }
       return this.commit(next);
     }
@@ -3821,7 +4158,18 @@
         links: [...digested.headLinks]
       };
       const changed = digested.createdTasks.length > 0 || !areTasksEqual(existingParent, updatedParent);
-      const externalSyncOnly = options.freshMarkdown !== void 0 && digested.createdTasks.length === 0 && !digested.contentChanged;
+      let proseOnlyLinksDrift = false;
+      if (changed && options.freshMarkdown === void 0 && digested.createdTasks.length === 0 && existingParent.body === updatedParent.body) {
+        const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+        const nextHeadSet = new Set(updatedParent.links);
+        const bodyWikilinksSet = new Set(extractWikilinks(existingParent.body ?? ""));
+        const removedLinks = existingParent.links.filter((l) => !nextHeadSet.has(l));
+        const addedLinks = updatedParent.links.filter((l) => !existingParent.links.includes(l));
+        proseOnlyLinksDrift = addedLinks.length === 0 && removedLinks.length > 0 && removedLinks.every(
+          (l) => bodyWikilinksSet.has(l) && !resolveLinkedTask(l, allTasksMap)
+        );
+      }
+      const externalSyncOnly = options.freshMarkdown !== void 0 && digested.createdTasks.length === 0 && !digested.contentChanged || proseOnlyLinksDrift;
       if (changed) {
         const next = cloneState(this.current);
         for (const created of digested.createdTasks) {
@@ -4021,16 +4369,47 @@
           /* @__PURE__ */ new Set([parentTaskId])
         );
       } else {
-        const links = [...updatedParent.links];
-        const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);
-        const linkIdxB = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === swapWithId);
-        if (linkIdxA === -1 || linkIdxB === -1) {
-          return this.current;
+        const bodyLinkIds = new Set(
+          updatedParent.body ? extractWikilinks(updatedParent.body).map((l) => resolveLinkedTask(l, allTasksMap)?.id).filter((id) => Boolean(id)) : []
+        );
+        const taskInBody = bodyLinkIds.has(taskId);
+        const swapInBody = bodyLinkIds.has(swapWithId);
+        if (taskInBody !== swapInBody) {
+          const headOnlyId = taskInBody ? swapWithId : taskId;
+          const bodyAnchorId = taskInBody ? taskId : swapWithId;
+          const headOnlyTask = this.current.tasks[headOnlyId];
+          if (headOnlyTask) {
+            const placeBefore = headOnlyId === taskId && delta < 0 || bodyAnchorId === taskId && delta > 0;
+            updatedParent.body = insertWikilinkLineIntoBody(
+              updatedParent.body,
+              updatedParent.title,
+              headOnlyTask.id,
+              headOnlyTask.title,
+              allTasksMap,
+              placeBefore ? { beforeTaskId: bodyAnchorId } : { afterTaskId: bodyAnchorId },
+              headOnlyTask.status
+            );
+            updatedParent.links = mergeParentBodyAndHeadLinks(
+              extractWikilinks(updatedParent.body),
+              updatedParent.links,
+              allTasksMap,
+              /* @__PURE__ */ new Set([parentTaskId])
+            );
+          } else {
+            return this.current;
+          }
+        } else {
+          const links = [...updatedParent.links];
+          const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);
+          const linkIdxB = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === swapWithId);
+          if (linkIdxA === -1 || linkIdxB === -1) {
+            return this.current;
+          }
+          const tmp = links[linkIdxA];
+          links[linkIdxA] = links[linkIdxB];
+          links[linkIdxB] = tmp;
+          updatedParent.links = links;
         }
-        const tmp = links[linkIdxA];
-        links[linkIdxA] = links[linkIdxB];
-        links[linkIdxB] = tmp;
-        updatedParent.links = links;
       }
       const next = cloneState(this.current);
       next.tasks[parentTaskId] = updatedParent;
@@ -4415,11 +4794,21 @@
   function deleteLastWord(text) {
     return text.replace(/\s*\S+\s*$/, "");
   }
+  function isHighSurrogate(code) {
+    return code >= 55296 && code <= 56319;
+  }
+  function isLowSurrogate(code) {
+    return code >= 56320 && code <= 57343;
+  }
   function clampCursor(text, cursor) {
     if (!Number.isFinite(cursor)) {
       return text.length;
     }
-    return Math.max(0, Math.min(text.length, Math.floor(cursor)));
+    let pos = Math.max(0, Math.min(text.length, Math.floor(cursor)));
+    if (pos > 0 && pos < text.length && isLowSurrogate(text.charCodeAt(pos)) && isHighSurrogate(text.charCodeAt(pos - 1))) {
+      pos--;
+    }
+    return pos;
   }
   function deleteWordBeforeCursor(text, cursor) {
     const pos = clampCursor(text, cursor);
@@ -4644,6 +5033,7 @@
     }
     repository;
     writeQueue = Promise.resolve();
+    reloadQueue = Promise.resolve();
     mutationGeneration = 0;
     hasPersistedMeta;
     _machine;
@@ -4653,6 +5043,11 @@
     metaDebounceTimer = null;
     metaMaxWaitTimer = null;
     pendingMetaToWrite = null;
+    /**
+     * Tracks pre-existing user Markdown files adopted in-place during digestion so Undo
+     * restores their pre-adoption content instead of unlinking the user's original note.
+     */
+    adoptedTaskOriginals = /* @__PURE__ */ new Map();
     get machine() {
       return this._machine;
     }
@@ -4671,25 +5066,31 @@
      * and rebasing local Undo/Redo history.
      */
     async reload() {
-      while (true) {
-        await this.flush();
-        const gen = this.mutationGeneration;
-        const prevState = this._machine.state;
-        const [{ tasks, warnings }, meta] = await Promise.all([
-          this.repository.loadTasks(),
-          this.repository.loadWorkspaceMeta()
-        ]);
-        if (this.mutationGeneration !== gen) {
-          continue;
+      const executeReload = async () => {
+        while (true) {
+          await this.flush();
+          const gen = this.mutationGeneration;
+          const prevState = this._machine.state;
+          const [{ tasks, warnings }, meta] = await Promise.all([
+            this.repository.loadTasks(),
+            this.repository.loadWorkspaceMeta()
+          ]);
+          if (this.mutationGeneration !== gen) {
+            continue;
+          }
+          this.hasPersistedMeta = meta !== null;
+          const reconciled = reconcileEngineState(tasks, meta);
+          const changed = !areEngineStatesEqual(prevState, reconciled);
+          if (changed) {
+            this._machine.syncExternalState(reconciled);
+          }
+          return { state: this._machine.state, warnings, changed };
         }
-        this.hasPersistedMeta = meta !== null;
-        const reconciled = reconcileEngineState(tasks, meta);
-        const changed = !areEngineStatesEqual(prevState, reconciled);
-        if (changed) {
-          this._machine.syncExternalState(reconciled);
-        }
-        return { state: this._machine.state, warnings, changed };
-      }
+      };
+      const nextReload = this.reloadQueue.then(executeReload, executeReload);
+      this.reloadQueue = nextReload.catch(() => {
+      });
+      return nextReload;
     }
     get state() {
       return this.machine.state;
@@ -4739,7 +5140,33 @@
         this.cancelDebouncedMetaTimers();
         this.pendingMetaToWrite = null;
       }
+      const ensureAdoptedPathBinding = (taskId) => {
+        const adopted = this.adoptedTaskOriginals.get(taskId);
+        if (!adopted) {
+          return;
+        }
+        const repoWithBind = this.repository;
+        repoWithBind.bindTaskFilePath?.(taskId, adopted.path);
+      };
+      const removeOrRestoreTask = (removedId) => {
+        const adopted = this.adoptedTaskOriginals.get(removedId);
+        if (adopted) {
+          const repoWithWrite = this.repository;
+          if (adopted.originalContent !== void 0 && repoWithWrite.writeMarkdownFile) {
+            return repoWithWrite.writeMarkdownFile(adopted.path, adopted.originalContent, { exactPath: true }).then(() => {
+            });
+          }
+          return null;
+        }
+        if (this.repository.deleteTask) {
+          return this.repository.deleteTask(removedId);
+        }
+        return null;
+      };
       const task = async () => {
+        for (const node of modified) {
+          ensureAdoptedPathBinding(node.id);
+        }
         if (modified.length === 1 && removedIds.length === 0 && meta === null) {
           await this.repository.saveTask(modified[0]);
           return;
@@ -4750,9 +5177,10 @@
           for (let i = 1; i < modified.length; i++) {
             remainingWrites.push(this.repository.saveTask(modified[i]));
           }
-          if (this.repository.deleteTask) {
-            for (const removedId of removedIds) {
-              remainingWrites.push(this.repository.deleteTask(removedId));
+          for (const removedId of removedIds) {
+            const op = removeOrRestoreTask(removedId);
+            if (op) {
+              remainingWrites.push(op);
             }
           }
           if (meta !== null) {
@@ -4771,9 +5199,10 @@
         for (const node of modified) {
           writes.push(this.repository.saveTask(node));
         }
-        if (this.repository.deleteTask) {
-          for (const removedId of removedIds) {
-            writes.push(this.repository.deleteTask(removedId));
+        for (const removedId of removedIds) {
+          const op = removeOrRestoreTask(removedId);
+          if (op) {
+            writes.push(op);
           }
         }
         if (meta !== null) {
@@ -4974,18 +5403,34 @@
     async materializeGhost(ghost, rawTitle, timestamp = /* @__PURE__ */ new Date(), onMutated) {
       return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp), onMutated);
     }
-    bindAdoptedTaskPaths(adoptedTaskPaths) {
+    bindAdoptedTaskPaths(adoptedTaskPaths, semiPreparedFiles) {
       if (!adoptedTaskPaths) {
         return;
       }
       const repoWithBind = this.repository;
-      if (!repoWithBind.bindTaskFilePath) {
-        return;
-      }
-      for (const [taskId, filePath] of Object.entries(adoptedTaskPaths)) {
-        if (filePath) {
-          repoWithBind.bindTaskFilePath(taskId, filePath);
+      const findOriginalContent = (filePath) => {
+        if (!semiPreparedFiles) {
+          return void 0;
         }
+        const entries = semiPreparedFiles instanceof Map ? semiPreparedFiles.values() : Object.values(semiPreparedFiles);
+        for (const entry of entries) {
+          if (entry.path === filePath) {
+            return entry.content;
+          }
+        }
+        return void 0;
+      };
+      for (const [taskId, filePath] of Object.entries(adoptedTaskPaths)) {
+        if (!filePath) {
+          continue;
+        }
+        if (!this.adoptedTaskOriginals.has(taskId)) {
+          this.adoptedTaskOriginals.set(taskId, {
+            path: filePath,
+            originalContent: findOriginalContent(filePath)
+          });
+        }
+        repoWithBind.bindTaskFilePath?.(taskId, filePath);
       }
     }
     getRepositoryTaskPath(taskId) {
@@ -5008,9 +5453,10 @@
         return void 0;
       }
       const taskMap = toTaskMap(Object.values(this.state.tasks));
+      const linkIndex = buildTaskLinkIndex(taskMap);
       const map = /* @__PURE__ */ new Map();
       for (const rawTarget of candidates) {
-        if (resolveLinkedTask(rawTarget, taskMap)) {
+        if (resolveLinkedTask(rawTarget, taskMap, linkIndex)) {
           continue;
         }
         try {
@@ -5036,52 +5482,62 @@
      * - Updates and persists `links: [...]` in the parent `.md` file's YAML frontmatter head.
      */
     async digestSubAgenda(parentTaskId, currentTime = /* @__PURE__ */ new Date(), onMutated) {
-      await this.writeQueue;
-      const existingParent = this.state.tasks[parentTaskId];
-      if (!existingParent) {
-        return {
-          parentTaskId,
-          taskIds: [],
-          createdTaskIds: [],
-          adoptedTaskPaths: {},
-          changed: false
-        };
-      }
-      let freshMarkdown;
-      const repoWithRead = this.repository;
-      const taskPath = this.getRepositoryTaskPath(parentTaskId);
-      if (repoWithRead.readMarkdownFile) {
-        const unchangedOnDisk = repoWithRead.hasUnchangedCachedFiles ? await repoWithRead.hasUnchangedCachedFiles([taskPath]).catch(() => false) : false;
-        if (!unchangedOnDisk) {
-          try {
-            const readRes = await repoWithRead.readMarkdownFile(taskPath);
-            freshMarkdown = readRes.content;
-          } catch {
-            freshMarkdown = void 0;
+      while (true) {
+        await this.writeQueue;
+        const gen = this.mutationGeneration;
+        const existingParent = this.state.tasks[parentTaskId];
+        if (!existingParent) {
+          return {
+            parentTaskId,
+            taskIds: [],
+            createdTaskIds: [],
+            adoptedTaskPaths: {},
+            changed: false
+          };
+        }
+        let freshMarkdown;
+        const repoWithRead = this.repository;
+        const taskPath = this.getRepositoryTaskPath(parentTaskId);
+        if (repoWithRead.readMarkdownFile) {
+          const unchangedOnDisk = repoWithRead.hasUnchangedCachedFiles ? await repoWithRead.hasUnchangedCachedFiles([taskPath]).catch(() => false) : false;
+          if (!unchangedOnDisk) {
+            try {
+              const readRes = await repoWithRead.readMarkdownFile(taskPath);
+              freshMarkdown = readRes.content;
+            } catch {
+              freshMarkdown = void 0;
+            }
           }
         }
-      }
-      const sourceMarkdown = freshMarkdown ?? serializeTaskMarkdown(existingParent);
-      const semiPreparedFiles = await this.collectSemiPreparedFiles(sourceMarkdown, taskPath);
-      const prev = this.machine.state;
-      const result = this.machine.digestSubAgenda(parentTaskId, {
-        freshMarkdown,
-        semiPreparedFiles,
-        timestamp: currentTime
-      });
-      this.bindAdoptedTaskPaths(result.adoptedTaskPaths);
-      if (result.externalSyncOnly) {
+        const sourceMarkdown = freshMarkdown ?? serializeTaskMarkdown(existingParent);
+        const semiPreparedFiles = await this.collectSemiPreparedFiles(sourceMarkdown, taskPath);
+        if (this.mutationGeneration !== gen) {
+          continue;
+        }
+        const prev = this.machine.state;
+        const result = this.machine.digestSubAgenda(parentTaskId, {
+          freshMarkdown,
+          semiPreparedFiles,
+          timestamp: currentTime
+        });
+        this.bindAdoptedTaskPaths(result.adoptedTaskPaths, semiPreparedFiles);
+        if (result.externalSyncOnly) {
+          const syncedParent = this.state.tasks[parentTaskId];
+          if (freshMarkdown !== void 0 && syncedParent) {
+            repoWithRead.cacheParsedTask?.(taskPath, freshMarkdown, syncedParent);
+          }
+          onMutated?.(result);
+          return result;
+        }
+        const next = this.machine.state;
+        if (prev !== next) {
+          this.mutationGeneration++;
+        }
+        const persistPromise = this.persistDiff(prev, next);
         onMutated?.(result);
+        await persistPromise;
         return result;
       }
-      const next = this.machine.state;
-      if (prev !== next) {
-        this.mutationGeneration++;
-      }
-      const persistPromise = this.persistDiff(prev, next);
-      onMutated?.(result);
-      await persistPromise;
-      return result;
     }
     async loadTaskIdsIntoPhase(taskIds, targetPhase, options, onMutated, currentTime = /* @__PURE__ */ new Date()) {
       if (targetPhase === "agenda" && this.state.nowOrder.length > 0) {
@@ -5109,7 +5565,7 @@
       }
       const result = await this.run(() => {
         const r = this.machine.loadFromLinkFile(markdown, targetPhase, effectiveOptions);
-        this.bindAdoptedTaskPaths(r.adoptedTaskPaths);
+        this.bindAdoptedTaskPaths(r.adoptedTaskPaths, effectiveOptions.semiPreparedFiles);
         return r;
       }, onMutated);
       const hasAppliedOrCreated = result.applied !== false || (result.createdTaskIds?.length ?? 0) > 0;
@@ -5121,7 +5577,7 @@
             (id) => this.getRepositoryTaskPath(id).replace(/^\/+/, "") === cleanSource
           );
           if (!isManagedTaskAlreadySaved) {
-            await repoWithWrite.writeMarkdownFile(options.sourcePath, result.digestedMarkdown).catch(() => {
+            await repoWithWrite.writeMarkdownFile(options.sourcePath, result.digestedMarkdown, { exactPath: true }).catch(() => {
             });
           }
         }
@@ -5189,7 +5645,7 @@
     vault;
     tasksFolder;
     idToPath = /* @__PURE__ */ new Map();
-    activeWrites = /* @__PURE__ */ new Set();
+    activeWrites = /* @__PURE__ */ new Map();
     recentSelfDeletes = /* @__PURE__ */ new Map();
     parsedCache = /* @__PURE__ */ new Map();
     folderExistsVerified = false;
@@ -5233,7 +5689,7 @@
       return isDirectChildInFolder(clean, this.tasksFolder);
     }
     isSelfWrite(path) {
-      return this.activeWrites.has(path.replace(/^\/+/, ""));
+      return (this.activeWrites.get(path.replace(/^\/+/, "")) ?? 0) > 0;
     }
     /**
      * Returns true (and consumes the marker) if `path` was deleted by this repository
@@ -5328,13 +5784,32 @@
       }
       this.folderExistsVerified = true;
     }
+    cacheParsedTask(path, raw, task) {
+      const clean = path.trim().replace(/^\/+/, "");
+      if (!this.isManagedMarkdownPath(clean) || clean === this.getMetaPath()) {
+        return;
+      }
+      const existing = this.vault.getAbstractFileByPath(clean);
+      const stat = isTFile(existing) ? existing.stat : void 0;
+      this.parsedCache.set(clean, {
+        raw,
+        task,
+        mtime: stat?.mtime,
+        size: stat?.size
+      });
+    }
     async withSelfWriteGuard(path, operation) {
       const clean = path.replace(/^\/+/, "");
-      this.activeWrites.add(clean);
+      this.activeWrites.set(clean, (this.activeWrites.get(clean) ?? 0) + 1);
       try {
         return await operation();
       } finally {
-        this.activeWrites.delete(clean);
+        const nextCount = (this.activeWrites.get(clean) ?? 1) - 1;
+        if (nextCount <= 0) {
+          this.activeWrites.delete(clean);
+        } else {
+          this.activeWrites.set(clean, nextCount);
+        }
       }
     }
     async loadTasks() {
@@ -5621,13 +6096,13 @@
     /**
      * Writes a standalone Markdown file (such as an exported Agenda) into the Vault with self-write protection.
      */
-    async writeMarkdownFile(rawPath, content) {
+    async writeMarkdownFile(rawPath, content, options) {
       const trimmed = rawPath.trim().replace(/^\/+/, "");
       if (trimmed.length === 0) {
         throw new Error("Export file path cannot be empty.");
       }
       const normalized = trimmed.endsWith(".md") ? trimmed : `${trimmed}.md`;
-      const vaultPath = normalized.includes("/") || this.tasksFolder.length === 0 || isTFile(this.vault.getAbstractFileByPath(normalized)) ? normalized : joinVaultPath(this.tasksFolder, normalized);
+      const vaultPath = options?.exactPath || normalized.includes("/") || this.tasksFolder.length === 0 ? normalized : joinVaultPath(this.tasksFolder, normalized);
       await this.ensureParentFoldersForPath(vaultPath);
       await this.withSelfWriteGuard(vaultPath, async () => {
         const existing = this.vault.getAbstractFileByPath(vaultPath);
@@ -5637,15 +6112,19 @@
           await this.vault.create(vaultPath, content);
         }
       });
-      if (this.isManagedMarkdownPath(vaultPath) && (isAgendaExportMarkdown(content) || isLinkListMarkdown(content))) {
-        const saved = this.vault.getAbstractFileByPath(vaultPath);
-        const stat = isTFile(saved) ? saved.stat : void 0;
-        this.parsedCache.set(vaultPath, {
-          raw: content,
-          task: null,
-          mtime: stat?.mtime,
-          size: stat?.size
-        });
+      if (this.isManagedMarkdownPath(vaultPath)) {
+        if (isAgendaExportMarkdown(content) || isLinkListMarkdown(content)) {
+          const saved = this.vault.getAbstractFileByPath(vaultPath);
+          const stat = isTFile(saved) ? saved.stat : void 0;
+          this.parsedCache.set(vaultPath, {
+            raw: content,
+            task: null,
+            mtime: stat?.mtime,
+            size: stat?.size
+          });
+        } else {
+          this.parsedCache.delete(vaultPath);
+        }
       }
       return vaultPath;
     }
@@ -5724,8 +6203,16 @@
       this.emit();
     }
     pruneSubAgendaStack(state = this.engine.state) {
-      while (this.subAgendaStack.length > 0 && !state.tasks[this.subAgendaStack[this.subAgendaStack.length - 1]]) {
-        this.subAgendaStack.pop();
+      if (this.subAgendaStack.length === 0) {
+        return;
+      }
+      if (state.phase !== "agenda") {
+        this.subAgendaStack = [];
+        return;
+      }
+      const missingIdx = this.subAgendaStack.findIndex((id) => !state.tasks[id]);
+      if (missingIdx !== -1) {
+        this.subAgendaStack = this.subAgendaStack.slice(0, missingIdx);
       }
     }
     get activeSubAgendaParentId() {
@@ -5959,7 +6446,7 @@
       this.triageBaselineNowIds = null;
     }
     async finishDump() {
-      this.triageBaselineNowIds = [...this.engine.state.nowOrder];
+      this.triageBaselineNowIds = this.engine.state.triageQueue.length > 0 ? [...this.engine.state.nowOrder] : null;
       this.pendingTriagePrompt = null;
       let emitted = false;
       await this.engine.finishDump(() => {
@@ -5995,12 +6482,15 @@
         this.emit();
       }
     }
-    async triageDecision(decision) {
-      this.initTriageTracking();
+    async triageDecision(decision, expectedTaskId) {
       const topId = this.engine.state.triageQueue[0];
       if (!topId) {
-        return;
+        return false;
       }
+      if (expectedTaskId !== void 0 && topId !== expectedTaskId) {
+        return false;
+      }
+      this.initTriageTracking();
       const title = this.engine.state.tasks[topId]?.title ?? topId;
       let emitted = false;
       await this.engine.triageNext(decision, () => {
@@ -6014,6 +6504,7 @@
         this.setStatus(decision === "now" ? `\u2192 Now: "${title}"` : `\u2190 Later: "${title}"`);
         this.emit();
       }
+      return true;
     }
     async handleSwipeEnd(deltaX, thresholdPx = DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx) {
       const decision = resolveSwipeDecision(deltaX, thresholdPx);
@@ -6465,10 +6956,12 @@
       let emitted = false;
       await this.engine.undo(() => {
         emitted = true;
+        this.pruneSubAgendaStack();
         this.setStatus("Undid last action.");
         this.emit();
       });
       if (!emitted) {
+        this.pruneSubAgendaStack();
         this.setStatus("Undid last action.");
         this.emit();
       }
@@ -6482,10 +6975,12 @@
       let emitted = false;
       await this.engine.redo(() => {
         emitted = true;
+        this.pruneSubAgendaStack();
         this.setStatus("Redid action.");
         this.emit();
       });
       if (!emitted) {
+        this.pruneSubAgendaStack();
         this.setStatus("Redid action.");
         this.emit();
       }
@@ -6542,6 +7037,7 @@
       this.warnings = warnings;
       const warningsChanged = warnings.length !== prevWarnings.length || warnings.some((w, idx) => w !== prevWarnings[idx]);
       if (changed) {
+        this.pruneSubAgendaStack();
         if (this.pendingTriagePrompt !== null) {
           this.pendingTriagePrompt = null;
           this.triageBaselineNowIds = null;
@@ -6669,6 +7165,9 @@
       } catch {
       } finally {
         this.isReloading = false;
+        if (!this.disposed && (this.rerunRequested || this.requiresFullReload || this.pendingPaths.size > 0) && this.timer === null) {
+          this.scheduleReload();
+        }
       }
     }
     dispose() {
@@ -6945,6 +7444,10 @@
     }
     const key = ev.key;
     const mod = Boolean(ev.ctrlKey || ev.metaKey);
+    const targetTag = ev.target?.tagName?.toUpperCase();
+    if ((targetTag === "BUTTON" || targetTag === "A") && !mod && !ev.altKey && (key === "Enter" || key === " ")) {
+      return;
+    }
     const snapshot = host.viewModel.getSnapshot();
     if (host.helpOpen) {
       const dialog = host.dom.helpDialogEl;
@@ -6992,7 +7495,7 @@
       host.runAsync(() => host.viewModel.redo());
       return;
     }
-    if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId) {
+    if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId && !host.laterDrawerOpen) {
       if (!mod && !ev.altKey && (key === "r" || key === "R")) {
         ev.preventDefault();
         host.pendingFocusTarget = "root";
@@ -7115,7 +7618,10 @@
     }
     if (isCustomBound("agenda.clearDone") && snapshot.phase === "agenda" && !host.laterDrawerOpen) {
       ev.preventDefault();
-      host.pendingFocusTarget = "root";
+      const hasDone = snapshot.timeline.some((s) => s.kind === "task" && s.task.status === "done");
+      if (hasDone) {
+        host.pendingFocusTarget = "root";
+      }
       host.runAsync(() => host.viewModel.clearDoneFromAgenda());
       return;
     }
@@ -7868,6 +8374,7 @@
         break;
       }
       case "quick-add": {
+        host.laterDrawerOpen = false;
         host.clearInlineEditors();
         host.selectedSlotKey = `task:${slot.task.id}`;
         const fresh = host.viewModel.getSnapshot();
@@ -7892,7 +8399,7 @@
   function renderTaskCard(host, slot, index, isSelected, reorder, focusTargets) {
     const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
     const isDone = slot.task.status === "done";
-    const isEditing = host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id;
+    const isEditing = !host.laterDrawerOpen && (host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id);
     const isSearchMatch = host.searchQuery.length > 0 && slot.task.title.toLowerCase().includes(host.searchQuery.toLowerCase());
     const classes = [
       "sns-slot-card",
@@ -7911,6 +8418,7 @@
       "data-ignore-swipe": "true"
     });
     let activePointerId = null;
+    let longPressPointerId = null;
     let activeTouchAllowed = false;
     let startX = 0;
     let startY = 0;
@@ -8014,7 +8522,7 @@
     if (isDone) {
       main.appendChild(host.el("span", "sns-badge-done", "\u2713", { title: "Completed (0m in Agenda)" }));
     }
-    if (host.renamingTaskId === slot.task.id) {
+    if (!host.laterDrawerOpen && host.renamingTaskId === slot.task.id) {
       const { form, input } = renderInlineRenameForm(host, slot.task);
       host.dom.activeInlineInputEl = input;
       focusTargets.set("rename", input);
@@ -8055,7 +8563,7 @@
       titleBtn.addEventListener("dblclick", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        if (host.disposed) {
+        if (host.disposed || isCoarseTouchDevice() || longPressTriggered || horizontalDragCommitted) {
           return;
         }
         const action = host.mouse.titleDoubleClickAction;
@@ -8442,6 +8950,7 @@
       ev.stopPropagation?.();
       clearGestureResetTimer();
       activePointerId = ev.pointerId;
+      longPressPointerId = null;
       startX = ev.clientX;
       startY = typeof ev.clientY === "number" ? ev.clientY : 0;
       lastClientX = startX;
@@ -8456,7 +8965,8 @@
           longPressTimer = null;
           if (activePointerId !== null && dragLock === "pending" && !host.disposed && card.isConnected !== false && host.mobile.agendaLongPressAction !== "none") {
             longPressTriggered = true;
-            scheduleGestureFlagReset();
+            longPressPointerId = activePointerId;
+            activePointerId = null;
             executeAgendaGestureAction(
               host,
               slot,
@@ -8516,6 +9026,11 @@
     });
     const finishCardDrag = (ev, cancelled) => {
       clearLongPress();
+      if (longPressPointerId !== null && ev.pointerId === longPressPointerId) {
+        longPressPointerId = null;
+        scheduleGestureFlagReset();
+        return;
+      }
       if (activePointerId === null || ev.pointerId !== activePointerId) {
         return;
       }
@@ -8530,14 +9045,14 @@
         safeReleasePointerCapture(card, pointerId);
         card.classList.remove("is-dragging", "swipe-right-active", "swipe-left-active");
         card.style.transform = "";
+        horizontalDragCommitted = true;
+        scheduleGestureFlagReset();
         const pending = host.deferredSnapshot;
         host.deferredSnapshot = null;
         let committed = false;
         if (!cancelled) {
           if (deltaX >= host.swipeThresholdPx && host.mobile.agendaSwipeRightAction !== "none") {
             committed = true;
-            horizontalDragCommitted = true;
-            scheduleGestureFlagReset();
             executeAgendaGestureAction(
               host,
               slot,
@@ -8547,8 +9062,6 @@
             );
           } else if (deltaX <= -host.swipeThresholdPx && host.mobile.agendaSwipeLeftAction !== "none") {
             committed = true;
-            horizontalDragCommitted = true;
-            scheduleGestureFlagReset();
             executeAgendaGestureAction(
               host,
               slot,
@@ -9060,7 +9573,11 @@
       if (targetMatch) {
         host.runAsync(async () => {
           const readded = await host.viewModel.readdExistingTask(targetMatch.task.id, placement);
-          if (!readded || host.disposed) {
+          if (host.disposed) {
+            return;
+          }
+          if (!readded) {
+            host.renderSnapshot(host.viewModel.getSnapshot());
             return;
           }
           const fresh = host.viewModel.getSnapshot();
@@ -9081,7 +9598,11 @@
       } else {
         host.runAsync(async () => {
           const created = await host.viewModel.appendThought(value, placement);
-          if (!created || host.disposed) {
+          if (host.disposed) {
+            return;
+          }
+          if (!created) {
+            host.renderSnapshot(host.viewModel.getSnapshot());
             return;
           }
           const fresh = host.viewModel.getSnapshot();
@@ -9305,7 +9826,7 @@
         titleBtn.addEventListener("dblclick", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          if (host.disposed) {
+          if (host.disposed || isCoarseTouchDevice()) {
             return;
           }
           const action = host.mouse.titleDoubleClickAction;
@@ -10116,6 +10637,16 @@
       const pending = host.deferredSnapshot;
       host.deferredSnapshot = null;
       if (committed) {
+        const liveTopId = host.viewModel.engine.state.triageQueue[0];
+        const taskStillExists = Boolean(host.viewModel.engine.state.tasks[task.id]);
+        if (swipeAction === "done" && !taskStillExists || swipeAction !== "done" && liveTopId !== task.id) {
+          card.style.opacity = "";
+          resetVisual();
+          if (!host.disposed) {
+            host.renderSnapshot(pending ?? host.viewModel.getSnapshot());
+          }
+          return;
+        }
         swipeSubmitted = true;
         host.clearInlineEditors();
         host.pendingFocusTarget = "root";
@@ -10124,12 +10655,21 @@
             if (swipeAction === "done") {
               await host.viewModel.setTaskStatus(task.id, "done");
             } else {
-              await host.viewModel.triageDecision(swipeAction);
+              const applied = await host.viewModel.triageDecision(swipeAction, task.id);
+              if (!applied && !host.disposed) {
+                swipeSubmitted = false;
+                card.style.opacity = "";
+                resetVisual();
+                host.renderSnapshot(pending ?? host.viewModel.getSnapshot());
+              }
             }
           } catch (err) {
             swipeSubmitted = false;
             card.style.opacity = "";
             resetVisual();
+            if (!host.disposed && (pending || !host.viewModel.engine.state.tasks[task.id])) {
+              host.renderSnapshot(pending ?? host.viewModel.getSnapshot());
+            }
             throw err;
           }
         });
@@ -10649,6 +11189,22 @@
         );
       }
     }
+    /**
+     * Dismisses transient drawers/overlays/editors when navigating via Command Palette
+     * (e.g. Open Phase 1/2/3 or Load Markdown file) so the target phase is never hidden behind Later/Help.
+     */
+    dismissOverlaysForNavigation(rerender = false) {
+      const hadOverlay = this.laterDrawerOpen || this.helpOpen || this.searchQuery.length > 0 || this.hasOpenInlineEditor();
+      this.laterDrawerOpen = false;
+      this.helpOpen = false;
+      this.searchQuery = "";
+      this.dumpNormalMode = false;
+      this.clearInlineEditors();
+      this.pendingFocusTarget = "root";
+      if (rerender && hadOverlay && !this.disposed) {
+        this.render(this.viewModel.getSnapshot());
+      }
+    }
     selectSlotAt(index, snapshot) {
       if (snapshot.timeline.length === 0) {
         return;
@@ -10657,6 +11213,13 @@
       const clamped = Math.max(0, Math.min(snapshot.timeline.length - 1, index));
       this.selectedIndex = clamped;
       this.selectedSlotKey = slotKey(snapshot.timeline[clamped]);
+      if (this.laterDrawerOpen) {
+        this.laterDrawerOpen = false;
+        this.clearInlineEditors();
+        this.pendingFocusTarget = "root";
+        this.render(snapshot);
+        return;
+      }
       if (this.hasOpenInlineEditor()) {
         this.clearInlineEditors();
         this.pendingFocusTarget = "root";
@@ -10737,6 +11300,7 @@
       this.viewModel.setTransientStatus(`/${this.searchQuery} (${pos}/${matches.length})`);
     }
     openAnchorEditor(slot) {
+      this.laterDrawerOpen = false;
       this.clearInlineEditors();
       this.anchoringTaskId = slot.task.id;
       this.anchorDraft = slot.startFormatted;
@@ -10746,6 +11310,9 @@
       this.render(this.viewModel.getSnapshot());
     }
     openRenameEditorForTask(task, selectAgendaSlot = false) {
+      if (selectAgendaSlot) {
+        this.laterDrawerOpen = false;
+      }
       this.clearInlineEditors();
       this.renamingTaskId = task.id;
       this.renameDraft = task.title;
@@ -10759,8 +11326,16 @@
       this.openRenameEditorForTask(slot.task, true);
     }
     openTaskMenu(slot, pos) {
-      const isDone = slot.task.status === "done";
-      const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(slot.task.id);
+      const resolveFreshSlot = () => {
+        const snap = this.viewModel.getSnapshot();
+        const found = snap.timeline.find(
+          (s) => s.kind === "task" && s.task.id === slot.task.id
+        );
+        return found ?? slot;
+      };
+      const liveSlot = resolveFreshSlot();
+      const isDone = liveSlot.task.status === "done";
+      const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(liveSlot.task.id);
       const actions = [
         {
           id: "toggle-done",
@@ -10768,23 +11343,25 @@
           icon: isDone ? "rotate-ccw" : "check",
           action: () => {
             this.clearInlineEditors();
-            this.selectedSlotKey = `task:${slot.task.id}`;
+            this.selectedSlotKey = `task:${liveSlot.task.id}`;
             this.pendingFocusTarget = "root";
-            this.runAsync(() => this.viewModel.setTaskStatus(slot.task.id, isDone ? "todo" : "done"));
+            this.runAsync(
+              () => this.viewModel.setTaskStatus(liveSlot.task.id, isDone ? "todo" : "done")
+            );
           }
         },
         {
           id: "toggle-stone",
-          label: slot.anchored ? "Unanchor back to liquid" : "Anchor as Stone",
-          icon: slot.anchored ? "sun" : "anchor",
+          label: liveSlot.anchored ? "Unanchor back to liquid" : "Anchor as Stone",
+          icon: liveSlot.anchored ? "sun" : "anchor",
           action: () => {
             this.clearInlineEditors();
-            this.selectedSlotKey = `task:${slot.task.id}`;
+            this.selectedSlotKey = `task:${liveSlot.task.id}`;
             this.pendingFocusTarget = "root";
-            if (slot.anchored) {
-              this.runAsync(() => this.viewModel.unanchorStone(slot.task.id));
+            if (liveSlot.anchored) {
+              this.runAsync(() => this.viewModel.unanchorStone(liveSlot.task.id));
             } else {
-              this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(slot.task.id));
+              this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(liveSlot.task.id));
             }
           }
         },
@@ -10793,7 +11370,7 @@
           label: "Set Stone time\u2026",
           icon: "clock",
           action: () => {
-            this.openAnchorEditor(slot);
+            this.openAnchorEditor(resolveFreshSlot());
           }
         },
         {
@@ -10801,7 +11378,7 @@
           label: "Open sub-agenda",
           icon: "folder-tree",
           action: () => {
-            this.openSubAgenda(slot.task.id);
+            this.openSubAgenda(liveSlot.task.id);
           }
         },
         {
@@ -10809,11 +11386,12 @@
           label: "Add task below\u2026",
           icon: "plus",
           action: () => {
+            this.laterDrawerOpen = false;
             this.clearInlineEditors();
-            this.selectedSlotKey = `task:${slot.task.id}`;
+            this.selectedSlotKey = `task:${liveSlot.task.id}`;
             const fresh = this.viewModel.getSnapshot();
             const idx = fresh.timeline.findIndex(
-              (s) => s.kind === "task" && s.task.id === slot.task.id
+              (s) => s.kind === "task" && s.task.id === liveSlot.task.id
             );
             if (idx !== -1) {
               this.selectSlotAt(idx, fresh);
@@ -10963,11 +11541,11 @@
         this.dom.lastRenderedPendingTriagePrompt,
         snapshot.pendingTriagePrompt
       );
-      const inlineEditorTargetMissing = this.anchoringTaskId !== null && !snapshot.timeline.some(
+      const inlineEditorTargetMissing = this.anchoringTaskId !== null && !(snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
         (slot) => slot.kind === "task" && slot.task.id === this.anchoringTaskId
-      ) || this.renamingTaskId !== null && !snapshot.timeline.some(
+      )) || this.renamingTaskId !== null && !(snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
         (slot) => slot.kind === "task" && slot.task.id === this.renamingTaskId
-      ) && snapshot.triageCard?.id !== this.renamingTaskId && !(this.laterDrawerOpen && snapshot.laterTasks.some((task) => task.id === this.renamingTaskId));
+      )) && !(snapshot.phase === "triage" && !this.laterDrawerOpen && snapshot.triageCard?.id === this.renamingTaskId) && !(this.laterDrawerOpen && snapshot.laterTasks.some((task) => task.id === this.renamingTaskId));
       if (sameChrome && this.hasOpenInlineEditor() && !inlineEditorTargetMissing && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && this.pendingFocusTarget === null) {
         if (snapshot.phase === "agenda") {
           updateAgendaClockInPlace(this.dom, snapshot);
@@ -11053,8 +11631,12 @@
         }
       }
       this.syncSelection(snapshot);
+      if (this.dom.lastRenderedPhase !== null && this.dom.lastRenderedPhase !== snapshot.phase && this.appendOpen) {
+        this.appendOpen = false;
+        this.appendDraft = "";
+      }
       if (this.anchoringTaskId) {
-        const exists = snapshot.timeline.some(
+        const exists = snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
           (slot) => slot.kind === "task" && slot.task.id === this.anchoringTaskId
         );
         if (!exists) {
@@ -11064,10 +11646,10 @@
         }
       }
       if (this.renamingTaskId) {
-        const existsInTimeline = snapshot.timeline.some(
+        const existsInTimeline = snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
           (slot) => slot.kind === "task" && slot.task.id === this.renamingTaskId
         );
-        const existsInTriage = snapshot.triageCard?.id === this.renamingTaskId;
+        const existsInTriage = snapshot.phase === "triage" && !this.laterDrawerOpen && snapshot.triageCard?.id === this.renamingTaskId;
         const existsInLater = this.laterDrawerOpen && snapshot.laterTasks.some((task) => task.id === this.renamingTaskId);
         if (!existsInTimeline && !existsInTriage && !existsInLater) {
           this.renamingTaskId = null;
@@ -11697,14 +12279,84 @@
         clockReadout.textContent = `${formatHHMM(simulatedNow)}${liveClockTimer !== null ? " (live)" : " (sim)"}`;
       }
     };
-    const renderVaultInspector = () => {
+    let lastLoadedEditorPath = null;
+    let lastLoadedEditorContent = "";
+    let activeDemoMenuEl = null;
+    const dismissDemoMenu = () => {
+      if (activeDemoMenuEl) {
+        activeDemoMenuEl.remove();
+        activeDemoMenuEl = null;
+      }
+    };
+    const showDemoTaskMenu = (pos, actions) => {
+      dismissDemoMenu();
+      if (!actions || actions.length === 0) {
+        return;
+      }
+      const menu = document.createElement("div");
+      menu.className = "sns-demo-task-menu";
+      menu.style.position = "fixed";
+      menu.style.zIndex = "9999";
+      menu.style.minWidth = "190px";
+      menu.style.padding = "6px";
+      menu.style.borderRadius = "8px";
+      menu.style.border = "1px solid var(--background-modifier-border, #444)";
+      menu.style.background = "var(--background-secondary, #222)";
+      menu.style.boxShadow = "0 8px 24px rgba(0,0,0,0.35)";
+      menu.style.display = "flex";
+      menu.style.flexDirection = "column";
+      menu.style.gap = "2px";
+      const x = Math.min(Math.max(8, pos?.x ?? window.innerWidth / 2), Math.max(8, window.innerWidth - 210));
+      const y = Math.min(Math.max(8, pos?.y ?? window.innerHeight / 2), Math.max(8, window.innerHeight - 280));
+      menu.style.left = `${x}px`;
+      menu.style.top = `${y}px`;
+      for (const act of actions) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = act.label;
+        btn.style.textAlign = "left";
+        btn.style.padding = "6px 10px";
+        btn.style.border = "none";
+        btn.style.borderRadius = "5px";
+        btn.style.background = "transparent";
+        btn.style.color = "inherit";
+        btn.style.cursor = "pointer";
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          dismissDemoMenu();
+          act.action();
+        });
+        menu.appendChild(btn);
+      }
+      document.body.appendChild(menu);
+      activeDemoMenuEl = menu;
+      const onOutsideClick = (ev) => {
+        if (activeDemoMenuEl && !activeDemoMenuEl.contains(ev.target)) {
+          dismissDemoMenu();
+          cleanupListeners();
+        }
+      };
+      const onEscape = (ev) => {
+        if (ev.key === "Escape") {
+          dismissDemoMenu();
+          cleanupListeners();
+        }
+      };
+      const cleanupListeners = () => {
+        document.removeEventListener("pointerdown", onOutsideClick, true);
+        document.removeEventListener("keydown", onEscape, true);
+      };
+      document.addEventListener("pointerdown", onOutsideClick, true);
+      document.addEventListener("keydown", onEscape, true);
+    };
+    const renderVaultInspector = (forceSyncEditor = false) => {
       const entries = vault.listAllFiles();
       const mdEntries = entries.filter((e) => !e.isMeta);
       if (fileCountEl) {
         fileCountEl.textContent = `${mdEntries.length} flat .md file${mdEntries.length === 1 ? "" : "s"} \xB7 0 subfolders`;
       }
       const selectedEntry = selectedFilePath ? entries.find((e) => e.path === selectedFilePath) : void 0;
-      if (!selectedEntry || selectedEntry.isMeta && mdEntries.length > 0) {
+      if (!selectedEntry) {
         selectedFilePath = mdEntries[mdEntries.length - 1]?.path ?? entries[0]?.path ?? null;
       }
       if (fileListEl) {
@@ -11723,7 +12375,7 @@
             btn.title = entry.path;
             btn.addEventListener("click", () => {
               selectedFilePath = entry.path;
-              renderVaultInspector();
+              renderVaultInspector(true);
             });
             fileListEl.appendChild(btn);
           }
@@ -11734,7 +12386,13 @@
       }
       if (fileEditorEl) {
         const content = selectedFilePath ? vault.readRaw(selectedFilePath) ?? "" : "";
-        fileEditorEl.value = content;
+        const isDifferentFile = selectedFilePath !== lastLoadedEditorPath;
+        const isDirty = !isDifferentFile && fileEditorEl.value !== lastLoadedEditorContent;
+        if (forceSyncEditor || isDifferentFile || !isDirty) {
+          fileEditorEl.value = content;
+          lastLoadedEditorPath = selectedFilePath;
+          lastLoadedEditorContent = content;
+        }
         fileEditorEl.disabled = !selectedFilePath;
       }
       if (saveExternalBtn) {
@@ -11742,9 +12400,10 @@
       }
     };
     vault.onChange(() => {
-      renderVaultInspector();
+      renderVaultInspector(false);
     });
     const loadScenario = async (id) => {
+      dismissDemoMenu();
       const scenario = getDemoScenario(id);
       currentScenarioId = scenario.id;
       simulatedNow = parseLocalIso(scenario.initialClockIso);
@@ -11763,7 +12422,10 @@
       const demoRendererOptions = {
         onOpenTask: (taskId) => {
           selectedFilePath = repo.getTaskPath(taskId);
-          renderVaultInspector();
+          renderVaultInspector(true);
+        },
+        onShowTaskMenu: (_task, pos, actions) => {
+          showDemoTaskMenu(pos, actions);
         },
         onExportAgenda: async () => {
           const snapshot = viewModel.getSnapshot();
@@ -11773,7 +12435,7 @@
           const writtenPath = await repo.writeMarkdownFile(filename, viewModel.exportAgendaMarkdown());
           selectedFilePath = writtenPath;
           viewModel.setTransientStatus(t("status.exportedAgenda", { count, path: writtenPath }));
-          renderVaultInspector();
+          renderVaultInspector(true);
         },
         onLoadFile: async (targetPhase) => {
           const candidates = sortMarkdownFilesForLoadPicker(vault.getMarkdownFiles());
@@ -11785,7 +12447,7 @@
           const { vaultPath, content } = await repo.readMarkdownFile(chosenPath);
           await viewModel.loadFromLinkFile(content, targetPhase, vaultPath);
           selectedFilePath = vaultPath;
-          renderVaultInspector();
+          renderVaultInspector(true);
         }
       };
       if (!renderer) {
@@ -11808,8 +12470,10 @@
         scenarioDesc.textContent = scenario.description;
       }
       selectedFilePath = null;
+      lastLoadedEditorPath = null;
+      lastLoadedEditorContent = "";
       updateClockReadout();
-      renderVaultInspector();
+      renderVaultInspector(true);
     };
     if (scenarioSelect) {
       scenarioSelect.innerHTML = "";
@@ -11872,7 +12536,10 @@
       if (!selectedFilePath || !fileEditorEl) {
         return;
       }
-      await vault.writeExternalFile(selectedFilePath, fileEditorEl.value);
+      const nextValue = fileEditorEl.value;
+      lastLoadedEditorContent = nextValue;
+      await vault.writeExternalFile(selectedFilePath, nextValue);
+      renderVaultInspector(true);
       if (externalStatusEl) {
         externalStatusEl.textContent = `Saved external edit to ${selectedFilePath} \u2014 VaultSync auto-reloaded!`;
       }
@@ -11887,7 +12554,7 @@
     const selectParam = params.get("selectFile");
     if (selectParam) {
       selectedFilePath = selectParam;
-      renderVaultInspector();
+      renderVaultInspector(true);
     }
     window.__SNS_DEMO__ = {
       loadScenario,
@@ -11902,7 +12569,7 @@
       },
       selectFile: (path) => {
         selectedFilePath = path;
-        renderVaultInspector();
+        renderVaultInspector(true);
       },
       setBanner,
       getViewModel: () => viewModel,

@@ -42,6 +42,7 @@ export { VaultSyncController, type VaultSyncOptions } from './vault-sync.js';
 export {
   StreamAndStonesViewRenderer,
   type StreamAndStonesRendererOptions,
+  type TaskMenuAction,
 } from './renderer.js';
 export {
   StreamAndStonesPluginController,

@@ -38,6 +38,18 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
 
   const key = ev.key;
   const mod = Boolean(ev.ctrlKey || ev.metaKey);
+
+  // Do not intercept unmodified Enter/Space on focused interactive buttons/links so native activation works
+  const targetTag = ev.target?.tagName?.toUpperCase();
+  if (
+    (targetTag === 'BUTTON' || targetTag === 'A') &&
+    !mod &&
+    !ev.altKey &&
+    (key === 'Enter' || key === ' ')
+  ) {
+    return;
+  }
+
   const snapshot = host.viewModel.getSnapshot();
 
   // Help overlay captures Escape / overlay.help / q to close and nav bindings to scroll
@@ -94,8 +106,8 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
-  // Pending Triage Replace-vs-Append Prompt captures r/R/a/A/Enter/Escape on root Agenda
-  if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId) {
+  // Pending Triage Replace-vs-Append Prompt captures r/R/a/A/Enter/Escape on root Agenda (not while Later drawer is open)
+  if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId && !host.laterDrawerOpen) {
     if (!mod && !ev.altKey && (key === 'r' || key === 'R')) {
       ev.preventDefault();
       host.pendingFocusTarget = 'root';
@@ -244,7 +256,10 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
 
   if (isCustomBound('agenda.clearDone') && snapshot.phase === 'agenda' && !host.laterDrawerOpen) {
     ev.preventDefault();
-    host.pendingFocusTarget = 'root';
+    const hasDone = snapshot.timeline.some((s) => s.kind === 'task' && s.task.status === 'done');
+    if (hasDone) {
+      host.pendingFocusTarget = 'root';
+    }
     host.runAsync(() => host.viewModel.clearDoneFromAgenda());
     return;
   }

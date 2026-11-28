@@ -317,7 +317,11 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     if (targetMatch) {
       host.runAsync(async () => {
         const readded = await host.viewModel.readdExistingTask(targetMatch.task.id, placement);
-        if (!readded || host.disposed) {
+        if (host.disposed) {
+          return;
+        }
+        if (!readded) {
+          host.renderSnapshot(host.viewModel.getSnapshot());
           return;
         }
         const fresh = host.viewModel.getSnapshot();
@@ -338,7 +342,11 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     } else {
       host.runAsync(async () => {
         const created = await host.viewModel.appendThought(value, placement);
-        if (!created || host.disposed) {
+        if (host.disposed) {
+          return;
+        }
+        if (!created) {
+          host.renderSnapshot(host.viewModel.getSnapshot());
           return;
         }
         const fresh = host.viewModel.getSnapshot();
@@ -592,7 +600,7 @@ export function renderLaterDrawer(
       titleBtn.addEventListener('dblclick', (ev: DomEvent) => {
         ev.preventDefault();
         ev.stopPropagation();
-        if (host.disposed) {
+        if (host.disposed || isCoarseTouchDevice()) {
           return;
         }
         const action = host.mouse.titleDoubleClickAction;

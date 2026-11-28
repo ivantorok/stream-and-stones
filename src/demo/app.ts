@@ -8,6 +8,7 @@ import {
   VaultSyncController,
   type DomDocument,
   type DomElement,
+  type TaskMenuAction,
 } from '../obsidian/index.js';
 import { BrowserMemoryVault } from './browser-vault.js';
 import {
@@ -110,7 +111,86 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  const renderVaultInspector = (): void => {
+  let lastLoadedEditorPath: string | null = null;
+  let lastLoadedEditorContent = '';
+  let activeDemoMenuEl: HTMLDivElement | null = null;
+
+  const dismissDemoMenu = (): void => {
+    if (activeDemoMenuEl) {
+      activeDemoMenuEl.remove();
+      activeDemoMenuEl = null;
+    }
+  };
+
+  const showDemoTaskMenu = (
+    pos?: { x: number; y: number },
+    actions?: readonly TaskMenuAction[],
+  ): void => {
+    dismissDemoMenu();
+    if (!actions || actions.length === 0) {
+      return;
+    }
+    const menu = document.createElement('div');
+    menu.className = 'sns-demo-task-menu';
+    menu.style.position = 'fixed';
+    menu.style.zIndex = '9999';
+    menu.style.minWidth = '190px';
+    menu.style.padding = '6px';
+    menu.style.borderRadius = '8px';
+    menu.style.border = '1px solid var(--background-modifier-border, #444)';
+    menu.style.background = 'var(--background-secondary, #222)';
+    menu.style.boxShadow = '0 8px 24px rgba(0,0,0,0.35)';
+    menu.style.display = 'flex';
+    menu.style.flexDirection = 'column';
+    menu.style.gap = '2px';
+    const x = Math.min(Math.max(8, pos?.x ?? window.innerWidth / 2), Math.max(8, window.innerWidth - 210));
+    const y = Math.min(Math.max(8, pos?.y ?? window.innerHeight / 2), Math.max(8, window.innerHeight - 280));
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+
+    for (const act of actions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = act.label;
+      btn.style.textAlign = 'left';
+      btn.style.padding = '6px 10px';
+      btn.style.border = 'none';
+      btn.style.borderRadius = '5px';
+      btn.style.background = 'transparent';
+      btn.style.color = 'inherit';
+      btn.style.cursor = 'pointer';
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        dismissDemoMenu();
+        act.action();
+      });
+      menu.appendChild(btn);
+    }
+
+    document.body.appendChild(menu);
+    activeDemoMenuEl = menu;
+
+    const onOutsideClick = (ev: Event): void => {
+      if (activeDemoMenuEl && !activeDemoMenuEl.contains(ev.target as Node | null)) {
+        dismissDemoMenu();
+        cleanupListeners();
+      }
+    };
+    const onEscape = (ev: KeyboardEvent): void => {
+      if (ev.key === 'Escape') {
+        dismissDemoMenu();
+        cleanupListeners();
+      }
+    };
+    const cleanupListeners = (): void => {
+      document.removeEventListener('pointerdown', onOutsideClick, true);
+      document.removeEventListener('keydown', onEscape, true);
+    };
+    document.addEventListener('pointerdown', onOutsideClick, true);
+    document.addEventListener('keydown', onEscape, true);
+  };
+
+  const renderVaultInspector = (forceSyncEditor = false): void => {
     const entries = vault.listAllFiles();
     const mdEntries = entries.filter((e) => !e.isMeta);
 
@@ -121,10 +201,7 @@ async function bootstrap(): Promise<void> {
     const selectedEntry = selectedFilePath
       ? entries.find((e) => e.path === selectedFilePath)
       : undefined;
-    if (
-      !selectedEntry ||
-      (selectedEntry.isMeta && mdEntries.length > 0)
-    ) {
+    if (!selectedEntry) {
       selectedFilePath = mdEntries[mdEntries.length - 1]?.path ?? entries[0]?.path ?? null;
     }
 
@@ -146,7 +223,7 @@ async function bootstrap(): Promise<void> {
           btn.title = entry.path;
           btn.addEventListener('click', () => {
             selectedFilePath = entry.path;
-            renderVaultInspector();
+            renderVaultInspector(true);
           });
           fileListEl.appendChild(btn);
         }
@@ -158,7 +235,13 @@ async function bootstrap(): Promise<void> {
     }
     if (fileEditorEl) {
       const content = selectedFilePath ? (vault.readRaw(selectedFilePath) ?? '') : '';
-      fileEditorEl.value = content;
+      const isDifferentFile = selectedFilePath !== lastLoadedEditorPath;
+      const isDirty = !isDifferentFile && fileEditorEl.value !== lastLoadedEditorContent;
+      if (forceSyncEditor || isDifferentFile || !isDirty) {
+        fileEditorEl.value = content;
+        lastLoadedEditorPath = selectedFilePath;
+        lastLoadedEditorContent = content;
+      }
       fileEditorEl.disabled = !selectedFilePath;
     }
     if (saveExternalBtn) {
@@ -167,10 +250,11 @@ async function bootstrap(): Promise<void> {
   };
 
   vault.onChange(() => {
-    renderVaultInspector();
+    renderVaultInspector(false);
   });
 
   const loadScenario = async (id: DemoScenarioId): Promise<void> => {
+    dismissDemoMenu();
     const scenario = getDemoScenario(id);
     currentScenarioId = scenario.id;
     simulatedNow = parseLocalIso(scenario.initialClockIso);
@@ -192,7 +276,10 @@ async function bootstrap(): Promise<void> {
     const demoRendererOptions = {
       onOpenTask: (taskId: string) => {
         selectedFilePath = repo.getTaskPath(taskId);
-        renderVaultInspector();
+        renderVaultInspector(true);
+      },
+      onShowTaskMenu: (_task: unknown, pos?: { x: number; y: number }, actions?: readonly TaskMenuAction[]) => {
+        showDemoTaskMenu(pos, actions);
       },
       onExportAgenda: async () => {
         const snapshot = viewModel.getSnapshot();
@@ -205,7 +292,7 @@ async function bootstrap(): Promise<void> {
         const writtenPath = await repo.writeMarkdownFile(filename, viewModel.exportAgendaMarkdown());
         selectedFilePath = writtenPath;
         viewModel.setTransientStatus(t('status.exportedAgenda', { count, path: writtenPath }));
-        renderVaultInspector();
+        renderVaultInspector(true);
       },
       onLoadFile: async (targetPhase: 'triage' | 'agenda') => {
         const candidates = sortMarkdownFilesForLoadPicker(vault.getMarkdownFiles());
@@ -220,7 +307,7 @@ async function bootstrap(): Promise<void> {
         const { vaultPath, content } = await repo.readMarkdownFile(chosenPath);
         await viewModel.loadFromLinkFile(content, targetPhase, vaultPath);
         selectedFilePath = vaultPath;
-        renderVaultInspector();
+        renderVaultInspector(true);
       },
     };
 
@@ -246,8 +333,10 @@ async function bootstrap(): Promise<void> {
       scenarioDesc.textContent = scenario.description;
     }
     selectedFilePath = null;
+    lastLoadedEditorPath = null;
+    lastLoadedEditorContent = '';
     updateClockReadout();
-    renderVaultInspector();
+    renderVaultInspector(true);
   };
 
   if (scenarioSelect) {
@@ -317,7 +406,10 @@ async function bootstrap(): Promise<void> {
     if (!selectedFilePath || !fileEditorEl) {
       return;
     }
-    await vault.writeExternalFile(selectedFilePath, fileEditorEl.value);
+    const nextValue = fileEditorEl.value;
+    lastLoadedEditorContent = nextValue;
+    await vault.writeExternalFile(selectedFilePath, nextValue);
+    renderVaultInspector(true);
     if (externalStatusEl) {
       externalStatusEl.textContent = `Saved external edit to ${selectedFilePath} — VaultSync auto-reloaded!`;
     }
@@ -335,7 +427,7 @@ async function bootstrap(): Promise<void> {
   const selectParam = params.get('selectFile');
   if (selectParam) {
     selectedFilePath = selectParam;
-    renderVaultInspector();
+    renderVaultInspector(true);
   }
 
   window.__SNS_DEMO__ = {
@@ -351,7 +443,7 @@ async function bootstrap(): Promise<void> {
     },
     selectFile: (path: string) => {
       selectedFilePath = path;
-      renderVaultInspector();
+      renderVaultInspector(true);
     },
     setBanner,
     getViewModel: () => viewModel,

@@ -380,6 +380,7 @@ function executeAgendaGestureAction(
       break;
     }
     case 'quick-add': {
+      host.laterDrawerOpen = false;
       host.clearInlineEditors();
       host.selectedSlotKey = `task:${slot.task.id}`;
       const fresh = host.viewModel.getSnapshot();
@@ -419,7 +420,8 @@ export function renderTaskCard(
     formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
   const isDone = slot.task.status === 'done';
   const isEditing =
-    host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id;
+    !host.laterDrawerOpen &&
+    (host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id);
   const isSearchMatch =
     host.searchQuery.length > 0 &&
     slot.task.title.toLowerCase().includes(host.searchQuery.toLowerCase());
@@ -444,6 +446,7 @@ export function renderTaskCard(
   });
 
   let activePointerId: number | null = null;
+  let longPressPointerId: number | null = null;
   let activeTouchAllowed = false;
   let startX = 0;
   let startY = 0;
@@ -557,7 +560,7 @@ export function renderTaskCard(
     main.appendChild(host.el('span', 'sns-badge-done', '✓', { title: 'Completed (0m in Agenda)' }));
   }
 
-  if (host.renamingTaskId === slot.task.id) {
+  if (!host.laterDrawerOpen && host.renamingTaskId === slot.task.id) {
     const { form, input } = renderInlineRenameForm(host, slot.task);
     host.dom.activeInlineInputEl = input;
     focusTargets.set('rename', input);
@@ -598,7 +601,7 @@ export function renderTaskCard(
     titleBtn.addEventListener('dblclick', (ev: DomEvent) => {
       ev.preventDefault();
       ev.stopPropagation();
-      if (host.disposed) {
+      if (host.disposed || isCoarseTouchDevice() || longPressTriggered || horizontalDragCommitted) {
         return;
       }
       const action = host.mouse.titleDoubleClickAction;
@@ -1018,6 +1021,7 @@ export function renderTaskCard(
     ev.stopPropagation?.();
     clearGestureResetTimer();
     activePointerId = ev.pointerId;
+    longPressPointerId = null;
     startX = ev.clientX;
     startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
     lastClientX = startX;
@@ -1039,7 +1043,10 @@ export function renderTaskCard(
           host.mobile.agendaLongPressAction !== 'none'
         ) {
           longPressTriggered = true;
-          scheduleGestureFlagReset();
+          longPressPointerId = activePointerId;
+          // Detach active pointer so dragging sideways after long-press cannot trigger horizontal swipe;
+          // keep longPressTriggered armed until pointerup/pointercancel so synthetic click is suppressed.
+          activePointerId = null;
           executeAgendaGestureAction(
             host,
             slot,
@@ -1106,6 +1113,11 @@ export function renderTaskCard(
 
   const finishCardDrag = (ev: DomPointerEvent, cancelled: boolean): void => {
     clearLongPress();
+    if (longPressPointerId !== null && ev.pointerId === longPressPointerId) {
+      longPressPointerId = null;
+      scheduleGestureFlagReset();
+      return;
+    }
     if (activePointerId === null || ev.pointerId !== activePointerId) {
       return;
     }
@@ -1121,6 +1133,9 @@ export function renderTaskCard(
       safeReleasePointerCapture(card, pointerId);
       card.classList.remove('is-dragging', 'swipe-right-active', 'swipe-left-active');
       card.style.transform = '';
+      // Suppress synthetic post-pointerup click even on cancelled / sub-threshold horizontal drags
+      horizontalDragCommitted = true;
+      scheduleGestureFlagReset();
 
       const pending = host.deferredSnapshot;
       host.deferredSnapshot = null;
@@ -1129,8 +1144,6 @@ export function renderTaskCard(
       if (!cancelled) {
         if (deltaX >= host.swipeThresholdPx && host.mobile.agendaSwipeRightAction !== 'none') {
           committed = true;
-          horizontalDragCommitted = true;
-          scheduleGestureFlagReset();
           executeAgendaGestureAction(
             host,
             slot,
@@ -1143,8 +1156,6 @@ export function renderTaskCard(
           host.mobile.agendaSwipeLeftAction !== 'none'
         ) {
           committed = true;
-          horizontalDragCommitted = true;
-          scheduleGestureFlagReset();
           executeAgendaGestureAction(
             host,
             slot,

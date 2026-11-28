@@ -3253,4 +3253,184 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('uses fresh slot time in Local Menu after ticks, shields Later & focused buttons from key hijack, avoids X focus-steal, suppresses cancelled-swipe/long-press clicks, clears stale sub-agenda/triage baseline, dismisses overlays on Command Palette phase switch, and serializes folder switches (090)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let currentTime = at(9, 0);
+    let openedTaskId: string | null = null;
+    let capturedMenuActions: Array<{ id: string; label: string; action: () => void }> = [];
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => currentTime,
+      openTaskFile: (p) => {
+        openedTaskId = p;
+      },
+      onShowTaskMenu: (_task, _pos, actions) => {
+        capturedMenuActions = (actions ?? []).map((a) => ({
+          id: a.id,
+          label: a.label,
+          action: a.action,
+        }));
+      },
+      idGenerator: (() => {
+        let n = 0;
+        return () => `t90-${++n}`;
+      })(),
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // 1. Seed 1 task in Agenda and 1 task in Later
+    await controller.viewModel.submitDumpLine('Morning Focus');
+    await controller.viewModel.submitDumpLine('Parked Idea');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.triageDecision('now');
+    await controller.viewModel.triageDecision('later');
+    await flushMicrotasks();
+
+    // Advance clock via Fast Path 1b (09:00 -> 09:15) without rebuilding cards
+    const cardBeforeTick = container.queryOne(
+      (el) => el.getAttribute('data-task-id') === 't90-1' && el.classList.contains('sns-slot-card'),
+    )!;
+    currentTime = at(9, 15);
+    controller.viewModel.tick();
+    await flushMicrotasks();
+
+    // Local Menu 'Set Stone time…' MUST use live 09:15 instead of stale 09:00
+    cardBeforeTick.byAction('task-menu').dispatch('click');
+    const setStoneAction = capturedMenuActions.find((a) => a.id === 'set-stone-time');
+    expect(setStoneAction).toBeDefined();
+    setStoneAction!.action();
+    await flushMicrotasks();
+    const anchorInput = container.queryOne((el) => el.getAttribute('data-role') === 'anchor-input');
+    expect(anchorInput?.value).toBe('09:15');
+    anchorInput!.dispatch('keydown', { key: 'Escape', target: anchorInput! });
+    await flushMicrotasks();
+
+    // 2. Pressing unmodified Enter/Space on a focused <button> is NOT intercepted by Agenda shortcuts
+    const someBtn = container.queryOne((el) => el.tagName === 'BUTTON')!;
+    let enterPrevented = false;
+    let spacePrevented = false;
+    container.dispatch('keydown', {
+      key: 'Enter',
+      target: someBtn,
+      preventDefault: () => {
+        enterPrevented = true;
+      },
+    });
+    container.dispatch('keydown', {
+      key: ' ',
+      target: someBtn,
+      preventDefault: () => {
+        spacePrevented = true;
+      },
+    });
+    expect(enterPrevented).toBe(false);
+    expect(spacePrevented).toBe(false);
+
+    // 3. Pressing X (agenda.clearDone) with 0 done tasks does NOT arm pendingFocusTarget / steal focus on next tick
+    const rootBeforeX = container.queryOne((el) => el.classList.contains('sns-root'))!;
+    container.dispatch('keydown', { key: 'X', shiftKey: true, target: container });
+    await flushMicrotasks();
+    doc.activeElement = null; // User focused another Obsidian pane
+    currentTime = at(9, 16);
+    controller.viewModel.tick();
+    await flushMicrotasks();
+    expect(doc.activeElement).not.toBe(rootBeforeX);
+
+    // 4. Cancelled / sub-threshold horizontal drag on Agenda card suppresses synthetic post-pointerup click
+    openedTaskId = null;
+    const liveCard = container.queryOne(
+      (el) => el.getAttribute('data-task-id') === 't90-1' && el.classList.contains('sns-slot-card'),
+    )!;
+    const titleBtn = liveCard.byAction('open-task');
+    liveCard.dispatch('pointerdown', {
+      pointerId: 7,
+      pointerType: 'touch',
+      button: 0,
+      clientX: 100,
+      clientY: 100,
+      target: titleBtn,
+    });
+    liveCard.dispatch('pointermove', {
+      pointerId: 7,
+      pointerType: 'touch',
+      clientX: 140, // > 6px slop, < 72px swipe threshold (cancelled drag!)
+      clientY: 100,
+    });
+    liveCard.dispatch('pointerup', {
+      pointerId: 7,
+      pointerType: 'touch',
+      clientX: 140,
+      clientY: 100,
+    });
+    titleBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(openedTaskId).toBeNull();
+
+    // 5. pendingTriagePrompt does NOT hijack 'r' while Later drawer is open (opens Later rename instead of replacing Agenda!)
+    await controller.openPhase('dump');
+    await controller.viewModel.submitDumpLine('Extra Triaged');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.triageDecision('now');
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).not.toBeNull();
+    const agendaCountBeforeLaterR = controller.viewModel.getSnapshot().timeline.length;
+
+    container.dispatch('keydown', { key: 'L', shiftKey: true, target: container });
+    await flushMicrotasks();
+    container.dispatch('keydown', { key: 'r', target: container });
+    await flushMicrotasks();
+    // Must open rename editor in Later, NOT trigger Replace on Agenda!
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).not.toBeNull();
+    expect(controller.viewModel.getSnapshot().timeline.length).toBe(agendaCountBeforeLaterR);
+    expect(container.queryOne((el) => el.getAttribute('data-role') === 'rename-input')).toBeDefined();
+
+    // 6. Command Palette openPhase('dump') dismisses Later drawer so Brain Dump input mounts cleanly
+    await controller.openPhase('dump');
+    await flushMicrotasks();
+    expect(container.queryOne((el) => el.getAttribute('data-role') === 'dump-input')).toBeDefined();
+    expect(container.queryAll((el) => el.classList.contains('sns-later-drawer'))).toHaveLength(0);
+
+    // 7. finishDump() with empty Triage queue does NOT leak stale triageBaselineNowIds
+    await controller.viewModel.finishDump(); // Triage is empty -> lands in Agenda
+    await controller.viewModel.appendThought('Direct Added', { target: 'now-after' });
+    await controller.openPhase('triage');
+    await controller.viewModel.appendThought('Sent To Later', { target: 'triage-next' });
+    await controller.viewModel.triageDecision('later'); // 0 new Now tasks!
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
+
+    // 8. Undo out of Sub-Agenda opened from Triage clears subAgendaStack
+    await controller.openPhase('triage');
+    const subParent = await controller.viewModel.appendThought('Sub Parent From Triage', {
+      target: 'triage-next',
+    });
+    expect(subParent).not.toBeNull();
+    await controller.viewModel.openSubAgenda(subParent!.id);
+    expect(controller.viewModel.activeSubAgendaParentId).toBe(subParent!.id);
+    await controller.viewModel.undo();
+    expect(controller.viewModel.getSnapshot().phase).toBe('triage');
+    expect(controller.viewModel.activeSubAgendaParentId).toBeNull();
+
+    // 9. Triage swipe guard: if triageQueue[0] changes mid-drag, triageDecision(action, task.id) rejects stale swipe
+    const triagedStale = await controller.viewModel.triageDecision('now', 'non-matching-id');
+    expect(triagedStale).toBe(false);
+
+    // 10. Concurrent updateSettings({ tasksFolder }) serializes and binds to the final folder
+    const p1 = controller.updateSettings({ tasksFolder: 'FolderOne' });
+    const p2 = controller.updateSettings({ tasksFolder: 'FolderTwo' });
+    await Promise.all([p1, p2]);
+    expect(controller.settings.tasksFolder).toBe('FolderTwo');
+    expect(controller.repository.tasksFolder).toBe('FolderTwo');
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

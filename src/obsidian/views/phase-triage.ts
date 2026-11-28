@@ -382,6 +382,21 @@ export function renderSwipeCard(
     host.deferredSnapshot = null;
 
     if (committed) {
+      const liveTopId = host.viewModel.engine.state.triageQueue[0];
+      const taskStillExists = Boolean(host.viewModel.engine.state.tasks[task.id]);
+      if (
+        (swipeAction === 'done' && !taskStillExists) ||
+        (swipeAction !== 'done' && liveTopId !== task.id)
+      ) {
+        // External VaultSync removed/replaced the card mid-drag; render latest state instead of triaging an unseen card
+        card.style.opacity = '';
+        resetVisual();
+        if (!host.disposed) {
+          host.renderSnapshot(pending ?? host.viewModel.getSnapshot());
+        }
+        return;
+      }
+
       swipeSubmitted = true;
       host.clearInlineEditors();
       host.pendingFocusTarget = 'root';
@@ -390,12 +405,21 @@ export function renderSwipeCard(
           if (swipeAction === 'done') {
             await host.viewModel.setTaskStatus(task.id, 'done');
           } else {
-            await host.viewModel.triageDecision(swipeAction);
+            const applied = await host.viewModel.triageDecision(swipeAction, task.id);
+            if (!applied && !host.disposed) {
+              swipeSubmitted = false;
+              card.style.opacity = '';
+              resetVisual();
+              host.renderSnapshot(pending ?? host.viewModel.getSnapshot());
+            }
           }
         } catch (err) {
           swipeSubmitted = false;
           card.style.opacity = '';
           resetVisual();
+          if (!host.disposed && (pending || !host.viewModel.engine.state.tasks[task.id])) {
+            host.renderSnapshot(pending ?? host.viewModel.getSnapshot());
+          }
           throw err;
         }
       });
