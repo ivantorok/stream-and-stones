@@ -60,7 +60,8 @@ Your day calculates itself automatically from the current clock:
 - Use **↑** / **↓** (or `K` / `J` in TUI) to reorder liquid tasks.
 - Click **✓** (or press `x` / `Space`) to mark a task done — completed tasks stay visible in place in the Agenda with **dimmed / italic / strikethrough** styling and their effective timeline duration collapsed to **`0m`** (preserving their saved & rollup durations in the `.md` file, and automatically syncing any `- [ ] [[...]]` ↔ `- [x] [[...]]` checkboxes in referencing parent task notes). Click **✓** (or press `x`) again to reopen a completed task, or press **`X`** (or run **Clear completed (done) tasks from Agenda**) to clear completed tasks from the Agenda view.
 - Click **↳** (or press `O` / `>`) on any task to open its direct `[[wikilinks]]` (including body checkbox links like `- [ ] [[Task Title]]`) as a nested single-layer **Sub-Agenda** with a breadcrumb trail (`Agenda › Parent › Child`), and click **← Back** (or press `<` / `Backspace` / `Esc`) to return with your cursor restored on the parent task.
-- Press **`E`** (or run **Export Agenda to standalone Markdown file**) to save the current Agenda or Sub-Agenda to `agenda-YYYY-MM-DD.md`, and press **`f`** / **`F`** (or run **Load active Markdown file into Agenda / Triage**) to load single-layer wikilinks from any `.md` note into Agenda or Triage with zero file movement.
+- Press **`E`** (or run **Export Agenda to standalone Markdown file**) to save the current Agenda or Sub-Agenda to `agenda-YYYY-MM-DD.md`.
+- Press **`f`** in Agenda or **`F`** in Triage (or click **`Load .md file…`** / run **Load Markdown file into Agenda / Triage…**) to open an interactive fuzzy Markdown file picker (`agenda-*.md` snapshots listed first, newest-first, with live fuzzy search, `Tab` completion, and arrow selection) to load tasks and digest semi-prepared notes non-destructively.
 - Tap **`+ Quick-add task`** (bottom of Agenda) or use the card's Local Menu (**`···`**) to rename, add a task below, add a linked subtask, defer to Later, remove from Agenda (with Undo), or open **Later N** in the header to pull deferred tasks back into today.
 
 ![Phase 3: Agenda showing Ghost gap, Stone meeting, and linked subtask Rollup](media/obsidian-03-agenda-stream-and-stones.png)
@@ -140,7 +141,9 @@ npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
 | **Agenda** | `m` or `Enter` | Materialize selected Ghost gap into a task |
 | **Agenda** | `x` or `Space` / `X` | Toggle task done (0m in Agenda) / Clear completed tasks from Agenda |
 | **Agenda** | `d` / `L` | Defer to Later / Open Later drawer (`l` / `→` / `Enter` to promote) |
-| **Global / Agenda** | `E` / `f` / `F` | Export Agenda (`.md`) / Load single-layer links from file into Agenda (`f`) or Triage (`F`) |
+| **Global / Agenda** | `E` | Export Agenda or Sub-Agenda to standalone Markdown file (`agenda-*.md`) |
+| **Global / Agenda** | `f` / `F` | Open fuzzy Markdown file picker to load into Agenda (`f`) or Triage (`F`) |
+| **Picker Modal** | `↑` / `↓`, `Tab`, `Enter`, `Esc` | Navigate candidate `.md` files, autocomplete filename query, select, or cancel |
 
 #### Scriptable CLI Commands
 
@@ -211,7 +214,11 @@ links:
 - Add any `[[subtask-id]]`, `- [ ] [[Task Title]]`, or plain `- [ ] Subtask title` / `- [x] Completed subtask` checkbox in a task's body (or in any semi-prepared `.md` note).
 - **On-Demand Boundary Digestion**: Whenever you load an `.md` file into Agenda/Triage (via the Agenda **`Load .md file…`** button, **`f`** / **`F`** shortcuts, or Command Palette **`Load Markdown file into Agenda…`**) or open a task as a **Sub-Agenda** (**`O`** / **`>`** / **`↳`**):
   - Plain `- [ ] Title` / `- [x] Title` checkboxes and uncreated or semi-prepared `[[Subtask]]` links in the body are automatically resolved or materialized into flat `.md` task files in your tasks folder.
-  - Plain `- [ ] Title` lines are upgraded in-place to `- [ ] [[task-id|Title]]`, and the YAML frontmatter **`links: [...]`** list in the head of the file is automatically updated to stay in sync with the body.
+  - Sibling semi-prepared notes without YAML `id:` preserve their clean filename stem as their task `id`, keeping existing shortest-path wikilinks intact.
+  - Plain `- [ ] Title` lines are upgraded in-place to `- [ ] [[task-id|Title]]`, and the YAML frontmatter **`links: [...]`** list in the head of the file is automatically updated to stay in sync with the body while preserving head-only links.
+  - Code-fence safety: wikilinks, links, and checkboxes inside CommonMark fenced code blocks (`` ``` `` / `~~~`) are strictly ignored and never modified or turned into phantom tasks.
+  - Non-destructive safety: notes with 0 resolvable tasks do not clobber your active Agenda or write unnecessary frontmatter to disk.
+- When a subtask is marked `status: done`, its minutes immediately drop out of the parent's rollup and referencing parent body checkboxes (`- [ ] [[...]]` ↔ `- [x] [[...]]`) sync automatically!
 - Workspace ordering and active phase are persisted cleanly in a syncable plain-Markdown `stream-and-stones.md` file inside your tasks folder (zero hidden JSON sync conflicts).
 - Stream & Stones walks all reachable linked tasks with `status: todo` and dynamically sums their durations (`20m own + 15m + 15m = 50m`).
 - The calculated rollup is **never written back into the YAML** (your own `duration: 20` stays clean).
