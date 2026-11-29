@@ -13,6 +13,7 @@ import {
   deleteWordBeforeCursor,
   findLaterSearchMatches,
   findTimelineSearchMatches,
+  formatDuration,
   formatDurationBadge,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
@@ -210,5 +211,43 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
       if (pos === cjkLong.length) break;
       pos = stepCursorRight(cjkLong, pos);
     }
+  });
+
+  describe('formatDuration and formatDurationBadge (Card 109)', () => {
+    it('formats durations up to 60 minutes as minutes (Nm)', () => {
+      expect(formatDuration(0)).toBe('0m');
+      expect(formatDuration(-10)).toBe('0m');
+      expect(formatDuration(Number.NaN)).toBe('0m');
+      expect(formatDuration(1)).toBe('1m');
+      expect(formatDuration(5)).toBe('5m');
+      expect(formatDuration(15)).toBe('15m');
+      expect(formatDuration(30)).toBe('30m');
+      expect(formatDuration(45)).toBe('45m');
+      expect(formatDuration(50)).toBe('50m');
+      expect(formatDuration(60)).toBe('60m');
+    });
+
+    it('formats durations above 60 minutes as hours and minutes (Xh Ym or Xh)', () => {
+      expect(formatDuration(61)).toBe('1h 1m');
+      expect(formatDuration(90)).toBe('1h 30m');
+      expect(formatDuration(119)).toBe('1h 59m');
+      expect(formatDuration(120)).toBe('2h');
+      expect(formatDuration(125)).toBe('2h 5m');
+      expect(formatDuration(180)).toBe('3h');
+      expect(formatDuration(240)).toBe('4h');
+      expect(formatDuration(300)).toBe('5h');
+      expect(formatDuration(90.2)).toBe('1h 30m');
+    });
+
+    it('formats duration badge with subtask rollup breakdown and human-friendly duration strings', () => {
+      expect(formatDurationBadge(0, 0, 0)).toBe('');
+      expect(formatDurationBadge(30, 30, 0)).toBe('30m');
+      expect(formatDurationBadge(20, 50, 2)).toBe('50m (20m + 2)');
+      expect(formatDurationBadge(30, 60, 1)).toBe('60m (30m + 1)');
+      expect(formatDurationBadge(30, 90, 2)).toBe('1h 30m (30m + 2)');
+      expect(formatDurationBadge(60, 120, 1)).toBe('2h (60m + 1)');
+      expect(formatDurationBadge(90, 240, 3)).toBe('4h (1h 30m + 3)');
+      expect(formatDurationBadge(240, 240, 0)).toBe('4h');
+    });
   });
 });

@@ -1823,6 +1823,18 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(container.children[0]).toBe(agendaRootBeforeMinBound);
     expect(container.byRole('status').textContent).toBe('Already at minimum duration (1m).');
 
+    // Step up past 60m into 90m (1h 30m) and up to maximum (5h) (Card 109)
+    for (let i = 0; i < 11; i++) {
+      container.dispatch('keydown', { key: '+', target: container });
+      await flushMicrotasks();
+    }
+    expect(container.byRole('status').textContent).toContain('1h 30m');
+    for (let i = 0; i < 5; i++) {
+      container.dispatch('keydown', { key: '+', target: container });
+      await flushMicrotasks();
+    }
+    expect(container.byRole('status').textContent).toBe('Already at maximum duration (5h).');
+
     // 4c. Alt+1 jumps directly to Brain Dump even from inside an open inline Quick-Add input,
     //     and Undoing a phase switch back to Brain Dump focuses dump-input (not root)!
     container.dispatch('keydown', { key: 'a', target: container });

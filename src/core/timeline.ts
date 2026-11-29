@@ -6,6 +6,7 @@ import {
   type TaskLinkIndex,
 } from './graph.js';
 import { t, type Translator } from './i18n.js';
+import { formatDuration } from './interactions.js';
 import { formatHHMM, parseTimestampInTimeZone, type TimeFormatOptions } from './time.js';
 import type { GhostSlot, TaskNode, TaskSlot, TimelineSlot } from './types.js';
 
@@ -265,11 +266,11 @@ export function formatTimeline(
     .map((slot) => {
       const range = `${formatHHMM(slot.start, options)} - ${formatHHMM(slot.end, options)}`;
       if (slot.kind === 'ghost') {
-        return `${range} ${ghostTag} ${ghostLabel} (${slot.durationMinutes}m)`;
+        return `${range} ${ghostTag} ${ghostLabel} (${formatDuration(slot.durationMinutes)})`;
       }
       const primaryTag = slot.task.status === 'done' ? doneTag : taskTag;
       const stoneTag = slot.anchored ? ` ${stoneLabel}` : '';
-      return `${range} ${primaryTag}${stoneTag} ${slot.task.title} (${slot.durationMinutes}m)`;
+      return `${range} ${primaryTag}${stoneTag} ${slot.task.title} (${formatDuration(slot.durationMinutes)})`;
     })
     .join('\n');
 }

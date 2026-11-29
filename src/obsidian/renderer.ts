@@ -5,6 +5,7 @@ import {
   DEFAULT_MOUSE_CONTROLS,
   findLaterSearchMatches,
   findTimelineSearchMatches,
+  formatDuration,
   mergeKeybindings,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
@@ -1107,7 +1108,7 @@ export class StreamAndStonesViewRenderer {
         if (liveGhostIdx !== -1) {
           const liveGhost = snapshot.timeline[liveGhostIdx]!;
           if (liveGhost.kind === 'ghost') {
-            this.dom.activeInlineInputEl.placeholder = `Fill ${liveGhost.durationMinutes}m gap…`;
+            this.dom.activeInlineInputEl.placeholder = `Fill ${formatDuration(liveGhost.durationMinutes)} gap…`;
             const renderedIdx = this.dom.renderedSlotKeys.indexOf(`ghost:${this.materializingGhostKey}`);
             if (renderedIdx !== -1) {
               const timeEl = this.dom.slotTimeEls[renderedIdx];
@@ -1116,7 +1117,7 @@ export class StreamAndStonesViewRenderer {
               }
               const durEl = this.dom.slotDurationEls[renderedIdx];
               if (durEl) {
-                durEl.textContent = `${liveGhost.durationMinutes}m`;
+                durEl.textContent = formatDuration(liveGhost.durationMinutes);
               }
             }
           }

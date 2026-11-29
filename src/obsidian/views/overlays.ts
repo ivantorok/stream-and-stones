@@ -1,6 +1,7 @@
 import {
   calculateRollupSummary,
   formatActionKeyLabel,
+  formatDuration,
   formatDurationBadge,
   fuzzySearchTasks,
   toTaskMap,
@@ -631,7 +632,7 @@ export function renderLaterDrawer(
       });
       row.appendChild(titleBtn);
     }
-    let durLabel = `${task.duration}m`;
+    let durLabel = formatDuration(task.duration);
     if (taskMap && task.links.length > 0) {
       const summary = calculateRollupSummary(task.id, taskMap);
       durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);

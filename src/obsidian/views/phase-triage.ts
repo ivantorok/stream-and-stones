@@ -1,6 +1,7 @@
 import {
   calculateRollupSummary,
   formatActionKeyLabel,
+  formatDuration,
   formatDurationBadge,
   toTaskMap,
   type TaskNode,
@@ -160,7 +161,7 @@ export function renderSwipeCard(
     'data-ignore-swipe': 'true',
   });
 
-  let durLabel = `${task.duration}m`;
+  let durLabel = formatDuration(task.duration);
   if (task.links.length > 0) {
     const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
     const summary = calculateRollupSummary(task.id, taskMap);

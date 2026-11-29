@@ -630,6 +630,27 @@ export function canReorderSubAgendaLiquidTask(
 }
 
 /**
+ * Formats a duration in minutes into a human-friendly compact string.
+ * Minutes up until 60 display as minutes (e.g. 5m, 30m, 60m).
+ * Anything above 60 displays as hours and minutes (e.g. 90m -> "1h 30m", 240m -> "4h").
+ */
+export function formatDuration(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes <= 0) {
+    return '0m';
+  }
+  const rounded = Math.round(minutes);
+  if (rounded <= 60) {
+    return `${rounded}m`;
+  }
+  const hours = Math.floor(rounded / 60);
+  const remainingMinutes = rounded % 60;
+  if (remainingMinutes === 0) {
+    return `${hours}h`;
+  }
+  return `${hours}h ${remainingMinutes}m`;
+}
+
+/**
  * Formats a compact duration badge, including subtask rollup breakdown when linked todos exist.
  */
 export function formatDurationBadge(
@@ -641,7 +662,7 @@ export function formatDurationBadge(
     return '';
   }
   if (linkedTodoCount > 0 && rollupDurationMinutes !== ownDurationMinutes) {
-    return `${rollupDurationMinutes}m (${ownDurationMinutes}m + ${linkedTodoCount})`;
+    return `${formatDuration(rollupDurationMinutes)} (${formatDuration(ownDurationMinutes)} + ${linkedTodoCount})`;
   }
-  return `${rollupDurationMinutes}m`;
+  return formatDuration(rollupDurationMinutes);
 }

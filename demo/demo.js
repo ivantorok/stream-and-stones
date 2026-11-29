@@ -1978,6 +1978,240 @@
     return lines.join("\n");
   }
 
+  // src/core/interactions.ts
+  var PHASE_ORDER = ["dump", "triage", "agenda"];
+  function cycleWorkflowPhase(current, direction) {
+    const idx = PHASE_ORDER.indexOf(current);
+    return PHASE_ORDER[(idx + direction + PHASE_ORDER.length) % PHASE_ORDER.length];
+  }
+  function deleteLastWord(text) {
+    return text.replace(/\s*\S+\s*$/, "");
+  }
+  function isHighSurrogate(code) {
+    return code >= 55296 && code <= 56319;
+  }
+  function isLowSurrogate(code) {
+    return code >= 56320 && code <= 57343;
+  }
+  function clampCursor(text, cursor) {
+    if (!Number.isFinite(cursor)) {
+      return text.length;
+    }
+    let pos = Math.max(0, Math.min(text.length, Math.floor(cursor)));
+    if (pos > 0 && pos < text.length && isLowSurrogate(text.charCodeAt(pos)) && isHighSurrogate(text.charCodeAt(pos - 1))) {
+      pos--;
+    }
+    return pos;
+  }
+  function deleteWordBeforeCursor(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    const before = deleteLastWord(text.slice(0, pos));
+    return {
+      text: before + text.slice(pos),
+      cursor: before.length
+    };
+  }
+  function deleteWordAfterCursor(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    const nextPos = moveCursorWordRight(text, pos);
+    return {
+      text: text.slice(0, pos) + text.slice(nextPos),
+      cursor: pos
+    };
+  }
+  function deleteToLineStart(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    return {
+      text: text.slice(pos),
+      cursor: 0
+    };
+  }
+  function deleteToLineEnd(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    return {
+      text: text.slice(0, pos),
+      cursor: pos
+    };
+  }
+  function moveCursorWordRight(text, cursor) {
+    let pos = clampCursor(text, cursor);
+    while (pos < text.length && /\s/.test(text[pos])) {
+      pos++;
+    }
+    while (pos < text.length && !/\s/.test(text[pos])) {
+      pos++;
+    }
+    return pos;
+  }
+  function findTimelineSearchMatches(slots, query) {
+    const needle = query.trim().toLowerCase();
+    if (needle.length === 0) {
+      return [];
+    }
+    const matches = [];
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      if (slot.kind === "task" && slot.task && slot.task.title.toLowerCase().includes(needle)) {
+        matches.push(i);
+      } else if (slot.kind === "ghost" && "ghost gap".includes(needle)) {
+        matches.push(i);
+      }
+    }
+    return matches;
+  }
+  function findLaterSearchMatches(tasks, query) {
+    const needle = query.trim().toLowerCase();
+    if (needle.length === 0) {
+      return [];
+    }
+    const matches = [];
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i];
+      if (task && task.title.toLowerCase().includes(needle)) {
+        matches.push(i);
+      }
+    }
+    return matches;
+  }
+  function resolveNextSearchMatchIndex(matches, currentIndex, direction, includeCurrent = false) {
+    if (matches.length === 0) {
+      return null;
+    }
+    if (direction === 1) {
+      const next = matches.find((idx) => includeCurrent ? idx >= currentIndex : idx > currentIndex);
+      return next ?? matches[0];
+    }
+    for (let i = matches.length - 1; i >= 0; i--) {
+      const idx = matches[i];
+      if (includeCurrent ? idx <= currentIndex : idx < currentIndex) {
+        return idx;
+      }
+    }
+    return matches[matches.length - 1];
+  }
+  function resolveContextualQuickAdd(ctx, translate = t) {
+    if (ctx.laterOpen) {
+      const afterTaskId = ctx.selectedLaterTaskId ?? null;
+      return {
+        placement: { target: "later-after", afterTaskId },
+        promptLabel: translate(afterTaskId ? "quickAdd.laterBelow.label" : "quickAdd.later.label"),
+        placeholder: translate(
+          afterTaskId ? "quickAdd.laterBelow.placeholder" : "quickAdd.later.placeholder"
+        )
+      };
+    }
+    if (ctx.phase === "triage") {
+      return {
+        placement: { target: "triage-next" },
+        promptLabel: translate("quickAdd.triageNext.label"),
+        placeholder: translate("quickAdd.triageNext.placeholder")
+      };
+    }
+    const selected = ctx.timeline[ctx.selectedIndex];
+    if (selected?.kind === "task" && !selected.anchored && selected.task) {
+      return {
+        placement: { target: "now-after", afterTaskId: selected.task.id },
+        promptLabel: translate("quickAdd.belowCursor.label"),
+        placeholder: translate("quickAdd.belowCursor.placeholder")
+      };
+    }
+    if (selected) {
+      const nextLiquid = ctx.timeline.slice(ctx.selectedIndex + 1).find((slot) => slot.kind === "task" && !slot.anchored && slot.task !== void 0);
+      return {
+        placement: nextLiquid?.task ? { target: "now-after", beforeTaskId: nextLiquid.task.id } : { target: "now-after" },
+        promptLabel: translate("quickAdd.belowCursor.label"),
+        placeholder: translate("quickAdd.belowCursor.placeholder")
+      };
+    }
+    return {
+      placement: { target: "now-after" },
+      promptLabel: translate("quickAdd.agenda.label"),
+      placeholder: translate("quickAdd.agenda.placeholder")
+    };
+  }
+  function formatQuickAddStatus(title, placement, translate = t) {
+    if (placement.target === "now-after") {
+      return translate("status.addedAgenda", { title });
+    }
+    if (placement.target === "later-after") {
+      return translate("status.addedLater", { title });
+    }
+    if (placement.target === "triage-next") {
+      return translate("status.addedTriageNext", { title });
+    }
+    return translate("status.appendedTriage", { title });
+  }
+  function getLiquidReorderTargetIndex(state, taskId, delta) {
+    const target = state.tasks[taskId];
+    if (!target || target.anchored) {
+      return null;
+    }
+    const liquidIndices = [];
+    for (let i = 0; i < state.nowOrder.length; i++) {
+      const id = state.nowOrder[i];
+      const task = state.tasks[id];
+      if (task && !task.anchored) {
+        liquidIndices.push(i);
+      }
+    }
+    const currentPos = liquidIndices.findIndex((idx) => state.nowOrder[idx] === taskId);
+    if (currentPos === -1) {
+      return null;
+    }
+    const nextPos = currentPos + delta;
+    if (nextPos < 0 || nextPos >= liquidIndices.length) {
+      return null;
+    }
+    return liquidIndices[nextPos];
+  }
+  function canReorderLiquidTask(state, taskId, delta) {
+    return getLiquidReorderTargetIndex(state, taskId, delta) !== null;
+  }
+  function canReorderSubAgendaLiquidTask(state, parentTaskId, taskId, delta) {
+    const parent = state.tasks[parentTaskId];
+    const target = state.tasks[taskId];
+    if (!parent || !target || target.anchored) {
+      return false;
+    }
+    const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+      includeDone: true
+    });
+    const liquidIds = directIds.filter((id) => {
+      const task = state.tasks[id];
+      return task !== void 0 && !task.anchored;
+    });
+    const currentPos = liquidIds.indexOf(taskId);
+    if (currentPos === -1) {
+      return false;
+    }
+    const nextPos = currentPos + delta;
+    return nextPos >= 0 && nextPos < liquidIds.length;
+  }
+  function formatDuration(minutes) {
+    if (!Number.isFinite(minutes) || minutes <= 0) {
+      return "0m";
+    }
+    const rounded = Math.round(minutes);
+    if (rounded <= 60) {
+      return `${rounded}m`;
+    }
+    const hours = Math.floor(rounded / 60);
+    const remainingMinutes = rounded % 60;
+    if (remainingMinutes === 0) {
+      return `${hours}h`;
+    }
+    return `${hours}h ${remainingMinutes}m`;
+  }
+  function formatDurationBadge(ownDurationMinutes, rollupDurationMinutes, linkedTodoCount) {
+    if (rollupDurationMinutes === 0) {
+      return "";
+    }
+    if (linkedTodoCount > 0 && rollupDurationMinutes !== ownDurationMinutes) {
+      return `${formatDuration(rollupDurationMinutes)} (${formatDuration(ownDurationMinutes)} + ${linkedTodoCount})`;
+    }
+    return formatDuration(rollupDurationMinutes);
+  }
+
   // src/core/timeline.ts
   var MS_PER_MINUTE = 6e4;
   function parseStoneDueMs(task, timeOptions) {
@@ -4816,225 +5050,6 @@
     };
   }
 
-  // src/core/interactions.ts
-  var PHASE_ORDER = ["dump", "triage", "agenda"];
-  function cycleWorkflowPhase(current, direction) {
-    const idx = PHASE_ORDER.indexOf(current);
-    return PHASE_ORDER[(idx + direction + PHASE_ORDER.length) % PHASE_ORDER.length];
-  }
-  function deleteLastWord(text) {
-    return text.replace(/\s*\S+\s*$/, "");
-  }
-  function isHighSurrogate(code) {
-    return code >= 55296 && code <= 56319;
-  }
-  function isLowSurrogate(code) {
-    return code >= 56320 && code <= 57343;
-  }
-  function clampCursor(text, cursor) {
-    if (!Number.isFinite(cursor)) {
-      return text.length;
-    }
-    let pos = Math.max(0, Math.min(text.length, Math.floor(cursor)));
-    if (pos > 0 && pos < text.length && isLowSurrogate(text.charCodeAt(pos)) && isHighSurrogate(text.charCodeAt(pos - 1))) {
-      pos--;
-    }
-    return pos;
-  }
-  function deleteWordBeforeCursor(text, cursor) {
-    const pos = clampCursor(text, cursor);
-    const before = deleteLastWord(text.slice(0, pos));
-    return {
-      text: before + text.slice(pos),
-      cursor: before.length
-    };
-  }
-  function deleteWordAfterCursor(text, cursor) {
-    const pos = clampCursor(text, cursor);
-    const nextPos = moveCursorWordRight(text, pos);
-    return {
-      text: text.slice(0, pos) + text.slice(nextPos),
-      cursor: pos
-    };
-  }
-  function deleteToLineStart(text, cursor) {
-    const pos = clampCursor(text, cursor);
-    return {
-      text: text.slice(pos),
-      cursor: 0
-    };
-  }
-  function deleteToLineEnd(text, cursor) {
-    const pos = clampCursor(text, cursor);
-    return {
-      text: text.slice(0, pos),
-      cursor: pos
-    };
-  }
-  function moveCursorWordRight(text, cursor) {
-    let pos = clampCursor(text, cursor);
-    while (pos < text.length && /\s/.test(text[pos])) {
-      pos++;
-    }
-    while (pos < text.length && !/\s/.test(text[pos])) {
-      pos++;
-    }
-    return pos;
-  }
-  function findTimelineSearchMatches(slots, query) {
-    const needle = query.trim().toLowerCase();
-    if (needle.length === 0) {
-      return [];
-    }
-    const matches = [];
-    for (let i = 0; i < slots.length; i++) {
-      const slot = slots[i];
-      if (slot.kind === "task" && slot.task && slot.task.title.toLowerCase().includes(needle)) {
-        matches.push(i);
-      } else if (slot.kind === "ghost" && "ghost gap".includes(needle)) {
-        matches.push(i);
-      }
-    }
-    return matches;
-  }
-  function findLaterSearchMatches(tasks, query) {
-    const needle = query.trim().toLowerCase();
-    if (needle.length === 0) {
-      return [];
-    }
-    const matches = [];
-    for (let i = 0; i < tasks.length; i++) {
-      const task = tasks[i];
-      if (task && task.title.toLowerCase().includes(needle)) {
-        matches.push(i);
-      }
-    }
-    return matches;
-  }
-  function resolveNextSearchMatchIndex(matches, currentIndex, direction, includeCurrent = false) {
-    if (matches.length === 0) {
-      return null;
-    }
-    if (direction === 1) {
-      const next = matches.find((idx) => includeCurrent ? idx >= currentIndex : idx > currentIndex);
-      return next ?? matches[0];
-    }
-    for (let i = matches.length - 1; i >= 0; i--) {
-      const idx = matches[i];
-      if (includeCurrent ? idx <= currentIndex : idx < currentIndex) {
-        return idx;
-      }
-    }
-    return matches[matches.length - 1];
-  }
-  function resolveContextualQuickAdd(ctx, translate = t) {
-    if (ctx.laterOpen) {
-      const afterTaskId = ctx.selectedLaterTaskId ?? null;
-      return {
-        placement: { target: "later-after", afterTaskId },
-        promptLabel: translate(afterTaskId ? "quickAdd.laterBelow.label" : "quickAdd.later.label"),
-        placeholder: translate(
-          afterTaskId ? "quickAdd.laterBelow.placeholder" : "quickAdd.later.placeholder"
-        )
-      };
-    }
-    if (ctx.phase === "triage") {
-      return {
-        placement: { target: "triage-next" },
-        promptLabel: translate("quickAdd.triageNext.label"),
-        placeholder: translate("quickAdd.triageNext.placeholder")
-      };
-    }
-    const selected = ctx.timeline[ctx.selectedIndex];
-    if (selected?.kind === "task" && !selected.anchored && selected.task) {
-      return {
-        placement: { target: "now-after", afterTaskId: selected.task.id },
-        promptLabel: translate("quickAdd.belowCursor.label"),
-        placeholder: translate("quickAdd.belowCursor.placeholder")
-      };
-    }
-    if (selected) {
-      const nextLiquid = ctx.timeline.slice(ctx.selectedIndex + 1).find((slot) => slot.kind === "task" && !slot.anchored && slot.task !== void 0);
-      return {
-        placement: nextLiquid?.task ? { target: "now-after", beforeTaskId: nextLiquid.task.id } : { target: "now-after" },
-        promptLabel: translate("quickAdd.belowCursor.label"),
-        placeholder: translate("quickAdd.belowCursor.placeholder")
-      };
-    }
-    return {
-      placement: { target: "now-after" },
-      promptLabel: translate("quickAdd.agenda.label"),
-      placeholder: translate("quickAdd.agenda.placeholder")
-    };
-  }
-  function formatQuickAddStatus(title, placement, translate = t) {
-    if (placement.target === "now-after") {
-      return translate("status.addedAgenda", { title });
-    }
-    if (placement.target === "later-after") {
-      return translate("status.addedLater", { title });
-    }
-    if (placement.target === "triage-next") {
-      return translate("status.addedTriageNext", { title });
-    }
-    return translate("status.appendedTriage", { title });
-  }
-  function getLiquidReorderTargetIndex(state, taskId, delta) {
-    const target = state.tasks[taskId];
-    if (!target || target.anchored) {
-      return null;
-    }
-    const liquidIndices = [];
-    for (let i = 0; i < state.nowOrder.length; i++) {
-      const id = state.nowOrder[i];
-      const task = state.tasks[id];
-      if (task && !task.anchored) {
-        liquidIndices.push(i);
-      }
-    }
-    const currentPos = liquidIndices.findIndex((idx) => state.nowOrder[idx] === taskId);
-    if (currentPos === -1) {
-      return null;
-    }
-    const nextPos = currentPos + delta;
-    if (nextPos < 0 || nextPos >= liquidIndices.length) {
-      return null;
-    }
-    return liquidIndices[nextPos];
-  }
-  function canReorderLiquidTask(state, taskId, delta) {
-    return getLiquidReorderTargetIndex(state, taskId, delta) !== null;
-  }
-  function canReorderSubAgendaLiquidTask(state, parentTaskId, taskId, delta) {
-    const parent = state.tasks[parentTaskId];
-    const target = state.tasks[taskId];
-    if (!parent || !target || target.anchored) {
-      return false;
-    }
-    const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
-      includeDone: true
-    });
-    const liquidIds = directIds.filter((id) => {
-      const task = state.tasks[id];
-      return task !== void 0 && !task.anchored;
-    });
-    const currentPos = liquidIds.indexOf(taskId);
-    if (currentPos === -1) {
-      return false;
-    }
-    const nextPos = currentPos + delta;
-    return nextPos >= 0 && nextPos < liquidIds.length;
-  }
-  function formatDurationBadge(ownDurationMinutes, rollupDurationMinutes, linkedTodoCount) {
-    if (rollupDurationMinutes === 0) {
-      return "";
-    }
-    if (linkedTodoCount > 0 && rollupDurationMinutes !== ownDurationMinutes) {
-      return `${rollupDurationMinutes}m (${ownDurationMinutes}m + ${linkedTodoCount})`;
-    }
-    return `${rollupDurationMinutes}m`;
-  }
-
   // src/adapters/persistent-engine.ts
   function areStringArraysEqual2(a, b) {
     return a.length === b.length && a.every((item, idx) => item === b[idx]);
@@ -6734,10 +6749,10 @@
         if (updated) {
           if (prevDuration !== void 0 && updated.duration === prevDuration) {
             this.setStatus(
-              direction === "up" ? `Already at maximum duration (${updated.duration}m).` : `Already at minimum duration (${updated.duration}m).`
+              direction === "up" ? `Already at maximum duration (${formatDuration(updated.duration)}).` : `Already at minimum duration (${formatDuration(updated.duration)}).`
             );
           } else {
-            this.setStatus(`Duration of "${updated.title}" \u2192 ${updated.duration}m.`);
+            this.setStatus(`Duration of "${updated.title}" \u2192 ${formatDuration(updated.duration)}.`);
           }
         }
         this.emit();
@@ -6836,7 +6851,7 @@
       let emitted = false;
       const onCreated = (created) => {
         emitted = true;
-        this.setStatus(`Materialized Ghost (${created.duration}m) \u2192 "${created.title}".`);
+        this.setStatus(`Materialized Ghost (${formatDuration(created.duration)}) \u2192 "${created.title}".`);
         this.emit();
       };
       const task = subParentId ? await this.engine.materializeGhostInSubAgenda(
@@ -8129,10 +8144,10 @@
         dom.renderedSlotDurations[i] = slot.durationMinutes;
         const ghostLabelEl = dom.slotGhostLabelEls[i];
         if (ghostLabelEl) {
-          ghostLabelEl.textContent = `${slot.durationMinutes}m gap`;
+          ghostLabelEl.textContent = `${formatDuration(slot.durationMinutes)} gap`;
         }
         const durationEl = dom.slotDurationEls[i];
-        durationEl.textContent = `${slot.durationMinutes}m`;
+        durationEl.textContent = formatDuration(slot.durationMinutes);
       }
     }
     return true;
@@ -9269,7 +9284,7 @@
         "data-focus-key": "ghost"
       });
       input.type = "text";
-      input.placeholder = `Fill ${slot.durationMinutes}m gap\u2026`;
+      input.placeholder = `Fill ${formatDuration(slot.durationMinutes)} gap\u2026`;
       input.value = host.ghostDraft;
       const commit = () => {
         const title = (input.value ?? "").trim();
@@ -9337,7 +9352,7 @@
       host.dom.slotGhostLabelEls.push(null);
       focusTargets.set("ghost", input);
     } else {
-      const ghostLabelEl = host.el("span", "sns-ghost-label", `${slot.durationMinutes}m gap`, {
+      const ghostLabelEl = host.el("span", "sns-ghost-label", `${formatDuration(slot.durationMinutes)} gap`, {
         "data-role": "ghost-label"
       });
       host.dom.slotGhostLabelEls.push(ghostLabelEl);
@@ -9353,7 +9368,7 @@
         host.openGhostEditor(freshSlot?.kind === "ghost" ? freshSlot : slot);
       });
     }
-    const ghostDurationEl = host.el("span", "sns-slot-duration", `${slot.durationMinutes}m`, {
+    const ghostDurationEl = host.el("span", "sns-slot-duration", formatDuration(slot.durationMinutes), {
       "data-role": "slot-duration"
     });
     host.dom.slotDurationEls.push(ghostDurationEl);
@@ -9888,7 +9903,7 @@
         });
         row.appendChild(titleBtn);
       }
-      let durLabel = `${task.duration}m`;
+      let durLabel = formatDuration(task.duration);
       if (taskMap && task.links.length > 0) {
         const summary = calculateRollupSummary(task.id, taskMap);
         durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
@@ -10481,7 +10496,7 @@
       "data-task-id": task.id,
       "data-ignore-swipe": "true"
     });
-    let durLabel = `${task.duration}m`;
+    let durLabel = formatDuration(task.duration);
     if (task.links.length > 0) {
       const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
       const summary = calculateRollupSummary(task.id, taskMap);
@@ -11591,7 +11606,7 @@
           if (liveGhostIdx !== -1) {
             const liveGhost = snapshot.timeline[liveGhostIdx];
             if (liveGhost.kind === "ghost") {
-              this.dom.activeInlineInputEl.placeholder = `Fill ${liveGhost.durationMinutes}m gap\u2026`;
+              this.dom.activeInlineInputEl.placeholder = `Fill ${formatDuration(liveGhost.durationMinutes)} gap\u2026`;
               const renderedIdx = this.dom.renderedSlotKeys.indexOf(`ghost:${this.materializingGhostKey}`);
               if (renderedIdx !== -1) {
                 const timeEl = this.dom.slotTimeEls[renderedIdx];
@@ -11600,7 +11615,7 @@
                 }
                 const durEl = this.dom.slotDurationEls[renderedIdx];
                 if (durEl) {
-                  durEl.textContent = `${liveGhost.durationMinutes}m`;
+                  durEl.textContent = formatDuration(liveGhost.durationMinutes);
                 }
               }
             }

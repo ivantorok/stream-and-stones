@@ -358,4 +358,29 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     expect(slots.some((s) => s.kind === 'ghost')).toBe(false);
     expect(slots.map((s) => (s.kind === 'task' ? s.task.id : 'ghost'))).toEqual(['stone', 'a']);
   });
+
+  it('formats slots with duration > 60m into human-friendly hours and minutes in formatTimeline (Card 109)', () => {
+    const tasks: TaskNode[] = [
+      makeTask({ id: 'long', title: 'Deep Work Session', duration: 90 }),
+      makeTask({
+        id: 'stone',
+        title: 'Executive Review',
+        anchored: true,
+        due: isoLocal(20, 0),
+        duration: 240,
+      }),
+    ];
+
+    const slots = calculateTimeline(tasks, at(17, 0));
+    // 17:00 - 18:30 Deep Work (90m -> 1h 30m)
+    // 18:30 - 20:00 Ghost gap (90m -> 1h 30m)
+    // 20:00 - 00:00 Executive Review (240m -> 4h)
+    expect(formatTimeline(slots)).toBe(
+      [
+        '17:00 - 18:30 [TASK] Deep Work Session (1h 30m)',
+        '18:30 - 20:00 [GHOST] Ghost (1h 30m)',
+        '20:00 - 00:00 [TASK] [STONE] Executive Review (4h)',
+      ].join('\n'),
+    );
+  });
 });

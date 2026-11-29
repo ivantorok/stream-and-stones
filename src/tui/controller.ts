@@ -16,6 +16,7 @@ import {
   deleteWordBeforeCursor,
   findLaterSearchMatches,
   findTimelineSearchMatches,
+  formatDuration,
   formatQuickAddStatus,
   fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
@@ -595,12 +596,12 @@ export class TuiController {
     if (prevDuration !== undefined && updated.duration === prevDuration) {
       this.setStatus(
         direction === 'up'
-          ? `Already at maximum duration (${updated.duration}m).`
-          : `Already at minimum duration (${updated.duration}m).`,
+          ? `Already at maximum duration (${formatDuration(updated.duration)}).`
+          : `Already at minimum duration (${formatDuration(updated.duration)}).`,
       );
       return;
     }
-    this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+    this.setStatus(`Duration of "${updated.title}" → ${formatDuration(updated.duration)}.`);
   }
 
   private reconcileSubAgendaStack(): void {
@@ -1154,7 +1155,7 @@ export class TuiController {
               )
             : await this.engine.materializeGhost(ghostToMaterialize, value, this.nowFn());
           this.followTaskInTimeline(task.id);
-          this.setStatus(`Materialized Ghost (${task.duration}m) → "${task.title}".`);
+          this.setStatus(`Materialized Ghost (${formatDuration(task.duration)}) → "${task.title}".`);
         } else if (mode.kind === 'anchor') {
           const dueIso = parseDueInput(value, mode.referenceDate, this.timeOptions);
           await this.engine.setAnchored(mode.taskId, true, dueIso);

@@ -216,6 +216,7 @@ export {
   deleteWordBeforeCursor,
   findLaterSearchMatches,
   findTimelineSearchMatches,
+  formatDuration,
   formatDurationBadge,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,

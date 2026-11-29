@@ -967,6 +967,16 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       await press(controller, { sequence: '-' });
     }
     expect(controller.ui.statusMessage).toBe('Already at minimum duration (1m).');
+
+    // Stepping up past 60m into 90m (1h 30m) and up to maximum (300m / 5h) (Card 109)
+    for (let i = 0; i < 11; i++) {
+      await press(controller, { sequence: '+' });
+    }
+    expect(controller.ui.statusMessage).toBe('Duration of "Quick Ping" → 1h 30m.');
+    for (let i = 0; i < 5; i++) {
+      await press(controller, { sequence: '+' });
+    }
+    expect(controller.ui.statusMessage).toBe('Already at maximum duration (5h).');
   });
 
   it('supports Alt+1/2/3 from inline prompts, Undo-to-Dump Insert restore, scrollable narrow Help, Ghost hints, and Triage rollup badges', async () => {

@@ -1,6 +1,7 @@
 import {
   canReorderSubAgendaLiquidTask,
   floorToMinute,
+  formatDuration,
   formatHHMM,
   formatLinkFileLoadStatus,
   formatQuickAddStatus,
@@ -802,11 +803,11 @@ export class ObsidianViewModel {
         if (prevDuration !== undefined && updated.duration === prevDuration) {
           this.setStatus(
             direction === 'up'
-              ? `Already at maximum duration (${updated.duration}m).`
-              : `Already at minimum duration (${updated.duration}m).`,
+              ? `Already at maximum duration (${formatDuration(updated.duration)}).`
+              : `Already at minimum duration (${formatDuration(updated.duration)}).`,
           );
         } else {
-          this.setStatus(`Duration of "${updated.title}" → ${updated.duration}m.`);
+          this.setStatus(`Duration of "${updated.title}" → ${formatDuration(updated.duration)}.`);
         }
       }
       this.emit();
@@ -913,7 +914,7 @@ export class ObsidianViewModel {
     let emitted = false;
     const onCreated = (created: TaskNode): void => {
       emitted = true;
-      this.setStatus(`Materialized Ghost (${created.duration}m) → "${created.title}".`);
+      this.setStatus(`Materialized Ghost (${formatDuration(created.duration)}) → "${created.title}".`);
       this.emit();
     };
     const task = subParentId

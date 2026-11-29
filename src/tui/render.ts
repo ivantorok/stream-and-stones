@@ -3,6 +3,7 @@ import {
   codePointDisplayWidth,
   DEFAULT_KEYBINDINGS,
   formatActionKeyLabel,
+  formatDuration,
   formatDurationBadge,
   formatKeySpecCompact,
   fuzzySearchMarkdownFiles,
@@ -277,7 +278,7 @@ function renderTriagePhase(
   const durLabel =
     task && summary
       ? formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount)
-      : `${task?.duration ?? 30}m`;
+      : formatDuration(task?.duration ?? 30);
   const stoneLabel = task?.anchored ? '  ·  [STONE]' : '';
   lines.push(`${ANSI.gray}${truncate(`1 / ${queue.length}  ·  ${durLabel}${stoneLabel}`, cols)}${ANSI.reset}`);
   const inspectorLines =
@@ -409,19 +410,19 @@ function renderTaskInspector(
   const childSum = savedRollup - task.duration;
   const stoneInfo = task.anchored && task.due ? ` · Stone due: ${task.due}` : ' · Liquid';
   const doneInfo =
-    task.status === 'done' ? ` · Done (0m in Agenda; saved ${savedRollup}m)` : '';
+    task.status === 'done' ? ` · Done (0m in Agenda; saved ${formatDuration(savedRollup)})` : '';
 
   lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(`Inspector — ${task.title}`, cols)}${ANSI.reset}`);
   lines.push(`${ANSI.gray}${truncate(`File: ${task.id}.md`, cols)}${ANSI.reset}`);
   lines.push(
-    `${ANSI.gray}${truncate(`Duration: own ${task.duration}m + ${childSum}m children = ${savedRollup}m rollup${stoneInfo}${doneInfo}`, cols)}${ANSI.reset}`,
+    `${ANSI.gray}${truncate(`Duration: own ${formatDuration(task.duration)} + ${formatDuration(childSum)} children = ${formatDuration(savedRollup)} rollup${stoneInfo}${doneInfo}`, cols)}${ANSI.reset}`,
   );
   if (descendants.length > 0) {
     const childTitles = descendants
       .slice(0, 4)
       .map((id) => {
         const child = taskMap.get(id);
-        return child ? `${child.title} (${child.duration}m)` : id;
+        return child ? `${child.title} (${formatDuration(child.duration)})` : id;
       })
       .join(', ');
     const more = descendants.length > 4 ? ` +${descendants.length - 4} more` : '';
@@ -449,7 +450,7 @@ function renderInspector(
     const fillKeys = formatActionKeyLabel(keybindings, 'ghost.materialize', 2, ' or ');
     return [
       horizontalRule(cols),
-      `${ANSI.yellow}${ANSI.bold}${truncate(`Inspector — Ephemeral Ghost Slot (${slot.durationMinutes}m)`, cols)}${ANSI.reset}`,
+      `${ANSI.yellow}${ANSI.bold}${truncate(`Inspector — Ephemeral Ghost Slot (${formatDuration(slot.durationMinutes)})`, cols)}${ANSI.reset}`,
       `${ANSI.gray}${truncate(`Window: ${formatHHMM(slot.start, timeOptions)} - ${formatHHMM(slot.end, timeOptions)} · Precedes stone: ${slot.beforeStoneTaskId}`, cols)}${ANSI.reset}`,
       `${ANSI.gray}${truncate(`Press ${fillKeys} to materialize into a flat .md task file.`, cols)}${ANSI.reset}`,
     ];
@@ -465,14 +466,15 @@ function buildAgendaTaskParts(
   const startTime = formatHHMM(slot.start, timeOptions);
   const isDone = slot.task.status === 'done';
   const linkedCount = slot.linkedTodoCount ?? 0;
+  const durLabel = isDone ? '0m' : formatDuration(slot.durationMinutes);
   const extraRollup =
     !isDone && slot.durationMinutes > slot.task.duration && linkedCount > 0
-      ? ` · +${slot.durationMinutes - slot.task.duration}m (${linkedCount} links)`
+      ? ` · +${formatDuration(slot.durationMinutes - slot.task.duration)} (${linkedCount} links)`
       : '';
   const tag = isDone ? '[DONE] ' : slot.anchored ? '[STONE]' : '[TASK] ';
   return {
     prefix: `${startTime} ${tag} `,
-    titleAndDur: `${slot.task.title} (${slot.durationMinutes}m${extraRollup})`,
+    titleAndDur: `${slot.task.title} (${durLabel}${extraRollup})`,
     isDone,
   };
 }
@@ -626,7 +628,7 @@ function renderAgendaPhase(
     const startTime = formatHHMM(slot.start, timeOptions);
 
     if (slot.kind === 'ghost') {
-      const label = `${startTime} [GHOST] Ghost gap (${slot.durationMinutes}m)`;
+      const label = `${startTime} [GHOST] Ghost gap (${formatDuration(slot.durationMinutes)})`;
       const isGhostMatch = needle.length > 0 && 'ghost gap'.includes(needle);
       const formatted = isSelected
         ? `${pointer} ${ANSI.inverse}${ANSI.yellow}${truncate(label, maxTextWidth)}${ANSI.reset}`
@@ -733,7 +735,7 @@ function renderLaterDrawer(
               selectedLaterSummary.rollupMinutes,
               selectedLaterSummary.linkedTodoCount,
             )
-          : `${selectedLaterTask.duration}m`;
+          : formatDuration(selectedLaterTask.duration);
         return wrapSelectedAgendaLine(
           stonePrefix,
           `${selectedLaterTask.title} (${durLabel})`,
@@ -760,7 +762,7 @@ function renderLaterDrawer(
     const isSelected = i === ui.laterSelectedIndex;
     const pointer = isSelected ? `${ANSI.magenta}▸${ANSI.reset}` : ' ';
     const stoneTag = task.anchored ? '[STONE] ' : '';
-    let durLabel = `${task.duration}m`;
+    let durLabel = formatDuration(task.duration);
     if (taskMap && task.links.length > 0) {
       const summary =
         id === selectedLaterId && selectedLaterSummary
@@ -1065,7 +1067,7 @@ function renderPrompt(
     );
     const prefix =
       liveGhost?.kind === 'ghost'
-        ? `${ANSI.yellow}Fill ${liveGhost.durationMinutes}m gap:${ANSI.reset} `
+        ? `${ANSI.yellow}Fill ${formatDuration(liveGhost.durationMinutes)} gap:${ANSI.reset} `
         : `${ANSI.yellow}Gap closed — add task:${ANSI.reset} `;
     return formatBoundedInputPrompt(
       prefix,

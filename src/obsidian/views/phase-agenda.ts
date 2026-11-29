@@ -1,5 +1,6 @@
 import {
   formatActionKeyLabel,
+  formatDuration,
   formatDurationBadge,
   stepDurationDown,
   stepDurationUp,
@@ -80,10 +81,10 @@ export function updateAgendaClockInPlace(
       dom.renderedSlotDurations[i] = slot.durationMinutes;
       const ghostLabelEl = dom.slotGhostLabelEls[i];
       if (ghostLabelEl) {
-        ghostLabelEl.textContent = `${slot.durationMinutes}m gap`;
+        ghostLabelEl.textContent = `${formatDuration(slot.durationMinutes)} gap`;
       }
       const durationEl = dom.slotDurationEls[i]!;
-      durationEl.textContent = `${slot.durationMinutes}m`;
+      durationEl.textContent = formatDuration(slot.durationMinutes);
     }
   }
   return true;
@@ -1366,7 +1367,7 @@ export function renderGhostCard(
       'data-focus-key': 'ghost',
     });
     input.type = 'text';
-    input.placeholder = `Fill ${slot.durationMinutes}m gap…`;
+    input.placeholder = `Fill ${formatDuration(slot.durationMinutes)} gap…`;
     input.value = host.ghostDraft;
 
     const commit = (): void => {
@@ -1441,7 +1442,7 @@ export function renderGhostCard(
     host.dom.slotGhostLabelEls.push(null);
     focusTargets.set('ghost', input);
   } else {
-    const ghostLabelEl = host.el('span', 'sns-ghost-label', `${slot.durationMinutes}m gap`, {
+    const ghostLabelEl = host.el('span', 'sns-ghost-label', `${formatDuration(slot.durationMinutes)} gap`, {
       'data-role': 'ghost-label',
     });
     host.dom.slotGhostLabelEls.push(ghostLabelEl);
@@ -1458,7 +1459,7 @@ export function renderGhostCard(
     });
   }
 
-  const ghostDurationEl = host.el('span', 'sns-slot-duration', `${slot.durationMinutes}m`, {
+  const ghostDurationEl = host.el('span', 'sns-slot-duration', formatDuration(slot.durationMinutes), {
     'data-role': 'slot-duration',
   });
   host.dom.slotDurationEls.push(ghostDurationEl);
