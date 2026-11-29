@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+import {
+  filterBodyLinesOutsideCodeFences,
+  insertWikilinkLineIntoBody,
+  mergeParentBodyAndHeadLinks,
+  stripPathAndMdSuffix,
+  swapLinkedLinesInBody,
+  syncReferencingBodyCheckboxes,
+  syncReferencingBodyWikilinks,
+} from '../../src/core/body-sync.js';
+import { toTaskMap, type TaskNode } from '../../src/core/index.js';
+
+function makeTask(overrides: Partial<TaskNode> & { id: string }): TaskNode {
+  return {
+    title: overrides.id,
+    status: 'todo',
+    anchored: false,
+    duration: 30,
+    links: [],
+    ...overrides,
+  };
+}
+
+describe('stripPathAndMdSuffix', () => {
+  it('strips folders and .md (case-insensitive), trims', () => {
+    expect(stripPathAndMdSuffix('  a/b/Note.MD ')).toBe('Note');
+    expect(stripPathAndMdSuffix('Note')).toBe('Note');
+  });
+});
+
+describe('filterBodyLinesOutsideCodeFences', () => {
+  it('filters lines outside fences only and keeps trailing newline', () => {
+    const body = ['drop me', 'keep', '```', 'drop me', '```', 'drop me'].join('\n') + '\n';
+    const out = filterBodyLinesOutsideCodeFences(body, (l) => !l.startsWith('drop'));
+    expect(out).toBe(['keep', '```', 'drop me', '```'].join('\n') + '\n');
+  });
+
+  it('honours tilde fences and longer closers; unterminated fences swallow the rest', () => {
+    const closed = ['~~~', 'x', '~~~~', 'y'].join('\n');
+    expect(filterBodyLinesOutsideCodeFences(closed, () => false)).toBe('~~~\nx\n~~~~');
+    const open = ['```', 'x', '~~~', 'y'].join('\n');
+    expect(filterBodyLinesOutsideCodeFences(open, () => false)).toBe(open);
+  });
+
+  it('does not treat inline-backtick info strings as a fence', () => {
+    const body = '```a`b\nx';
+    expect(filterBodyLinesOutsideCodeFences(body, (l) => l !== 'x')).toBe('```a`b');
+  });
+});
+
+describe('mergeParentBodyAndHeadLinks', () => {
+  const map = toTaskMap([makeTask({ id: 'a', title: 'A' }), makeTask({ id: 'b', title: 'B' })]);
+
+  it('dedupes by resolved id, body links first, and keeps unresolved raw once', () => {
+    expect(mergeParentBodyAndHeadLinks(['A', 'ghost'], ['a', 'B', 'ghost', 'ghost2'], map)).toEqual([
+      'A',
+      'ghost',
+      'B',
+      'ghost2',
+    ]);
+  });
+
+  it('honours excludeIds', () => {
+    expect(mergeParentBodyAndHeadLinks(['A', 'B'], [], map, new Set(['a']))).toEqual(['B']);
+  });
+});
+
+describe('syncReferencingBodyCheckboxes', () => {
+  it('mirrors done state of the target onto referencing checkbox lines, skipping code fences', () => {
+    const tasks: Record<string, TaskNode> = {
+      child: makeTask({ id: 'child', title: 'Child', status: 'done' }),
+      parent: makeTask({
+        id: 'parent',
+        title: 'Parent',
+        links: ['Child'],
+        body: '- [ ] [[Child]]\n```\n- [ ] [[Child]]\n```\n- [ ] unrelated\n',
+      }),
+    };
+    syncReferencingBodyCheckboxes(tasks, 'child');
+    expect(tasks.parent!.body).toBe('- [x] [[Child]]\n```\n- [ ] [[Child]]\n```\n- [ ] unrelated\n');
+  });
+
+  it('unchecks when target is reopened and leaves other tasks untouched', () => {
+    const tasks: Record<string, TaskNode> = {
+      child: makeTask({ id: 'child', title: 'Child' }),
+      parent: makeTask({ id: 'parent', links: ['Child'], body: '- [x] [[Child]]\n' }),
+    };
+    syncReferencingBodyCheckboxes(tasks, 'child');
+    expect(tasks.parent!.body).toBe('- [ ] [[Child]]\n');
+  });
+});
+
+describe('syncReferencingBodyWikilinks', () => {
+  it('is a no-op when the title is unchanged', () => {
+    const parent = makeTask({ id: 'p', links: ['Old'], body: '- [[Old]]\n' });
+    const tasks: Record<string, TaskNode> = { p: parent };
+    syncReferencingBodyWikilinks(tasks, 'x', 'Old', 'Old', toTaskMap([parent]));
+    expect(tasks.p).toBe(parent);
+  });
+
+  it('rewrites wikilinks pointing at the renamed task', () => {
+    const before = makeTask({ id: 'c', title: 'Old' });
+    const parent = makeTask({ id: 'p', title: 'P', links: ['Old'], body: '- [ ] [[Old]]\n' });
+    const pre = toTaskMap([before, parent]);
+    const tasks: Record<string, TaskNode> = { c: { ...before, title: 'New' }, p: parent };
+    syncReferencingBodyWikilinks(tasks, 'c', 'Old', 'New', pre);
+    expect(tasks.p!.body).toContain('New');
+    expect(tasks.p!.body).not.toContain('[[Old]]');
+  });
+});
+
+describe('insertWikilinkLineIntoBody', () => {
+  const a = makeTask({ id: 'a', title: 'A' });
+  const n = makeTask({ id: 'n', title: 'N' });
+  const map = toTaskMap([a, n]);
+
+  it('creates a default heading body when none exists', () => {
+    const out = insertWikilinkLineIntoBody(undefined, 'Parent', 'n', 'N', map, {});
+    expect(out).toBe('# Parent\n\n- [[n|N]]\n');
+  });
+
+  it('inserts after a referenced sibling and marks done items', () => {
+    const body = '# P\n- [ ] [[A]]\n- [ ] tail\n';
+    const out = insertWikilinkLineIntoBody(body, 'P', 'n', 'N', map, { afterTaskId: 'a' }, 'done');
+    const lines = out.trimEnd().split('\n');
+    expect(lines[1]).toBe('- [ ] [[A]]');
+    expect(lines[2]).toBe('- [x] [[n|N]]');
+    expect(lines[3]).toBe('- [ ] tail');
+  });
+});
+
+describe('swapLinkedLinesInBody', () => {
+  const a = makeTask({ id: 'a', title: 'A' });
+  const b = makeTask({ id: 'b', title: 'B' });
+  const map = toTaskMap([a, b]);
+
+  it('returns falsy bodies untouched', () => {
+    expect(swapLinkedLinesInBody(undefined, 'a', 'b', map)).toBeUndefined();
+    expect(swapLinkedLinesInBody('', 'a', 'b', map)).toBe('');
+  });
+
+  it('swaps the two lines that reference the tasks and preserves the rest', () => {
+    const body = '# P\n- [ ] [[A]]\nmid\n- [ ] [[B]]\n';
+    expect(swapLinkedLinesInBody(body, 'a', 'b', map)).toBe('# P\n- [ ] [[B]]\nmid\n- [ ] [[A]]\n');
+  });
+
+  it('ignores references inside code fences', () => {
+    const body = '```\n- [ ] [[A]]\n- [ ] [[B]]\n```\n';
+    expect(swapLinkedLinesInBody(body, 'a', 'b', map)).toBe(body);
+  });
+});
