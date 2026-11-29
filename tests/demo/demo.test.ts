@@ -83,4 +83,14 @@ describe('Standalone browser demo vault & scenarios', () => {
     expect(metaEntries.map((e) => e.name)).toContain('stream-and-stones.md');
     expect(taskEntries).toHaveLength(showcase.tasks.length);
   });
+
+  it('contains the built bundle demo/demo.js with core/body-sync.ts bundled', async () => {
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const demoBundlePath = resolve(process.cwd(), 'demo', 'demo.js');
+    expect(existsSync(demoBundlePath)).toBe(true);
+    const content = readFileSync(demoBundlePath, 'utf8');
+    expect(content.length).toBeGreaterThan(10000);
+    expect(content).toContain('src/core/body-sync.ts');
+  });
 });

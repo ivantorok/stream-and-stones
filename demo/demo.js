@@ -2426,257 +2426,7 @@
     return results.slice(0, limit);
   }
 
-  // src/core/ports.ts
-  function isValidPhase2(value) {
-    return value === "dump" || value === "triage" || value === "agenda";
-  }
-  function reconcileEngineState(tasks, meta) {
-    const taskRecord = {};
-    for (const task of tasks) {
-      if (!(task.id in taskRecord)) {
-        taskRecord[task.id] = cloneTaskNode(task);
-      }
-    }
-    const assigned = /* @__PURE__ */ new Set();
-    const nowOrder = [];
-    const laterOrder = [];
-    const triageQueue = [];
-    if (meta) {
-      for (const id of meta.nowOrder) {
-        const task = taskRecord[id];
-        if (task && !assigned.has(id)) {
-          nowOrder.push(id);
-          assigned.add(id);
-        }
-      }
-      for (const id of meta.laterOrder) {
-        const task = taskRecord[id];
-        if (task && task.status === "todo" && !assigned.has(id)) {
-          laterOrder.push(id);
-          assigned.add(id);
-        }
-      }
-      for (const id of meta.triageQueue) {
-        const task = taskRecord[id];
-        if (task && task.status === "todo" && !assigned.has(id)) {
-          triageQueue.push(id);
-          assigned.add(id);
-        }
-      }
-    }
-    let phase;
-    if (meta && isValidPhase2(meta.phase)) {
-      phase = meta.phase;
-      if (phase === "triage" && triageQueue.length === 0) {
-        phase = nowOrder.length > 0 || laterOrder.length > 0 ? "agenda" : "dump";
-      }
-    } else if (nowOrder.length > 0) {
-      phase = "agenda";
-    } else if (triageQueue.length > 0) {
-      phase = "triage";
-    } else {
-      phase = "dump";
-    }
-    return {
-      phase,
-      tasks: taskRecord,
-      triageQueue,
-      nowOrder,
-      laterOrder
-    };
-  }
-  function extractWorkspaceMeta(state) {
-    return {
-      version: 1,
-      phase: state.phase,
-      triageQueue: [...state.triageQueue],
-      nowOrder: [...state.nowOrder],
-      laterOrder: [...state.laterOrder]
-    };
-  }
-  function diffModifiedTasks(prev, next) {
-    const modified = [];
-    for (const [id, nextTask] of Object.entries(next.tasks)) {
-      const prevTask = prev.tasks[id];
-      if (!prevTask || !areTasksEqual(prevTask, nextTask)) {
-        modified.push(nextTask);
-      }
-    }
-    return modified;
-  }
-  function diffRemovedTaskIds(prev, next) {
-    const removed = [];
-    for (const id of Object.keys(prev.tasks)) {
-      if (!(id in next.tasks)) {
-        removed.push(id);
-      }
-    }
-    return removed;
-  }
-  function areTasksEqual(a, b) {
-    const aExtra = a.extraFrontmatter ?? [];
-    const bExtra = b.extraFrontmatter ?? [];
-    if (a.id !== b.id || a.title !== b.title || a.status !== b.status || a.anchored !== b.anchored || a.due !== b.due || a.duration !== b.duration || a.body !== b.body || a.links.length !== b.links.length || aExtra.length !== bExtra.length) {
-      return false;
-    }
-    for (let i = 0; i < a.links.length; i++) {
-      if (a.links[i] !== b.links[i]) {
-        return false;
-      }
-    }
-    for (let i = 0; i < aExtra.length; i++) {
-      if (aExtra[i] !== bExtra[i]) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  // src/core/state.ts
-  var DEFAULT_MAX_HISTORY_SIZE = 100;
-  function areStringArraysEqual(a, b) {
-    const listA = a ?? [];
-    const listB = b ?? [];
-    return listA.length === listB.length && listA.every((item, idx) => item === listB[idx]);
-  }
-  function areStatesEqual(a, b) {
-    if (a.phase !== b.phase || !areStringArraysEqual(a.triageQueue, b.triageQueue) || !areStringArraysEqual(a.nowOrder, b.nowOrder) || !areStringArraysEqual(a.laterOrder, b.laterOrder)) {
-      return false;
-    }
-    const aKeys = Object.keys(a.tasks);
-    const bKeys = Object.keys(b.tasks);
-    if (aKeys.length !== bKeys.length) {
-      return false;
-    }
-    for (const id of aKeys) {
-      const taskA = a.tasks[id];
-      const taskB = b.tasks[id];
-      if (!taskA || !taskB || !areTasksEqual(taskA, taskB)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  function cloneStateDeep(state) {
-    const clonedTasks = {};
-    for (const [id, task] of Object.entries(state.tasks)) {
-      clonedTasks[id] = cloneTaskNode(task);
-    }
-    return {
-      phase: state.phase,
-      tasks: clonedTasks,
-      triageQueue: [...state.triageQueue],
-      nowOrder: [...state.nowOrder],
-      laterOrder: [...state.laterOrder]
-    };
-  }
-  function cloneState(state) {
-    return {
-      phase: state.phase,
-      tasks: { ...state.tasks },
-      triageQueue: [...state.triageQueue],
-      nowOrder: [...state.nowOrder],
-      laterOrder: [...state.laterOrder]
-    };
-  }
-  function mergeExternalTaskChange(snapTask, prevTask, incTask) {
-    if (areTasksEqual(snapTask, prevTask)) {
-      return cloneTaskNode(incTask);
-    }
-    const merged = cloneTaskNode(snapTask);
-    if (prevTask.title !== incTask.title && snapTask.title === prevTask.title) {
-      merged.title = incTask.title;
-    }
-    if (prevTask.status !== incTask.status && snapTask.status === prevTask.status) {
-      merged.status = incTask.status;
-    }
-    if (prevTask.duration !== incTask.duration && snapTask.duration === prevTask.duration) {
-      merged.duration = incTask.duration;
-    }
-    if ((prevTask.anchored !== incTask.anchored || prevTask.due !== incTask.due) && snapTask.anchored === prevTask.anchored && snapTask.due === prevTask.due) {
-      merged.anchored = incTask.anchored;
-      if (incTask.due !== void 0) {
-        merged.due = incTask.due;
-      } else {
-        delete merged.due;
-      }
-    }
-    if ((prevTask.body !== incTask.body || !areStringArraysEqual(prevTask.links, incTask.links)) && snapTask.body === prevTask.body && areStringArraysEqual(snapTask.links, prevTask.links)) {
-      if (incTask.body !== void 0) {
-        merged.body = incTask.body;
-      } else {
-        delete merged.body;
-      }
-      merged.links = [...incTask.links];
-    }
-    if (!areStringArraysEqual(prevTask.extraFrontmatter, incTask.extraFrontmatter) && areStringArraysEqual(snapTask.extraFrontmatter, prevTask.extraFrontmatter)) {
-      if (incTask.extraFrontmatter && incTask.extraFrontmatter.length > 0) {
-        merged.extraFrontmatter = [...incTask.extraFrontmatter];
-      } else {
-        delete merged.extraFrontmatter;
-      }
-    }
-    return merged;
-  }
-  function rebaseSnapshotAgainstExternal(snapshot, prev, incoming) {
-    const tasks = { ...snapshot.tasks };
-    const externallyActivatedIds = [];
-    for (const [id, incTask] of Object.entries(incoming.tasks)) {
-      const prevTask = prev.tasks[id];
-      if (!prevTask) {
-        externallyActivatedIds.push(id);
-        if (!(id in tasks)) {
-          tasks[id] = cloneTaskNode(incTask);
-        }
-      } else if (!areTasksEqual(prevTask, incTask)) {
-        if (prevTask.status !== "todo" && incTask.status === "todo") {
-          externallyActivatedIds.push(id);
-        }
-        const snapTask = tasks[id];
-        if (snapTask) {
-          tasks[id] = mergeExternalTaskChange(snapTask, prevTask, incTask);
-        }
-      }
-    }
-    for (const [id, prevTask] of Object.entries(prev.tasks)) {
-      if (!(id in incoming.tasks)) {
-        const snapTask = tasks[id];
-        if (snapTask && areTasksEqual(snapTask, prevTask)) {
-          delete tasks[id];
-        }
-      }
-    }
-    const keepActive = (id) => {
-      const task = tasks[id];
-      return Boolean(task && task.status === "todo");
-    };
-    const keepExists = (id) => Boolean(tasks[id]);
-    const triageQueue = snapshot.triageQueue.filter(keepActive);
-    const nowOrder = snapshot.nowOrder.filter(keepExists);
-    const laterOrder = snapshot.laterOrder.filter(keepActive);
-    const presentInAnyBucket = /* @__PURE__ */ new Set([...triageQueue, ...nowOrder, ...laterOrder]);
-    for (const id of externallyActivatedIds) {
-      const task = tasks[id];
-      if (!task || task.status !== "todo" || presentInAnyBucket.has(id)) {
-        continue;
-      }
-      if (incoming.nowOrder.includes(id)) {
-        nowOrder.push(id);
-      } else if (incoming.laterOrder.includes(id)) {
-        laterOrder.push(id);
-      } else if (incoming.triageQueue.includes(id)) {
-        triageQueue.push(id);
-      }
-      presentInAnyBucket.add(id);
-    }
-    return {
-      phase: snapshot.phase,
-      tasks,
-      triageQueue,
-      nowOrder,
-      laterOrder
-    };
-  }
+  // src/core/body-sync.ts
   var CHECKBOX_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/;
   var LIST_WIKILINK_LINE_REGEX = /^\s*[-*+]\s+(?:\[[ xX]\]\s+)?\[\[/;
   var BODY_CODE_FENCE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
@@ -3067,6 +2817,258 @@
       }
     }
     return keptLines.join("\n") + (hasTrailingNewline ? "\n" : "");
+  }
+
+  // src/core/ports.ts
+  function isValidPhase2(value) {
+    return value === "dump" || value === "triage" || value === "agenda";
+  }
+  function reconcileEngineState(tasks, meta) {
+    const taskRecord = {};
+    for (const task of tasks) {
+      if (!(task.id in taskRecord)) {
+        taskRecord[task.id] = cloneTaskNode(task);
+      }
+    }
+    const assigned = /* @__PURE__ */ new Set();
+    const nowOrder = [];
+    const laterOrder = [];
+    const triageQueue = [];
+    if (meta) {
+      for (const id of meta.nowOrder) {
+        const task = taskRecord[id];
+        if (task && !assigned.has(id)) {
+          nowOrder.push(id);
+          assigned.add(id);
+        }
+      }
+      for (const id of meta.laterOrder) {
+        const task = taskRecord[id];
+        if (task && task.status === "todo" && !assigned.has(id)) {
+          laterOrder.push(id);
+          assigned.add(id);
+        }
+      }
+      for (const id of meta.triageQueue) {
+        const task = taskRecord[id];
+        if (task && task.status === "todo" && !assigned.has(id)) {
+          triageQueue.push(id);
+          assigned.add(id);
+        }
+      }
+    }
+    let phase;
+    if (meta && isValidPhase2(meta.phase)) {
+      phase = meta.phase;
+      if (phase === "triage" && triageQueue.length === 0) {
+        phase = nowOrder.length > 0 || laterOrder.length > 0 ? "agenda" : "dump";
+      }
+    } else if (nowOrder.length > 0) {
+      phase = "agenda";
+    } else if (triageQueue.length > 0) {
+      phase = "triage";
+    } else {
+      phase = "dump";
+    }
+    return {
+      phase,
+      tasks: taskRecord,
+      triageQueue,
+      nowOrder,
+      laterOrder
+    };
+  }
+  function extractWorkspaceMeta(state) {
+    return {
+      version: 1,
+      phase: state.phase,
+      triageQueue: [...state.triageQueue],
+      nowOrder: [...state.nowOrder],
+      laterOrder: [...state.laterOrder]
+    };
+  }
+  function diffModifiedTasks(prev, next) {
+    const modified = [];
+    for (const [id, nextTask] of Object.entries(next.tasks)) {
+      const prevTask = prev.tasks[id];
+      if (!prevTask || !areTasksEqual(prevTask, nextTask)) {
+        modified.push(nextTask);
+      }
+    }
+    return modified;
+  }
+  function diffRemovedTaskIds(prev, next) {
+    const removed = [];
+    for (const id of Object.keys(prev.tasks)) {
+      if (!(id in next.tasks)) {
+        removed.push(id);
+      }
+    }
+    return removed;
+  }
+  function areTasksEqual(a, b) {
+    const aExtra = a.extraFrontmatter ?? [];
+    const bExtra = b.extraFrontmatter ?? [];
+    if (a.id !== b.id || a.title !== b.title || a.status !== b.status || a.anchored !== b.anchored || a.due !== b.due || a.duration !== b.duration || a.body !== b.body || a.links.length !== b.links.length || aExtra.length !== bExtra.length) {
+      return false;
+    }
+    for (let i = 0; i < a.links.length; i++) {
+      if (a.links[i] !== b.links[i]) {
+        return false;
+      }
+    }
+    for (let i = 0; i < aExtra.length; i++) {
+      if (aExtra[i] !== bExtra[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // src/core/state.ts
+  var DEFAULT_MAX_HISTORY_SIZE = 100;
+  function areStringArraysEqual(a, b) {
+    const listA = a ?? [];
+    const listB = b ?? [];
+    return listA.length === listB.length && listA.every((item, idx) => item === listB[idx]);
+  }
+  function areStatesEqual(a, b) {
+    if (a.phase !== b.phase || !areStringArraysEqual(a.triageQueue, b.triageQueue) || !areStringArraysEqual(a.nowOrder, b.nowOrder) || !areStringArraysEqual(a.laterOrder, b.laterOrder)) {
+      return false;
+    }
+    const aKeys = Object.keys(a.tasks);
+    const bKeys = Object.keys(b.tasks);
+    if (aKeys.length !== bKeys.length) {
+      return false;
+    }
+    for (const id of aKeys) {
+      const taskA = a.tasks[id];
+      const taskB = b.tasks[id];
+      if (!taskA || !taskB || !areTasksEqual(taskA, taskB)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  function cloneStateDeep(state) {
+    const clonedTasks = {};
+    for (const [id, task] of Object.entries(state.tasks)) {
+      clonedTasks[id] = cloneTaskNode(task);
+    }
+    return {
+      phase: state.phase,
+      tasks: clonedTasks,
+      triageQueue: [...state.triageQueue],
+      nowOrder: [...state.nowOrder],
+      laterOrder: [...state.laterOrder]
+    };
+  }
+  function cloneState(state) {
+    return {
+      phase: state.phase,
+      tasks: { ...state.tasks },
+      triageQueue: [...state.triageQueue],
+      nowOrder: [...state.nowOrder],
+      laterOrder: [...state.laterOrder]
+    };
+  }
+  function mergeExternalTaskChange(snapTask, prevTask, incTask) {
+    if (areTasksEqual(snapTask, prevTask)) {
+      return cloneTaskNode(incTask);
+    }
+    const merged = cloneTaskNode(snapTask);
+    if (prevTask.title !== incTask.title && snapTask.title === prevTask.title) {
+      merged.title = incTask.title;
+    }
+    if (prevTask.status !== incTask.status && snapTask.status === prevTask.status) {
+      merged.status = incTask.status;
+    }
+    if (prevTask.duration !== incTask.duration && snapTask.duration === prevTask.duration) {
+      merged.duration = incTask.duration;
+    }
+    if ((prevTask.anchored !== incTask.anchored || prevTask.due !== incTask.due) && snapTask.anchored === prevTask.anchored && snapTask.due === prevTask.due) {
+      merged.anchored = incTask.anchored;
+      if (incTask.due !== void 0) {
+        merged.due = incTask.due;
+      } else {
+        delete merged.due;
+      }
+    }
+    if ((prevTask.body !== incTask.body || !areStringArraysEqual(prevTask.links, incTask.links)) && snapTask.body === prevTask.body && areStringArraysEqual(snapTask.links, prevTask.links)) {
+      if (incTask.body !== void 0) {
+        merged.body = incTask.body;
+      } else {
+        delete merged.body;
+      }
+      merged.links = [...incTask.links];
+    }
+    if (!areStringArraysEqual(prevTask.extraFrontmatter, incTask.extraFrontmatter) && areStringArraysEqual(snapTask.extraFrontmatter, prevTask.extraFrontmatter)) {
+      if (incTask.extraFrontmatter && incTask.extraFrontmatter.length > 0) {
+        merged.extraFrontmatter = [...incTask.extraFrontmatter];
+      } else {
+        delete merged.extraFrontmatter;
+      }
+    }
+    return merged;
+  }
+  function rebaseSnapshotAgainstExternal(snapshot, prev, incoming) {
+    const tasks = { ...snapshot.tasks };
+    const externallyActivatedIds = [];
+    for (const [id, incTask] of Object.entries(incoming.tasks)) {
+      const prevTask = prev.tasks[id];
+      if (!prevTask) {
+        externallyActivatedIds.push(id);
+        if (!(id in tasks)) {
+          tasks[id] = cloneTaskNode(incTask);
+        }
+      } else if (!areTasksEqual(prevTask, incTask)) {
+        if (prevTask.status !== "todo" && incTask.status === "todo") {
+          externallyActivatedIds.push(id);
+        }
+        const snapTask = tasks[id];
+        if (snapTask) {
+          tasks[id] = mergeExternalTaskChange(snapTask, prevTask, incTask);
+        }
+      }
+    }
+    for (const [id, prevTask] of Object.entries(prev.tasks)) {
+      if (!(id in incoming.tasks)) {
+        const snapTask = tasks[id];
+        if (snapTask && areTasksEqual(snapTask, prevTask)) {
+          delete tasks[id];
+        }
+      }
+    }
+    const keepActive = (id) => {
+      const task = tasks[id];
+      return Boolean(task && task.status === "todo");
+    };
+    const keepExists = (id) => Boolean(tasks[id]);
+    const triageQueue = snapshot.triageQueue.filter(keepActive);
+    const nowOrder = snapshot.nowOrder.filter(keepExists);
+    const laterOrder = snapshot.laterOrder.filter(keepActive);
+    const presentInAnyBucket = /* @__PURE__ */ new Set([...triageQueue, ...nowOrder, ...laterOrder]);
+    for (const id of externallyActivatedIds) {
+      const task = tasks[id];
+      if (!task || task.status !== "todo" || presentInAnyBucket.has(id)) {
+        continue;
+      }
+      if (incoming.nowOrder.includes(id)) {
+        nowOrder.push(id);
+      } else if (incoming.laterOrder.includes(id)) {
+        laterOrder.push(id);
+      } else if (incoming.triageQueue.includes(id)) {
+        triageQueue.push(id);
+      }
+      presentInAnyBucket.add(id);
+    }
+    return {
+      phase: snapshot.phase,
+      tasks,
+      triageQueue,
+      nowOrder,
+      laterOrder
+    };
   }
   function createEmptyState() {
     return {
