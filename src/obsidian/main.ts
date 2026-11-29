@@ -650,6 +650,7 @@ export default class StreamAndStonesPlugin extends Plugin {
 
   async onload(): Promise<void> {
     this.controller = new StreamAndStonesPluginController({
+      app: this.app,
       vault: this.app.vault,
       loadSettings: () => this.loadData(),
       saveSettings: (settings) => this.saveData(settings),

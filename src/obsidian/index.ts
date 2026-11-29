@@ -50,12 +50,14 @@ export {
 } from './plugin-controller.js';
 export {
   formatMobileBenchmarkMarkdown,
+  isolateFromObsidianSync,
   runMobileBenchmark,
   type MobileBenchmarkReport,
   type MobileDomGeometryAudit,
   type MobileEnvironmentAudit,
   type MobileStorageBenchmark,
   type MobileUiEngineBenchmark,
+  type ObsidianSyncGuardResult,
   type RunMobileBenchmarkOptions,
 } from './mobile-benchmark.js';
 export { sortMarkdownFilesForLoadPicker } from './load-file-picker.js';

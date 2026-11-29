@@ -68,6 +68,96 @@ export interface RunMobileBenchmarkOptions {
   readonly doc?: DomDocument;
   readonly nowFn?: () => Date;
   readonly taskCount?: number;
+  /** Optional reference to Obsidian App instance or custom Sync provider for sync isolation. */
+  readonly app?: unknown;
+}
+
+export interface ObsidianSyncGuardResult {
+  readonly hasSync: boolean;
+  readonly wasPaused: boolean;
+  readonly excluded: boolean;
+  readonly restore: () => void;
+}
+
+/**
+ * Temporarily pauses Obsidian Sync (if active) and registers the benchmark's temporary folder
+ * in `sync.filter.ignoreFolders` so on-device mobile benchmarks never upload temporary files,
+ * flood the remote sync queue, or bloat vault revision history.
+ */
+export function isolateFromObsidianSync(
+  tempFolder: string,
+  appInstance?: unknown,
+): ObsidianSyncGuardResult {
+  const g = globalThis as unknown as {
+    window?: { app?: unknown };
+    app?: unknown;
+  };
+  const app = (appInstance ?? g.window?.app ?? g.app) as
+    | {
+        internalPlugins?: {
+          plugins?: {
+            sync?: {
+              enabled?: boolean;
+              instance?: {
+                pause?: boolean;
+                requestStatusBarUpdate?: () => void;
+                filter?: {
+                  ignoreFolders?: string[];
+                  clearCache?: () => void;
+                };
+              };
+            };
+          };
+        };
+      }
+    | null
+    | undefined;
+
+  const syncPlugin = app?.internalPlugins?.plugins?.sync;
+  if (!syncPlugin || !syncPlugin.enabled) {
+    return { hasSync: false, wasPaused: false, excluded: false, restore: () => {} };
+  }
+  const sync = syncPlugin.instance;
+  if (!sync) {
+    return { hasSync: false, wasPaused: false, excluded: false, restore: () => {} };
+  }
+
+  const wasPaused = Boolean(sync.pause);
+  if (!wasPaused) {
+    sync.pause = true;
+    sync.requestStatusBarUpdate?.();
+  }
+
+  let excluded = false;
+  const target = tempFolder.replace(/^\/+/, '');
+  if (sync.filter && Array.isArray(sync.filter.ignoreFolders)) {
+    if (!sync.filter.ignoreFolders.includes(target)) {
+      sync.filter.ignoreFolders.push(target);
+      sync.filter.clearCache?.();
+      excluded = true;
+    }
+  }
+
+  let restored = false;
+  const restore = (): void => {
+    if (restored) {
+      return;
+    }
+    restored = true;
+    if (excluded && sync.filter && Array.isArray(sync.filter.ignoreFolders)) {
+      const idx = sync.filter.ignoreFolders.indexOf(target);
+      if (idx !== -1) {
+        sync.filter.ignoreFolders.splice(idx, 1);
+        sync.filter.clearCache?.();
+      }
+    }
+    if (!wasPaused) {
+      sync.pause = false;
+      sync.requestStatusBarUpdate?.();
+    }
+  };
+
+  return { hasSync: true, wasPaused, excluded, restore };
 }
 
 function nowPerfMs(): number {
@@ -250,6 +340,8 @@ export async function runMobileBenchmark(
     lastNotifiedAtMs = nowPerfMs();
   });
 
+  const syncIsolation = isolateFromObsidianSync(tempFolder, options.app);
+
   try {
     // 1. Single task create + optimistic UI latency
     const tCreate0 = nowPerfMs();
@@ -367,6 +459,11 @@ export async function runMobileBenchmark(
         'All storage caches, optimistic UI transitions, timeline calculations, and mobile layout checks passed.',
       );
     }
+    if (syncIsolation.hasSync) {
+      notes.push(
+        `Obsidian Sync isolated: temporary benchmark folder "${tempFolder}" excluded from remote sync queue.`,
+      );
+    }
 
     const passed =
       echoHit &&
@@ -442,6 +539,7 @@ export async function runMobileBenchmark(
       ).catch(() => {});
     }
     await adapterWithRemove.rmdir?.(tempFolder, true).catch(() => {});
+    syncIsolation.restore();
   }
 }
 

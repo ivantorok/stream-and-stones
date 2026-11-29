@@ -27,6 +27,7 @@ import { ObsidianViewModel } from './view-model.js';
 
 export interface PluginControllerOptions {
   readonly vault: ObsidianVault;
+  readonly app?: unknown;
   readonly loadSettings: () => Promise<unknown>;
   readonly saveSettings: (settings: ObsidianPluginSettings) => Promise<void>;
   readonly nowFn?: () => Date;
@@ -409,6 +410,7 @@ export class StreamAndStonesPluginController {
       (typeof document !== 'undefined' ? (document as unknown as DomDocument) : undefined);
     const report = await runMobileBenchmark({
       vault: this.options.vault,
+      app: this.options.app,
       doc: activeDoc,
       nowFn: this.options.nowFn,
     });

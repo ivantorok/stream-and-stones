@@ -70,6 +70,97 @@ export function sleepSync(ms) {
 }
 
 /**
+ * Obsidian Sync guard that pauses sync and excludes the temporary test folder from
+ * the remote sync queue / history during live verification runs, then safely restores
+ * sync on finish or crash signal.
+ */
+export function createE2eSyncGuard({ evalObs, tempFolder }) {
+  let wasAlreadyPaused = false;
+  let excluded = false;
+  let active = false;
+
+  return {
+    get isActive() {
+      return active;
+    },
+    get wasAlreadyPaused() {
+      return wasAlreadyPaused;
+    },
+    get excluded() {
+      return excluded;
+    },
+    begin() {
+      if (!evalObs) {
+        return { hasSync: false, paused: false, wasAlreadyPaused: false, excluded: false };
+      }
+      try {
+        const res = evalObs(`
+          const syncPlugin = app.internalPlugins?.plugins?.sync;
+          if (!syncPlugin || !syncPlugin.enabled) return { hasSync: false };
+          const sync = syncPlugin.instance;
+          if (!sync) return { hasSync: false };
+          const wasPaused = Boolean(sync.pause);
+          if (!wasPaused) {
+            sync.pause = true;
+            sync.requestStatusBarUpdate?.();
+          }
+          let excludedFolder = false;
+          if (sync.filter && ${JSON.stringify(tempFolder)}) {
+            const target = ${JSON.stringify(tempFolder)}.replace(/^\\/+/, '');
+            if (Array.isArray(sync.filter.ignoreFolders) && !sync.filter.ignoreFolders.includes(target)) {
+              sync.filter.ignoreFolders.push(target);
+              sync.filter.clearCache?.();
+              excludedFolder = true;
+            }
+          }
+          return { hasSync: true, wasPaused, excluded: excludedFolder };
+        `);
+        if (res && res.hasSync) {
+          active = true;
+          wasAlreadyPaused = Boolean(res.wasPaused);
+          excluded = Boolean(res.excluded);
+          return { hasSync: true, paused: true, wasAlreadyPaused, excluded };
+        }
+      } catch {}
+      return { hasSync: false, paused: false, wasAlreadyPaused: false, excluded: false };
+    },
+
+    restore() {
+      if (!active || !evalObs) {
+        return false;
+      }
+      try {
+        const res = evalObs(`
+          const syncPlugin = app.internalPlugins?.plugins?.sync;
+          if (!syncPlugin || !syncPlugin.enabled) return { hasSync: false };
+          const sync = syncPlugin.instance;
+          if (!sync) return { hasSync: false };
+          if (${JSON.stringify(excluded)} && sync.filter && ${JSON.stringify(tempFolder)}) {
+            const target = ${JSON.stringify(tempFolder)}.replace(/^\\/+/, '');
+            if (Array.isArray(sync.filter.ignoreFolders)) {
+              const idx = sync.filter.ignoreFolders.indexOf(target);
+              if (idx !== -1) {
+                sync.filter.ignoreFolders.splice(idx, 1);
+                sync.filter.clearCache?.();
+              }
+            }
+          }
+          if (!${JSON.stringify(wasAlreadyPaused)}) {
+            sync.pause = false;
+            sync.requestStatusBarUpdate?.();
+          }
+          return { hasSync: true, paused: Boolean(sync.pause) };
+        `);
+        active = false;
+        return Boolean(res && res.hasSync && !res.paused);
+      } catch {}
+      active = false;
+      return false;
+    },
+  };
+}
+
+/**
  * Synchronously re-applies the user's real settings to the live plugin via `evalObs`, retrying
  * while Obsidian reloads (e.g. right after `dev:mobile off`). Returns true once the live
  * controller reports the expected `tasksFolder`.
@@ -104,14 +195,22 @@ export function restoreLivePluginSettings(evalObs, pluginId, settings, { attempt
  *   (synchronous, safe inside signal handlers).
  * - `finish()` verifies/repairs `data.json` and removes the snapshot.
  */
-export function createE2eSettingsGuard({ vaultPath, pluginId, defaultTasksFolder = 'StreamAndStones' }) {
+export function createE2eSettingsGuard({
+  vaultPath,
+  pluginId,
+  defaultTasksFolder = 'StreamAndStones',
+  evalObs = null,
+  tempFolder = null,
+}) {
   const pluginDir = resolve(vaultPath, '.obsidian', 'plugins', pluginId);
   const dataPath = resolve(pluginDir, 'data.json');
   const backupPath = resolve(pluginDir, E2E_SETTINGS_BACKUP_FILENAME);
+  const syncGuard = evalObs && tempFolder ? createE2eSyncGuard({ evalObs, tempFolder }) : null;
 
   const guard = {
     dataPath,
     backupPath,
+    syncGuard,
     /** The user's real (sanitized) settings captured before the run. */
     original: null,
 
@@ -134,7 +233,12 @@ export function createE2eSettingsGuard({ vaultPath, pluginId, defaultTasksFolder
       if (clean) {
         writeJsonAtomic(backupPath, clean);
       }
-      return { original: clean, repairedLeftover };
+      const syncInfo = syncGuard?.begin() ?? { hasSync: false, paused: false, wasAlreadyPaused: false, excluded: false };
+      return { original: clean, repairedLeftover, sync: syncInfo };
+    },
+
+    restoreLiveSync() {
+      return syncGuard?.restore() ?? false;
     },
 
     /** Returns true when `data.json` had to be rewritten from the snapshot. */
@@ -160,6 +264,7 @@ export function createE2eSettingsGuard({ vaultPath, pluginId, defaultTasksFolder
     },
 
     finish() {
+      guard.restoreLiveSync();
       const repaired = guard.restoreOnDisk();
       if (existsSync(backupPath)) {
         try {
@@ -182,6 +287,9 @@ export function createE2eSettingsGuard({ vaultPath, pluginId, defaultTasksFolder
         }
         handled = true;
         process.stderr.write(`\nReceived ${signal}: restoring Stream & Stones settings before exit…\n`);
+        try {
+          guard.restoreLiveSync();
+        } catch {}
         try {
           liveRestore?.();
         } catch {}

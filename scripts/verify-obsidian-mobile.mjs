@@ -220,14 +220,24 @@ process.stdout.write(
 let previousSettings = null;
 let mobileEmulationEnabled = false;
 
-// Crash-safe settings guard: repair leftovers from crashed runs and snapshot real settings on disk
-const settingsGuard = createE2eSettingsGuard({ vaultPath, pluginId: PLUGIN_ID });
+// Crash-safe settings & Sync guard: repair leftovers, isolate Obsidian Sync, and snapshot real settings
+const settingsGuard = createE2eSettingsGuard({
+  vaultPath,
+  pluginId: PLUGIN_ID,
+  evalObs,
+  tempFolder,
+});
 const guardStart = settingsGuard.begin();
 if (guardStart.repairedLeftover) {
   process.stdout.write('Repaired leaked temporary tasksFolder in data.json from a previous run.\n');
   try {
     obs(['plugin:reload', `id=${PLUGIN_ID}`]);
   } catch {}
+}
+if (guardStart.sync?.hasSync) {
+  process.stdout.write(
+    `Obsidian Sync active: paused sync & excluded "${tempFolder}" from sync queue for test duration.\n`,
+  );
 }
 const restoreRealSettingsLive = () =>
   restoreLivePluginSettings(evalObs, PLUGIN_ID, {
