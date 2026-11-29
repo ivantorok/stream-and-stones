@@ -80,9 +80,10 @@ export interface ObsidianSyncGuardResult {
 }
 
 /**
- * Temporarily pauses Obsidian Sync (if active) and registers the benchmark's temporary folder
- * in `sync.filter.ignoreFolders` so on-device mobile benchmarks never upload temporary files,
- * flood the remote sync queue, or bloat vault revision history.
+ * Registers the benchmark's temporary folder in `sync.filter.ignoreFolders` so on-device mobile
+ * benchmarks never upload temporary files, flood the remote sync queue, or bloat vault revision
+ * history. It never pauses Obsidian Sync (a pause surviving a crash desyncs desktop and mobile)
+ * and prunes stale `_sns-*` / `_sns_*` exclusions left behind by earlier interrupted runs.
  */
 export function isolateFromObsidianSync(
   tempFolder: string,
@@ -122,19 +123,27 @@ export function isolateFromObsidianSync(
     return { hasSync: false, wasPaused: false, excluded: false, restore: () => {} };
   }
 
+  // Read-only: the user's own pause state is reported but never changed.
   const wasPaused = Boolean(sync.pause);
-  if (!wasPaused) {
-    sync.pause = true;
-    sync.requestStatusBarUpdate?.();
-  }
 
   let excluded = false;
   const target = tempFolder.replace(/^\/+/, '');
   if (sync.filter && Array.isArray(sync.filter.ignoreFolders)) {
-    if (!sync.filter.ignoreFolders.includes(target)) {
-      sync.filter.ignoreFolders.push(target);
-      sync.filter.clearCache?.();
+    const list = sync.filter.ignoreFolders;
+    let changed = false;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (/^_sns[-_]/.test(String(list[i]).replace(/^\/+/, '')) && list[i] !== target) {
+        list.splice(i, 1);
+        changed = true;
+      }
+    }
+    if (!list.includes(target)) {
+      list.push(target);
       excluded = true;
+      changed = true;
+    }
+    if (changed) {
+      sync.filter.clearCache?.();
     }
   }
 
@@ -150,10 +159,6 @@ export function isolateFromObsidianSync(
         sync.filter.ignoreFolders.splice(idx, 1);
         sync.filter.clearCache?.();
       }
-    }
-    if (!wasPaused) {
-      sync.pause = false;
-      sync.requestStatusBarUpdate?.();
     }
   };
 

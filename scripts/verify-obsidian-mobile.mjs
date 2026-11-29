@@ -236,7 +236,7 @@ if (guardStart.repairedLeftover) {
 }
 if (guardStart.sync?.hasSync) {
   process.stdout.write(
-    `Obsidian Sync active: paused sync & excluded "${tempFolder}" from sync queue for test duration.\n`,
+    `Obsidian Sync active (left running): excluded "${tempFolder}" from sync queue for test duration (stale exclusions pruned: ${guardStart.sync.pruned ?? 0}).\n`,
   );
 }
 const restoreRealSettingsLive = () =>

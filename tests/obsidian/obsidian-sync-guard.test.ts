@@ -23,6 +23,7 @@ describe('Obsidian Sync test isolation & guard architecture', () => {
         paused: false,
         wasAlreadyPaused: false,
         excluded: false,
+        pruned: 0,
       });
       expect(guardNoEval.restore()).toBe(false);
 
@@ -33,91 +34,86 @@ describe('Obsidian Sync test isolation & guard architecture', () => {
         paused: false,
         wasAlreadyPaused: false,
         excluded: false,
+        pruned: 0,
       });
       expect(guardNoSync.isActive).toBe(false);
     });
 
-    it('pauses active sync and excludes temporary folder from sync queue', () => {
-      let syncPause = false;
-      const ignoreFolders: string[] = ['ExistingFolder'];
-      let cacheCleared = false;
+    /** Runs the guard's generated script against a fake Obsidian `app` so the real code is exercised. */
+    const makeEvalObs = (app: unknown) => (code: string) => {
+      const fn = new Function('app', `return (function(){ ${code} })();`);
+      return fn(app);
+    };
 
-      const evalObs = (code: string) => {
-        if (code.includes('const syncPlugin = app.internalPlugins?.plugins?.sync;')) {
-          if (code.includes('if (!wasPaused) {')) {
-            // begin branch
-            const wasPaused = syncPause;
-            syncPause = true;
-            let excludedFolder = false;
-            const target = '_sns-live-e2e-12345';
-            if (!ignoreFolders.includes(target)) {
-              ignoreFolders.push(target);
-              cacheCleared = true;
-              excludedFolder = true;
-            }
-            return { hasSync: true, wasPaused, excluded: excludedFolder };
-          }
-          if (code.includes('if (!false) {\n            sync.pause = false;')) {
-            // restore branch
-            const target = '_sns-live-e2e-12345';
-            const idx = ignoreFolders.indexOf(target);
-            if (idx !== -1) {
-              ignoreFolders.splice(idx, 1);
-            }
-            syncPause = false;
-            return { hasSync: true, paused: false };
-          }
-        }
-        return null;
+    const makeApp = (opts: { pause: boolean; ignoreFolders: string[] }) => {
+      const state = { cacheClears: 0, pauseWrites: 0, pause: opts.pause };
+      const app = {
+        internalPlugins: {
+          plugins: {
+            sync: {
+              enabled: true,
+              instance: {
+                get pause() {
+                  return state.pause;
+                },
+                set pause(v: boolean) {
+                  state.pauseWrites++;
+                  state.pause = v;
+                },
+                requestStatusBarUpdate: () => {},
+                filter: {
+                  ignoreFolders: opts.ignoreFolders,
+                  clearCache: () => {
+                    state.cacheClears++;
+                  },
+                },
+              },
+            },
+          },
+        },
       };
+      return { app, state };
+    };
 
-      const syncGuard = createE2eSyncGuard({ evalObs, tempFolder: '_sns-live-e2e-12345' });
-      const startResult = syncGuard.begin();
+    it('excludes the temporary folder without ever pausing sync, then restores', () => {
+      const ignoreFolders = ['ExistingFolder'];
+      const { app, state } = makeApp({ pause: false, ignoreFolders });
+      const syncGuard = createE2eSyncGuard({ evalObs: makeEvalObs(app), tempFolder: '_sns-live-e2e-12345' });
+      const start = syncGuard.begin();
 
-      expect(startResult.hasSync).toBe(true);
-      expect(startResult.paused).toBe(true);
-      expect(startResult.wasAlreadyPaused).toBe(false);
-      expect(startResult.excluded).toBe(true);
+      expect(start).toEqual({ hasSync: true, paused: false, wasAlreadyPaused: false, excluded: true, pruned: 0 });
       expect(syncGuard.isActive).toBe(true);
-      expect(syncPause).toBe(true);
-      expect(ignoreFolders).toContain('_sns-live-e2e-12345');
-      expect(cacheCleared).toBe(true);
+      expect(state.pauseWrites).toBe(0);
+      expect(state.pause).toBe(false);
+      expect(ignoreFolders).toEqual(['ExistingFolder', '_sns-live-e2e-12345']);
+      expect(state.cacheClears).toBe(1);
 
-      const restoreResult = syncGuard.restore();
-      expect(restoreResult).toBe(true);
+      expect(syncGuard.restore()).toBe(true);
       expect(syncGuard.isActive).toBe(false);
-      expect(syncPause).toBe(false);
-      expect(ignoreFolders).not.toContain('_sns-live-e2e-12345');
+      expect(state.pauseWrites).toBe(0);
       expect(ignoreFolders).toEqual(['ExistingFolder']);
     });
 
-    it('respects pre-existing paused sync state and avoids unpausing on restore', () => {
-      let syncPause = true; // User had sync paused already
+    it('leaves a user-paused sync untouched and reports it read-only', () => {
       const ignoreFolders: string[] = [];
-
-      const evalObs = (code: string) => {
-        if (code.includes('if (!wasPaused) {')) {
-          // begin branch
-          const wasPaused = syncPause;
-          ignoreFolders.push('_sns-temp');
-          return { hasSync: true, wasPaused, excluded: true };
-        }
-        if (code.includes('if (!true) {\n            sync.pause = false;')) {
-          // restore branch with wasAlreadyPaused = true: syncPause stays true!
-          const idx = ignoreFolders.indexOf('_sns-temp');
-          if (idx !== -1) ignoreFolders.splice(idx, 1);
-          return { hasSync: true, paused: syncPause };
-        }
-        return null;
-      };
-
-      const syncGuard = createE2eSyncGuard({ evalObs, tempFolder: '_sns-temp' });
-      const start = syncGuard.begin();
-      expect(start.wasAlreadyPaused).toBe(true);
-
+      const { app, state } = makeApp({ pause: true, ignoreFolders });
+      const syncGuard = createE2eSyncGuard({ evalObs: makeEvalObs(app), tempFolder: '_sns-temp' });
+      expect(syncGuard.begin().wasAlreadyPaused).toBe(true);
       syncGuard.restore();
-      expect(syncPause).toBe(true); // Remained paused because user already had it paused
+      expect(state.pause).toBe(true);
+      expect(state.pauseWrites).toBe(0);
       expect(ignoreFolders).toEqual([]);
+    });
+
+    it('prunes stale _sns exclusions left by crashed runs but keeps user folders', () => {
+      const ignoreFolders = ['Private', '_sns-e2e-old', '/_sns_mobile_bench_999', 'Archive'];
+      const { app } = makeApp({ pause: false, ignoreFolders });
+      const syncGuard = createE2eSyncGuard({ evalObs: makeEvalObs(app), tempFolder: '_sns-e2e-new' });
+      const start = syncGuard.begin();
+      expect(start.pruned).toBe(2);
+      expect(ignoreFolders).toEqual(['Private', 'Archive', '_sns-e2e-new']);
+      syncGuard.restore();
+      expect(ignoreFolders).toEqual(['Private', 'Archive']);
     });
   });
 
@@ -134,14 +130,14 @@ describe('Obsidian Sync test isolation & guard architecture', () => {
           'utf8',
         );
 
-        let syncPaused = false;
+        let syncExcluded = false;
         const evalObs = (code: string) => {
-          if (code.includes('if (!wasPaused) {')) {
-            syncPaused = true;
-            return { hasSync: true, wasPaused: false, excluded: true };
+          if (code.includes('sync.filter.ignoreFolders.push') || code.includes('list.push(target)')) {
+            syncExcluded = true;
+            return { hasSync: true, userPaused: false, excluded: true, pruned: 0 };
           }
-          if (code.includes('sync.pause = false;')) {
-            syncPaused = false;
+          if (code.includes('ignoreFolders.splice(idx, 1)')) {
+            syncExcluded = false;
             return { hasSync: true, paused: false };
           }
           return null;
@@ -157,8 +153,8 @@ describe('Obsidian Sync test isolation & guard architecture', () => {
         const start = guard.begin();
         expect(start.original).toEqual({ tasksFolder: 'MyRealNotes' });
         expect(start.sync.hasSync).toBe(true);
-        expect(start.sync.paused).toBe(true);
-        expect(syncPaused).toBe(true);
+        expect(start.sync.paused).toBe(false);
+        expect(syncExcluded).toBe(true);
 
         // Simulate script modifying data.json to point to temp folder
         await writeFile(
@@ -170,7 +166,7 @@ describe('Obsidian Sync test isolation & guard architecture', () => {
         // Finish must restore data.json and live sync
         const restored = guard.finish();
         expect(restored).toBe(true);
-        expect(syncPaused).toBe(false);
+        expect(syncExcluded).toBe(false);
 
         const restoredData = JSON.parse(await readFile(join(pluginDir, 'data.json'), 'utf8'));
         expect(restoredData.tasksFolder).toBe('MyRealNotes');
@@ -239,8 +235,8 @@ describe('Obsidian Sync test isolation & guard architecture', () => {
       expect(syncResult.hasSync).toBe(true);
       expect(syncResult.wasPaused).toBe(false);
       expect(syncResult.excluded).toBe(true);
-      expect(syncPause).toBe(true);
-      expect(statusUpdated).toBe(true);
+      expect(syncPause).toBe(false); // never paused
+      expect(statusUpdated).toBe(false);
       expect(cacheCleared).toBe(true);
       expect(ignoreFolders).toContain('_sns_mobile_bench_test');
 

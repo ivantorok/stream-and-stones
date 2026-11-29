@@ -70,14 +70,17 @@ export function sleepSync(ms) {
 }
 
 /**
- * Obsidian Sync guard that pauses sync and excludes the temporary test folder from
- * the remote sync queue / history during live verification runs, then safely restores
- * sync on finish or crash signal.
+ * Obsidian Sync guard for live verification runs. It NEVER pauses Sync (a pause that survives a
+ * crash silently desyncs desktop and mobile); it only adds the temporary test folder to
+ * `sync.filter.ignoreFolders` and, on `begin()`, prunes stale `_sns-*` / `_sns_*` exclusions left
+ * behind by earlier crashed runs. `restore()` removes the exclusion again.
  */
 export function createE2eSyncGuard({ evalObs, tempFolder }) {
   let wasAlreadyPaused = false;
   let excluded = false;
   let active = false;
+  let pruned = 0;
+  const PATTERN = E2E_TEMP_FOLDER_PATTERN.source;
 
   return {
     get isActive() {
@@ -89,9 +92,13 @@ export function createE2eSyncGuard({ evalObs, tempFolder }) {
     get excluded() {
       return excluded;
     },
+    get pruned() {
+      return pruned;
+    },
     begin() {
+      const none = { hasSync: false, paused: false, wasAlreadyPaused: false, excluded: false, pruned: 0 };
       if (!evalObs) {
-        return { hasSync: false, paused: false, wasAlreadyPaused: false, excluded: false };
+        return none;
       }
       try {
         const res = evalObs(`
@@ -99,30 +106,38 @@ export function createE2eSyncGuard({ evalObs, tempFolder }) {
           if (!syncPlugin || !syncPlugin.enabled) return { hasSync: false };
           const sync = syncPlugin.instance;
           if (!sync) return { hasSync: false };
-          const wasPaused = Boolean(sync.pause);
-          if (!wasPaused) {
-            sync.pause = true;
-            sync.requestStatusBarUpdate?.();
-          }
+          const userPaused = Boolean(sync.pause);
           let excludedFolder = false;
-          if (sync.filter && ${JSON.stringify(tempFolder)}) {
+          let prunedCount = 0;
+          if (sync.filter && Array.isArray(sync.filter.ignoreFolders)) {
+            const stale = new RegExp(${JSON.stringify(PATTERN)});
+            const list = sync.filter.ignoreFolders;
+            for (let i = list.length - 1; i >= 0; i--) {
+              if (stale.test(String(list[i]).replace(/^\\/+/, ''))) {
+                list.splice(i, 1);
+                prunedCount++;
+              }
+            }
             const target = ${JSON.stringify(tempFolder)}.replace(/^\\/+/, '');
-            if (Array.isArray(sync.filter.ignoreFolders) && !sync.filter.ignoreFolders.includes(target)) {
-              sync.filter.ignoreFolders.push(target);
-              sync.filter.clearCache?.();
+            if (target && !list.includes(target)) {
+              list.push(target);
               excludedFolder = true;
             }
+            if (prunedCount > 0 || excludedFolder) {
+              sync.filter.clearCache?.();
+            }
           }
-          return { hasSync: true, wasPaused, excluded: excludedFolder };
+          return { hasSync: true, userPaused, excluded: excludedFolder, pruned: prunedCount };
         `);
         if (res && res.hasSync) {
           active = true;
-          wasAlreadyPaused = Boolean(res.wasPaused);
+          wasAlreadyPaused = Boolean(res.userPaused ?? res.wasPaused);
           excluded = Boolean(res.excluded);
-          return { hasSync: true, paused: true, wasAlreadyPaused, excluded };
+          pruned = Number(res.pruned) || 0;
+          return { hasSync: true, paused: false, wasAlreadyPaused, excluded, pruned };
         }
       } catch {}
-      return { hasSync: false, paused: false, wasAlreadyPaused: false, excluded: false };
+      return none;
     },
 
     restore() {
@@ -135,24 +150,18 @@ export function createE2eSyncGuard({ evalObs, tempFolder }) {
           if (!syncPlugin || !syncPlugin.enabled) return { hasSync: false };
           const sync = syncPlugin.instance;
           if (!sync) return { hasSync: false };
-          if (${JSON.stringify(excluded)} && sync.filter && ${JSON.stringify(tempFolder)}) {
+          if (sync.filter && Array.isArray(sync.filter.ignoreFolders) && ${JSON.stringify(tempFolder)}) {
             const target = ${JSON.stringify(tempFolder)}.replace(/^\\/+/, '');
-            if (Array.isArray(sync.filter.ignoreFolders)) {
-              const idx = sync.filter.ignoreFolders.indexOf(target);
-              if (idx !== -1) {
-                sync.filter.ignoreFolders.splice(idx, 1);
-                sync.filter.clearCache?.();
-              }
+            const idx = sync.filter.ignoreFolders.indexOf(target);
+            if (idx !== -1) {
+              sync.filter.ignoreFolders.splice(idx, 1);
+              sync.filter.clearCache?.();
             }
-          }
-          if (!${JSON.stringify(wasAlreadyPaused)}) {
-            sync.pause = false;
-            sync.requestStatusBarUpdate?.();
           }
           return { hasSync: true, paused: Boolean(sync.pause) };
         `);
         active = false;
-        return Boolean(res && res.hasSync && !res.paused);
+        return Boolean(res && res.hasSync);
       } catch {}
       active = false;
       return false;
@@ -233,7 +242,7 @@ export function createE2eSettingsGuard({
       if (clean) {
         writeJsonAtomic(backupPath, clean);
       }
-      const syncInfo = syncGuard?.begin() ?? { hasSync: false, paused: false, wasAlreadyPaused: false, excluded: false };
+      const syncInfo = syncGuard?.begin() ?? { hasSync: false, paused: false, wasAlreadyPaused: false, excluded: false, pruned: 0 };
       return { original: clean, repairedLeftover, sync: syncInfo };
     },
 
