@@ -1,16 +1,24 @@
 import { describe, expect, it } from 'vitest';
+import * as parserDirect from '../../src/core/parser.js';
+import * as coreBarrel from '../../src/core/index.js';
 import {
   DURATION_STEPS_MINUTES,
   extractWikilinks,
+  findWikilinks,
   generateTaskId,
+  hasWikilink,
   parseDueInput,
+  parseSemiPreparedTaskMarkdown,
   parseTaskMarkdown,
   reconcileEngineState,
+  replaceWikilinks,
   sanitizeSlug,
+  sanitizeWikilinkAlias,
   serializeTaskMarkdown,
   stepDurationDown,
   stepDurationUp,
   toFilename,
+  type ParseSemiPreparedTaskOptions,
   type TaskNode,
 } from '../../src/core/index.js';
 
@@ -475,5 +483,495 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     expect(
       extractWikilinks('- [ ] [[t1|[WIP] Refactor auth]]\n- [ ] [[t2|Fix [Bug]]]\n[see [[t3]]]\n'),
     ).toEqual(['t1', 't2', 't3']);
+  });
+});
+
+describe('src/core/parser.ts direct pure unit tests', () => {
+  describe('Barrel Export Parity (src/core/index.ts -> src/core/parser.ts)', () => {
+    it('re-exports all parser runtime functions with exact reference identity', () => {
+      expect(coreBarrel.findWikilinks).toBe(parserDirect.findWikilinks);
+      expect(coreBarrel.hasWikilink).toBe(parserDirect.hasWikilink);
+      expect(coreBarrel.replaceWikilinks).toBe(parserDirect.replaceWikilinks);
+      expect(coreBarrel.sanitizeWikilinkAlias).toBe(parserDirect.sanitizeWikilinkAlias);
+      expect(coreBarrel.extractWikilinks).toBe(parserDirect.extractWikilinks);
+      expect(coreBarrel.parseTaskMarkdown).toBe(parserDirect.parseTaskMarkdown);
+      expect(coreBarrel.parseSemiPreparedTaskMarkdown).toBe(
+        parserDirect.parseSemiPreparedTaskMarkdown,
+      );
+      expect(coreBarrel.serializeTaskMarkdown).toBe(parserDirect.serializeTaskMarkdown);
+    });
+  });
+
+  describe('findWikilinks', () => {
+    it('extracts start/end offsets, full match, and inner content for standard wikilinks', () => {
+      const text = 'Read [[docs]] and [[tasks/spec#section|Full Spec]] today';
+      const matches = findWikilinks(text);
+      expect(matches).toEqual([
+        {
+          start: 5,
+          end: 13,
+          full: '[[docs]]',
+          inner: 'docs',
+        },
+        {
+          start: 18,
+          end: 50,
+          full: '[[tasks/spec#section|Full Spec]]',
+          inner: 'tasks/spec#section|Full Spec',
+        },
+      ]);
+    });
+
+    it('supports bracketed titles and aliases without backtracking failure', () => {
+      const text = 'Task [[t1|[WIP] Core refactor]] alongside [[t2|Fix [Issue] in auth]]';
+      const matches = findWikilinks(text);
+      expect(matches).toHaveLength(2);
+      expect(matches[0]).toEqual({
+        start: 5,
+        end: 31,
+        full: '[[t1|[WIP] Core refactor]]',
+        inner: 't1|[WIP] Core refactor',
+      });
+      expect(matches[1]).toEqual({
+        start: 42,
+        end: 68,
+        full: '[[t2|Fix [Issue] in auth]]',
+        inner: 't2|Fix [Issue] in auth',
+      });
+    });
+
+    it('supports single bracket prefixes in target', () => {
+      const text = 'See [[[prefix]-task|Title]] now';
+      const matches = findWikilinks(text);
+      expect(matches).toEqual([
+        {
+          start: 4,
+          end: 27,
+          full: '[[[prefix]-task|Title]]',
+          inner: '[prefix]-task|Title',
+        },
+      ]);
+    });
+
+    it('recovers from unclosed [[ and matches subsequent valid wikilinks', () => {
+      const text = 'Notice [[broken link text then [[valid-task]] done';
+      const matches = findWikilinks(text);
+      expect(matches).toEqual([
+        {
+          start: 31,
+          end: 45,
+          full: '[[valid-task]]',
+          inner: 'valid-task',
+        },
+      ]);
+    });
+
+    it('rejects multiline wikilinks (breaks on newline)', () => {
+      const text = '[[line1\nline2]]';
+      expect(findWikilinks(text)).toEqual([]);
+    });
+
+    it('rejects unclosed wikilinks and empty inner brackets', () => {
+      expect(findWikilinks('[[unclosed link at end')).toEqual([]);
+      expect(findWikilinks('Empty [[]] link')).toEqual([]);
+      expect(findWikilinks('No brackets here')).toEqual([]);
+    });
+
+    it('handles immediately adjacent wikilinks', () => {
+      const text = '[[link1]][[link2]]';
+      const matches = findWikilinks(text);
+      expect(matches).toHaveLength(2);
+      expect(matches[0]?.inner).toBe('link1');
+      expect(matches[1]?.inner).toBe('link2');
+    });
+  });
+
+  describe('hasWikilink', () => {
+    it('returns true when valid wikilinks exist and false otherwise', () => {
+      expect(hasWikilink('Check [[target]]')).toBe(true);
+      expect(hasWikilink('Plain text without links')).toBe(false);
+      expect(hasWikilink('Broken [[link without closing')).toBe(false);
+      expect(hasWikilink('Empty [[]]')).toBe(false);
+    });
+  });
+
+  describe('replaceWikilinks', () => {
+    it('returns unchanged text when no wikilinks exist', () => {
+      expect(replaceWikilinks('Just text', () => 'replaced')).toBe('Just text');
+      expect(replaceWikilinks('Broken [[link only', () => 'replaced')).toBe('Broken [[link only');
+    });
+
+    it('replaces single and multiple wikilinks preserving surrounding content', () => {
+      const input = 'Open [[file1|One]] and [[file2|Two]] please';
+      const result = replaceWikilinks(input, (_full, inner) => {
+        const [target, alias] = inner.split('|');
+        return `[${alias ?? target}](/${target}.md)`;
+      });
+      expect(result).toBe('Open [One](/file1.md) and [Two](/file2.md) please');
+    });
+  });
+
+  describe('sanitizeWikilinkAlias', () => {
+    it('normalizes whitespace and collapses newlines to single spaces', () => {
+      expect(sanitizeWikilinkAlias('line 1\r\nline 2')).toBe('line 1 line 2');
+    });
+
+    it('converts double brackets [[ and ]] into single brackets to prevent nested wikilink corruption', () => {
+      expect(sanitizeWikilinkAlias('Task [[Important]] Note')).toBe('Task [Important] Note');
+      expect(sanitizeWikilinkAlias('[[[A]]] and [[B]]')).toBe('[A] and [B]');
+    });
+
+    it('preserves valid single bracket annotations', () => {
+      expect(sanitizeWikilinkAlias('[WIP] Refactor')).toBe('[WIP] Refactor');
+      expect(sanitizeWikilinkAlias('Fix [BUG-101] in parser')).toBe('Fix [BUG-101] in parser');
+    });
+  });
+
+  describe('parseSemiPreparedTaskMarkdown', () => {
+    const dummyAlloc = (title: string) => `alloc-${title.toLowerCase().replace(/\s+/g, '-')}`;
+
+    it('returns upgraded: false when markdown already has valid Checkpoint v1 frontmatter', () => {
+      const validMd = [
+        '---',
+        'id: "task-001"',
+        'title: "Existing Valid Task"',
+        'status: todo',
+        'anchored: false',
+        'duration: 25',
+        'links: []',
+        '---',
+        '# Existing Valid Task',
+        '',
+        'Existing body.',
+      ].join('\n');
+
+      const result = parseSemiPreparedTaskMarkdown(validMd, {
+        fallbackTitle: 'Fallback',
+        allocateId: dummyAlloc,
+      });
+
+      expect(result.upgraded).toBe(false);
+      expect(result.task.id).toBe('task-001');
+      expect(result.task.title).toBe('Existing Valid Task');
+      expect(result.task.duration).toBe(25);
+    });
+
+    it('adopts raw markdown without frontmatter, extracting heading title, allocating ID, and extracting wikilinks', () => {
+      const rawMd = [
+        '# Write architectural overview',
+        '',
+        'Initial thoughts here.',
+        '- [ ] [[subtask-a|Sub A]]',
+        '- [ ] [[subtask-b#details]]',
+      ].join('\n');
+
+      const result = parseSemiPreparedTaskMarkdown(rawMd, {
+        fallbackTitle: 'Fallback Title',
+        allocateId: dummyAlloc,
+        defaultDurationMinutes: 45,
+      });
+
+      expect(result.upgraded).toBe(true);
+      expect(result.task.id).toBe('alloc-write-architectural-overview');
+      expect(result.task.title).toBe('Write architectural overview');
+      expect(result.task.status).toBe('todo');
+      expect(result.task.anchored).toBe(false);
+      expect(result.task.due).toBeUndefined();
+      expect(result.task.duration).toBe(45);
+      expect(result.task.links).toEqual(['subtask-a', 'subtask-b']);
+      expect(result.task.body).toContain('# Write architectural overview');
+    });
+
+    it('uses preferredId when provided instead of allocateId', () => {
+      const rawMd = '# Note from meeting';
+      const result = parseSemiPreparedTaskMarkdown(rawMd, {
+        fallbackTitle: 'Untitled',
+        allocateId: dummyAlloc,
+        preferredId: '2026-11-29-meeting-note',
+      });
+
+      expect(result.upgraded).toBe(true);
+      expect(result.task.id).toBe('2026-11-29-meeting-note');
+      expect(result.task.title).toBe('Note from meeting');
+    });
+
+    it('uses fallbackTitle when raw markdown has no heading', () => {
+      const noHeadingMd = 'Just some body text without an H1 heading.\nWith [[link-x]].';
+      const result = parseSemiPreparedTaskMarkdown(noHeadingMd, {
+        fallbackTitle: 'Imported Note',
+        allocateId: dummyAlloc,
+      });
+
+      expect(result.upgraded).toBe(true);
+      expect(result.task.id).toBe('alloc-imported-note');
+      expect(result.task.title).toBe('Imported Note');
+      expect(result.task.links).toEqual(['link-x']);
+    });
+
+    it('falls back to "Untitled" when both heading and fallbackTitle are empty', () => {
+      const result = parseSemiPreparedTaskMarkdown('', {
+        fallbackTitle: '   ',
+        allocateId: dummyAlloc,
+      });
+
+      expect(result.upgraded).toBe(true);
+      expect(result.task.title).toBe('Untitled');
+      expect(result.task.id).toBe('alloc-untitled');
+      expect(result.task.body).toBe('# Untitled\n');
+    });
+
+    it('upgrades partial frontmatter preserving custom YAML properties and parsing partial duration/status', () => {
+      const partialMd = [
+        '---',
+        'duration: 60',
+        'status: done',
+        'tags:',
+        '  - design',
+        '  - review',
+        'project: Stream',
+        '---',
+        '# Design Sprint Review',
+        'Body content.',
+      ].join('\n');
+
+      const result = parseSemiPreparedTaskMarkdown(partialMd, {
+        fallbackTitle: 'Fallback',
+        allocateId: dummyAlloc,
+      });
+
+      expect(result.upgraded).toBe(true);
+      expect(result.task.title).toBe('Design Sprint Review');
+      expect(result.task.duration).toBe(60);
+      expect(result.task.status).toBe('done');
+      expect(result.task.extraFrontmatter).toEqual([
+        'tags:',
+        '  - design',
+        '  - review',
+        'project: Stream',
+      ]);
+    });
+
+    it('parses valid anchored and due from semi-prepared frontmatter', () => {
+      const stoneMd = [
+        '---',
+        'anchored: true',
+        'due: "2026-11-29T16:00:00"',
+        '---',
+        '# Fixed Deadline Task',
+      ].join('\n');
+
+      const result = parseSemiPreparedTaskMarkdown(stoneMd, {
+        fallbackTitle: 'Deadline',
+        allocateId: dummyAlloc,
+      });
+
+      expect(result.upgraded).toBe(true);
+      expect(result.task.anchored).toBe(true);
+      expect(result.task.due).toBe('2026-11-29T16:00:00');
+    });
+
+    it('resets anchored to false when due is invalid or missing in semi-prepared frontmatter', () => {
+      const badDueMd = [
+        '---',
+        'anchored: true',
+        'due: "invalid-timestamp"',
+        '---',
+        '# Should Not Fail Task',
+      ].join('\n');
+
+      const result = parseSemiPreparedTaskMarkdown(badDueMd, {
+        fallbackTitle: 'Task',
+        allocateId: dummyAlloc,
+      });
+
+      expect(result.upgraded).toBe(true);
+      expect(result.task.anchored).toBe(false);
+      expect(result.task.due).toBeUndefined();
+    });
+
+    it('handles UTF-8 BOM in semi-prepared markdown', () => {
+      const bomMd = '\ufeff# BOM Document\nContent';
+      const result = parseSemiPreparedTaskMarkdown(bomMd, {
+        fallbackTitle: 'Fallback',
+        allocateId: dummyAlloc,
+      });
+
+      expect(result.upgraded).toBe(true);
+      expect(result.task.title).toBe('BOM Document');
+    });
+  });
+
+  describe('parseTaskMarkdown & serializeTaskMarkdown validation errors & edge cases', () => {
+    it('throws when markdown is missing YAML frontmatter delimited by "---"', () => {
+      expect(() => parseTaskMarkdown('No frontmatter at all')).toThrow(/missing valid YAML frontmatter/i);
+      expect(() => parseTaskMarkdown('---\nid: "1"\n')).toThrow(/missing valid YAML frontmatter/i);
+    });
+
+    it('throws when id or title are missing or empty', () => {
+      const missingId = [
+        '---',
+        'title: "No ID"',
+        'status: todo',
+        '---',
+        '# No ID',
+      ].join('\n');
+      expect(() => parseTaskMarkdown(missingId)).toThrow(/field "id" is required/i);
+
+      const emptyTitle = [
+        '---',
+        'id: "valid-id"',
+        'title: ""',
+        'status: todo',
+        '---',
+      ].join('\n');
+      expect(() => parseTaskMarkdown(emptyTitle)).toThrow(/field "title" is required/i);
+    });
+
+    it('throws when status is not "todo" or "done"', () => {
+      const invalidStatus = [
+        '---',
+        'id: "t1"',
+        'title: "T1"',
+        'status: "in_progress"',
+        '---',
+        '# T1',
+      ].join('\n');
+      expect(() => parseTaskMarkdown(invalidStatus)).toThrow(/status.*must be "todo" or "done"/i);
+    });
+
+    it('throws when anchored is true but due is missing or invalid ISO timestamp', () => {
+      const missingDue = [
+        '---',
+        'id: "t1"',
+        'title: "T1"',
+        'status: todo',
+        'anchored: true',
+        '---',
+        '# T1',
+      ].join('\n');
+      expect(() => parseTaskMarkdown(missingDue)).toThrow(/due.*is required when "anchored" is true/i);
+
+      const invalidIso = [
+        '---',
+        'id: "t1"',
+        'title: "T1"',
+        'status: todo',
+        'anchored: true',
+        'due: "not-a-timestamp"',
+        '---',
+        '# T1',
+      ].join('\n');
+      expect(() => parseTaskMarkdown(invalidIso)).toThrow(/valid ISO timestamp/i);
+    });
+
+    it('throws when duration is not a positive number >= 1', () => {
+      const zeroDuration = [
+        '---',
+        'id: "t1"',
+        'title: "T1"',
+        'status: todo',
+        'duration: 0',
+        '---',
+        '# T1',
+      ].join('\n');
+      expect(() => parseTaskMarkdown(zeroDuration)).toThrow(/duration.*must be a positive number/i);
+
+      const nonFiniteDuration = [
+        '---',
+        'id: "t1"',
+        'title: "T1"',
+        'status: todo',
+        'duration: "abc"',
+        '---',
+        '# T1',
+      ].join('\n');
+      expect(() => parseTaskMarkdown(nonFiniteDuration)).toThrow(/duration.*must be a positive number/i);
+    });
+
+    it('throws when anchored is not a valid boolean', () => {
+      const badAnchored = [
+        '---',
+        'id: "t1"',
+        'title: "T1"',
+        'status: todo',
+        'anchored: "maybe"',
+        '---',
+        '# T1',
+      ].join('\n');
+      expect(() => parseTaskMarkdown(badAnchored)).toThrow(/field "anchored" must be "true" or "false"/i);
+    });
+
+    it('handles UTF-8 BOM in parseTaskMarkdown cleanly', () => {
+      const bomMd = [
+        '\ufeff---',
+        'id: "bom-task"',
+        'title: "BOM Task"',
+        'status: todo',
+        '---',
+        '# BOM Task',
+      ].join('\n');
+      const task = parseTaskMarkdown(bomMd);
+      expect(task.id).toBe('bom-task');
+      expect(task.title).toBe('BOM Task');
+    });
+
+    it('serializeTaskMarkdown throws if anchored task has no due date', () => {
+      const badTask: TaskNode = {
+        id: 't-bad',
+        title: 'Bad Task',
+        status: 'todo',
+        anchored: true,
+        duration: 30,
+        links: [],
+      };
+      expect(() => serializeTaskMarkdown(badTask)).toThrow(/without a "due" timestamp/i);
+    });
+
+    it('serializeTaskMarkdown throws if status is invalid', () => {
+      const badTask: any = {
+        id: 't-bad',
+        title: 'Bad Task',
+        status: 'invalid-status',
+        anchored: false,
+        duration: 30,
+        links: [],
+      };
+      expect(() => serializeTaskMarkdown(badTask)).toThrow(/invalid status/i);
+    });
+
+    it('serializeTaskMarkdown filters self-referential links from frontmatter links', () => {
+      const selfRefTask: TaskNode = {
+        id: 'self-task',
+        title: 'Self Ref Task',
+        status: 'todo',
+        anchored: false,
+        duration: 30,
+        links: ['other-task', 'self-task'],
+        body: '# Self Ref Task\n\n- [[other-task]]\n- [[self-task]]',
+      };
+      const serialized = serializeTaskMarkdown(selfRefTask);
+      const linksLine = serialized
+        .split('\n')
+        .find((l) => l.startsWith('links:'))!;
+      expect(linksLine).toBe('links: ["other-task"]');
+    });
+
+    it('serializeTaskMarkdown escapes quotes, tabs, newlines, and backslashes', () => {
+      const specialTask: TaskNode = {
+        id: 'special-id',
+        title: 'Quote "Test" & Tab\tSpecial',
+        status: 'todo',
+        anchored: false,
+        duration: 30,
+        links: ['link "with quotes"'],
+        body: '# Quote "Test" & Tab\tSpecial\n',
+      };
+      const serialized = serializeTaskMarkdown(specialTask);
+      expect(serialized).toContain('title: "Quote \\"Test\\" & Tab\\tSpecial"');
+      expect(serialized).toContain('links: ["link \\"with quotes\\""]');
+      const parsed = parseTaskMarkdown(serialized);
+      expect(parsed.title).toBe(specialTask.title);
+      expect(parsed.links).toEqual(specialTask.links);
+    });
   });
 });
