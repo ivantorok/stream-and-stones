@@ -1281,8 +1281,9 @@ export class CoreStateMachine {
     const next = cloneState(this.current);
     next.tasks[id] = task;
 
-    if (ghost.beforeLiquidTaskId !== undefined) {
-      const idx = next.nowOrder.indexOf(ghost.beforeLiquidTaskId);
+    const targetBeforeId = ghost.beforeStoneTaskId ?? ghost.beforeLiquidTaskId;
+    if (targetBeforeId !== undefined) {
+      const idx = next.nowOrder.indexOf(targetBeforeId);
       if (idx !== -1) {
         next.nowOrder.splice(idx, 0, id);
       } else {
@@ -1812,7 +1813,7 @@ export class CoreStateMachine {
       parentTaskId,
       title,
       {
-        beforeTaskId: ghost.beforeLiquidTaskId ?? null,
+        beforeTaskId: ghost.beforeStoneTaskId ?? ghost.beforeLiquidTaskId ?? null,
         duration: Math.max(1, Math.round(ghost.durationMinutes)),
       },
       timestamp,
@@ -1840,19 +1841,15 @@ export class CoreStateMachine {
     const allTasks = Object.values(this.current.tasks);
     const allTasksMap = toTaskMap(allTasks);
     const directIds = getDirectLinkedTaskIds(parent, allTasks, { includeDone: true });
-    const liquidIds = directIds.filter((id) => {
-      const t = this.current.tasks[id];
-      return t !== undefined && !t.anchored;
-    });
-    const currentPos = liquidIds.indexOf(taskId);
+    const currentPos = directIds.indexOf(taskId);
     if (currentPos === -1) {
       return this.current;
     }
     const nextPos = currentPos + delta;
-    if (nextPos < 0 || nextPos >= liquidIds.length) {
+    if (nextPos < 0 || nextPos >= directIds.length) {
       return this.current;
     }
-    const swapWithId = liquidIds[nextPos]!;
+    const swapWithId = directIds[nextPos]!;
 
     const updatedParent = cloneTaskNode(parent);
     const nextBody = swapLinkedLinesInBody(updatedParent.body, taskId, swapWithId, allTasksMap);

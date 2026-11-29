@@ -2146,23 +2146,15 @@
     if (!target || target.anchored) {
       return null;
     }
-    const liquidIndices = [];
-    for (let i = 0; i < state.nowOrder.length; i++) {
-      const id = state.nowOrder[i];
-      const task = state.tasks[id];
-      if (task && !task.anchored) {
-        liquidIndices.push(i);
-      }
-    }
-    const currentPos = liquidIndices.findIndex((idx) => state.nowOrder[idx] === taskId);
-    if (currentPos === -1) {
+    const currentIdx = state.nowOrder.indexOf(taskId);
+    if (currentIdx === -1) {
       return null;
     }
-    const nextPos = currentPos + delta;
-    if (nextPos < 0 || nextPos >= liquidIndices.length) {
+    const targetIdx = currentIdx + delta;
+    if (targetIdx < 0 || targetIdx >= state.nowOrder.length) {
       return null;
     }
-    return liquidIndices[nextPos];
+    return targetIdx;
   }
   function canReorderLiquidTask(state, taskId, delta) {
     return getLiquidReorderTargetIndex(state, taskId, delta) !== null;
@@ -2176,16 +2168,12 @@
     const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
       includeDone: true
     });
-    const liquidIds = directIds.filter((id) => {
-      const task = state.tasks[id];
-      return task !== void 0 && !task.anchored;
-    });
-    const currentPos = liquidIds.indexOf(taskId);
+    const currentPos = directIds.indexOf(taskId);
     if (currentPos === -1) {
       return false;
     }
     const nextPos = currentPos + delta;
-    return nextPos >= 0 && nextPos < liquidIds.length;
+    return nextPos >= 0 && nextPos < directIds.length;
   }
   function formatDuration(minutes) {
     if (!Number.isFinite(minutes) || minutes <= 0) {
@@ -2264,11 +2252,13 @@
       }
       return linkIndex;
     };
+    const currentPriorStoneIds = [];
     for (let i = 0; i < tasks.length; i++) {
       const task = tasks[i];
       const isDone = task.status === "done";
       if (task.anchored && !isDone) {
         rawStones.push({ task, dueMs: parseStoneDueMs(task, timeOptions), index: i });
+        currentPriorStoneIds.push(task.id);
       } else {
         if (task.anchored) {
           parseStoneDueMs(task, timeOptions);
@@ -2281,12 +2271,14 @@
         liquidTasks.push({
           task,
           durationMinutes: isDone ? 0 : summary.rollupMinutes,
-          linkedTodoCount: summary.linkedTodoCount
+          linkedTodoCount: summary.linkedTodoCount,
+          priorStoneIds: [...currentPriorStoneIds]
         });
       }
     }
     rawStones.sort((a, b) => a.dueMs !== b.dueMs ? a.dueMs - b.dueMs : a.index - b.index);
     const resolvedStones = [];
+    const resolvedStoneMap = /* @__PURE__ */ new Map();
     let stoneCursorMs = nowMs;
     for (const entry of rawStones) {
       const isDone = entry.task.status === "done";
@@ -2298,13 +2290,15 @@
       const durationMinutes = isDone ? 0 : summary.rollupMinutes;
       const startMs = Math.max(entry.dueMs, stoneCursorMs);
       const endMs = startMs + durationMinutes * MS_PER_MINUTE;
-      resolvedStones.push({
+      const resolved = {
         task: entry.task,
         startMs,
         endMs,
         durationMinutes,
         linkedTodoCount: summary.linkedTodoCount
-      });
+      };
+      resolvedStones.push(resolved);
+      resolvedStoneMap.set(entry.task.id, resolved);
       stoneCursorMs = endMs;
     }
     const slots = [];
@@ -2312,6 +2306,13 @@
     let stoneIdx = 0;
     for (const liquid of liquidTasks) {
       const liquidDurationMs = liquid.durationMinutes * MS_PER_MINUTE;
+      let minStartMs = nowMs;
+      for (const stoneId of liquid.priorStoneIds) {
+        const stone = resolvedStoneMap.get(stoneId);
+        if (stone && stone.endMs > minStartMs) {
+          minStartMs = stone.endMs;
+        }
+      }
       while (stoneIdx < resolvedStones.length) {
         const stone = resolvedStones[stoneIdx];
         if (cursorMs >= stone.startMs) {
@@ -2329,7 +2330,7 @@
           continue;
         }
         const gapMs = stone.startMs - cursorMs;
-        if (liquidDurationMs <= gapMs) {
+        if (liquidDurationMs <= gapMs && minStartMs <= cursorMs) {
           break;
         }
         if (Math.round(gapMs / MS_PER_MINUTE) > 0) {
@@ -2346,6 +2347,9 @@
         );
         cursorMs = stone.endMs;
         stoneIdx++;
+      }
+      if (cursorMs < minStartMs) {
+        cursorMs = minStartMs;
       }
       const endMs = cursorMs + liquidDurationMs;
       slots.push(
@@ -4157,8 +4161,9 @@
       };
       const next = cloneState(this.current);
       next.tasks[id] = task;
-      if (ghost.beforeLiquidTaskId !== void 0) {
-        const idx = next.nowOrder.indexOf(ghost.beforeLiquidTaskId);
+      const targetBeforeId = ghost.beforeStoneTaskId ?? ghost.beforeLiquidTaskId;
+      if (targetBeforeId !== void 0) {
+        const idx = next.nowOrder.indexOf(targetBeforeId);
         if (idx !== -1) {
           next.nowOrder.splice(idx, 0, id);
         } else {
@@ -4588,7 +4593,7 @@
         parentTaskId,
         title,
         {
-          beforeTaskId: ghost.beforeLiquidTaskId ?? null,
+          beforeTaskId: ghost.beforeStoneTaskId ?? ghost.beforeLiquidTaskId ?? null,
           duration: Math.max(1, Math.round(ghost.durationMinutes))
         },
         timestamp
@@ -4610,19 +4615,15 @@
       const allTasks = Object.values(this.current.tasks);
       const allTasksMap = toTaskMap(allTasks);
       const directIds = getDirectLinkedTaskIds(parent, allTasks, { includeDone: true });
-      const liquidIds = directIds.filter((id) => {
-        const t2 = this.current.tasks[id];
-        return t2 !== void 0 && !t2.anchored;
-      });
-      const currentPos = liquidIds.indexOf(taskId);
+      const currentPos = directIds.indexOf(taskId);
       if (currentPos === -1) {
         return this.current;
       }
       const nextPos = currentPos + delta;
-      if (nextPos < 0 || nextPos >= liquidIds.length) {
+      if (nextPos < 0 || nextPos >= directIds.length) {
         return this.current;
       }
-      const swapWithId = liquidIds[nextPos];
+      const swapWithId = directIds[nextPos];
       const updatedParent = cloneTaskNode(parent);
       const nextBody = swapLinkedLinesInBody(updatedParent.body, taskId, swapWithId, allTasksMap);
       if (nextBody !== void 0 && nextBody !== updatedParent.body) {

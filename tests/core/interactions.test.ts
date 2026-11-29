@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   backspaceAtCursor,
   canReorderLiquidTask,
+  canReorderSubAgendaLiquidTask,
   clampCursor,
   CoreStateMachine,
   cycleWorkflowPhase,
@@ -134,9 +135,33 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
 
     expect(canReorderLiquidTask(machine.state, a.id, -1)).toBe(false);
     expect(canReorderLiquidTask(machine.state, a.id, 1)).toBe(true);
-    expect(getLiquidReorderTargetIndex(machine.state, a.id, 1)).toBe(2);
+    expect(getLiquidReorderTargetIndex(machine.state, a.id, 1)).toBe(1);
     expect(getLiquidReorderTargetIndex(machine.state, stone.id, 1)).toBeNull();
-    expect(getLiquidReorderTargetIndex(machine.state, b.id, -1)).toBe(0);
+    expect(getLiquidReorderTargetIndex(machine.state, b.id, -1)).toBe(1);
+
+    // Reorder A below stone: nowOrder becomes [stone, a, b]
+    machine.reorderNow(a.id, 1);
+    expect(machine.state.nowOrder).toEqual([stone.id, a.id, b.id]);
+    expect(getLiquidReorderTargetIndex(machine.state, a.id, -1)).toBe(0);
+    expect(getLiquidReorderTargetIndex(machine.state, a.id, 1)).toBe(2);
+
+    // Verify sub-agenda reordering across anchored subtasks
+    const parent = machine.captureThought('Parent with Subagenda');
+    machine.addSubtaskToParent(parent.id, 'Sub Liquid 1');
+    machine.addSubtaskToParent(parent.id, 'Sub Stone');
+    machine.addSubtaskToParent(parent.id, 'Sub Liquid 2');
+    const subTasks = Object.values(machine.state.tasks).filter((t) => t.title.startsWith('Sub '));
+    const subLiq1 = subTasks.find((t) => t.title === 'Sub Liquid 1')!;
+    const subStone = subTasks.find((t) => t.title === 'Sub Stone')!;
+    const subLiq2 = subTasks.find((t) => t.title === 'Sub Liquid 2')!;
+    machine.setAnchored(subStone.id, true, '2026-11-22T19:00:00');
+
+    expect(canReorderSubAgendaLiquidTask(machine.state, parent.id, subLiq1.id, 1)).toBe(true);
+    expect(canReorderSubAgendaLiquidTask(machine.state, parent.id, subStone.id, 1)).toBe(false);
+    machine.reorderSubtaskInParent(parent.id, subLiq1.id, 1);
+    // Sub Liq 1 now swapped below Sub Stone in parent body
+    expect(machine.state.tasks[parent.id]?.body).toContain(`[[${subStone.id}|Sub Stone]]`);
+    expect(machine.state.tasks[parent.id]?.body).toContain(`[[${subLiq1.id}|Sub Liquid 1]]`);
 
     expect(formatDurationBadge(30, 30, 0)).toBe('30m');
     expect(formatDurationBadge(20, 50, 2)).toBe('50m (20m + 2)');

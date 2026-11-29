@@ -80,8 +80,9 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
       ].join('\n'),
     );
 
-    // Undo materialization and instead shrink Task B to 5m -> Ghost naturally vanishes
+    // Undo materialization and reorder Task B before Meeting (Card 111), shrinking to 5m -> fits in earlier gap
     machine.undo();
+    machine.reorderNow(b.id, 1);
     machine.stepTaskDuration(b.id, 'down'); // 25
     machine.stepTaskDuration(b.id, 'down'); // 20
     machine.stepTaskDuration(b.id, 'down'); // 15

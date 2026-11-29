@@ -554,8 +554,8 @@ export function formatQuickAddStatus(
 
 /**
  * Computes the target index in `state.nowOrder` when moving a liquid task up (-1) or down (+1)
- * relative to other liquid tasks in the Agenda (skipping Stones).
- * Returns `null` if the move is not possible (boundary, Stone, or task not found).
+ * in the Agenda (including moving across Stone boundaries).
+ * Returns `null` if the move is not possible (boundary, Stone itself, or task not found).
  */
 export function getLiquidReorderTargetIndex(
   state: EngineState,
@@ -567,26 +567,17 @@ export function getLiquidReorderTargetIndex(
     return null;
   }
 
-  const liquidIndices: number[] = [];
-  for (let i = 0; i < state.nowOrder.length; i++) {
-    const id = state.nowOrder[i]!;
-    const task = state.tasks[id];
-    if (task && !task.anchored) {
-      liquidIndices.push(i);
-    }
-  }
-
-  const currentPos = liquidIndices.findIndex((idx) => state.nowOrder[idx] === taskId);
-  if (currentPos === -1) {
+  const currentIdx = state.nowOrder.indexOf(taskId);
+  if (currentIdx === -1) {
     return null;
   }
 
-  const nextPos = currentPos + delta;
-  if (nextPos < 0 || nextPos >= liquidIndices.length) {
+  const targetIdx = currentIdx + delta;
+  if (targetIdx < 0 || targetIdx >= state.nowOrder.length) {
     return null;
   }
 
-  return liquidIndices[nextPos]!;
+  return targetIdx;
 }
 
 /**
@@ -617,16 +608,12 @@ export function canReorderSubAgendaLiquidTask(
   const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
     includeDone: true,
   });
-  const liquidIds = directIds.filter((id) => {
-    const task = state.tasks[id];
-    return task !== undefined && !task.anchored;
-  });
-  const currentPos = liquidIds.indexOf(taskId);
+  const currentPos = directIds.indexOf(taskId);
   if (currentPos === -1) {
     return false;
   }
   const nextPos = currentPos + delta;
-  return nextPos >= 0 && nextPos < liquidIds.length;
+  return nextPos >= 0 && nextPos < directIds.length;
 }
 
 /**

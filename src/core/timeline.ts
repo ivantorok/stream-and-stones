@@ -24,6 +24,7 @@ interface LiquidEntry {
   task: TaskNode;
   durationMinutes: number;
   linkedTodoCount: number;
+  priorStoneIds: string[];
 }
 
 function parseStoneDueMs(task: TaskNode, timeOptions?: TimeFormatOptions): number {
@@ -113,11 +114,13 @@ export function calculateTimeline(
     return linkIndex;
   };
 
+  const currentPriorStoneIds: string[] = [];
   for (let i = 0; i < tasks.length; i++) {
     const task = tasks[i]!;
     const isDone = task.status === 'done';
     if (task.anchored && !isDone) {
       rawStones.push({ task, dueMs: parseStoneDueMs(task, timeOptions), index: i });
+      currentPriorStoneIds.push(task.id);
     } else {
       if (task.anchored) {
         parseStoneDueMs(task, timeOptions);
@@ -131,6 +134,7 @@ export function calculateTimeline(
         task,
         durationMinutes: isDone ? 0 : summary.rollupMinutes,
         linkedTodoCount: summary.linkedTodoCount,
+        priorStoneIds: [...currentPriorStoneIds],
       });
     }
   }
@@ -139,6 +143,7 @@ export function calculateTimeline(
 
   // 2. Push stones by now() and resolve stone-stone collisions
   const resolvedStones: ResolvedStone[] = [];
+  const resolvedStoneMap = new Map<string, ResolvedStone>();
   let stoneCursorMs = nowMs;
 
   for (const entry of rawStones) {
@@ -151,13 +156,15 @@ export function calculateTimeline(
     const durationMinutes = isDone ? 0 : summary.rollupMinutes;
     const startMs = Math.max(entry.dueMs, stoneCursorMs);
     const endMs = startMs + durationMinutes * MS_PER_MINUTE;
-    resolvedStones.push({
+    const resolved: ResolvedStone = {
       task: entry.task,
       startMs,
       endMs,
       durationMinutes,
       linkedTodoCount: summary.linkedTodoCount,
-    });
+    };
+    resolvedStones.push(resolved);
+    resolvedStoneMap.set(entry.task.id, resolved);
     stoneCursorMs = endMs;
   }
 
@@ -168,6 +175,13 @@ export function calculateTimeline(
 
   for (const liquid of liquidTasks) {
     const liquidDurationMs = liquid.durationMinutes * MS_PER_MINUTE;
+    let minStartMs = nowMs;
+    for (const stoneId of liquid.priorStoneIds) {
+      const stone = resolvedStoneMap.get(stoneId);
+      if (stone && stone.endMs > minStartMs) {
+        minStartMs = stone.endMs;
+      }
+    }
 
     while (stoneIdx < resolvedStones.length) {
       const stone = resolvedStones[stoneIdx]!;
@@ -188,11 +202,12 @@ export function calculateTimeline(
       }
 
       const gapMs = stone.startMs - cursorMs;
-      if (liquidDurationMs <= gapMs) {
+      if (liquidDurationMs <= gapMs && minStartMs <= cursorMs) {
         break;
       }
 
-      // Liquid task does not fit in the gap: emit Ghost (if >= 1 rounded minute), then emit Stone, and jump past it
+      // Liquid task does not fit in the gap (or is constrained to flow after this stone):
+      // emit Ghost (if >= 1 rounded minute), then emit Stone, and jump past it
       if (Math.round(gapMs / MS_PER_MINUTE) > 0) {
         slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id, liquid.task.id));
       }
@@ -207,6 +222,10 @@ export function calculateTimeline(
       );
       cursorMs = stone.endMs;
       stoneIdx++;
+    }
+
+    if (cursorMs < minStartMs) {
+      cursorMs = minStartMs;
     }
 
     const endMs = cursorMs + liquidDurationMs;

@@ -383,4 +383,150 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
       ].join('\n'),
     );
   });
+
+  describe('Card 111 — Tasks flowing after stones & stone-boundary reordering', () => {
+    it('schedules a liquid task ordered after a stone strictly after the stone, preserving the earlier gap as a Ghost', () => {
+      const tasks: TaskNode[] = [
+        makeTask({
+          id: 'train',
+          title: 'Train to Vienna',
+          anchored: true,
+          due: isoLocal(14, 0),
+          duration: 60,
+        }),
+        makeTask({ id: 'unpack', title: 'Unpack luggage', duration: 15 }),
+      ];
+
+      // At 10:00, "Unpack luggage" (15m) would physically fit into 10:00-14:00 (4 hours),
+      // but because it appears AFTER "Train to Vienna" in tasks, it must only flow after the train!
+      const slots = calculateTimeline(tasks, at(10, 0));
+
+      expect(formatTimeline(slots)).toBe(
+        [
+          '10:00 - 14:00 [GHOST] Ghost (4h)',
+          '14:00 - 15:00 [TASK] [STONE] Train to Vienna (60m)',
+          '15:00 - 15:15 [TASK] Unpack luggage (15m)',
+        ].join('\n'),
+      );
+
+      const ghost = slots[0];
+      expect(ghost?.kind).toBe('ghost');
+      if (ghost?.kind === 'ghost') {
+        expect(ghost.durationMinutes).toBe(240);
+        expect(ghost.beforeStoneTaskId).toBe('train');
+        expect(ghost.beforeLiquidTaskId).toBe('unpack');
+      }
+    });
+
+    it('flows liquid tasks before and after a stone according to their position in tasks', () => {
+      const tasks: TaskNode[] = [
+        makeTask({ id: 'pack', title: 'Pack clothes', duration: 30 }),
+        makeTask({
+          id: 'train',
+          title: 'Train to Vienna',
+          anchored: true,
+          due: isoLocal(14, 0),
+          duration: 60,
+        }),
+        makeTask({ id: 'unpack', title: 'Unpack luggage', duration: 20 }),
+        makeTask({ id: 'dinner', title: 'Dinner in Vienna', duration: 45 }),
+      ];
+
+      const slots = calculateTimeline(tasks, at(10, 0));
+
+      expect(formatTimeline(slots)).toBe(
+        [
+          '10:00 - 10:30 [TASK] Pack clothes (30m)',
+          '10:30 - 14:00 [GHOST] Ghost (3h 30m)',
+          '14:00 - 15:00 [TASK] [STONE] Train to Vienna (60m)',
+          '15:00 - 15:20 [TASK] Unpack luggage (20m)',
+          '15:20 - 16:05 [TASK] Dinner in Vienna (45m)',
+        ].join('\n'),
+      );
+    });
+
+    it('handles multiple stones with interleaved liquid tasks without backwards time leakage', () => {
+      const tasks: TaskNode[] = [
+        makeTask({ id: 'prep', title: 'Morning Prep', duration: 30 }),
+        makeTask({
+          id: 'meeting',
+          title: 'Team Sync',
+          anchored: true,
+          due: isoLocal(11, 0),
+          duration: 60,
+        }),
+        makeTask({ id: 'write', title: 'Write Report', duration: 30 }),
+        makeTask({
+          id: 'dentist',
+          title: 'Dentist Appointment',
+          anchored: true,
+          due: isoLocal(15, 0),
+          duration: 30,
+        }),
+        makeTask({ id: 'relax', title: 'Evening Walk', duration: 40 }),
+      ];
+
+      const slots = calculateTimeline(tasks, at(10, 0));
+
+      expect(formatTimeline(slots)).toBe(
+        [
+          '10:00 - 10:30 [TASK] Morning Prep (30m)',
+          '10:30 - 11:00 [GHOST] Ghost (30m)',
+          '11:00 - 12:00 [TASK] [STONE] Team Sync (60m)',
+          '12:00 - 12:30 [TASK] Write Report (30m)',
+          '12:30 - 15:00 [GHOST] Ghost (2h 30m)',
+          '15:00 - 15:30 [TASK] [STONE] Dentist Appointment (30m)',
+          '15:30 - 16:10 [TASK] Evening Walk (40m)',
+        ].join('\n'),
+      );
+    });
+
+    it('shifts post-stone liquid tasks automatically when an overdue stone is pushed by now()', () => {
+      const tasks: TaskNode[] = [
+        makeTask({
+          id: 'past-stone',
+          title: 'Morning Sync',
+          anchored: true,
+          due: isoLocal(8, 0),
+          duration: 30,
+        }),
+        makeTask({ id: 'followup', title: 'Follow-up actions', duration: 20 }),
+      ];
+
+      // At 10:15, the 8:00 Stone is overdue; present-time primacy pushes it to 10:15-10:45,
+      // and "Follow-up actions" streams seamlessly at 10:45-11:05.
+      const slots = calculateTimeline(tasks, at(10, 15));
+
+      expect(formatTimeline(slots)).toBe(
+        [
+          '10:15 - 10:45 [TASK] [STONE] Morning Sync (30m)',
+          '10:45 - 11:05 [TASK] Follow-up actions (20m)',
+        ].join('\n'),
+      );
+    });
+
+    it('does not constrain subsequent liquid tasks when preceding stones are completed (status: done)', () => {
+      const tasks: TaskNode[] = [
+        makeTask({
+          id: 'done-stone',
+          title: 'Morning Flight',
+          anchored: true,
+          status: 'done',
+          due: isoLocal(8, 0),
+          duration: 60,
+        }),
+        makeTask({ id: 'city-tour', title: 'City Tour', duration: 30 }),
+      ];
+
+      // Completed stone collapses to 0m and does not block or push
+      const slots = calculateTimeline(tasks, at(10, 0));
+
+      expect(formatTimeline(slots)).toBe(
+        [
+          '10:00 - 10:00 [DONE] [STONE] Morning Flight (0m)',
+          '10:00 - 10:30 [TASK] City Tour (30m)',
+        ].join('\n'),
+      );
+    });
+  });
 });
