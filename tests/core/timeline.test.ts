@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import * as coreBarrel from '../../src/core/index.js';
 import { calculateTimeline, formatTimeline, type TaskNode } from '../../src/core/index.js';
+import * as timelineDirect from '../../src/core/timeline.js';
 
 function makeTask(overrides: Partial<TaskNode> & { id: string; title: string }): TaskNode {
   return {
@@ -525,6 +527,300 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
         [
           '10:00 - 10:00 [DONE] [STONE] Morning Flight (0m)',
           '10:00 - 10:30 [TASK] City Tour (30m)',
+        ].join('\n'),
+      );
+    });
+  });
+
+  describe('Card 115 — Direct pure unit tests for core/timeline.ts', () => {
+    it('verifies barrel export parity between src/core/timeline.ts and src/core/index.ts', () => {
+      expect(coreBarrel.calculateTimeline).toBe(timelineDirect.calculateTimeline);
+      expect(coreBarrel.formatTimeline).toBe(timelineDirect.formatTimeline);
+    });
+
+    it('validates currentTime and throws on NaN or invalid Date', () => {
+      expect(() => calculateTimeline([], new Date(NaN))).toThrow(
+        'Invalid currentTime provided to calculateTimeline.',
+      );
+      expect(() => calculateTimeline([], new Date('invalid-date'))).toThrow(
+        'Invalid currentTime provided to calculateTimeline.',
+      );
+    });
+
+    it('validates anchored task due timestamps and throws descriptive errors on missing or invalid due', () => {
+      const activeMissingDue = makeTask({ id: 's-missing', title: 'Stone Missing', anchored: true });
+      expect(() => calculateTimeline([activeMissingDue], at(10, 0))).toThrow(
+        'Anchored task "s-missing" is missing a required "due" timestamp.',
+      );
+
+      const activeInvalidDue = makeTask({
+        id: 's-invalid',
+        title: 'Stone Invalid',
+        anchored: true,
+        due: 'not-a-timestamp',
+      });
+      expect(() => calculateTimeline([activeInvalidDue], at(10, 0))).toThrow(
+        'Anchored task "s-invalid" has an invalid "due" timestamp: "not-a-timestamp".',
+      );
+
+      const doneMissingDue = makeTask({
+        id: 'done-missing',
+        title: 'Done Stone Missing',
+        anchored: true,
+        status: 'done',
+      });
+      expect(() => calculateTimeline([doneMissingDue], at(10, 0))).toThrow(
+        'Anchored task "done-missing" is missing a required "due" timestamp.',
+      );
+
+      const doneInvalidDue = makeTask({
+        id: 'done-invalid',
+        title: 'Done Stone Invalid',
+        anchored: true,
+        status: 'done',
+        due: 'gibberish',
+      });
+      expect(() => calculateTimeline([doneInvalidDue], at(10, 0))).toThrow(
+        'Anchored task "done-invalid" has an invalid "due" timestamp: "gibberish".',
+      );
+    });
+
+    it('returns an empty array when given an empty task list and empty string for empty slots', () => {
+      expect(calculateTimeline([], at(10, 0))).toEqual([]);
+      expect(formatTimeline([])).toBe('');
+    });
+
+    it('resolves subtask duration rollups and linkedTodoCount using custom taskLookup Map and Array', () => {
+      const parentTask = makeTask({
+        id: 'parent',
+        title: 'Parent Project',
+        duration: 30,
+        links: ['sub1', 'sub2', 'sub-done'],
+      });
+      const sub1 = makeTask({ id: 'sub1', title: 'Subtask 1', duration: 15 });
+      const sub2 = makeTask({ id: 'sub2', title: 'Subtask 2', duration: 25 });
+      const subDone = makeTask({ id: 'sub-done', title: 'Subtask Done', status: 'done', duration: 40 });
+
+      // Only parentTask is in tasks schedule; subtasks are provided via external taskLookup Map
+      const lookupMap = new Map<string, TaskNode>([
+        [parentTask.id, parentTask],
+        [sub1.id, sub1],
+        [sub2.id, sub2],
+        [subDone.id, subDone],
+      ]);
+
+      const slotsFromMap = calculateTimeline([parentTask], at(10, 0), lookupMap);
+      expect(slotsFromMap).toHaveLength(1);
+      const parentSlot = slotsFromMap[0]!;
+      expect(parentSlot.kind).toBe('task');
+      if (parentSlot.kind === 'task') {
+        // Rollup = 30 (parent) + 15 (sub1) + 25 (sub2) = 70 minutes. subDone is excluded from todo rollup.
+        expect(parentSlot.durationMinutes).toBe(70);
+        expect(parentSlot.linkedTodoCount).toBe(2);
+        expect(parentSlot.end.getTime() - parentSlot.start.getTime()).toBe(70 * 60 * 1000);
+      }
+
+      // taskLookup also accepts TaskCollection array
+      const slotsFromArray = calculateTimeline([parentTask], at(10, 0), [parentTask, sub1, sub2, subDone]);
+      expect(slotsFromArray).toHaveLength(1);
+      if (slotsFromArray[0]?.kind === 'task') {
+        expect(slotsFromArray[0].durationMinutes).toBe(70);
+        expect(slotsFromArray[0].linkedTodoCount).toBe(2);
+      }
+
+      // Also verifies rollup on anchored stone tasks using taskLookup
+      const stoneParent = makeTask({
+        id: 'stone-parent',
+        title: 'Stone with Subtasks',
+        anchored: true,
+        due: isoLocal(12, 0),
+        duration: 20,
+        links: ['sub1', 'sub2'],
+      });
+      lookupMap.set(stoneParent.id, stoneParent);
+      const stoneSlots = calculateTimeline([stoneParent], at(10, 0), lookupMap);
+      expect(stoneSlots).toHaveLength(2); // Ghost gap (10:00 - 12:00) + Stone
+      const stoneSlot = stoneSlots[1]!;
+      if (stoneSlot.kind === 'task') {
+        // 20 (stone) + 15 + 25 = 60m
+        expect(stoneSlot.durationMinutes).toBe(60);
+        expect(stoneSlot.linkedTodoCount).toBe(2);
+        expect(stoneSlot.end.getTime() - stoneSlot.start.getTime()).toBe(60 * 60 * 1000);
+      }
+    });
+
+    it('resolves deterministic tie-breaking for stones with identical due times preserving input order', () => {
+      const stoneA = makeTask({
+        id: 'stone-a',
+        title: 'First Created Stone',
+        anchored: true,
+        due: isoLocal(14, 0),
+        duration: 30,
+      });
+      const stoneB = makeTask({
+        id: 'stone-b',
+        title: 'Second Created Stone',
+        anchored: true,
+        due: isoLocal(14, 0),
+        duration: 20,
+      });
+
+      // Order [stoneA, stoneB]: stoneA scheduled at 14:00-14:30, stoneB pushed to 14:30-14:50
+      const slotsAB = calculateTimeline([stoneA, stoneB], at(10, 0));
+      expect(slotsAB.map((s) => (s.kind === 'task' ? s.task.id : 'ghost'))).toEqual([
+        'ghost',
+        'stone-a',
+        'stone-b',
+      ]);
+      const slotA = slotsAB[1] as TaskSlot;
+      const slotB = slotsAB[2] as TaskSlot;
+      expect(slotA.start).toEqual(at(14, 0));
+      expect(slotA.end).toEqual(at(14, 30));
+      expect(slotB.start).toEqual(at(14, 30));
+      expect(slotB.end).toEqual(at(14, 50));
+
+      // Reversed order [stoneB, stoneA]: stoneB scheduled at 14:00-14:20, stoneA pushed to 14:20-14:50
+      const slotsBA = calculateTimeline([stoneB, stoneA], at(10, 0));
+      expect(slotsBA.map((s) => (s.kind === 'task' ? s.task.id : 'ghost'))).toEqual([
+        'ghost',
+        'stone-b',
+        'stone-a',
+      ]);
+      const slotB2 = slotsBA[1] as TaskSlot;
+      const slotA2 = slotsBA[2] as TaskSlot;
+      expect(slotB2.start).toEqual(at(14, 0));
+      expect(slotB2.end).toEqual(at(14, 20));
+      expect(slotA2.start).toEqual(at(14, 20));
+      expect(slotA2.end).toEqual(at(14, 50));
+    });
+
+    it('verifies GhostSlot metadata when trailing vs when jumping past a stone', () => {
+      // 1. Trailing ghost before a single future stone without preceding liquid tasks
+      const futureStone = makeTask({
+        id: 'future-meeting',
+        title: 'Future Meeting',
+        anchored: true,
+        due: isoLocal(15, 0),
+        duration: 30,
+      });
+      const trailingSlots = calculateTimeline([futureStone], at(12, 0));
+      expect(trailingSlots).toHaveLength(2);
+      const trailingGhost = trailingSlots[0]!;
+      expect(trailingGhost.kind).toBe('ghost');
+      if (trailingGhost.kind === 'ghost') {
+        expect(trailingGhost.durationMinutes).toBe(180);
+        expect(trailingGhost.beforeStoneTaskId).toBe('future-meeting');
+        expect(trailingGhost.beforeLiquidTaskId).toBeUndefined();
+      }
+
+      // 2. Jumping ghost when a liquid task cannot fit before a stone
+      const bigTask = makeTask({ id: 'big-liquid', title: 'Big Task', duration: 120 });
+      const tightStone = makeTask({
+        id: 'tight-stone',
+        title: 'Tight Stone',
+        anchored: true,
+        due: isoLocal(13, 0),
+        duration: 30,
+      });
+      const jumpingSlots = calculateTimeline([bigTask, tightStone], at(12, 0));
+      expect(jumpingSlots.map((s) => (s.kind === 'task' ? s.task.id : 'ghost'))).toEqual([
+        'ghost',
+        'tight-stone',
+        'big-liquid',
+      ]);
+      const jumpingGhost = jumpingSlots[0]!;
+      expect(jumpingGhost.kind).toBe('ghost');
+      if (jumpingGhost.kind === 'ghost') {
+        expect(jumpingGhost.durationMinutes).toBe(60);
+        expect(jumpingGhost.beforeStoneTaskId).toBe('tight-stone');
+        expect(jumpingGhost.beforeLiquidTaskId).toBe('big-liquid');
+      }
+    });
+
+    it('supports IANA timezone parsing in calculateTimeline and formatting in formatTimeline', () => {
+      // Fixed UTC instant: 2026-11-19T14:00:00Z
+      // In America/New_York (EST, UTC-5): this is 09:00:00
+      // In Asia/Tokyo (JST, UTC+9): this is 23:00:00
+      const utcInstant = new Date('2026-11-19T14:00:00Z');
+      const nyStone = makeTask({
+        id: 'ny-meeting',
+        title: 'NY Client Call',
+        anchored: true,
+        due: '2026-11-19T11:00:00', // 11:00 EST -> 16:00 UTC
+        duration: 30,
+      });
+
+      const nySlots = calculateTimeline([nyStone], utcInstant, undefined, {
+        timeZone: 'America/New_York',
+      });
+      expect(nySlots).toHaveLength(2);
+      const ghost = nySlots[0]!;
+      const stone = nySlots[1]!;
+
+      // At 09:00 EST, stone due at 11:00 EST -> 2h (120m) Ghost gap
+      expect(ghost.durationMinutes).toBe(120);
+      expect(stone.durationMinutes).toBe(30);
+
+      // formatTimeline in America/New_York
+      const formattedNy = formatTimeline(nySlots, { timeZone: 'America/New_York' });
+      expect(formattedNy).toBe(
+        ['09:00 - 11:00 [GHOST] Ghost (2h)', '11:00 - 11:30 [TASK] [STONE] NY Client Call (30m)'].join(
+          '\n',
+        ),
+      );
+
+      // formatTimeline in Asia/Tokyo for the same slots
+      // 14:00 UTC = 23:00 JST, 16:00 UTC = 01:00 JST (next day)
+      const formattedTokyo = formatTimeline(nySlots, { timeZone: 'Asia/Tokyo' });
+      expect(formattedTokyo).toBe(
+        ['23:00 - 01:00 [GHOST] Ghost (2h)', '01:00 - 01:30 [TASK] [STONE] NY Client Call (30m)'].join(
+          '\n',
+        ),
+      );
+    });
+
+    it('formats all slot variants with custom translator function', () => {
+      const customTranslator = (key: string, params?: Record<string, string | number>) => {
+        const dict: Record<string, string> = {
+          'timeline.taskTag': '[FELADAT]',
+          'timeline.doneTag': '[KÉSZ]',
+          'timeline.stoneTag': '[KŐ]',
+          'timeline.ghostTag': '[SZELLEM]',
+          'timeline.ghostLabel': 'Üres Blokkolatlan Idő',
+        };
+        return dict[key] ?? key;
+      };
+
+      const tasks: TaskNode[] = [
+        makeTask({ id: 'done-task', title: 'Finished Liquid', status: 'done', duration: 30 }),
+        makeTask({ id: 'active-task', title: 'Active Liquid', duration: 30 }),
+        makeTask({
+          id: 'done-stone',
+          title: 'Finished Milestone',
+          status: 'done',
+          anchored: true,
+          due: isoLocal(11, 0),
+          duration: 30,
+        }),
+        makeTask({
+          id: 'active-stone',
+          title: 'Upcoming Flight',
+          anchored: true,
+          due: isoLocal(12, 0),
+          duration: 45,
+        }),
+      ];
+
+      const slots = calculateTimeline(tasks, at(10, 0));
+      const formatted = formatTimeline(slots, { translate: customTranslator });
+
+      expect(formatted).toBe(
+        [
+          '10:00 - 10:00 [KÉSZ] Finished Liquid (0m)',
+          '10:00 - 10:30 [FELADAT] Active Liquid (30m)',
+          '10:30 - 10:30 [KÉSZ] [KŐ] Finished Milestone (0m)',
+          '10:30 - 12:00 [SZELLEM] Üres Blokkolatlan Idő (1h 30m)',
+          '12:00 - 12:45 [FELADAT] [KŐ] Upcoming Flight (45m)',
         ].join('\n'),
       );
     });
