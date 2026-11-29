@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as directModule from '../../src/core/body-sync.js';
 import {
   filterBodyLinesOutsideCodeFences,
   insertWikilinkLineIntoBody,
@@ -7,8 +8,10 @@ import {
   swapLinkedLinesInBody,
   syncReferencingBodyCheckboxes,
   syncReferencingBodyWikilinks,
-} from '../../src/core/body-sync.js';
-import { toTaskMap, type TaskNode } from '../../src/core/index.js';
+  toTaskMap,
+  type TaskNode,
+} from '../../src/core/index.js';
+import * as coreBarrel from '../../src/core/index.js';
 
 function makeTask(overrides: Partial<TaskNode> & { id: string }): TaskNode {
   return {
@@ -147,5 +150,25 @@ describe('swapLinkedLinesInBody', () => {
   it('ignores references inside code fences', () => {
     const body = '```\n- [ ] [[A]]\n- [ ] [[B]]\n```\n';
     expect(swapLinkedLinesInBody(body, 'a', 'b', map)).toBe(body);
+  });
+});
+
+describe('core barrel export parity (index.ts -> body-sync.ts)', () => {
+  it('re-exports all body-sync functions from the public core barrel', () => {
+    const expectedExportNames = [
+      'filterBodyLinesOutsideCodeFences',
+      'insertWikilinkLineIntoBody',
+      'mergeParentBodyAndHeadLinks',
+      'stripPathAndMdSuffix',
+      'swapLinkedLinesInBody',
+      'syncReferencingBodyCheckboxes',
+      'syncReferencingBodyWikilinks',
+    ] as const;
+
+    for (const name of expectedExportNames) {
+      expect(coreBarrel[name], `Expected ${name} to be exported from src/core/index.ts`).toBe(
+        directModule[name],
+      );
+    }
   });
 });

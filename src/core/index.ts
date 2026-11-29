@@ -97,6 +97,16 @@ export {
 } from './state.js';
 
 export {
+  filterBodyLinesOutsideCodeFences,
+  insertWikilinkLineIntoBody,
+  mergeParentBodyAndHeadLinks,
+  stripPathAndMdSuffix,
+  swapLinkedLinesInBody,
+  syncReferencingBodyCheckboxes,
+  syncReferencingBodyWikilinks,
+} from './body-sync.js';
+
+export {
   areTasksEqual,
   diffModifiedTasks,
   diffRemovedTaskIds,
