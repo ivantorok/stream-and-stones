@@ -107,6 +107,7 @@ describe('PersistentEngine — in-memory repository lifecycle & mutations', () =
     expect(adaptersBarrel.PersistentEngine).toBe(PersistentEngine);
     expect(typeof adaptersBarrel.FsTaskRepository).toBe('function');
     expect(adaptersBarrel.WORKSPACE_META_FILENAME).toBe('stream-and-stones.md');
+    expect(adaptersBarrel.LEGACY_WORKSPACE_META_FILENAME).toBe('.stream-and-stones.json');
   });
 
   it('opens cleanly on an empty repository with default dump phase and zero warnings', async () => {

@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import * as graphDirect from '../../src/core/graph.js';
+import * as coreBarrel from '../../src/core/index.js';
 import {
+  buildTaskLinkIndex,
   calculateRollupDuration,
   calculateRollupSummary,
   getReachableTodoDescendants,
   resolveLinkedTask,
   toTaskMap,
+  type TaskCollection,
+  type TaskLinkIndex,
   type TaskNode,
 } from '../../src/core/index.js';
 
@@ -19,150 +24,179 @@ function makeTask(overrides: Partial<TaskNode> & { id: string }): TaskNode {
   };
 }
 
-describe('calculateRollupDuration — BFS graph walker & cycle protection', () => {
-  it('returns the task duration when there are no links', () => {
-    const tasks = [makeTask({ id: 'root', duration: 25 })];
-    expect(calculateRollupDuration('root', tasks)).toBe(25);
-  });
-
-  it('returns 0 if root task does not exist', () => {
-    expect(calculateRollupDuration('missing', [])).toBe(0);
-  });
-
-  it('sums reachable todo descendants across multiple levels and skips done tasks', () => {
-    const tasks = [
-      makeTask({ id: 'root', duration: 15, links: ['c1', 'c2', 'missing-link'] }),
-      makeTask({ id: 'c1', duration: 20, links: ['g1'] }),
-      makeTask({ id: 'c2', status: 'done', duration: 100, links: ['g2'] }),
-      makeTask({ id: 'g1', duration: 10, links: [] }),
-      makeTask({ id: 'g2', duration: 50, links: [] }),
-    ];
-
-    // root (15) + c1 (20) + g1 (10) = 45; c2 is done so neither c2 nor g2 is counted
-    expect(calculateRollupDuration('root', tasks)).toBe(45);
-    expect(getReachableTodoDescendants('root', tasks)).toEqual(['c1', 'g1']);
-  });
-
-  it('safely handles a direct self-cycle (A -> A)', () => {
-    const tasks = [makeTask({ id: 'A', duration: 30, links: ['A'] })];
-    expect(calculateRollupDuration('A', tasks)).toBe(30);
-    expect(getReachableTodoDescendants('A', tasks)).toEqual([]);
-  });
-
-  it('safely handles a 2-node cycle (A -> B -> A)', () => {
-    const tasks = [
-      makeTask({ id: 'A', duration: 20, links: ['B'] }),
-      makeTask({ id: 'B', duration: 15, links: ['A'] }),
-    ];
-    expect(calculateRollupDuration('A', tasks)).toBe(35);
-    expect(calculateRollupDuration('B', tasks)).toBe(35);
-  });
-
-  it('safely handles multi-node cycles (A -> B -> C -> A) and inner cycles (A -> B -> C -> B)', () => {
-    const outerCycle = [
-      makeTask({ id: 'A', duration: 10, links: ['B'] }),
-      makeTask({ id: 'B', duration: 20, links: ['C'] }),
-      makeTask({ id: 'C', duration: 30, links: ['A'] }),
-    ];
-    expect(calculateRollupDuration('A', outerCycle)).toBe(60);
-
-    const innerCycle = [
-      makeTask({ id: 'A', duration: 10, links: ['B'] }),
-      makeTask({ id: 'B', duration: 20, links: ['C'] }),
-      makeTask({ id: 'C', duration: 30, links: ['B'] }),
-    ];
-    expect(calculateRollupDuration('A', innerCycle)).toBe(60);
-  });
-
-  it('counts shared nodes in a diamond DAG exactly once', () => {
-    const tasks = [
-      makeTask({ id: 'A', duration: 10, links: ['B', 'C'] }),
-      makeTask({ id: 'B', duration: 15, links: ['D'] }),
-      makeTask({ id: 'C', duration: 25, links: ['D'] }),
-      makeTask({ id: 'D', duration: 40, links: [] }),
-    ];
-
-    // 10 + 15 + 25 + 40 = 90 (D counted once, not twice)
-    expect(calculateRollupDuration('A', tasks)).toBe(90);
-    expect(getReachableTodoDescendants('A', tasks)).toEqual(['B', 'C', 'D']);
-  });
-
-  it('accepts a Map as well as an array of tasks', () => {
-    const map = new Map<string, TaskNode>([
-      ['root', makeTask({ id: 'root', duration: 10, links: ['child'] })],
-      ['child', makeTask({ id: 'child', duration: 25 })],
-    ]);
-
-    expect(calculateRollupDuration('root', map)).toBe(35);
-  });
-
-  it('resolves vault-path and .md-suffixed Obsidian wikilinks cleanly in single-pass calculateRollupSummary', () => {
-    const tasks = [
-      makeTask({
-        id: 'root',
-        duration: 15,
-        links: ['StreamAndStones/child-a', 'child-b.md', 'StreamAndStones/child-a.md'],
-      }),
-      makeTask({
-        id: 'child-a',
-        duration: 20,
-        links: ['Nested/grandchild.md', 'StreamAndStones/root'],
-      }),
-      makeTask({ id: 'child-b', duration: 10, links: [] }),
-      makeTask({ id: 'grandchild', duration: 5, links: [] }),
-    ];
-
-    const summary = calculateRollupSummary('root', tasks);
-    expect(summary).toEqual({
-      rollupMinutes: 50,
-      linkedTodoCount: 3,
-      descendants: ['child-a', 'child-b', 'grandchild'],
+describe('src/core/graph.ts — BFS Graph Walker, Link Resolution & O(N) Indexing', () => {
+  describe('Barrel Export Parity (src/core/index.ts -> src/core/graph.ts)', () => {
+    it('re-exports all graph utilities with exact reference identity', () => {
+      expect(coreBarrel.toTaskMap).toBe(graphDirect.toTaskMap);
+      expect(coreBarrel.buildTaskLinkIndex).toBe(graphDirect.buildTaskLinkIndex);
+      expect(coreBarrel.resolveLinkedTask).toBe(graphDirect.resolveLinkedTask);
+      expect(coreBarrel.calculateRollupSummary).toBe(graphDirect.calculateRollupSummary);
+      expect(coreBarrel.calculateRollupDuration).toBe(graphDirect.calculateRollupDuration);
+      expect(coreBarrel.getReachableTodoDescendants).toBe(graphDirect.getReachableTodoDescendants);
     });
-    expect(calculateRollupDuration('root', tasks)).toBe(50);
-    expect(getReachableTodoDescendants('root', tasks)).toEqual([
-      'child-a',
-      'child-b',
-      'grandchild',
-    ]);
   });
 
-  describe('resolveLinkedTask — direct ID, stripped ID, and title matching', () => {
-    const taskMap = toTaskMap([
+  describe('toTaskMap', () => {
+    it('returns the input map as-is if it is already an instance of Map', () => {
+      const originalMap = new Map<string, TaskNode>([
+        ['t1', makeTask({ id: 't1', title: 'Task 1' })],
+      ]);
+      const result = toTaskMap(originalMap);
+      expect(result).toBe(originalMap);
+      expect(result.get('t1')?.title).toBe('Task 1');
+    });
+
+    it('transforms an array of tasks into a ReadonlyMap keyed by task ID', () => {
+      const taskList = [
+        makeTask({ id: 'a', title: 'Task A' }),
+        makeTask({ id: 'b', title: 'Task B' }),
+      ];
+      const result = toTaskMap(taskList);
+      expect(result.size).toBe(2);
+      expect(result.get('a')?.title).toBe('Task A');
+      expect(result.get('b')?.title).toBe('Task B');
+      expect(result.get('c')).toBeUndefined();
+    });
+
+    it('handles an empty task collection cleanly', () => {
+      const result = toTaskMap([]);
+      expect(result.size).toBe(0);
+      expect(result.get('any')).toBeUndefined();
+    });
+
+    it('handles duplicate IDs in arrays by preserving the last encountered task', () => {
+      const duplicates = [
+        makeTask({ id: 'dup', title: 'First Version', duration: 15 }),
+        makeTask({ id: 'dup', title: 'Second Version', duration: 45 }),
+      ];
+      const result = toTaskMap(duplicates);
+      expect(result.size).toBe(1);
+      expect(result.get('dup')?.title).toBe('Second Version');
+      expect(result.get('dup')?.duration).toBe(45);
+    });
+  });
+
+  describe('buildTaskLinkIndex', () => {
+    it('preserves reference identity of byId pointing to the input map', () => {
+      const map = new Map<string, TaskNode>([
+        ['t1', makeTask({ id: 't1', title: 'Alpha' })],
+      ]);
+      const index: TaskLinkIndex = buildTaskLinkIndex(map);
+      expect(index.byId).toBe(map);
+    });
+
+    it('indexes tasks by exact title and lowercase title with order metadata', () => {
+      const t1 = makeTask({ id: 't1', title: 'Buy Milk' });
+      const t2 = makeTask({ id: 't2', title: 'Call Doctor' });
+      const map = toTaskMap([t1, t2]);
+
+      const index = buildTaskLinkIndex(map);
+      expect(index.byExactTitle.get('Buy Milk')).toEqual({ task: t1, order: 0 });
+      expect(index.byExactTitle.get('Call Doctor')).toEqual({ task: t2, order: 1 });
+      expect(index.byLowerTitle.get('buy milk')).toEqual({ task: t1, order: 0 });
+      expect(index.byLowerTitle.get('call doctor')).toEqual({ task: t2, order: 1 });
+    });
+
+    it('prioritizes active todo tasks over done tasks when titles match identically', () => {
+      const doneTask = makeTask({ id: 't-done', title: 'Weekly Review', status: 'done' });
+      const todoTask = makeTask({ id: 't-todo', title: 'Weekly Review', status: 'todo' });
+
+      // Case 1: done encountered first, then todo
+      const map1 = toTaskMap([doneTask, todoTask]);
+      const index1 = buildTaskLinkIndex(map1);
+      expect(index1.byExactTitle.get('Weekly Review')?.task.id).toBe('t-todo');
+      expect(index1.byLowerTitle.get('weekly review')?.task.id).toBe('t-todo');
+
+      // Case 2: todo encountered first, then done
+      const map2 = toTaskMap([todoTask, doneTask]);
+      const index2 = buildTaskLinkIndex(map2);
+      expect(index2.byExactTitle.get('Weekly Review')?.task.id).toBe('t-todo');
+      expect(index2.byLowerTitle.get('weekly review')?.task.id).toBe('t-todo');
+    });
+
+    it('preserves the earlier task in encounter order when multiple tasks have the same status and title', () => {
+      const todo1 = makeTask({ id: 'todo-1', title: 'Inbox Zero', status: 'todo' });
+      const todo2 = makeTask({ id: 'todo-2', title: 'Inbox Zero', status: 'todo' });
+
+      const map = toTaskMap([todo1, todo2]);
+      const index = buildTaskLinkIndex(map);
+      expect(index.byExactTitle.get('Inbox Zero')?.task.id).toBe('todo-1');
+      expect(index.byExactTitle.get('Inbox Zero')?.order).toBe(0);
+
+      const done1 = makeTask({ id: 'done-1', title: 'Archived', status: 'done' });
+      const done2 = makeTask({ id: 'done-2', title: 'Archived', status: 'done' });
+      const mapDone = toTaskMap([done1, done2]);
+      const indexDone = buildTaskLinkIndex(mapDone);
+      expect(indexDone.byExactTitle.get('Archived')?.task.id).toBe('done-1');
+      expect(indexDone.byExactTitle.get('Archived')?.order).toBe(0);
+    });
+  });
+
+  describe('resolveLinkedTask — direct ID, stripped ID, title matching, and index parity', () => {
+    const taskList: TaskNode[] = [
       makeTask({ id: '2026-11-25-1128-abcd-write-tests', title: 'Write Tests' }),
       makeTask({ id: 'fix-bug', title: 'Fix Bug' }),
       makeTask({ id: 'ship-feature', title: 'Ship Feature' }),
-    ]);
+      makeTask({ id: 'old-ci-done', title: 'teszt', status: 'done' }),
+      makeTask({ id: 'ci-todo', title: 'TESZT', status: 'todo' }),
+      makeTask({ id: 'exact-done', title: 'Teszt', status: 'done' }),
+      makeTask({ id: 'exact-todo', title: 'Teszt', status: 'todo' }),
+      makeTask({ id: 'deploy-prod', title: 'Deploy / Release to Prod' }),
+    ];
+    const taskMap = toTaskMap(taskList);
+    const linkIndex = buildTaskLinkIndex(taskMap);
 
-    it('resolves directly by task ID', () => {
-      const task = resolveLinkedTask('fix-bug', taskMap);
-      expect(task?.id).toBe('fix-bug');
-      expect(task?.title).toBe('Fix Bug');
+    it('resolves directly by task ID with and without linkIndex', () => {
+      const direct = resolveLinkedTask('fix-bug', taskMap);
+      const indexed = resolveLinkedTask('fix-bug', taskMap, linkIndex);
+      expect(direct?.id).toBe('fix-bug');
+      expect(indexed?.id).toBe('fix-bug');
+      expect(indexed).toBe(direct);
     });
 
-    it('resolves by stripped ID with path and .md extension', () => {
-      const task = resolveLinkedTask('StreamAndStones/fix-bug.md', taskMap);
-      expect(task?.id).toBe('fix-bug');
+    it('resolves by stripped ID with path and .md extension with and without linkIndex', () => {
+      const direct = resolveLinkedTask('StreamAndStones/fix-bug.md', taskMap);
+      const indexed = resolveLinkedTask('StreamAndStones/fix-bug.md', taskMap, linkIndex);
+      expect(direct?.id).toBe('fix-bug');
+      expect(indexed?.id).toBe('fix-bug');
+      expect(indexed).toBe(direct);
     });
 
-    it('resolves by exact task title (case-insensitive)', () => {
-      const task = resolveLinkedTask('Write Tests', taskMap);
-      expect(task?.id).toBe('2026-11-25-1128-abcd-write-tests');
-
-      const lowercase = resolveLinkedTask('write tests', taskMap);
-      expect(lowercase?.id).toBe('2026-11-25-1128-abcd-write-tests');
+    it('resolves by exact task title with and without linkIndex', () => {
+      const direct = resolveLinkedTask('Write Tests', taskMap);
+      const indexed = resolveLinkedTask('Write Tests', taskMap, linkIndex);
+      expect(direct?.id).toBe('2026-11-25-1128-abcd-write-tests');
+      expect(indexed?.id).toBe('2026-11-25-1128-abcd-write-tests');
+      expect(indexed).toBe(direct);
     });
 
-    it('resolves by title with path or .md extension', () => {
-      const withExt = resolveLinkedTask('Ship Feature.md', taskMap);
-      expect(withExt?.id).toBe('ship-feature');
-
-      const withPath = resolveLinkedTask('Notes/Ship Feature.md', taskMap);
-      expect(withPath?.id).toBe('ship-feature');
+    it('resolves by case-insensitive task title with and without linkIndex', () => {
+      const direct = resolveLinkedTask('write tests', taskMap);
+      const indexed = resolveLinkedTask('write tests', taskMap, linkIndex);
+      expect(direct?.id).toBe('2026-11-25-1128-abcd-write-tests');
+      expect(indexed?.id).toBe('2026-11-25-1128-abcd-write-tests');
+      expect(indexed).toBe(direct);
     });
 
-    it('returns undefined for non-matching links', () => {
+    it('resolves by title with path or .md extension with and without linkIndex', () => {
+      const directExt = resolveLinkedTask('Ship Feature.md', taskMap);
+      const indexedExt = resolveLinkedTask('Ship Feature.md', taskMap, linkIndex);
+      expect(directExt?.id).toBe('ship-feature');
+      expect(indexedExt?.id).toBe('ship-feature');
+
+      const directPath = resolveLinkedTask('Notes/Ship Feature.md', taskMap);
+      const indexedPath = resolveLinkedTask('Notes/Ship Feature.md', taskMap, linkIndex);
+      expect(directPath?.id).toBe('ship-feature');
+      expect(indexedPath?.id).toBe('ship-feature');
+    });
+
+    it('returns undefined for non-matching links with and without linkIndex', () => {
       expect(resolveLinkedTask('non-existent', taskMap)).toBeUndefined();
+      expect(resolveLinkedTask('non-existent', taskMap, linkIndex)).toBeUndefined();
       expect(resolveLinkedTask('', taskMap)).toBeUndefined();
+      expect(resolveLinkedTask('', taskMap, linkIndex)).toBeUndefined();
+      expect(resolveLinkedTask('   ', taskMap)).toBeUndefined();
+      expect(resolveLinkedTask('   ', taskMap, linkIndex)).toBeUndefined();
     });
 
     it('ranks title matches deterministically: exact-case todo > exact-case done > case-insensitive todo > case-insensitive done', () => {
@@ -172,25 +206,216 @@ describe('calculateRollupDuration — BFS graph walker & cycle protection', () =
         makeTask({ id: 'exact-done', title: 'Teszt', status: 'done' }),
         makeTask({ id: 'exact-todo', title: 'Teszt', status: 'todo' }),
       ]);
+      const idxFull = buildTaskLinkIndex(candidates);
       expect(resolveLinkedTask('Teszt', candidates)?.id).toBe('exact-todo');
+      expect(resolveLinkedTask('Teszt', candidates, idxFull)?.id).toBe('exact-todo');
 
       const withoutExactTodo = toTaskMap([
         makeTask({ id: 'old-ci-done', title: 'teszt', status: 'done' }),
         makeTask({ id: 'ci-todo', title: 'TESZT', status: 'todo' }),
         makeTask({ id: 'exact-done', title: 'Teszt', status: 'done' }),
       ]);
+      const idxWithoutExactTodo = buildTaskLinkIndex(withoutExactTodo);
       expect(resolveLinkedTask('Teszt', withoutExactTodo)?.id).toBe('exact-done');
+      expect(resolveLinkedTask('Teszt', withoutExactTodo, idxWithoutExactTodo)?.id).toBe('exact-done');
 
       const onlyCaseInsensitive = toTaskMap([
         makeTask({ id: 'old-ci-done', title: 'teszt', status: 'done' }),
         makeTask({ id: 'ci-todo', title: 'TESZT', status: 'todo' }),
       ]);
+      const idxOnlyCI = buildTaskLinkIndex(onlyCaseInsensitive);
       expect(resolveLinkedTask('Teszt', onlyCaseInsensitive)?.id).toBe('ci-todo');
+      expect(resolveLinkedTask('Teszt', onlyCaseInsensitive, idxOnlyCI)?.id).toBe('ci-todo');
 
       const onlyDone = toTaskMap([
         makeTask({ id: 'old-ci-done', title: 'teszt', status: 'done' }),
       ]);
+      const idxOnlyDone = buildTaskLinkIndex(onlyDone);
       expect(resolveLinkedTask('Teszt', onlyDone)?.id).toBe('old-ci-done');
+      expect(resolveLinkedTask('Teszt', onlyDone, idxOnlyDone)?.id).toBe('old-ci-done');
+    });
+
+    it('maintains strict parity between unindexed and indexed lookups across all queries', () => {
+      const testQueries = [
+        'fix-bug',
+        'StreamAndStones/fix-bug.md',
+        'Write Tests',
+        'write tests',
+        'WRITE TESTS',
+        'Ship Feature.md',
+        'Notes/Ship Feature.md',
+        'Deploy / Release to Prod',
+        'deploy / release to prod',
+        'Teszt',
+        'TESZT',
+        'teszt',
+        'NonExistent',
+        'StreamAndStones/unknown.md',
+        '   ',
+        '',
+      ];
+
+      for (const query of testQueries) {
+        const unindexed = resolveLinkedTask(query, taskMap);
+        const indexed = resolveLinkedTask(query, taskMap, linkIndex);
+        expect(indexed?.id, `Query "${query}" should resolve identically`).toBe(unindexed?.id);
+      }
+    });
+  });
+
+  describe('calculateRollupSummary & cycle / normalization invariants', () => {
+    it('returns the task duration when there are no links', () => {
+      const tasks = [makeTask({ id: 'root', duration: 25 })];
+      expect(calculateRollupDuration('root', tasks)).toBe(25);
+      const summary = calculateRollupSummary('root', tasks);
+      expect(summary).toEqual({ rollupMinutes: 25, linkedTodoCount: 0, descendants: [] });
+    });
+
+    it('returns 0 if root task does not exist', () => {
+      expect(calculateRollupDuration('missing', [])).toBe(0);
+      expect(calculateRollupSummary('missing', [])).toEqual({
+        rollupMinutes: 0,
+        linkedTodoCount: 0,
+        descendants: [],
+      });
+      expect(getReachableTodoDescendants('missing', [])).toEqual([]);
+    });
+
+    it('normalizes invalid or sub-minute durations using normalizeDuration (fallback to DEFAULT_DURATION_MINUTES)', () => {
+      const tasks = [
+        makeTask({ id: 'root', duration: 0, links: ['child1', 'child2'] }),
+        makeTask({ id: 'child1', duration: -10, links: [] }),
+        makeTask({ id: 'child2', duration: 20, links: [] }),
+      ];
+
+      // root (clamped 0 -> DEFAULT_DURATION_MINUTES=30) + child1 (clamped -10 -> 30) + child2 (20) = 80m
+      const summary = calculateRollupSummary('root', tasks);
+      expect(summary.rollupMinutes).toBe(80);
+      expect(summary.linkedTodoCount).toBe(2);
+      expect(summary.descendants).toEqual(['child1', 'child2']);
+    });
+
+    it('sums reachable todo descendants across multiple levels and skips done tasks', () => {
+      const tasks = [
+        makeTask({ id: 'root', duration: 15, links: ['c1', 'c2', 'missing-link'] }),
+        makeTask({ id: 'c1', duration: 20, links: ['g1'] }),
+        makeTask({ id: 'c2', status: 'done', duration: 100, links: ['g2'] }),
+        makeTask({ id: 'g1', duration: 10, links: [] }),
+        makeTask({ id: 'g2', duration: 50, links: [] }),
+      ];
+
+      // root (15) + c1 (20) + g1 (10) = 45; c2 is done so neither c2 nor g2 is counted
+      expect(calculateRollupDuration('root', tasks)).toBe(45);
+      expect(getReachableTodoDescendants('root', tasks)).toEqual(['c1', 'g1']);
+    });
+
+    it('safely handles a direct self-cycle (A -> A)', () => {
+      const tasks = [makeTask({ id: 'A', duration: 30, links: ['A'] })];
+      expect(calculateRollupDuration('A', tasks)).toBe(30);
+      expect(getReachableTodoDescendants('A', tasks)).toEqual([]);
+    });
+
+    it('safely handles a 2-node cycle (A -> B -> A)', () => {
+      const tasks = [
+        makeTask({ id: 'A', duration: 20, links: ['B'] }),
+        makeTask({ id: 'B', duration: 15, links: ['A'] }),
+      ];
+      expect(calculateRollupDuration('A', tasks)).toBe(35);
+      expect(calculateRollupDuration('B', tasks)).toBe(35);
+    });
+
+    it('safely handles multi-node cycles (A -> B -> C -> A) and inner cycles (A -> B -> C -> B)', () => {
+      const outerCycle = [
+        makeTask({ id: 'A', duration: 10, links: ['B'] }),
+        makeTask({ id: 'B', duration: 20, links: ['C'] }),
+        makeTask({ id: 'C', duration: 30, links: ['A'] }),
+      ];
+      expect(calculateRollupDuration('A', outerCycle)).toBe(60);
+
+      const innerCycle = [
+        makeTask({ id: 'A', duration: 10, links: ['B'] }),
+        makeTask({ id: 'B', duration: 20, links: ['C'] }),
+        makeTask({ id: 'C', duration: 30, links: ['B'] }),
+      ];
+      expect(calculateRollupDuration('A', innerCycle)).toBe(60);
+    });
+
+    it('counts shared nodes in a diamond DAG exactly once', () => {
+      const tasks = [
+        makeTask({ id: 'A', duration: 10, links: ['B', 'C'] }),
+        makeTask({ id: 'B', duration: 15, links: ['D'] }),
+        makeTask({ id: 'C', duration: 25, links: ['D'] }),
+        makeTask({ id: 'D', duration: 40, links: [] }),
+      ];
+
+      // 10 + 15 + 25 + 40 = 90 (D counted once, not twice)
+      expect(calculateRollupDuration('A', tasks)).toBe(90);
+      expect(getReachableTodoDescendants('A', tasks)).toEqual(['B', 'C', 'D']);
+    });
+
+    it('accepts a Map as well as an array of tasks', () => {
+      const map = new Map<string, TaskNode>([
+        ['root', makeTask({ id: 'root', duration: 10, links: ['child'] })],
+        ['child', makeTask({ id: 'child', duration: 25 })],
+      ]);
+
+      expect(calculateRollupDuration('root', map)).toBe(35);
+    });
+
+    it('resolves vault-path and .md-suffixed Obsidian wikilinks cleanly in single-pass calculateRollupSummary', () => {
+      const tasks = [
+        makeTask({
+          id: 'root',
+          duration: 15,
+          links: ['StreamAndStones/child-a', 'child-b.md', 'StreamAndStones/child-a.md'],
+        }),
+        makeTask({
+          id: 'child-a',
+          duration: 20,
+          links: ['Nested/grandchild.md', 'StreamAndStones/root'],
+        }),
+        makeTask({ id: 'child-b', duration: 10, links: [] }),
+        makeTask({ id: 'grandchild', duration: 5, links: [] }),
+      ];
+
+      const summary = calculateRollupSummary('root', tasks);
+      expect(summary).toEqual({
+        rollupMinutes: 50,
+        linkedTodoCount: 3,
+        descendants: ['child-a', 'child-b', 'grandchild'],
+      });
+      expect(calculateRollupDuration('root', tasks)).toBe(50);
+      expect(getReachableTodoDescendants('root', tasks)).toEqual([
+        'child-a',
+        'child-b',
+        'grandchild',
+      ]);
+    });
+
+    it('produces identical rollup summaries whether a pre-built linkIndex is passed or dynamically built', () => {
+      const tasks = [
+        makeTask({
+          id: 'root',
+          duration: 20,
+          links: ['Title Child', 'Path/Child B.md', 'direct-child-c'],
+        }),
+        makeTask({ id: 'direct-child-c', title: 'Child C', duration: 15, links: [] }),
+        makeTask({ id: 'child-b', title: 'Child B', duration: 10, links: [] }),
+        makeTask({ id: 'child-a', title: 'Title Child', duration: 30, links: [] }),
+      ];
+
+      const taskMap = toTaskMap(tasks);
+      const preBuiltIndex = buildTaskLinkIndex(taskMap);
+
+      const dynamicSummary = calculateRollupSummary('root', tasks);
+      const preBuiltSummary = calculateRollupSummary('root', tasks, preBuiltIndex);
+
+      expect(dynamicSummary).toEqual(preBuiltSummary);
+      expect(preBuiltSummary).toEqual({
+        rollupMinutes: 75,
+        linkedTodoCount: 3,
+        descendants: ['child-a', 'child-b', 'direct-child-c'],
+      });
     });
   });
 });
