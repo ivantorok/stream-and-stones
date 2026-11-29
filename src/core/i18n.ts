@@ -59,9 +59,9 @@ export const EN_MESSAGES = {
   'status.loadedFile.skippedDone': '{count} done task(s) skipped',
   'status.openedSubAgenda': 'Opened sub-agenda: {title}',
   'status.closedSubAgenda': 'Returned to {target}.',
-  'error.emptyDue': 'Due time cannot be empty. Use HH:MM (e.g. 18:00) or ISO format.',
+  'error.emptyDue': 'Due time cannot be empty. Use HH:MM (e.g. 18:00, 1800) or ISO format.',
   'error.invalidTime': 'Invalid time "{input}". Hours must be 00-23 and minutes 00-59.',
-  'error.invalidDue': 'Invalid due timestamp "{input}". Use HH:MM (e.g. 18:00) or ISO format.',
+  'error.invalidDue': 'Invalid due timestamp "{input}". Use HH:MM (e.g. 18:00, 1800) or ISO format.',
 } as const;
 
 export type MessageKey = keyof typeof EN_MESSAGES;

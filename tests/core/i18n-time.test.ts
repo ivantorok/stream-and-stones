@@ -242,4 +242,90 @@ describe('IANA timezone support', () => {
       Date.parse('2026-10-25T01:30:00.000Z'),
     );
   });
+
+  describe('Flexible parseDueInput time-of-day formats', () => {
+    const ref = new Date(2026, 10, 22, 9, 0, 0); // 2026-11-22
+    const refDateIso = '2026-11-22';
+
+    it('parses compact 4-digit and 3-digit military time without colons', () => {
+      expect(parseDueInput('1700', ref)).toBe(`${refDateIso}T17:00:00`);
+      expect(parseDueInput('0930', ref)).toBe(`${refDateIso}T09:30:00`);
+      expect(parseDueInput('0000', ref)).toBe(`${refDateIso}T00:00:00`);
+      expect(parseDueInput('2359', ref)).toBe(`${refDateIso}T23:59:00`);
+      expect(parseDueInput('930', ref)).toBe(`${refDateIso}T09:30:00`);
+      expect(parseDueInput('800', ref)).toBe(`${refDateIso}T08:00:00`);
+      expect(parseDueInput('115', ref)).toBe(`${refDateIso}T01:15:00`);
+      expect(parseDueInput('005', ref)).toBe(`${refDateIso}T00:05:00`);
+    });
+
+    it('parses European dot and comma delimiters', () => {
+      expect(parseDueInput('17.00', ref)).toBe(`${refDateIso}T17:00:00`);
+      expect(parseDueInput('9.05', ref)).toBe(`${refDateIso}T09:05:00`);
+      expect(parseDueInput('9.30', ref)).toBe(`${refDateIso}T09:30:00`);
+      expect(parseDueInput('17,00', ref)).toBe(`${refDateIso}T17:00:00`);
+      expect(parseDueInput('9,05', ref)).toBe(`${refDateIso}T09:05:00`);
+      expect(parseDueInput('9,30', ref)).toBe(`${refDateIso}T09:30:00`);
+    });
+
+    it('parses hour markers with h / H', () => {
+      expect(parseDueInput('17h00', ref)).toBe(`${refDateIso}T17:00:00`);
+      expect(parseDueInput('9h05', ref)).toBe(`${refDateIso}T09:05:00`);
+      expect(parseDueInput('17H30', ref)).toBe(`${refDateIso}T17:30:00`);
+      expect(parseDueInput('17h', ref)).toBe(`${refDateIso}T17:00:00`);
+      expect(parseDueInput('9h', ref)).toBe(`${refDateIso}T09:00:00`);
+      expect(parseDueInput('0h', ref)).toBe(`${refDateIso}T00:00:00`);
+      expect(parseDueInput('23H', ref)).toBe(`${refDateIso}T23:00:00`);
+    });
+
+    it('parses 12-hour clock AM / PM notation', () => {
+      expect(parseDueInput('5pm', ref)).toBe(`${refDateIso}T17:00:00`);
+      expect(parseDueInput('5 PM', ref)).toBe(`${refDateIso}T17:00:00`);
+      expect(parseDueInput('5:30pm', ref)).toBe(`${refDateIso}T17:30:00`);
+      expect(parseDueInput('5.30pm', ref)).toBe(`${refDateIso}T17:30:00`);
+      expect(parseDueInput('5,30 pm', ref)).toBe(`${refDateIso}T17:30:00`);
+      expect(parseDueInput('9am', ref)).toBe(`${refDateIso}T09:00:00`);
+      expect(parseDueInput('12am', ref)).toBe(`${refDateIso}T00:00:00`);
+      expect(parseDueInput('12pm', ref)).toBe(`${refDateIso}T12:00:00`);
+      expect(parseDueInput('12:30am', ref)).toBe(`${refDateIso}T00:30:00`);
+      expect(parseDueInput('12:30pm', ref)).toBe(`${refDateIso}T12:30:00`);
+    });
+
+    it('handles leading and trailing whitespace cleanly', () => {
+      expect(parseDueInput('   1700   ', ref)).toBe(`${refDateIso}T17:00:00`);
+      expect(parseDueInput('   5:30 pm   ', ref)).toBe(`${refDateIso}T17:30:00`);
+    });
+
+    it('rejects out-of-range hours and minutes with error.invalidTime', () => {
+      expect(() => parseDueInput('2400', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('2500', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('1760', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('24:00', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('25:00', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('9:60', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('17.60', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('17,60', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('24h', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('0pm', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('13pm', ref)).toThrow(/invalid time/i);
+      expect(() => parseDueInput('5:60pm', ref)).toThrow(/invalid time/i);
+    });
+
+    it('rejects bare 1-2 digits, date-only strings, empty inputs, and gibberish with error.invalidDue', () => {
+      expect(() => parseDueInput('9', ref)).toThrow(/invalid due/i);
+      expect(() => parseDueInput('12', ref)).toThrow(/invalid due/i);
+      expect(() => parseDueInput('2026-11-22', ref)).toThrow(/invalid due/i);
+      expect(() => parseDueInput('nonsense', ref)).toThrow(/invalid due/i);
+      expect(() => parseDueInput('', ref)).toThrow(/empty/i);
+      expect(() => parseDueInput('   ', ref)).toThrow(/empty/i);
+    });
+
+    it('respects configured IANA timezone for calendar day resolution', () => {
+      // In Auckland, utcInstant (Nov 22 14:30 UTC) is Nov 23 03:30 NZDT
+      const utcInstant = new Date('2026-11-22T14:30:00Z');
+      const opts = { timeZone: 'Pacific/Auckland' as const };
+      expect(parseDueInput('1700', utcInstant, opts)).toBe('2026-11-23T17:00:00');
+      expect(parseDueInput('930', utcInstant, opts)).toBe('2026-11-23T09:30:00');
+      expect(parseDueInput('5pm', utcInstant, opts)).toBe('2026-11-23T17:00:00');
+    });
+  });
 });

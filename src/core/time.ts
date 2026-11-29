@@ -176,8 +176,12 @@ export function isValidIsoTimestamp(raw: string): boolean {
 /**
  * Parses a user-entered due time into a local ISO timestamp (`YYYY-MM-DDTHH:mm:00`).
  * Accepts:
- * - `HH:MM` or `H:MM` (resolved onto `referenceDate`'s calendar day)
- * - Full ISO-like timestamp (e.g. `2026-11-19T18:00:00`)
+ * - Standard delimited time: `HH:MM` or `H:MM` (e.g. `18:00`, `9:05`)
+ * - European dot/comma separators: `18.00`, `9,05`
+ * - Hour markers with 'h': `18h00`, `18h`, `9h`
+ * - Compact 3- or 4-digit military time: `1700` → `17:00`, `0930` → `09:30`, `930` → `09:30`
+ * - 12-hour AM/PM notation: `5pm` → `17:00`, `5:30pm` → `17:30`, `9am` → `09:00`, `12am` → `00:00`
+ * - Full ISO-like timestamp: `YYYY-MM-DDTHH:mm:00` or `YYYY-MM-DD HH:mm`
  */
 export function parseDueInput(
   raw: string,
@@ -189,20 +193,65 @@ export function parseDueInput(
     throw new Error(t('error.emptyDue'));
   }
 
-  const hhmmMatch = trimmed.match(/^(\d{1,2}):(\d{2})$/);
-  if (hhmmMatch) {
-    const hours = Number(hhmmMatch[1]);
-    const minutes = Number(hhmmMatch[2]);
+  // 1. 12-hour clock with AM/PM (e.g. 5pm, 5:30pm, 5.30pm, 5,30 pm, 12am, 9am)
+  const ampmMatch = trimmed.match(/^(\d{1,2})(?:[:.,hH](\d{2}))?\s*([ap]m)$/i);
+  if (ampmMatch && ampmMatch[1] && ampmMatch[3]) {
+    const rawHours = Number(ampmMatch[1]);
+    const minutes = ampmMatch[2] !== undefined ? Number(ampmMatch[2]) : 0;
+    const meridiem = ampmMatch[3].toLowerCase();
+    if (rawHours < 1 || rawHours > 12 || minutes < 0 || minutes > 59) {
+      throw new Error(t('error.invalidTime', { input: trimmed }));
+    }
+    const hours = (rawHours % 12) + (meridiem === 'pm' ? 12 : 0);
+    return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours)}:${pad2(minutes)}:00`;
+  }
+
+  // 2. Delimited 24-hour time (e.g. 18:00, 9:05, 18.00, 18,00, 18h00, 9h30)
+  const delimitedMatch = trimmed.match(/^(\d{1,2})[:.,hH](\d{2})$/);
+  if (delimitedMatch && delimitedMatch[1] && delimitedMatch[2]) {
+    const hours = Number(delimitedMatch[1]);
+    const minutes = Number(delimitedMatch[2]);
     if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
       throw new Error(t('error.invalidTime', { input: trimmed }));
     }
     return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours)}:${pad2(minutes)}:00`;
   }
 
+  // 3. Compact 3- or 4-digit military time (e.g. 1700 -> 17:00, 0930 -> 09:30, 930 -> 09:30)
+  const compactMatch = trimmed.match(/^(\d{3,4})$/);
+  if (compactMatch && compactMatch[1]) {
+    const digits = compactMatch[1];
+    const hours = digits.length === 4 ? Number(digits.slice(0, 2)) : Number(digits.slice(0, 1));
+    const minutes = digits.length === 4 ? Number(digits.slice(2, 4)) : Number(digits.slice(1, 3));
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+      throw new Error(t('error.invalidTime', { input: trimmed }));
+    }
+    return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours)}:${pad2(minutes)}:00`;
+  }
+
+  // 4. Bare hour with 'h' or 'H' suffix (e.g. 17h, 9h -> 17:00, 09:00)
+  const hourSuffixMatch = trimmed.match(/^(\d{1,2})[hH]$/);
+  if (hourSuffixMatch && hourSuffixMatch[1]) {
+    const hours = Number(hourSuffixMatch[1]);
+    if (hours < 0 || hours > 23) {
+      throw new Error(t('error.invalidTime', { input: trimmed }));
+    }
+    return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours)}:00:00`;
+  }
+
+  // 5. Full ISO-like timestamp
   const isoDateTimeMatch = trimmed.match(
     /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/,
   );
-  if (!isoDateTimeMatch || Number.isNaN(Date.parse(trimmed))) {
+  if (
+    !isoDateTimeMatch ||
+    !isoDateTimeMatch[1] ||
+    !isoDateTimeMatch[2] ||
+    !isoDateTimeMatch[3] ||
+    !isoDateTimeMatch[4] ||
+    !isoDateTimeMatch[5] ||
+    Number.isNaN(Date.parse(trimmed))
+  ) {
     throw new Error(t('error.invalidDue', { input: trimmed }));
   }
   const year = Number(isoDateTimeMatch[1]);

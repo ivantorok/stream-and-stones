@@ -45,12 +45,16 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it('parses HH:MM and full ISO due timestamps', () => {
+  it('parses HH:MM, military, European and full ISO due timestamps', () => {
     const ref = at(17, 23);
     expect(parseDueInput('18:00', ref)).toBe('2026-11-19T18:00:00');
+    expect(parseDueInput('1700', ref)).toBe('2026-11-19T17:00:00');
+    expect(parseDueInput('930', ref)).toBe('2026-11-19T09:30:00');
+    expect(parseDueInput('18.30', ref)).toBe('2026-11-19T18:30:00');
     expect(parseDueInput('9:05', ref)).toBe('2026-11-19T09:05:00');
     expect(parseDueInput('2026-11-20T10:30:00', ref)).toBe('2026-11-20T10:30:00');
     expect(() => parseDueInput('25:00', ref)).toThrow(/invalid time/i);
+    expect(() => parseDueInput('2500', ref)).toThrow(/invalid time/i);
     expect(() => parseDueInput('nonsense', ref)).toThrow(/invalid due/i);
   });
 

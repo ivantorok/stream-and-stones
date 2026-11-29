@@ -49,9 +49,9 @@
     "status.loadedFile.skippedDone": "{count} done task(s) skipped",
     "status.openedSubAgenda": "Opened sub-agenda: {title}",
     "status.closedSubAgenda": "Returned to {target}.",
-    "error.emptyDue": "Due time cannot be empty. Use HH:MM (e.g. 18:00) or ISO format.",
+    "error.emptyDue": "Due time cannot be empty. Use HH:MM (e.g. 18:00, 1800) or ISO format.",
     "error.invalidTime": 'Invalid time "{input}". Hours must be 00-23 and minutes 00-59.',
-    "error.invalidDue": 'Invalid due timestamp "{input}". Use HH:MM (e.g. 18:00) or ISO format.'
+    "error.invalidDue": 'Invalid due timestamp "{input}". Use HH:MM (e.g. 18:00, 1800) or ISO format.'
   };
   function formatMessage(template, params) {
     if (!params) {
@@ -185,19 +185,48 @@
     if (trimmed.length === 0) {
       throw new Error(t("error.emptyDue"));
     }
-    const hhmmMatch = trimmed.match(/^(\d{1,2}):(\d{2})$/);
-    if (hhmmMatch) {
-      const hours2 = Number(hhmmMatch[1]);
-      const minutes2 = Number(hhmmMatch[2]);
+    const ampmMatch = trimmed.match(/^(\d{1,2})(?:[:.,hH](\d{2}))?\s*([ap]m)$/i);
+    if (ampmMatch && ampmMatch[1] && ampmMatch[3]) {
+      const rawHours = Number(ampmMatch[1]);
+      const minutes2 = ampmMatch[2] !== void 0 ? Number(ampmMatch[2]) : 0;
+      const meridiem = ampmMatch[3].toLowerCase();
+      if (rawHours < 1 || rawHours > 12 || minutes2 < 0 || minutes2 > 59) {
+        throw new Error(t("error.invalidTime", { input: trimmed }));
+      }
+      const hours2 = rawHours % 12 + (meridiem === "pm" ? 12 : 0);
+      return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours2)}:${pad2(minutes2)}:00`;
+    }
+    const delimitedMatch = trimmed.match(/^(\d{1,2})[:.,hH](\d{2})$/);
+    if (delimitedMatch && delimitedMatch[1] && delimitedMatch[2]) {
+      const hours2 = Number(delimitedMatch[1]);
+      const minutes2 = Number(delimitedMatch[2]);
       if (hours2 < 0 || hours2 > 23 || minutes2 < 0 || minutes2 > 59) {
         throw new Error(t("error.invalidTime", { input: trimmed }));
       }
       return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours2)}:${pad2(minutes2)}:00`;
     }
+    const compactMatch = trimmed.match(/^(\d{3,4})$/);
+    if (compactMatch && compactMatch[1]) {
+      const digits = compactMatch[1];
+      const hours2 = digits.length === 4 ? Number(digits.slice(0, 2)) : Number(digits.slice(0, 1));
+      const minutes2 = digits.length === 4 ? Number(digits.slice(2, 4)) : Number(digits.slice(1, 3));
+      if (hours2 < 0 || hours2 > 23 || minutes2 < 0 || minutes2 > 59) {
+        throw new Error(t("error.invalidTime", { input: trimmed }));
+      }
+      return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours2)}:${pad2(minutes2)}:00`;
+    }
+    const hourSuffixMatch = trimmed.match(/^(\d{1,2})[hH]$/);
+    if (hourSuffixMatch && hourSuffixMatch[1]) {
+      const hours2 = Number(hourSuffixMatch[1]);
+      if (hours2 < 0 || hours2 > 23) {
+        throw new Error(t("error.invalidTime", { input: trimmed }));
+      }
+      return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours2)}:00:00`;
+    }
     const isoDateTimeMatch = trimmed.match(
       /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/
     );
-    if (!isoDateTimeMatch || Number.isNaN(Date.parse(trimmed))) {
+    if (!isoDateTimeMatch || !isoDateTimeMatch[1] || !isoDateTimeMatch[2] || !isoDateTimeMatch[3] || !isoDateTimeMatch[4] || !isoDateTimeMatch[5] || Number.isNaN(Date.parse(trimmed))) {
       throw new Error(t("error.invalidDue", { input: trimmed }));
     }
     const year = Number(isoDateTimeMatch[1]);
@@ -9099,7 +9128,7 @@
       "data-focus-key": "anchor"
     });
     input.type = "text";
-    input.placeholder = "HH:MM";
+    input.placeholder = "HH:MM or 1800";
     input.value = host.anchorDraft;
     const commit = () => {
       const value = input.value ?? "";

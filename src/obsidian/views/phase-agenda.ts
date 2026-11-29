@@ -1197,7 +1197,7 @@ export function renderInlineAnchorForm(
     'data-focus-key': 'anchor',
   });
   input.type = 'text';
-  input.placeholder = 'HH:MM';
+  input.placeholder = 'HH:MM or 1800';
   input.value = host.anchorDraft;
 
   const commit = (): void => {

@@ -598,6 +598,9 @@ describe('TUI Units & Barrel Parity', () => {
     it('parseDueInput parses relative time strings and rejects invalid inputs', () => {
       const ref = new Date(2026, 10, 29, 10, 0, 0);
       expect(parseDueInput('11:30', ref)).toBe('2026-11-29T11:30:00');
+      expect(parseDueInput('1700', ref)).toBe('2026-11-29T17:00:00');
+      expect(parseDueInput('930', ref)).toBe('2026-11-29T09:30:00');
+      expect(parseDueInput('17.00', ref)).toBe('2026-11-29T17:00:00');
       expect(() => parseDueInput('invalid', ref)).toThrow();
     });
   });
