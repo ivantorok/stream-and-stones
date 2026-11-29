@@ -423,9 +423,7 @@ export function createDomButton(
     ...options.extraAttrs,
   });
   btn.type = 'button';
-  if (options.disabled) {
-    btn.disabled = true;
-  }
+  btn.disabled = Boolean(options.disabled);
   if (options.title) {
     btn.title = options.title;
   }

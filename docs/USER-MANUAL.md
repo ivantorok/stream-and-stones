@@ -52,12 +52,12 @@ You see one card at a time so you never feel overwhelmed by a wall of tasks:
 ### Phase 3: Agenda (Stream & Stones)
 
 Your day calculates itself automatically from the current clock:
-- Each Agenda row keeps visual noise minimal by showing only its **start time** (`HH:MM`) alongside its duration badge (`30m`), keeping narrow screens clean. Selecting any task in Agenda or the Later drawer wraps its full title across lines so long task titles remain completely readable without ellipsis truncation.
-- **Liquid tasks** queue up one after another starting from `now()`.
-- Click **◆** (or press `s`) to anchor a task as a **`[STONE]`** right at its current timeline position (`slot.start`), or press `s` again to turn it back to Liquid. Click the task's time badge (or press `S`) and enter `HH:MM` (like `18:00`) to set or reschedule a Stone's exact time.
+- Each Agenda row keeps visual noise minimal by showing only its **start time** (`HH:MM`) alongside its human-friendly duration badge (`30m`, `1h 15m`, `2h`), keeping narrow screens clean. Selecting any task in Agenda or the Later drawer wraps its full title across lines so long task titles remain completely readable without ellipsis truncation.
+- **Liquid tasks** queue up one after another starting from `now()`. Tasks placed after an active **`[STONE]`** in the Agenda sequence flow naturally after that Stone finishes, preventing post-event tasks from prematurely filling pre-event gaps.
+- Click **◆** (or press `s`) to anchor a task as a **`[STONE]`** right at its current timeline position (`slot.start`), or press `s` again to turn it back to Liquid. Click the task's time badge (or press `S`) and enter any time format (`18:00`, military `1800` or `930`, dot/comma `14.30`, hour `14h`, or 12-hour `5pm` / `9:30am`) to set or reschedule a Stone's exact time.
 - When the next liquid task doesn't fit before a Stone, it **jumps the entire Stone intact**, leaving a dashed **`Ghost`** gap you can fill with one click.
 - Use **−** / **+** to adjust duration along the human-friendly scale (`1, 2, 5, 10, 15, 20, 25, 30, 45, 50m`, then `1h, 1.5h, 2h, 3h, 4h, 5h`).
-- Use **↑** / **↓** (or `K` / `J` in TUI) to reorder liquid tasks.
+- Use **↑** / **↓** (or `K` / `J` in TUI) to reorder liquid tasks up or down — including across Stone boundaries so you can decide whether a task flows before or after a fixed commitment.
 - Click **✓** (or press `x` / `Space`) to mark a task done — completed tasks stay visible in place in the Agenda with **dimmed / italic / strikethrough** styling and their effective timeline duration collapsed to **`0m`** (preserving their saved & rollup durations in the `.md` file, and automatically syncing any `- [ ] [[...]]` ↔ `- [x] [[...]]` checkboxes in referencing parent task notes). Click **✓** (or press `x`) again to reopen a completed task, or press **`X`** (or run **Clear completed (done) tasks from Agenda**) to clear completed tasks from the Agenda view.
 - Click **↳** (or press `O` / `>`) on any task to open its direct `[[wikilinks]]` (including body checkbox links like `- [ ] [[Task Title]]`) as a nested single-layer **Sub-Agenda** with a breadcrumb trail (`Agenda › Parent › Child`), and click **← Back** (or press `<` / `Backspace` / `Esc`) to return with your cursor restored on the parent task.
 - Press **`E`** (or run **Export Agenda to standalone Markdown file**) to save the current Agenda or Sub-Agenda to `agenda-YYYY-MM-DD.md`.
@@ -133,9 +133,9 @@ npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
 | **Triage** | `A` / `a` / `r` / `o` / `O` (`>`) | Accept All / Add next in queue / Rename card / Open `.md` / Open as sub-agenda |
 | **Agenda** | `j` / `k` / `g` / `G` / `^d` / `^u` | Move selection down / up / top / bottom / half-page |
 | **Agenda** | `a` | Quick-add directly below cursor (or add subtask inside a sub-agenda) |
-| **Agenda** | `J` / `K` (`Shift+↓` / `↑`) | Reorder selected liquid task down / up |
+| **Agenda** | `J` / `K` (`Shift+↓` / `↑`) | Reorder selected liquid task down / up (across Stones) |
 | **Agenda** | `+` / `-` (or `]` / `[`) | Step duration up / down |
-| **Agenda** | `s` / `S` | Toggle `[STONE]` at current position / Set Stone time (`HH:MM`) |
+| **Agenda** | `s` / `S` | Toggle `[STONE]` at current position / Set Stone time (`18:00`, `1800`, `6pm`, `14.30`) |
 | **Agenda** | `r` / `i` / `o` | Rename task / Toggle Task Inspector / Open `.md` in `$EDITOR` |
 | **Agenda** | `O` / `>` and `<` / `Backspace` | Open task as nested Sub-Agenda / Return to parent agenda |
 | **Agenda** | `m` or `Enter` | Materialize selected Ghost gap into a task |
@@ -230,7 +230,7 @@ links:
 ## 5. Frequently Asked Questions
 
 **Q: Why didn't my 5-minute task jump into the 7-minute Ghost gap before my meeting?**
-By design! Stream & Stones enforces **Strict Liquid Order** — tasks never reorder themselves behind your back. If you want that 5-minute task before your meeting, move it up explicitly (`↑` / `K`) or click the Ghost gap to materialize a quick task there.
+By design! Stream & Stones enforces **Strict Liquid Order** — tasks never reorder themselves behind your back. Tasks placed after a Stone also wait for that Stone to complete. If you want that 5-minute task before your meeting, move it up explicitly across the Stone (`↑` / `K`) or click the Ghost gap to materialize a quick task there.
 
 **Q: Will Ghost gaps clutter my folder with empty files?**
 No. Ghosts exist purely in memory while the gap exists. A `.md` file is only created if you explicitly click/materialize the Ghost.

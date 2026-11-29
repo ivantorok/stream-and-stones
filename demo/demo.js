@@ -7413,9 +7413,7 @@
       ...options.extraAttrs
     });
     btn.type = "button";
-    if (options.disabled) {
-      btn.disabled = true;
-    }
+    btn.disabled = Boolean(options.disabled);
     if (options.title) {
       btn.title = options.title;
     }
@@ -8308,13 +8306,9 @@
     }
     const list = host.el("div", "sns-timeline-list", void 0, { "data-role": "timeline-list" });
     const nowOrderSet = new Set(host.viewModel.engine.state.nowOrder);
-    let totalLiquids = 0;
-    for (const slot of snapshot.timeline) {
-      if (slot.kind === "task" && !slot.anchored) {
-        totalLiquids++;
-      }
-    }
-    let liquidIdx = 0;
+    const isSubAgenda = Boolean(snapshot.activeSubAgendaParentId);
+    const subParentId = snapshot.activeSubAgendaParentId;
+    const engineState = host.viewModel.engine.state;
     for (let i = 0; i < snapshot.timeline.length; i++) {
       const slot = snapshot.timeline[i];
       const isSelected = !host.laterDrawerOpen && i === host.selectedIndex;
@@ -8322,17 +8316,18 @@
       if (slot.kind === "ghost") {
         cardEl = renderGhostCard(host, slot, i, isSelected, focusTargets);
       } else {
-        const liquidPos = slot.anchored ? -1 : liquidIdx++;
+        const canMoveUp = !slot.anchored && (isSubAgenda && subParentId ? canReorderSubAgendaLiquidTask(engineState, subParentId, slot.task.id, -1) : canReorderLiquidTask(engineState, slot.task.id, -1));
+        const canMoveDown = !slot.anchored && (isSubAgenda && subParentId ? canReorderSubAgendaLiquidTask(engineState, subParentId, slot.task.id, 1) : canReorderLiquidTask(engineState, slot.task.id, 1));
         cardEl = renderTaskCard(
           host,
           slot,
           i,
           isSelected,
           {
-            canMoveUp: liquidPos > 0,
-            canMoveDown: liquidPos !== -1 && liquidPos < totalLiquids - 1,
+            canMoveUp,
+            canMoveDown,
             inRootNowOrder: nowOrderSet.has(slot.task.id),
-            isSubAgenda: Boolean(snapshot.activeSubAgendaParentId)
+            isSubAgenda
           },
           focusTargets
         );

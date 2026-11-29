@@ -3445,4 +3445,103 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('enables move-up and move-down buttons across stone boundaries in Agenda and Sub-Agenda (112)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const now = at(9, 0);
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => now,
+      idGenerator: (() => {
+        let n = 0;
+        return () => `t112-${++n}`;
+      })(),
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // Seed 3 tasks: Task A (liquid), Meeting Stone (stone at 10:30), Task C (liquid)
+    await controller.viewModel.submitDumpLine('Task A');
+    await controller.viewModel.submitDumpLine('Meeting Stone');
+    await controller.viewModel.submitDumpLine('Task C');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await controller.viewModel.anchorStone('t112-2', '10:30', now);
+    await flushMicrotasks();
+
+    expect(controller.viewModel.engine.state.nowOrder).toEqual(['t112-1', 't112-2', 't112-3']);
+
+    // Find move-up and move-down buttons on Task C (t112-3, positioned after Meeting Stone)
+    const task3MoveUp = container.queryOne(
+      (el) =>
+        el.getAttribute('data-action') === 'move-up' &&
+        el.getAttribute('data-task-id') === 't112-3',
+    );
+    expect(task3MoveUp).toBeDefined();
+    // In card 112, moving up across the stone boundary is enabled!
+    expect(task3MoveUp!.disabled).toBe(false);
+
+    // Task C is at the bottom of the Agenda, so move-down is disabled
+    const task3MoveDown = container.queryOne(
+      (el) =>
+        el.getAttribute('data-action') === 'move-down' &&
+        el.getAttribute('data-task-id') === 't112-3',
+    );
+    expect(task3MoveDown).toBeDefined();
+    expect(task3MoveDown!.disabled).toBe(true);
+
+    // Click move-up on Task C -> swaps Task C before Meeting Stone!
+    task3MoveUp!.dispatch('click', {});
+    await flushMicrotasks();
+
+    expect(controller.viewModel.engine.state.nowOrder).toEqual(['t112-1', 't112-3', 't112-2']);
+
+    // Now Task C can move down (past Meeting Stone) or move up (past Task A)
+    const task3MoveDownAfter = container.queryOne(
+      (el) =>
+        el.getAttribute('data-action') === 'move-down' &&
+        el.getAttribute('data-task-id') === 't112-3',
+    );
+    expect(task3MoveDownAfter!.disabled).toBe(false);
+
+    const task3MoveUpAfter = container.queryOne(
+      (el) =>
+        el.getAttribute('data-action') === 'move-up' &&
+        el.getAttribute('data-task-id') === 't112-3',
+    );
+    expect(task3MoveUpAfter!.disabled).toBe(false);
+
+    // Now verify Task A (t112-1): move-up is disabled (at top of nowOrder), move-down is enabled
+    const task1MoveUp = container.queryOne(
+      (el) =>
+        el.getAttribute('data-action') === 'move-up' &&
+        el.getAttribute('data-task-id') === 't112-1',
+    );
+    expect(task1MoveUp!.disabled).toBe(true);
+
+    const task1MoveDown = container.queryOne(
+      (el) =>
+        el.getAttribute('data-action') === 'move-down' &&
+        el.getAttribute('data-task-id') === 't112-1',
+    );
+    expect(task1MoveDown!.disabled).toBe(false);
+
+    // Stone itself (t112-2) does not render move-up or move-down buttons
+    const stoneMoveUp = container.queryAll(
+      (el) =>
+        el.getAttribute('data-action') === 'move-up' &&
+        el.getAttribute('data-task-id') === 't112-2',
+    );
+    expect(stoneMoveUp).toHaveLength(0);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });
