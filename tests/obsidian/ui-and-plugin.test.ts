@@ -1823,7 +1823,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(container.children[0]).toBe(agendaRootBeforeMinBound);
     expect(container.byRole('status').textContent).toBe('Already at minimum duration (1m).');
 
-    // Step up past 60m into 90m (1h 30m) and up to maximum (5h) (Card 109)
+    // Step up past 60m into 90m (1h 30m) and beyond 5h (Card 109, Card 118)
     for (let i = 0; i < 11; i++) {
       container.dispatch('keydown', { key: '+', target: container });
       await flushMicrotasks();
@@ -1833,7 +1833,17 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       container.dispatch('keydown', { key: '+', target: container });
       await flushMicrotasks();
     }
-    expect(container.byRole('status').textContent).toBe('Already at maximum duration (5h).');
+    // With uncapped stepping, 5 more presses past 90m reach 360m (6h), not max
+    expect(container.byRole('status').textContent).toBe('Duration of "Live Gap Fill" → 6h.');
+    // Continue stepping to 24h (1440m) to hit the cap
+    for (let i = 0; i < 18; i++) {
+      container.dispatch('keydown', { key: '+', target: container });
+      await flushMicrotasks();
+    }
+    expect(container.byRole('status').textContent).toBe('Duration of "Live Gap Fill" → 24h.');
+    container.dispatch('keydown', { key: '+', target: container });
+    await flushMicrotasks();
+    expect(container.byRole('status').textContent).toBe('Already at maximum duration (24h).');
 
     // 4c. Alt+1 jumps directly to Brain Dump even from inside an open inline Quick-Add input,
     //     and Undoing a phase switch back to Brain Dump focuses dump-input (not root)!

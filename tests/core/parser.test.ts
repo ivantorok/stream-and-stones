@@ -404,7 +404,7 @@ describe('Parser, serializer, IDs & duration stepping', () => {
       1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,
     ]);
     expect(stepDurationUp(30)).toBe(45);
-    expect(stepDurationUp(300)).toBe(300);
+    expect(stepDurationUp(300)).toBe(360);
     expect(stepDurationDown(30)).toBe(25);
     expect(stepDurationDown(1)).toBe(1);
   });

@@ -968,7 +968,7 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     }
     expect(controller.ui.statusMessage).toBe('Already at minimum duration (1m).');
 
-    // Stepping up past 60m into 90m (1h 30m) and up to maximum (300m / 5h) (Card 109)
+    // Stepping up past 60m into 90m (1h 30m) and beyond 5h (Card 109, Card 118)
     for (let i = 0; i < 11; i++) {
       await press(controller, { sequence: '+' });
     }
@@ -976,7 +976,16 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     for (let i = 0; i < 5; i++) {
       await press(controller, { sequence: '+' });
     }
-    expect(controller.ui.statusMessage).toBe('Already at maximum duration (5h).');
+    // With uncapped stepping, 5 more presses past 90m reach 360m (6h), not max
+    expect(controller.ui.statusMessage).toBe('Duration of "Quick Ping" → 6h.');
+    // Continue stepping to 24h (1440m) to hit the cap
+    // From 360: 18 presses of +60 → 1440m (24h), then one more press to trigger the bounds message
+    for (let i = 0; i < 18; i++) {
+      await press(controller, { sequence: '+' });
+    }
+    expect(controller.ui.statusMessage).toBe('Duration of "Quick Ping" → 24h.');
+    await press(controller, { sequence: '+' });
+    expect(controller.ui.statusMessage).toBe('Already at maximum duration (24h).');
   });
 
   it('supports Alt+1/2/3 from inline prompts, Undo-to-Dump Insert restore, scrollable narrow Help, Ghost hints, and Triage rollup badges', async () => {

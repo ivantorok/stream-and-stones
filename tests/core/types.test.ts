@@ -133,9 +133,22 @@ describe('core/types.ts — Core Data Structures, Stepping, and Identifiers', ()
     });
 
     it('clamps at the maximum scale boundary (300m / 5 hours)', () => {
-      expect(stepDurationUp(300)).toBe(300);
-      expect(stepDurationUp(350)).toBe(300);
-      expect(stepDurationUp(1000)).toBe(300);
+      expect(stepDurationUp(300)).toBe(360);
+      expect(stepDurationUp(350)).toBe(410);
+      expect(stepDurationUp(1000)).toBe(1060);
+    });
+
+    it('continues in 60-minute increments beyond the last discrete step', () => {
+      expect(stepDurationUp(300)).toBe(360);
+      expect(stepDurationUp(360)).toBe(420);
+      expect(stepDurationUp(420)).toBe(480);
+      expect(stepDurationUp(600)).toBe(660);
+      expect(stepDurationUp(1380)).toBe(1440);
+    });
+
+    it('caps at 1440 minutes (24 hours)', () => {
+      expect(stepDurationUp(1440)).toBe(1440);
+      expect(stepDurationUp(1500)).toBe(1440);
     });
 
     it('returns the first step (1m) when duration is zero or negative', () => {
@@ -169,8 +182,16 @@ describe('core/types.ts — Core Data Structures, Stepping, and Identifiers', ()
       expect(stepDurationDown(-20)).toBe(1);
     });
 
-    it('clamps to the highest scale step (300m) when current is greater than max step', () => {
-      expect(stepDurationDown(500)).toBe(300);
+    it('steps down in 60-minute increments when above the last discrete step', () => {
+      expect(stepDurationDown(500)).toBe(440);
+      expect(stepDurationDown(1440)).toBe(1380);
+      expect(stepDurationDown(660)).toBe(600);
+    });
+
+    it('transitions from overflow region back to discrete scale at boundary', () => {
+      // 360 is exactly last_step (300) + OVERFLOW_STEP (60), so it's NOT > last + overflow
+      // Falls through to the loop, finds 300 < 360, returns 300.
+      expect(stepDurationDown(360)).toBe(300);
       expect(stepDurationDown(301)).toBe(300);
     });
 

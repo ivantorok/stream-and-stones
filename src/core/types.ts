@@ -64,10 +64,18 @@ export const DEFAULT_DURATION_MINUTES = 30;
 /**
  * Discrete UX stepping scale (in minutes):
  * 1, 2, 5, 10, 15, 20, 25, 30, 45, 50 min, then 1, 1.5, 2, 3, 4, 5 hours.
+ * Beyond the last step, stepping continues in 60-minute (1-hour) increments
+ * with no upper cap (max duration clamped to 1440 by settings).
  */
 export const DURATION_STEPS_MINUTES = [
   1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,
 ] as const;
+
+/** Increment used for stepping beyond the last discrete step (60 min = 1 hour). */
+const DURATION_OVERFLOW_STEP = 60;
+
+/** Maximum duration in minutes (24 hours). */
+const MAX_DURATION_MINUTES = 1440;
 
 export function stepDurationUp(currentMinutes: number): number {
   for (const step of DURATION_STEPS_MINUTES) {
@@ -75,10 +83,21 @@ export function stepDurationUp(currentMinutes: number): number {
       return step;
     }
   }
-  return DURATION_STEPS_MINUTES[DURATION_STEPS_MINUTES.length - 1]!;
+  // Beyond the discrete scale: advance in 60-minute increments, capped at 24h.
+  const last = DURATION_STEPS_MINUTES[DURATION_STEPS_MINUTES.length - 1]!;
+  const next =
+    currentMinutes >= last
+      ? currentMinutes + DURATION_OVERFLOW_STEP
+      : last + DURATION_OVERFLOW_STEP;
+  return Math.min(next, MAX_DURATION_MINUTES);
 }
 
 export function stepDurationDown(currentMinutes: number): number {
+  const last = DURATION_STEPS_MINUTES[DURATION_STEPS_MINUTES.length - 1]!;
+  // Beyond the discrete scale: descend in 60-minute increments back to the last step.
+  if (currentMinutes > last + DURATION_OVERFLOW_STEP) {
+    return currentMinutes - DURATION_OVERFLOW_STEP;
+  }
   for (let i = DURATION_STEPS_MINUTES.length - 1; i >= 0; i--) {
     const step = DURATION_STEPS_MINUTES[i]!;
     if (step < currentMinutes) {

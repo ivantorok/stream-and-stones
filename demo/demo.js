@@ -322,15 +322,23 @@
     240,
     300
   ];
+  var DURATION_OVERFLOW_STEP = 60;
+  var MAX_DURATION_MINUTES = 1440;
   function stepDurationUp(currentMinutes) {
     for (const step of DURATION_STEPS_MINUTES) {
       if (step > currentMinutes) {
         return step;
       }
     }
-    return DURATION_STEPS_MINUTES[DURATION_STEPS_MINUTES.length - 1];
+    const last = DURATION_STEPS_MINUTES[DURATION_STEPS_MINUTES.length - 1];
+    const next = currentMinutes >= last ? currentMinutes + DURATION_OVERFLOW_STEP : last + DURATION_OVERFLOW_STEP;
+    return Math.min(next, MAX_DURATION_MINUTES);
   }
   function stepDurationDown(currentMinutes) {
+    const last = DURATION_STEPS_MINUTES[DURATION_STEPS_MINUTES.length - 1];
+    if (currentMinutes > last + DURATION_OVERFLOW_STEP) {
+      return currentMinutes - DURATION_OVERFLOW_STEP;
+    }
     for (let i = DURATION_STEPS_MINUTES.length - 1; i >= 0; i--) {
       const step = DURATION_STEPS_MINUTES[i];
       if (step < currentMinutes) {

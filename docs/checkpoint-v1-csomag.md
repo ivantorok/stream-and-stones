@@ -77,7 +77,7 @@ links: []                         # A törzsből kinyert wikilinkek deduplikált
 
 ### 2.4 Időtartam (Duration) és Gráfbejárási (Rollup) Szabályok
 - **Alapértelmezett és minimum mentett időtartam:** Konfigurálható (`defaultDurationMinutes`, alapértelmezett `30` perc, megengedett tartomány `1–1440` perc, `048`). Minden feladat fájlban tárolt `duration` mezője szigorúan **`>= 1` perc** (`parseTaskMarkdown` elutasítja a `< 1` értékeket, `normalizeDuration` pedig `< 1` esetén `DEFAULT_DURATION_MINUTES`-re áll vissza, `061`); a `0m` effektív idővonal-hossz kizárólag az Agenda nézetben lévő `status: done` feladatok sajátja (`060`).
-- **Léptetési skála (UX):** Diszkrét ugrások (`DURATION_STEPS_MINUTES`): `1, 2, 5, 10, 15, 20, 25, 30, 45, 50` perc, majd `60, 90, 120, 180, 240, 300` perc (`1, 1.5, 2, 3, 4, 5` óra).
+- **Léptetési skála (UX):** Diszkrét ugrások (`DURATION_STEPS_MINUTES`): `1, 2, 5, 10, 15, 20, 25, 30, 45, 50` perc, majd `60, 90, 120, 180, 240, 300` perc (`1, 1.5, 2, 3, 4, 5` óra), efelett pedig `60` perces (`1` órás) lépésekben folytatódik egészen a `1440` perces (`24` órás) felső korlátig (`118`).
 - **Emberbarát időtartam-megjelenítés (`formatDuration`, `formatDurationBadge`, `109`):** A 60 perc alatti vagy azzal egyenlő időtartamok percként jelennek meg (`Nm`, pl. `1m`, `30m`, `60m`), míg a 60 perc felettiek óra-perc bontásban (`Xh Ym`, pl. `1h 30m`, illetve egész óránál `Xh`, pl. `2h`, `4h`, `5h`) a Core idővonal/badge kimeneteken, Obsidian nézetekben, TUI-ban és böngészős demóban.
 - **Rollup Sum (`calculateRollupSummary`, `calculateRollupDuration`, `getReachableTodoDescendants`):**
   - Dinamikusan, egymenetes queue-alapú BFS bejárással számított érték (`038`, `041`), **soha nem mentjük fájlba**.
