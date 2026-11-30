@@ -281,16 +281,16 @@ describe('src/core/graph.ts — BFS Graph Walker, Link Resolution & O(N) Indexin
       expect(getReachableTodoDescendants('missing', [])).toEqual([]);
     });
 
-    it('normalizes invalid or sub-minute durations using normalizeDuration (fallback to DEFAULT_DURATION_MINUTES)', () => {
+    it('preserves 0m durations and normalizes negative durations using normalizeDuration', () => {
       const tasks = [
         makeTask({ id: 'root', duration: 0, links: ['child1', 'child2'] }),
         makeTask({ id: 'child1', duration: -10, links: [] }),
         makeTask({ id: 'child2', duration: 20, links: [] }),
       ];
 
-      // root (clamped 0 -> DEFAULT_DURATION_MINUTES=30) + child1 (clamped -10 -> 30) + child2 (20) = 80m
+      // root (0m) + child1 (clamped -10 -> 30) + child2 (20) = 50m
       const summary = calculateRollupSummary('root', tasks);
-      expect(summary.rollupMinutes).toBe(80);
+      expect(summary.rollupMinutes).toBe(50);
       expect(summary.linkedTodoCount).toBe(2);
       expect(summary.descendants).toEqual(['child1', 'child2']);
     });

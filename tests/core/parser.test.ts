@@ -271,10 +271,11 @@ describe('Parser, serializer, IDs & duration stepping', () => {
     expect(parsedEmpty.anchored).toBe(false);
     expect(parsedEmpty.duration).toBe(30);
 
-    // Invalid non-null values (including 0 or negative duration) are strictly rejected
-    expect(() =>
-      parseTaskMarkdown(md.replace('duration: null', 'duration: 0')),
-    ).toThrow(/duration/i);
+    // 0m duration is accepted as a valid non-negative duration
+    const parsedZero = parseTaskMarkdown(md.replace('duration: null', 'duration: 0'));
+    expect(parsedZero.duration).toBe(0);
+
+    // Invalid non-null values (negative duration or invalid boolean) are strictly rejected
     expect(() =>
       parseTaskMarkdown(md.replace('duration: null', 'duration: -5')),
     ).toThrow(/duration/i);
@@ -401,12 +402,14 @@ describe('Parser, serializer, IDs & duration stepping', () => {
 
   it('follows the exact Checkpoint v1 UX duration stepping scale', () => {
     expect([...DURATION_STEPS_MINUTES]).toEqual([
-      1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,
+      0, 1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,
     ]);
+    expect(stepDurationUp(0)).toBe(1);
     expect(stepDurationUp(30)).toBe(45);
     expect(stepDurationUp(300)).toBe(360);
     expect(stepDurationDown(30)).toBe(25);
-    expect(stepDurationDown(1)).toBe(1);
+    expect(stepDurationDown(1)).toBe(0);
+    expect(stepDurationDown(0)).toBe(0);
   });
 
   it('ignores wikilinks inside fenced code blocks (``` and ~~~) in extractWikilinks and parseTaskMarkdown (079)', () => {
@@ -864,7 +867,7 @@ describe('src/core/parser.ts direct pure unit tests', () => {
       expect(() => parseTaskMarkdown(invalidIso)).toThrow(/valid ISO timestamp/i);
     });
 
-    it('throws when duration is not a positive number >= 1', () => {
+    it('accepts duration: 0 and throws when duration is negative or non-finite', () => {
       const zeroDuration = [
         '---',
         'id: "t1"',
@@ -874,7 +877,18 @@ describe('src/core/parser.ts direct pure unit tests', () => {
         '---',
         '# T1',
       ].join('\n');
-      expect(() => parseTaskMarkdown(zeroDuration)).toThrow(/duration.*must be a positive number/i);
+      expect(parseTaskMarkdown(zeroDuration).duration).toBe(0);
+
+      const negativeDuration = [
+        '---',
+        'id: "t1"',
+        'title: "T1"',
+        'status: todo',
+        'duration: -1',
+        '---',
+        '# T1',
+      ].join('\n');
+      expect(() => parseTaskMarkdown(negativeDuration)).toThrow(/duration.*must be a non-negative number/i);
 
       const nonFiniteDuration = [
         '---',
@@ -885,7 +899,7 @@ describe('src/core/parser.ts direct pure unit tests', () => {
         '---',
         '# T1',
       ].join('\n');
-      expect(() => parseTaskMarkdown(nonFiniteDuration)).toThrow(/duration.*must be a positive number/i);
+      expect(() => parseTaskMarkdown(nonFiniteDuration)).toThrow(/duration.*must be a non-negative number/i);
     });
 
     it('throws when anchored is not a valid boolean', () => {

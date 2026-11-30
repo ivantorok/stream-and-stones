@@ -824,5 +824,32 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
         ].join('\n'),
       );
     });
+
+    it('keeps active (todo) 0m liquid tasks and 0m stones visible in Agenda without spurious Ghosts', () => {
+      const tasks: TaskNode[] = [
+        makeTask({ id: 'zero-liquid', title: 'Zero Ping', duration: 0 }),
+        makeTask({ id: 'normal-liquid', title: 'Deep Work', duration: 30 }),
+        makeTask({
+          id: 'zero-stone',
+          title: 'Exact Milestone',
+          anchored: true,
+          due: isoLocal(11, 0),
+          duration: 0,
+        }),
+        makeTask({ id: 'after-stone', title: 'Follow Up', duration: 15 }),
+      ];
+
+      const slots = calculateTimeline(tasks, at(10, 0));
+
+      expect(formatTimeline(slots)).toBe(
+        [
+          '10:00 - 10:00 [TASK] Zero Ping (0m)',
+          '10:00 - 10:30 [TASK] Deep Work (30m)',
+          '10:30 - 11:00 [GHOST] Ghost (30m)',
+          '11:00 - 11:00 [TASK] [STONE] Exact Milestone (0m)',
+          '11:00 - 11:15 [TASK] Follow Up (15m)',
+        ].join('\n'),
+      );
+    });
   });
 });

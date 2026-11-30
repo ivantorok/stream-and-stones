@@ -114,12 +114,12 @@ describe('core/types.ts — Core Data Structures, Stepping, and Identifiers', ()
       expect(DEFAULT_DURATION_MINUTES).toBe(30);
     });
 
-    it('defines exactly the 16 Checkpoint v1 discrete stepping values in ascending order', () => {
+    it('defines exactly the 17 discrete stepping values in ascending order starting at 0m', () => {
       const expected = [
-        1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,
+        0, 1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,
       ];
       expect([...DURATION_STEPS_MINUTES]).toEqual(expected);
-      expect(DURATION_STEPS_MINUTES.length).toBe(16);
+      expect(DURATION_STEPS_MINUTES.length).toBe(17);
     });
   });
 
@@ -151,9 +151,9 @@ describe('core/types.ts — Core Data Structures, Stepping, and Identifiers', ()
       expect(stepDurationUp(1500)).toBe(1440);
     });
 
-    it('returns the first step (1m) when duration is zero or negative', () => {
+    it('steps up from 0m to 1m and returns the first step (0m) when duration is negative', () => {
       expect(stepDurationUp(0)).toBe(1);
-      expect(stepDurationUp(-15)).toBe(1);
+      expect(stepDurationUp(-15)).toBe(0);
     });
 
     it('selects the next highest step for arbitrary non-standard durations', () => {
@@ -176,10 +176,10 @@ describe('core/types.ts — Core Data Structures, Stepping, and Identifiers', ()
       }
     });
 
-    it('clamps at the minimum scale boundary (1m)', () => {
-      expect(stepDurationDown(1)).toBe(1);
-      expect(stepDurationDown(0)).toBe(1);
-      expect(stepDurationDown(-20)).toBe(1);
+    it('clamps at the minimum scale boundary (0m)', () => {
+      expect(stepDurationDown(1)).toBe(0);
+      expect(stepDurationDown(0)).toBe(0);
+      expect(stepDurationDown(-20)).toBe(0);
     });
 
     it('steps down in 60-minute increments when above the last discrete step', () => {
@@ -327,17 +327,17 @@ describe('core/types.ts — Core Data Structures, Stepping, and Identifiers', ()
   });
 
   describe('normalizeDuration', () => {
-    it('returns DEFAULT_DURATION_MINUTES (30) for undefined, non-finite, zero, or negative numbers', () => {
+    it('returns DEFAULT_DURATION_MINUTES (30) for undefined, non-finite, or negative numbers', () => {
       expect(normalizeDuration(undefined)).toBe(DEFAULT_DURATION_MINUTES);
       expect(normalizeDuration(NaN)).toBe(DEFAULT_DURATION_MINUTES);
       expect(normalizeDuration(Infinity)).toBe(DEFAULT_DURATION_MINUTES);
       expect(normalizeDuration(-Infinity)).toBe(DEFAULT_DURATION_MINUTES);
-      expect(normalizeDuration(0)).toBe(DEFAULT_DURATION_MINUTES);
       expect(normalizeDuration(-10)).toBe(DEFAULT_DURATION_MINUTES);
-      expect(normalizeDuration(0.5)).toBe(DEFAULT_DURATION_MINUTES);
     });
 
-    it('returns the exact duration for valid positive finite numbers >= 1', () => {
+    it('returns the exact duration for valid non-negative finite numbers >= 0', () => {
+      expect(normalizeDuration(0)).toBe(0);
+      expect(normalizeDuration(0.5)).toBe(0.5);
       expect(normalizeDuration(1)).toBe(1);
       expect(normalizeDuration(5)).toBe(5);
       expect(normalizeDuration(15)).toBe(15);

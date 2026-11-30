@@ -1756,7 +1756,7 @@ export class CoreStateMachine {
     const id = this.allocateUniqueId(title, timestamp);
     const body = `# ${title}\n`;
     const duration =
-      options.duration !== undefined && Number.isFinite(options.duration) && options.duration >= 1
+      options.duration !== undefined && Number.isFinite(options.duration) && options.duration >= 0
         ? Math.round(options.duration)
         : this._defaultDurationMinutes;
     const child: TaskNode = {

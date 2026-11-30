@@ -523,8 +523,8 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
     const lowerDuration = rawDuration.toLowerCase();
     if (rawDuration.length > 0 && lowerDuration !== 'null' && lowerDuration !== '~') {
       const parsedDuration = Number(rawDuration);
-      if (!Number.isFinite(parsedDuration) || parsedDuration < 1) {
-        throw new Error(`Frontmatter field "duration" must be a positive number (>= 1), got "${fields.duration}".`);
+      if (!Number.isFinite(parsedDuration) || parsedDuration < 0) {
+        throw new Error(`Frontmatter field "duration" must be a non-negative number (>= 0), got "${fields.duration}".`);
       }
       duration = parsedDuration;
     }
@@ -644,13 +644,13 @@ export function parseSemiPreparedTaskMarkdown(
   let duration =
     options.defaultDurationMinutes !== undefined &&
     Number.isFinite(options.defaultDurationMinutes) &&
-    options.defaultDurationMinutes >= 1
+    options.defaultDurationMinutes >= 0
       ? Math.round(options.defaultDurationMinutes)
       : DEFAULT_DURATION_MINUTES;
   if (typeof fields.duration === 'string' && fields.duration.length > 0) {
     const rawDuration = unquoteYamlString(fields.duration);
     const parsedDuration = Number(rawDuration);
-    if (Number.isFinite(parsedDuration) && parsedDuration >= 1) {
+    if (Number.isFinite(parsedDuration) && parsedDuration >= 0) {
       duration = Math.round(parsedDuration);
     }
   }

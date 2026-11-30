@@ -1811,20 +1811,20 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       expect(filledSlot.rollupDurationMinutes).toBe(5);
     }
 
-    // 4b. Stepping duration down to 1m and pressing '-' again reports truthful bound status IN-PLACE (zero DOM rebuild!)
-    for (let i = 0; i < 2; i++) {
+    // 4b. Stepping duration down to 0m and pressing '-' again reports truthful bound status IN-PLACE (zero DOM rebuild!)
+    for (let i = 0; i < 3; i++) {
       container.dispatch('keydown', { key: '-', target: container });
       await flushMicrotasks();
     }
-    expect(controller.engine.state.tasks[filledSlot!.kind === 'task' ? filledSlot!.task.id : '']?.duration).toBe(1);
+    expect(controller.engine.state.tasks[filledSlot!.kind === 'task' ? filledSlot!.task.id : '']?.duration).toBe(0);
     const agendaRootBeforeMinBound = container.children[0];
     container.dispatch('keydown', { key: '-', target: container });
     await flushMicrotasks();
     expect(container.children[0]).toBe(agendaRootBeforeMinBound);
-    expect(container.byRole('status').textContent).toBe('Already at minimum duration (1m).');
+    expect(container.byRole('status').textContent).toBe('Already at minimum duration (0m).');
 
     // Step up past 60m into 90m (1h 30m) and beyond 5h (Card 109, Card 118)
-    for (let i = 0; i < 11; i++) {
+    for (let i = 0; i < 12; i++) {
       container.dispatch('keydown', { key: '+', target: container });
       await flushMicrotasks();
     }
@@ -2236,16 +2236,16 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     await flushMicrotasks();
     expect(controller.engine.state.tasks[firstId]?.anchored).toBe(false);
 
-    // Step duration down to 1m, then press '-' again at boundary -> root DOM node must NOT rebuild
-    for (let i = 0; i < 8; i++) {
+    // Step duration down to 0m, then press '-' again at boundary -> root DOM node must NOT rebuild
+    for (let i = 0; i < 9; i++) {
       await controller.viewModel.stepDuration(firstId, 'down');
     }
-    expect(controller.engine.state.tasks[firstId]?.duration).toBe(1);
+    expect(controller.engine.state.tasks[firstId]?.duration).toBe(0);
     const triageRootAtMin = container.children[0];
     container.dispatch('keydown', { key: '-', target: container });
     await flushMicrotasks();
     expect(container.children[0]).toBe(triageRootAtMin);
-    expect(container.byRole('status').textContent).toContain('Already at minimum duration (1m)');
+    expect(container.byRole('status').textContent).toContain('Already at minimum duration (0m)');
 
     // 3. Committed mobile swipe glides card off-axis (no snap-back to transform='' before re-render!)
     const swipeCard = container.byRole('triage-card');

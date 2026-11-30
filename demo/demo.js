@@ -305,6 +305,7 @@
   }
   var DEFAULT_DURATION_MINUTES = 30;
   var DURATION_STEPS_MINUTES = [
+    0,
     1,
     2,
     5,
@@ -379,7 +380,7 @@
     return taskId.endsWith(".md") ? taskId : `${taskId}.md`;
   }
   function normalizeDuration(duration) {
-    if (duration === void 0 || !Number.isFinite(duration) || duration < 1) {
+    if (duration === void 0 || !Number.isFinite(duration) || duration < 0) {
       return DEFAULT_DURATION_MINUTES;
     }
     return duration;
@@ -976,8 +977,8 @@
       const lowerDuration = rawDuration.toLowerCase();
       if (rawDuration.length > 0 && lowerDuration !== "null" && lowerDuration !== "~") {
         const parsedDuration = Number(rawDuration);
-        if (!Number.isFinite(parsedDuration) || parsedDuration < 1) {
-          throw new Error(`Frontmatter field "duration" must be a positive number (>= 1), got "${fields.duration}".`);
+        if (!Number.isFinite(parsedDuration) || parsedDuration < 0) {
+          throw new Error(`Frontmatter field "duration" must be a non-negative number (>= 0), got "${fields.duration}".`);
         }
         duration = parsedDuration;
       }
@@ -1059,11 +1060,11 @@
     } catch {
       status = options.defaultStatus ?? "todo";
     }
-    let duration = options.defaultDurationMinutes !== void 0 && Number.isFinite(options.defaultDurationMinutes) && options.defaultDurationMinutes >= 1 ? Math.round(options.defaultDurationMinutes) : DEFAULT_DURATION_MINUTES;
+    let duration = options.defaultDurationMinutes !== void 0 && Number.isFinite(options.defaultDurationMinutes) && options.defaultDurationMinutes >= 0 ? Math.round(options.defaultDurationMinutes) : DEFAULT_DURATION_MINUTES;
     if (typeof fields.duration === "string" && fields.duration.length > 0) {
       const rawDuration = unquoteYamlString(fields.duration);
       const parsedDuration = Number(rawDuration);
-      if (Number.isFinite(parsedDuration) && parsedDuration >= 1) {
+      if (Number.isFinite(parsedDuration) && parsedDuration >= 0) {
         duration = Math.round(parsedDuration);
       }
     }
@@ -1569,7 +1570,7 @@
     const skippedProseUnresolved = /* @__PURE__ */ new Set();
     const unresolvedLinks = [];
     const seenUnresolved = /* @__PURE__ */ new Set();
-    const defaultDuration = options.defaultDurationMinutes !== void 0 && Number.isFinite(options.defaultDurationMinutes) && options.defaultDurationMinutes >= 1 ? Math.round(options.defaultDurationMinutes) : DEFAULT_DURATION_MINUTES;
+    const defaultDuration = options.defaultDurationMinutes !== void 0 && Number.isFinite(options.defaultDurationMinutes) && options.defaultDurationMinutes >= 0 ? Math.round(options.defaultDurationMinutes) : DEFAULT_DURATION_MINUTES;
     const addHeadLink = (rawLink, resolvedTaskId) => {
       if (resolvedTaskId) {
         if (options.excludeTaskId && resolvedTaskId === options.excludeTaskId) {
@@ -4554,7 +4555,7 @@
       const id = this.allocateUniqueId(title, timestamp);
       const body = `# ${title}
 `;
-      const duration = options.duration !== void 0 && Number.isFinite(options.duration) && options.duration >= 1 ? Math.round(options.duration) : this._defaultDurationMinutes;
+      const duration = options.duration !== void 0 && Number.isFinite(options.duration) && options.duration >= 0 ? Math.round(options.duration) : this._defaultDurationMinutes;
       const child = {
         id,
         title,

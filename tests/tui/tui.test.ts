@@ -962,14 +962,14 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(controller.ui.inputMode.kind === 'rename' ? controller.ui.inputMode.buffer : '').toBe('Quick');
     await press(controller, { name: 'escape' });
 
-    // Stepping down to minimum (1m) and pressing '-' again reports truthful bound message
+    // Stepping down to minimum (0m) and pressing '-' again reports truthful bound message
     for (let i = 0; i < 4; i++) {
       await press(controller, { sequence: '-' });
     }
-    expect(controller.ui.statusMessage).toBe('Already at minimum duration (1m).');
+    expect(controller.ui.statusMessage).toBe('Already at minimum duration (0m).');
 
     // Stepping up past 60m into 90m (1h 30m) and beyond 5h (Card 109, Card 118)
-    for (let i = 0; i < 11; i++) {
+    for (let i = 0; i < 12; i++) {
       await press(controller, { sequence: '+' });
     }
     expect(controller.ui.statusMessage).toBe('Duration of "Quick Ping" → 1h 30m.');

@@ -63,12 +63,12 @@ export const DEFAULT_DURATION_MINUTES = 30;
 
 /**
  * Discrete UX stepping scale (in minutes):
- * 1, 2, 5, 10, 15, 20, 25, 30, 45, 50 min, then 1, 1.5, 2, 3, 4, 5 hours.
+ * 0, 1, 2, 5, 10, 15, 20, 25, 30, 45, 50 min, then 1, 1.5, 2, 3, 4, 5 hours.
  * Beyond the last step, stepping continues in 60-minute (1-hour) increments
- * with no upper cap (max duration clamped to 1440 by settings).
+ * up to 24 hours (1440 min).
  */
 export const DURATION_STEPS_MINUTES = [
-  1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,
+  0, 1, 2, 5, 10, 15, 20, 25, 30, 45, 50, 60, 90, 120, 180, 240, 300,
 ] as const;
 
 /** Increment used for stepping beyond the last discrete step (60 min = 1 hour). */
@@ -168,7 +168,7 @@ export function toFilename(taskId: string): string {
 }
 
 export function normalizeDuration(duration: number | undefined): number {
-  if (duration === undefined || !Number.isFinite(duration) || duration < 1) {
+  if (duration === undefined || !Number.isFinite(duration) || duration < 0) {
     return DEFAULT_DURATION_MINUTES;
   }
   return duration;

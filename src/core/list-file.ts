@@ -675,7 +675,7 @@ export function digestMarkdownForTasks(
   const defaultDuration =
     options.defaultDurationMinutes !== undefined &&
     Number.isFinite(options.defaultDurationMinutes) &&
-    options.defaultDurationMinutes >= 1
+    options.defaultDurationMinutes >= 0
       ? Math.round(options.defaultDurationMinutes)
       : DEFAULT_DURATION_MINUTES;
 
