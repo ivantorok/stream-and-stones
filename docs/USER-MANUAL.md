@@ -159,8 +159,9 @@ node dist/tui/cli.js ./tasks --dump-timeline --json
 node dist/tui/cli.js ./tasks --input ./sprint-plan.md --phase agenda
 node dist/tui/cli.js ./tasks --export-agenda ./agenda-today.md
 
-# Initialize or inspect custom TUI JSON settings (keybindings, default duration, folders):
+# Initialize, load, or inspect custom TUI JSON settings (keybindings, default duration, folders):
 node dist/tui/cli.js --init-settings
+node dist/tui/cli.js ./tasks --config ./stream-and-stones.settings.json
 node dist/tui/cli.js ./tasks --show-settings
 ```
 
