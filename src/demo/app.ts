@@ -278,6 +278,14 @@ async function bootstrap(): Promise<void> {
         selectedFilePath = repo.getTaskPath(taskId);
         renderVaultInspector(true);
       },
+      onOpenFile: (vaultPath: string) => {
+        const files = vault.getMarkdownFiles();
+        const exact = files.find((f) => f.path === vaultPath);
+        const bySuffix =
+          exact ?? files.find((f) => f.path.endsWith(`/${vaultPath}`) || f.name === vaultPath);
+        selectedFilePath = bySuffix?.path ?? vaultPath;
+        renderVaultInspector(true);
+      },
       onShowTaskMenu: (_task: unknown, pos?: { x: number; y: number }, actions?: readonly TaskMenuAction[]) => {
         showDemoTaskMenu(pos, actions);
       },

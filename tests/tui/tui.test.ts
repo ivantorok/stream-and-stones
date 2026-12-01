@@ -2269,4 +2269,29 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       expect(tl.startsWith(' ')).toBe(true);
     }
   });
+
+  it('card 121: TUI wraps long status messages across multiple footer lines instead of truncating', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo);
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    controller.ui.statusMessage =
+      'Replaced Agenda with 10 item(s) (snapshot saved to StreamAgenda-2026-11-30-1659.md).';
+
+    const rendered = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        false,
+        false,
+        { cols: 50, rows: 24 },
+      ),
+    );
+
+    expect(rendered).toContain('Replaced Agenda with 10 item(s)');
+    expect(rendered).toContain('StreamAgenda-2026-11-30-1659.md).');
+    expect(rendered).not.toContain('StreamA…');
+  });
 });

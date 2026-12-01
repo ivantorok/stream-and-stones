@@ -125,6 +125,8 @@ export interface RendererHost {
   readonly mouse: MouseControlSettings;
   readonly mobile: MobileGestureSettings;
   readonly onOpenTask?: (taskId: string) => void | Promise<void>;
+  /** Opens any Vault Markdown file path (e.g. snapshots, exports, or task notes). */
+  readonly onOpenFile?: (vaultPath: string) => void | Promise<void>;
   readonly onExportAgenda?: () => void | Promise<unknown>;
   /** Opens a Vault Markdown file picker and loads the chosen file into Triage or Agenda. */
   readonly onLoadFile?: (targetPhase: 'triage' | 'agenda') => void | Promise<unknown>;

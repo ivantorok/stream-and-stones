@@ -73,6 +73,7 @@ export interface StreamAndStonesRendererOptions {
   readonly mouse?: Partial<MouseControlSettings>;
   readonly mobile?: Partial<MobileGestureSettings>;
   readonly onOpenTask?: (taskId: string) => void | Promise<void>;
+  readonly onOpenFile?: (vaultPath: string) => void | Promise<void>;
   readonly onExportAgenda?: () => void | Promise<unknown>;
   readonly onLoadFile?: (targetPhase: 'triage' | 'agenda') => void | Promise<unknown>;
   readonly onShowTaskMenu?: (
@@ -98,6 +99,7 @@ export class StreamAndStonesViewRenderer {
   private mouse: MouseControlSettings;
   private mobile: MobileGestureSettings;
   private onOpenTask?: (taskId: string) => void | Promise<void>;
+  private onOpenFile?: (vaultPath: string) => void | Promise<void>;
   private onExportAgenda?: () => void | Promise<unknown>;
   private onLoadFile?: StreamAndStonesRendererOptions['onLoadFile'];
   private onShowTaskMenu?: StreamAndStonesRendererOptions['onShowTaskMenu'];
@@ -157,6 +159,7 @@ export class StreamAndStonesViewRenderer {
       : DEFAULT_KEYBINDINGS;
     this.mouse = sanitizeMouseControls(options.mouse, DEFAULT_MOUSE_CONTROLS);
     this.onOpenTask = options.onOpenTask;
+    this.onOpenFile = options.onOpenFile;
     this.onExportAgenda = options.onExportAgenda;
     this.onLoadFile = options.onLoadFile;
     this.onShowTaskMenu = options.onShowTaskMenu;
@@ -193,6 +196,9 @@ export class StreamAndStonesViewRenderer {
       },
       get onOpenTask() {
         return self.onOpenTask;
+      },
+      get onOpenFile() {
+        return self.onOpenFile;
       },
       get onExportAgenda() {
         return self.onExportAgenda;
@@ -423,6 +429,9 @@ export class StreamAndStonesViewRenderer {
     }
     if ('onOpenTask' in options) {
       this.onOpenTask = options.onOpenTask;
+    }
+    if ('onOpenFile' in options) {
+      this.onOpenFile = options.onOpenFile;
     }
     if ('onExportAgenda' in options) {
       this.onExportAgenda = options.onExportAgenda;

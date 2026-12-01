@@ -1246,7 +1246,9 @@ function renderFooter(
     lines.push(prompt);
   } else if (ui.statusMessage) {
     const color = ui.statusTone === 'error' ? ANSI.red : ANSI.green;
-    lines.push(`${color}${truncate(ui.statusMessage, cols)}${ANSI.reset}`);
+    for (const wrappedLine of wrapSelectedAgendaLine('', ui.statusMessage, cols, 6)) {
+      lines.push(`${color}${wrappedLine}${ANSI.reset}`);
+    }
   } else {
     lines.push('');
   }

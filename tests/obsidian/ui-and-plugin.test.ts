@@ -3598,4 +3598,50 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('card 121: renders clickable file links in system status messages for both bare and quoted .md paths', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const now = at(10, 0);
+    const openedPaths: string[] = [];
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => now,
+      openTaskFile: (vaultPath) => {
+        openedPaths.push(vaultPath);
+      },
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+    await controller.openPhase('agenda');
+
+    controller.viewModel.setTransientStatus(
+      'Replaced Agenda with 10 item(s) (snapshot saved to StreamAgenda-2026-11-30-1659.md).',
+    );
+    await flushMicrotasks();
+
+    const snapshotLink = container.byRole('status-link');
+    expect(snapshotLink.textContent).toBe('StreamAgenda-2026-11-30-1659.md');
+    expect(snapshotLink.getAttribute('data-path')).toBe('StreamAgenda-2026-11-30-1659.md');
+    snapshotLink.dispatch('click');
+    await flushMicrotasks();
+    expect(openedPaths).toEqual(['StreamAgenda-2026-11-30-1659.md']);
+
+    // Quoted path with spaces also becomes clickable without including surrounding quotes
+    controller.viewModel.setTransientStatus('Loaded 3 task(s) from "Daily/My Plan.md" into agenda.');
+    await flushMicrotasks();
+    const quotedLink = container.byRole('status-link');
+    expect(quotedLink.textContent).toBe('Daily/My Plan.md');
+    quotedLink.dispatch('click');
+    await flushMicrotasks();
+    expect(openedPaths).toEqual(['StreamAgenda-2026-11-30-1659.md', 'Daily/My Plan.md']);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

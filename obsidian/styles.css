@@ -1246,10 +1246,10 @@ body.is-mobile .sns-triage-actions button.sns-ghost-btn {
   flex: 1 1 160px;
   min-width: 0;
   min-height: 20px;
-  line-height: 20px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sns-status {
@@ -1259,6 +1259,27 @@ body.is-mobile .sns-triage-actions button.sns-ghost-btn {
 
 .sns-status.is-error {
   color: var(--color-red);
+}
+
+.sns-status-link {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-accent, var(--interactive-accent, currentColor));
+  font: inherit;
+  line-height: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sns-status-link:hover,
+.sns-status-link:focus-visible {
+  opacity: 0.85;
 }
 
 .sns-keyhints {

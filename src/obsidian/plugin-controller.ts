@@ -297,6 +297,7 @@ export class StreamAndStonesPluginController {
       mouse: this._settings.mouse,
       mobile: this._settings.mobile,
       onOpenTask: (taskId) => this.openTask(taskId),
+      onOpenFile: this.options.openTaskFile,
       onExportAgenda: () => this.exportAgendaToFile(),
       onShowTaskMenu: this.options.onShowTaskMenu,
       onLoadFile: this.options.onLoadFile,

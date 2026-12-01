@@ -823,6 +823,82 @@ export function refreshKeyhintsInPlace(
   }
 }
 
+const STATUS_MD_LINK_RE = /"([^"\n]+\.md)"|([^\s"'()<>]+\.md)/g;
+
+export function renderStatusElement(
+  host: RendererHost,
+  snapshot: ObsidianViewSnapshot,
+): DomElement | null {
+  if (!snapshot.statusMessage) {
+    return null;
+  }
+  const toneClass = snapshot.statusTone === 'error' ? 'is-error' : 'is-info';
+  const message = snapshot.statusMessage;
+  if (!host.onOpenFile) {
+    return host.el('span', `sns-status ${toneClass}`, message, {
+      'data-role': 'status',
+    });
+  }
+
+  const matches: Array<{ start: number; end: number; path: string; quoted: boolean }> = [];
+  STATUS_MD_LINK_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = STATUS_MD_LINK_RE.exec(message)) !== null) {
+    const quotedPath = match[1];
+    const barePath = match[2];
+    const path = quotedPath ?? barePath;
+    if (!path) {
+      continue;
+    }
+    matches.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      path,
+      quoted: quotedPath !== undefined,
+    });
+  }
+
+  if (matches.length === 0) {
+    return host.el('span', `sns-status ${toneClass}`, message, {
+      'data-role': 'status',
+    });
+  }
+
+  const statusEl = host.el('span', `sns-status ${toneClass}`, undefined, {
+    'data-role': 'status',
+  });
+  let cursor = 0;
+  for (const item of matches) {
+    if (item.start > cursor) {
+      statusEl.appendChild(host.el('span', '', message.slice(cursor, item.start)));
+    }
+    if (item.quoted) {
+      statusEl.appendChild(host.el('span', '', '"'));
+    }
+    const linkBtn = host.el('button', 'sns-status-link', item.path, {
+      type: 'button',
+      'data-role': 'status-link',
+      'data-path': item.path,
+      title: `Open ${item.path}`,
+    });
+    linkBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (!host.disposed && host.onOpenFile) {
+        host.runAsync(async () => host.onOpenFile!(item.path));
+      }
+    });
+    statusEl.appendChild(linkBtn);
+    if (item.quoted) {
+      statusEl.appendChild(host.el('span', '', '"'));
+    }
+    cursor = item.end;
+  }
+  if (cursor < message.length) {
+    statusEl.appendChild(host.el('span', '', message.slice(cursor)));
+  }
+  return statusEl;
+}
+
 export function updateFooterStatusInPlace(
   host: RendererHost,
   snapshot: ObsidianViewSnapshot,
@@ -838,13 +914,9 @@ export function updateFooterStatusInPlace(
     return;
   }
   clearElement(dom.footerStatusEl);
-  if (snapshot.statusMessage) {
-    const toneClass = snapshot.statusTone === 'error' ? 'is-error' : 'is-info';
-    dom.footerStatusEl.appendChild(
-      host.el('span', `sns-status ${toneClass}`, snapshot.statusMessage, {
-        'data-role': 'status',
-      }),
-    );
+  const statusEl = renderStatusElement(host, snapshot);
+  if (statusEl) {
+    dom.footerStatusEl.appendChild(statusEl);
   }
   dom.lastRenderedStatusMessage = snapshot.statusMessage;
   dom.lastRenderedStatusTone = snapshot.statusTone;
@@ -855,13 +927,9 @@ export function renderFooter(host: RendererHost, snapshot: ObsidianViewSnapshot)
 
   const statusWrap = host.el('div', 'sns-footer-status');
   host.dom.footerStatusEl = statusWrap;
-  if (snapshot.statusMessage) {
-    const toneClass = snapshot.statusTone === 'error' ? 'is-error' : 'is-info';
-    statusWrap.appendChild(
-      host.el('span', `sns-status ${toneClass}`, snapshot.statusMessage, {
-        'data-role': 'status',
-      }),
-    );
+  const statusEl = renderStatusElement(host, snapshot);
+  if (statusEl) {
+    statusWrap.appendChild(statusEl);
   }
   footer.appendChild(statusWrap);
 
