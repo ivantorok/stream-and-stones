@@ -44,6 +44,8 @@ export type InputMode =
       readonly kind: 'triage-finish';
       readonly baselineNowIds: readonly string[];
       readonly newNowIds: readonly string[];
+      /** When set, the prompt originated from loading a Markdown file into a non-empty Agenda. */
+      readonly sourceLabel?: string;
     }
   | { readonly kind: 'confirm-quit' };
 

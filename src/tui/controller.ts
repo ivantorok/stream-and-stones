@@ -1212,10 +1212,17 @@ export class TuiController {
             return 'continue';
           }
           const { resolvedPath, content } = await this.readMarkdownFile(targetFile);
+          const baselineNowIds =
+            mode.targetPhase === 'agenda' ? [...this.engine.state.nowOrder] : [];
+          const shouldPromptReplaceOrAppend =
+            mode.targetPhase === 'agenda' && baselineNowIds.length > 0;
           const result = await this.engine.loadFromLinkFile(
             content,
             mode.targetPhase,
-            { sourcePath: resolvedPath },
+            {
+              sourcePath: resolvedPath,
+              ...(shouldPromptReplaceOrAppend ? { mode: 'append' as const } : {}),
+            },
             undefined,
             this.getNow(),
           );
@@ -1225,6 +1232,15 @@ export class TuiController {
             this.ui.searchQuery = '';
             this.ui.selectedIndex = 0;
             this.triageBaselineNowIds = null;
+            const appliedIds = result.appliedTaskIds ?? [];
+            if (shouldPromptReplaceOrAppend && appliedIds.length > 0) {
+              this.ui.inputMode = {
+                kind: 'triage-finish',
+                baselineNowIds,
+                newNowIds: [...appliedIds],
+                sourceLabel: result.sourceTitle ?? targetFile,
+              };
+            }
           }
           const status = formatLinkFileLoadStatus(result, {
             source: result.sourceTitle ?? targetFile,

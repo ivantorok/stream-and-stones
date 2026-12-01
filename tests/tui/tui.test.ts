@@ -1551,6 +1551,8 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { sequence: 'f' });
     await typeText(controller, 'plan.md');
     await press(controller, { name: 'return' });
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+    await press(controller, { sequence: 'r' });
 
     const snapshotRaw = await readFile(join(tempDir, 'agenda-2028-07-04.md'), 'utf8');
     expect(snapshotRaw).toContain(parent.id);

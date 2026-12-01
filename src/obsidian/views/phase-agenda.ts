@@ -111,7 +111,9 @@ export function renderAgendaPhase(
     const message = host.el(
       'div',
       'sns-triage-prompt-msg',
-      `Agenda has ${prompt.baselineCount} item(s). Replace with ${prompt.newCount} newly triaged item(s) (saves snapshot) or append?`,
+      prompt.sourceLabel
+        ? `Agenda has ${prompt.baselineCount} item(s). Replace with ${prompt.newCount} item(s) from "${prompt.sourceLabel}" (saves snapshot) or append?`
+        : `Agenda has ${prompt.baselineCount} item(s). Replace with ${prompt.newCount} newly triaged item(s) (saves snapshot) or append?`,
     );
     banner.appendChild(message);
 

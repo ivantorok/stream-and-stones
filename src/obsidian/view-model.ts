@@ -57,6 +57,8 @@ export interface PendingTriagePrompt {
   readonly newCount: number;
   readonly baselineNowIds: readonly string[];
   readonly newNowIds: readonly string[];
+  /** When set, the prompt originated from loading a Markdown file into a non-empty Agenda. */
+  readonly sourceLabel?: string;
 }
 
 export interface ObsidianViewSnapshot {
@@ -1122,17 +1124,37 @@ export class ObsidianViewModel {
     targetPhase: 'triage' | 'agenda',
     sourceLabel?: string,
   ): Promise<SingleLayerLinkResult> {
+    const baselineNowIds =
+      targetPhase === 'agenda' ? [...this.engine.state.nowOrder] : [];
+    const shouldPromptReplaceOrAppend =
+      targetPhase === 'agenda' && baselineNowIds.length > 0;
     const result = await this.engine.loadFromLinkFile(
       markdown,
       targetPhase,
-      sourceLabel ? { sourcePath: sourceLabel } : undefined,
+      sourceLabel || shouldPromptReplaceOrAppend
+        ? {
+            ...(sourceLabel ? { sourcePath: sourceLabel } : {}),
+            ...(shouldPromptReplaceOrAppend ? { mode: 'append' as const } : {}),
+          }
+        : undefined,
       undefined,
       this.getNow(),
     );
     if (result.applied !== false) {
       this.subAgendaStack = [];
-      this.pendingTriagePrompt = null;
       this.triageBaselineNowIds = null;
+      const appliedIds = result.appliedTaskIds ?? [];
+      if (shouldPromptReplaceOrAppend && appliedIds.length > 0) {
+        this.pendingTriagePrompt = {
+          baselineCount: baselineNowIds.length,
+          newCount: appliedIds.length,
+          baselineNowIds,
+          newNowIds: [...appliedIds],
+          sourceLabel: result.sourceTitle ?? sourceLabel ?? 'file',
+        };
+      } else {
+        this.pendingTriagePrompt = null;
+      }
     }
     const status = formatLinkFileLoadStatus(result, {
       source: result.sourceTitle ?? sourceLabel ?? 'file',

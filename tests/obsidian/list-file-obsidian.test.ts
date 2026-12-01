@@ -240,10 +240,19 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
     await vault.create('Projects/Design Doc.md', '# Design Doc\n\nActive project sibling version.\n');
     await vault.create('Projects/Plan.md', '# Project Plan\n\n- [ ] Design Doc\n');
 
-    // Loading Projects/Plan.md prefers sibling Projects/Design Doc.md and clears stale pendingTriagePrompt
+    // Loading Projects/Plan.md prefers sibling Projects/Design Doc.md and replaces stale triage prompt with load-file prompt
     const loadRes = await controller.loadInputFile('Projects/Plan.md', 'agenda');
     expect(loadRes.applied).toBe(true);
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toEqual({
+      baselineCount: 2,
+      newCount: 1,
+      baselineNowIds: ['baseline-item', 'triaged-extra'],
+      newNowIds: ['design-doc'],
+      sourceLabel: 'Project Plan',
+    });
+    await controller.viewModel.commitTriageChoice('append');
     expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
+    expect(controller.engine.state.nowOrder).toEqual(['baseline-item', 'triaged-extra', 'design-doc']);
     expect(controller.engine.state.tasks['design-doc']?.body).toContain(
       'Active project sibling version.',
     );
@@ -297,6 +306,52 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
     const reloadB = controller.engine.reload();
     await Promise.all([reloadA, reloadB]);
     expect(controller.engine.state.tasks['focus-block']?.duration).toBe(60);
+
+    controller.unload();
+  });
+
+  it('prompts Replace vs Append when loading an .md file into a non-empty Agenda and supports both choices', async () => {
+    const vault = new BrowserMemoryVault();
+    let savedSettings = { ...DEFAULT_OBSIDIAN_SETTINGS };
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => savedSettings,
+      saveSettings: async (next) => {
+        savedSettings = next;
+      },
+      nowFn: () => at(10, 0),
+      idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    });
+    await controller.load();
+
+    await controller.quickCapture('Baseline Task');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    expect(controller.engine.state.nowOrder).toEqual(['baseline-task']);
+
+    await vault.create('Sprint.md', '# Sprint Plan\n\n- [ ] Imported One\n- [ ] Imported Two\n');
+    await controller.loadInputFile('Sprint.md', 'agenda');
+
+    const snap = controller.viewModel.getSnapshot();
+    expect(snap.pendingTriagePrompt).toEqual({
+      baselineCount: 1,
+      newCount: 2,
+      baselineNowIds: ['baseline-task'],
+      newNowIds: ['imported-one', 'imported-two'],
+      sourceLabel: 'Sprint Plan',
+    });
+    // Temporarily appended until user chooses Replace or Append
+    expect(controller.engine.state.nowOrder).toEqual([
+      'baseline-task',
+      'imported-one',
+      'imported-two',
+    ]);
+
+    // Choosing Replace saves snapshot and replaces Agenda with imported items only
+    await controller.viewModel.commitTriageChoice('replace');
+    expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
+    expect(controller.engine.state.nowOrder).toEqual(['imported-one', 'imported-two']);
+    expect(vault.getAbstractFileByPath('StreamAndStones/agenda-2026-11-22.md')).not.toBeNull();
 
     controller.unload();
   });

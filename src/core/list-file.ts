@@ -93,6 +93,8 @@ export interface SingleLayerLinkResult {
    * untouched (non-destructive empty-load guard).
    */
   readonly applied?: boolean;
+  /** Valid task IDs actually applied to the target phase by `loadFromLinkFile`. */
+  readonly appliedTaskIds?: readonly string[];
 }
 
 export interface SemiPreparedFileInput {

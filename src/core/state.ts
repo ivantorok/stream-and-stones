@@ -99,6 +99,8 @@ export interface LoadFromLinkFileOptions extends ExtractSingleLayerOptions {
   readonly semiPreparedFiles?: ReadonlyMap<string, SemiPreparedFileInput>;
   /** Timestamp used when allocating IDs for newly materialized tasks from plain `- [ ]` todos or uncreated links. */
   readonly timestamp?: Date;
+  /** When loading into `agenda`, `'append'` preserves existing `nowOrder` items before the loaded ones; defaults to `'replace'`. */
+  readonly mode?: 'replace' | 'append';
 }
 
 export interface DigestSubAgendaOptions {
@@ -1443,6 +1445,12 @@ export class CoreStateMachine {
       next.triageQueue = validIds;
       next.nowOrder = [];
       next.laterOrder = [];
+    } else if (options?.mode === 'append') {
+      const loadedSet = new Set(validIds);
+      const existingNowSet = new Set(this.current.nowOrder);
+      next.nowOrder = [...this.current.nowOrder, ...validIds.filter((id) => !existingNowSet.has(id))];
+      next.triageQueue = this.current.triageQueue.filter((id) => !loadedSet.has(id));
+      next.laterOrder = this.current.laterOrder.filter((id) => !loadedSet.has(id));
     } else {
       next.nowOrder = validIds;
       next.triageQueue = [];
@@ -1463,6 +1471,7 @@ export class CoreStateMachine {
       digestedMarkdown: digested.digestedMarkdown,
       digestedContentChanged: digested.contentChanged,
       applied: true,
+      appliedTaskIds: validIds,
     };
   }
 

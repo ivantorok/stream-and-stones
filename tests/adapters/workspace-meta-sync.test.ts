@@ -317,6 +317,8 @@ describe('Card 062 — Syncable plain-Markdown workspace state & no auto-ingest'
     expect(fromFile).not.toBeNull();
 
     await vm.loadFromLinkFile(`# Plan\n- [[${fromFile!.id}]]\n`, 'agenda', 'plan.md');
+    expect(vm.getSnapshot().pendingTriagePrompt?.sourceLabel).toBe('Plan');
+    await vm.commitTriageChoice('replace');
 
     const snapshotPath = 'StreamAndStones/agenda-2028-04-15.md';
     expect(await vault.adapter.exists(snapshotPath)).toBe(true);

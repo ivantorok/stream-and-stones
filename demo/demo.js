@@ -4311,6 +4311,12 @@
         next.triageQueue = validIds;
         next.nowOrder = [];
         next.laterOrder = [];
+      } else if (options?.mode === "append") {
+        const loadedSet = new Set(validIds);
+        const existingNowSet = new Set(this.current.nowOrder);
+        next.nowOrder = [...this.current.nowOrder, ...validIds.filter((id) => !existingNowSet.has(id))];
+        next.triageQueue = this.current.triageQueue.filter((id) => !loadedSet.has(id));
+        next.laterOrder = this.current.laterOrder.filter((id) => !loadedSet.has(id));
       } else {
         next.nowOrder = validIds;
         next.triageQueue = [];
@@ -4328,7 +4334,8 @@
         adoptedTaskPaths: digested.adoptedTaskPaths,
         digestedMarkdown: digested.digestedMarkdown,
         digestedContentChanged: digested.contentChanged,
-        applied: true
+        applied: true,
+        appliedTaskIds: validIds
       };
     }
     /**
@@ -5616,7 +5623,7 @@
         semiPreparedFiles,
         timestamp: options?.timestamp ?? currentTime
       };
-      if (targetPhase === "agenda" && this.state.nowOrder.length > 0 && this.machine.previewLinkFile(markdown, targetPhase, effectiveOptions).taskIds.length > 0) {
+      if (targetPhase === "agenda" && options?.mode !== "append" && this.state.nowOrder.length > 0 && this.machine.previewLinkFile(markdown, targetPhase, effectiveOptions).taskIds.length > 0) {
         await this.createAgendaSnapshot(currentTime).catch(() => null);
       }
       const result = await this.run(() => {
@@ -7046,17 +7053,33 @@
      * without moving any files.
      */
     async loadFromLinkFile(markdown, targetPhase, sourceLabel) {
+      const baselineNowIds = targetPhase === "agenda" ? [...this.engine.state.nowOrder] : [];
+      const shouldPromptReplaceOrAppend = targetPhase === "agenda" && baselineNowIds.length > 0;
       const result = await this.engine.loadFromLinkFile(
         markdown,
         targetPhase,
-        sourceLabel ? { sourcePath: sourceLabel } : void 0,
+        sourceLabel || shouldPromptReplaceOrAppend ? {
+          ...sourceLabel ? { sourcePath: sourceLabel } : {},
+          ...shouldPromptReplaceOrAppend ? { mode: "append" } : {}
+        } : void 0,
         void 0,
         this.getNow()
       );
       if (result.applied !== false) {
         this.subAgendaStack = [];
-        this.pendingTriagePrompt = null;
         this.triageBaselineNowIds = null;
+        const appliedIds = result.appliedTaskIds ?? [];
+        if (shouldPromptReplaceOrAppend && appliedIds.length > 0) {
+          this.pendingTriagePrompt = {
+            baselineCount: baselineNowIds.length,
+            newCount: appliedIds.length,
+            baselineNowIds,
+            newNowIds: [...appliedIds],
+            sourceLabel: result.sourceTitle ?? sourceLabel ?? "file"
+          };
+        } else {
+          this.pendingTriagePrompt = null;
+        }
       }
       const status = formatLinkFileLoadStatus(result, {
         source: result.sourceTitle ?? sourceLabel ?? "file",
@@ -8172,7 +8195,7 @@
       const message = host.el(
         "div",
         "sns-triage-prompt-msg",
-        `Agenda has ${prompt.baselineCount} item(s). Replace with ${prompt.newCount} newly triaged item(s) (saves snapshot) or append?`
+        prompt.sourceLabel ? `Agenda has ${prompt.baselineCount} item(s). Replace with ${prompt.newCount} item(s) from "${prompt.sourceLabel}" (saves snapshot) or append?` : `Agenda has ${prompt.baselineCount} item(s). Replace with ${prompt.newCount} newly triaged item(s) (saves snapshot) or append?`
       );
       banner.appendChild(message);
       const btnGroup = host.el("div", "sns-triage-prompt-actions");

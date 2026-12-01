@@ -358,13 +358,15 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
       'utf8',
     );
 
-    // Load sprint-notes.md into Agenda via TUI 'f'
+    // Load sprint-notes.md into Agenda via TUI 'f', then choose Replace ('r')
     const controller = new TuiController(engine, dir, () => at(10, 0));
     await controller.handleKey({ sequence: 'f' });
     for (const ch of 'sprint-notes.md') {
       await controller.handleKey({ sequence: ch });
     }
     await controller.handleKey({ name: 'return' });
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+    await controller.handleKey({ sequence: 'r' });
 
     // 1. New tasks were materialized for plain todos and uncreated checkbox wikilink,
     //    and semi-prepared-note.md was adopted and upgraded in-place with full YAML frontmatter
@@ -802,5 +804,33 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
     await engine.redo();
     const readoptedBrief = await readFile(briefPath, 'utf8');
     expect(parseTaskMarkdown(readoptedBrief).id).toBe('Project Brief');
+  });
+
+  it('supports mode: "append" in loadFromLinkFile without dropping existing Agenda items', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sns-append-'));
+    try {
+      const repo = new FsTaskRepository(dir);
+      const { engine } = await PersistentEngine.open(repo);
+
+      const existing = await engine.captureThought('Existing Agenda Item', at(9, 0));
+      const laterOnly = await engine.captureThought('Later Item', at(9, 0));
+      await engine.finishDump();
+      await engine.triageNext('now');
+      await engine.triageNext('later');
+
+      const res = await engine.loadFromLinkFile(
+        `# Extra Plan\n- [ ] New Imported Task\n- [[${laterOnly!.id}]]\n`,
+        'agenda',
+        { mode: 'append' },
+        undefined,
+        at(9, 5),
+      );
+      expect(res.applied).toBe(true);
+      expect(res.appliedTaskIds).toHaveLength(2);
+      expect(engine.state.nowOrder).toEqual([existing!.id, ...res.appliedTaskIds!]);
+      expect(engine.state.laterOrder).not.toContain(laterOnly!.id);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

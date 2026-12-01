@@ -913,6 +913,7 @@ export class PersistentEngine {
 
     if (
       targetPhase === 'agenda' &&
+      options?.mode !== 'append' &&
       this.state.nowOrder.length > 0 &&
       this.machine.previewLinkFile(markdown, targetPhase, effectiveOptions).taskIds.length > 0
     ) {
