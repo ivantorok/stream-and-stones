@@ -17,6 +17,7 @@ import {
   type MouseControlSettings,
   type QuickAddPlacement,
   type TaskNode,
+  type VaultPathIndexEntry,
   type WorkflowPhase,
 } from '../core/index.js';
 import {
@@ -76,6 +77,7 @@ export interface StreamAndStonesRendererOptions {
   readonly onOpenFile?: (vaultPath: string) => void | Promise<void>;
   readonly onExportAgenda?: () => void | Promise<unknown>;
   readonly onLoadFile?: (targetPhase: 'triage' | 'agenda') => void | Promise<unknown>;
+  readonly getExternalVaultIndex?: () => readonly VaultPathIndexEntry[];
   readonly onShowTaskMenu?: (
     task: TaskNode,
     pos?: { x: number; y: number },
@@ -102,6 +104,7 @@ export class StreamAndStonesViewRenderer {
   private onOpenFile?: (vaultPath: string) => void | Promise<void>;
   private onExportAgenda?: () => void | Promise<unknown>;
   private onLoadFile?: StreamAndStonesRendererOptions['onLoadFile'];
+  private getExternalVaultIndex?: StreamAndStonesRendererOptions['getExternalVaultIndex'];
   private onShowTaskMenu?: StreamAndStonesRendererOptions['onShowTaskMenu'];
   private disposed = false;
   private hasRenderedOnce = false;
@@ -162,6 +165,7 @@ export class StreamAndStonesViewRenderer {
     this.onOpenFile = options.onOpenFile;
     this.onExportAgenda = options.onExportAgenda;
     this.onLoadFile = options.onLoadFile;
+    this.getExternalVaultIndex = options.getExternalVaultIndex;
     this.onShowTaskMenu = options.onShowTaskMenu;
     this.host = this.createHostBridge();
     this.container.addEventListener('keydown', this.boundKeyDown);
@@ -205,6 +209,9 @@ export class StreamAndStonesViewRenderer {
       },
       get onLoadFile() {
         return self.onLoadFile;
+      },
+      get getExternalVaultIndex() {
+        return self.getExternalVaultIndex;
       },
       get dom() {
         return self.dom;
@@ -438,6 +445,9 @@ export class StreamAndStonesViewRenderer {
     }
     if ('onLoadFile' in options) {
       this.onLoadFile = options.onLoadFile;
+    }
+    if ('getExternalVaultIndex' in options) {
+      this.getExternalVaultIndex = options.getExternalVaultIndex;
     }
     if ('onShowTaskMenu' in options) {
       this.onShowTaskMenu = options.onShowTaskMenu;

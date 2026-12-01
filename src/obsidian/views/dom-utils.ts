@@ -11,6 +11,7 @@ import {
   type NormalizedKeyInput,
   type QuickAddPlacement,
   type TaskNode,
+  type VaultPathIndexEntry,
   type WorkflowPhase,
 } from '../../core/index.js';
 import type {
@@ -130,6 +131,8 @@ export interface RendererHost {
   readonly onExportAgenda?: () => void | Promise<unknown>;
   /** Opens a Vault Markdown file picker and loads the chosen file into Triage or Agenda. */
   readonly onLoadFile?: (targetPhase: 'triage' | 'agenda') => void | Promise<unknown>;
+  /** Returns a pre-lowercased index of external Vault `.md` paths within Quick-Add scope. */
+  readonly getExternalVaultIndex?: () => readonly VaultPathIndexEntry[];
   readonly dom: RendererDomRefs;
 
   selectedIndex: number;

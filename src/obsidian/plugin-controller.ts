@@ -4,6 +4,7 @@ import {
   t,
   type SingleLayerLinkResult,
   type TaskNode,
+  type VaultPathIndexEntry,
   type WorkflowPhase,
 } from '../core/index.js';
 import { PersistentEngine } from '../adapters/persistent-engine.js';
@@ -58,6 +59,10 @@ export interface PluginControllerOptions {
    * wired to the empty Agenda button and the `agenda.loadFile` / `triage.loadFile` shortcuts.
    */
   readonly onLoadFile?: (targetPhase: 'triage' | 'agenda') => void | Promise<unknown>;
+  /**
+   * Optional lazy Vault path index provider for Quick-Add / Re-Add external note fuzzy search.
+   */
+  readonly getExternalVaultIndex?: () => readonly VaultPathIndexEntry[];
   /**
    * When true (default when `nowFn` is not injected), schedules clock ticks at the next
    * minute boundary instead of polling every `tickIntervalMs` (up to 60s), eliminating
@@ -362,6 +367,7 @@ export class StreamAndStonesPluginController {
       onExportAgenda: () => this.exportAgendaToFile(),
       onShowTaskMenu: this.options.onShowTaskMenu,
       onLoadFile: this.options.onLoadFile,
+      getExternalVaultIndex: this.options.getExternalVaultIndex,
     });
     this.mountedViews.add(renderer);
     if (this.mountedViews.size === 1) {
@@ -389,6 +395,10 @@ export class StreamAndStonesPluginController {
   }
 
   getTaskFilePath(taskId: string): string {
+    const extPath = this.engine?.state.tasks[taskId]?.externalPath;
+    if (extPath) {
+      return extPath;
+    }
     return this.repository.getTaskPath(taskId);
   }
 

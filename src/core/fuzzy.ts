@@ -1,3 +1,4 @@
+import type { QuickAddScope } from './settings.js';
 import type { EngineState } from './state.js';
 import type { TaskNode } from './types.js';
 import { WORKSPACE_META_FILENAME } from './workspace-meta-file.js';
@@ -248,4 +249,226 @@ export function fuzzySearchMarkdownFiles(
     score,
     isAgendaExport,
   }));
+}
+
+export interface QuickAddScopeOptions {
+  readonly tasksFolder: string;
+  readonly scope: QuickAddScope;
+  readonly includeFolders?: readonly string[];
+  readonly excludeFolders?: readonly string[];
+}
+
+function normalizeVaultFolder(folder: string): string {
+  return folder.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+function isDirectChildInNormalizedFolder(cleanPath: string, folder: string): boolean {
+  if (!folder) {
+    return !cleanPath.includes('/');
+  }
+  if (!cleanPath.startsWith(`${folder}/`)) {
+    return false;
+  }
+  return !cleanPath.slice(folder.length + 1).includes('/');
+}
+
+function isUnderNormalizedFolder(cleanPath: string, folder: string): boolean {
+  if (!folder) {
+    return true;
+  }
+  return cleanPath === folder || cleanPath.startsWith(`${folder}/`);
+}
+
+/**
+ * Returns true when a vault-relative `.md` path is eligible as an external Quick-Add target
+ * under the configured `quickAddScope`, `quickAddFolders`, and `quickAddExcludeFolders`.
+ * Always excludes `tasksFolder` direct children (managed tasks), `stream-and-stones.md`,
+ * hidden dot-segments (`.obsidian`, `.git`, `.trash`), and `node_modules`.
+ */
+export function isPathInQuickAddScope(
+  rawPath: string,
+  options: QuickAddScopeOptions,
+): boolean {
+  if (options.scope === 'tasks-folder') {
+    return false;
+  }
+  const clean = rawPath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean || !clean.toLowerCase().endsWith('.md')) {
+    return false;
+  }
+  const segments = clean.split('/');
+  for (const seg of segments) {
+    if (!seg || seg.startsWith('.') || seg === 'node_modules') {
+      return false;
+    }
+  }
+  const base = segments[segments.length - 1] ?? '';
+  if (base === WORKSPACE_META_FILENAME) {
+    return false;
+  }
+  const normalizedTasksFolder = normalizeVaultFolder(options.tasksFolder);
+  if (isDirectChildInNormalizedFolder(clean, normalizedTasksFolder)) {
+    return false;
+  }
+  if (options.excludeFolders) {
+    for (const rawEx of options.excludeFolders) {
+      const ex = normalizeVaultFolder(rawEx);
+      if (ex && isUnderNormalizedFolder(clean, ex)) {
+        return false;
+      }
+    }
+  }
+  if (options.scope === 'folders') {
+    const includes = options.includeFolders ?? [];
+    if (includes.length === 0) {
+      return false;
+    }
+    return includes.some((rawInc) => {
+      const inc = normalizeVaultFolder(rawInc);
+      return inc.length > 0 && isUnderNormalizedFolder(clean, inc);
+    });
+  }
+  return true;
+}
+
+export interface VaultPathIndexEntry {
+  readonly path: string;
+  readonly folder: string;
+  readonly stem: string;
+  readonly pathLower: string;
+  readonly stemLower: string;
+}
+
+export interface VaultPathSearchMatch {
+  readonly path: string;
+  readonly folder: string;
+  readonly stem: string;
+  readonly score: number;
+}
+
+/**
+ * Builds a lightweight pre-lowercased index of external Vault `.md` paths for fast keystroke search.
+ */
+export function buildVaultPathIndex(paths: readonly string[]): VaultPathIndexEntry[] {
+  const entries: VaultPathIndexEntry[] = [];
+  const seen = new Set<string>();
+  for (const raw of paths) {
+    const clean = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!clean || seen.has(clean)) {
+      continue;
+    }
+    seen.add(clean);
+    const slashIdx = clean.lastIndexOf('/');
+    const folder = slashIdx === -1 ? '' : clean.slice(0, slashIdx);
+    const base = slashIdx === -1 ? clean : clean.slice(slashIdx + 1);
+    const stem = stripMdExt(base);
+    entries.push({
+      path: clean,
+      folder,
+      stem,
+      pathLower: clean.toLowerCase(),
+      stemLower: stem.toLowerCase(),
+    });
+  }
+  return entries;
+}
+
+function fuzzyScoreLower(haystackLower: string, needleLower: string): number {
+  if (haystackLower === needleLower) {
+    return 1000;
+  }
+  if (haystackLower.startsWith(needleLower)) {
+    return 600 + needleLower.length * 10;
+  }
+  const subIdx = haystackLower.indexOf(needleLower);
+  if (subIdx !== -1) {
+    const boundaryBonus =
+      subIdx === 0 || ' -_/.'.includes(haystackLower[subIdx - 1] ?? '') ? 150 : 0;
+    return Math.max(10, 400 + boundaryBonus + needleLower.length * 8 - subIdx * 2);
+  }
+  let hIdx = 0;
+  let score = 0;
+  let consecutive = 0;
+  for (let nIdx = 0; nIdx < needleLower.length; nIdx++) {
+    const ch = needleLower[nIdx]!;
+    let found = false;
+    while (hIdx < haystackLower.length) {
+      if (haystackLower[hIdx] === ch) {
+        found = true;
+        let charScore = 10;
+        if (hIdx === 0 || ' -_/.'.includes(haystackLower[hIdx - 1] ?? '')) {
+          charScore += 40;
+        }
+        charScore += consecutive * 20;
+        consecutive++;
+        score += charScore;
+        hIdx++;
+        break;
+      }
+      consecutive = 0;
+      hIdx++;
+    }
+    if (!found) {
+      return 0;
+    }
+  }
+  return Math.max(1, score);
+}
+
+/**
+ * Searches a pre-built `VaultPathIndexEntry[]` using pre-lowercased basename-first scoring
+ * and bounded top-K retention (mobile performance safe on 5,000+ note vaults).
+ */
+export function fastSearchVaultIndex(
+  index: readonly VaultPathIndexEntry[],
+  query: string,
+  options?: { readonly limit?: number; readonly excludePaths?: ReadonlySet<string> },
+): VaultPathSearchMatch[] {
+  const q = query.trim().toLowerCase();
+  const limit = Math.max(1, options?.limit ?? 5);
+  const excludePaths = options?.excludePaths;
+
+  if (!q) {
+    const initial: VaultPathSearchMatch[] = [];
+    for (const entry of index) {
+      if (excludePaths?.has(entry.path)) continue;
+      initial.push({
+        path: entry.path,
+        folder: entry.folder,
+        stem: entry.stem,
+        score: 0,
+      });
+      if (initial.length >= limit) break;
+    }
+    return initial;
+  }
+
+  const top: VaultPathSearchMatch[] = [];
+  for (const entry of index) {
+    if (excludePaths?.has(entry.path)) continue;
+    const stemScore = fuzzyScoreLower(entry.stemLower, q);
+    const pathScore = fuzzyScoreLower(entry.pathLower, q);
+    if (stemScore === 0 && pathScore === 0) {
+      continue;
+    }
+    const best = Math.round(Math.max(stemScore * 1.15, pathScore));
+    if (top.length === limit && best <= top[top.length - 1]!.score) {
+      continue;
+    }
+    const candidate: VaultPathSearchMatch = {
+      path: entry.path,
+      folder: entry.folder,
+      stem: entry.stem,
+      score: best,
+    };
+    let insertAt = top.length;
+    while (insertAt > 0 && top[insertAt - 1]!.score < best) {
+      insertAt--;
+    }
+    top.splice(insertAt, 0, candidate);
+    if (top.length > limit) {
+      top.pop();
+    }
+  }
+  return top;
 }

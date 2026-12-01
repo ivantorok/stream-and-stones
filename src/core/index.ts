@@ -1,9 +1,11 @@
 export {
+  buildExternalTaskId,
   cloneTaskNode,
   DEFAULT_DURATION_MINUTES,
   DURATION_STEPS_MINUTES,
   generateRandomSuffix,
   generateTaskId,
+  isExternalTask,
   normalizeDuration,
   sanitizeSlug,
   stepDurationDown,
@@ -60,14 +62,20 @@ export {
 } from './timeline.js';
 
 export {
+  buildVaultPathIndex,
+  fastSearchVaultIndex,
   fuzzyScore,
   fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
+  isPathInQuickAddScope,
   sortMarkdownFileCandidates,
   type FuzzyMarkdownFileMatch,
   type FuzzyScoreResult,
   type FuzzyTaskMatch,
   type MarkdownFileCandidate,
+  type QuickAddScopeOptions,
+  type VaultPathIndexEntry,
+  type VaultPathSearchMatch,
 } from './fuzzy.js';
 
 export {
@@ -112,6 +120,7 @@ export {
   diffRemovedTaskIds,
   extractWorkspaceMeta,
   reconcileEngineState,
+  type ExternalTaskMeta,
   type LoadTasksResult,
   type TaskRepository,
   type WorkspaceMeta,
@@ -176,6 +185,7 @@ export {
   type MouseTitleDoubleClickAction,
   type NormalizedKeyInput,
   type ParsedKeySpec,
+  type QuickAddScope,
 } from './settings.js';
 
 export {

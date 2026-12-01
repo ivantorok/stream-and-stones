@@ -1,5 +1,5 @@
 import type { WorkflowPhase } from './state.js';
-import type { WorkspaceMeta } from './ports.js';
+import type { ExternalTaskMeta, WorkspaceMeta } from './ports.js';
 
 export const WORKSPACE_META_FILENAME = 'stream-and-stones.md';
 export const LEGACY_WORKSPACE_META_FILENAME = '.stream-and-stones.json';
@@ -106,6 +106,26 @@ export function serializeWorkspaceMetaMarkdown(meta: WorkspaceMeta): string {
     lines.push(`- [[${id}]]`);
   }
 
+  if (meta.externalTasks && meta.externalTasks.length > 0) {
+    lines.push('', '## External');
+    for (const ext of meta.externalTasks) {
+      const payload: Record<string, unknown> = {
+        externalPath: ext.externalPath,
+        title: ext.title,
+        status: ext.status,
+        duration: ext.duration,
+        anchored: ext.anchored,
+      };
+      if (ext.due !== undefined) {
+        payload.due = ext.due;
+      }
+      if (ext.completedAt !== undefined) {
+        payload.completedAt = ext.completedAt;
+      }
+      lines.push(`- \`${ext.id}\`: ${JSON.stringify(payload)}`);
+    }
+  }
+
   lines.push('');
   return lines.join('\n');
 }
@@ -157,6 +177,49 @@ function extractSectionListItems(sectionText: string): string[] {
     }
   }
   return items;
+}
+
+function extractExternalTasksSection(sectionText: string): ExternalTaskMeta[] {
+  const result: ExternalTaskMeta[] = [];
+  const seen = new Set<string>();
+  for (const line of sectionText.split(/\r?\n/)) {
+    const match = line.match(/^[ \t]*-[ \t]+`([^`]+)`:[ \t]*(\{.*\})[ \t]*$/);
+    if (!match) {
+      continue;
+    }
+    const id = match[1]!.trim();
+    if (!id || seen.has(id)) {
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(match[2]!);
+      if (!isRecord(parsed)) continue;
+      const externalPath = typeof parsed.externalPath === 'string' ? parsed.externalPath.trim() : '';
+      const title = typeof parsed.title === 'string' ? parsed.title : externalPath;
+      const status = parsed.status === 'done' ? 'done' : 'todo';
+      const duration = typeof parsed.duration === 'number' && Number.isFinite(parsed.duration)
+        ? Math.max(0, Math.round(parsed.duration))
+        : 30;
+      const anchored = Boolean(parsed.anchored);
+      if (!externalPath) continue;
+      seen.add(id);
+      result.push({
+        id,
+        externalPath,
+        title,
+        status,
+        duration,
+        anchored,
+        ...(typeof parsed.due === 'string' && parsed.due.trim() ? { due: parsed.due.trim() } : {}),
+        ...(typeof parsed.completedAt === 'string' && parsed.completedAt.trim()
+          ? { completedAt: parsed.completedAt.trim() }
+          : {}),
+      });
+    } catch {
+      // Ignore malformed external entry lines
+    }
+  }
+  return result;
 }
 
 /**
@@ -264,6 +327,8 @@ export function parseWorkspaceMetaMarkdown(markdown: string): WorkspaceMeta | nu
     'later' in sections
       ? extractSectionListItems(sections['later']!)
       : (fmLists['laterOrder'] ?? []);
+  const externalTasks =
+    'external' in sections ? extractExternalTasksSection(sections['external']!) : [];
 
   return {
     version: 1,
@@ -271,5 +336,6 @@ export function parseWorkspaceMetaMarkdown(markdown: string): WorkspaceMeta | nu
     nowOrder,
     triageQueue,
     laterOrder,
+    ...(externalTasks.length > 0 ? { externalTasks } : {}),
   };
 }

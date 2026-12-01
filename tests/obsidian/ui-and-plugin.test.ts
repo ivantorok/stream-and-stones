@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { formatTimeline } from '../../src/core/index.js';
+import { buildVaultPathIndex, formatTimeline } from '../../src/core/index.js';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
   ObsidianVaultRepository,
@@ -3698,5 +3698,65 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('surfaces scoped external Vault notes in Quick-Add without mutating target files, resolves open path, and blocks Sub-Agenda edits', async () => {
+    const vault = new InMemoryVault();
+    const externalNoteContent = '# Q4 Architecture Plan\n\nOriginal untouched prose.\n';
+    await vault.create('Projects/Q4 Architecture Plan.md', externalNoteContent);
+
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        quickAddScope: 'vault',
+        tickIntervalMs: 60_000,
+      }),
+      saveSettings: async () => {},
+      getExternalVaultIndex: () => buildVaultPathIndex(['Projects/Q4 Architecture Plan.md']),
+    });
+
+    await controller.load();
+    await controller.viewModel.finishDump();
+    controller.mountView(container, doc);
+
+    // Open Quick-Add in Agenda and type 'q4'
+    container.dispatch('keydown', { key: 'a', target: container });
+    const appendInput = container.byRole('append-input');
+    appendInput.value = 'q4';
+    appendInput.dispatch('input');
+
+    const externalItem = container
+      .queryAll((el) => el.getAttribute('data-external-path') === 'Projects/Q4 Architecture Plan.md')[0];
+    expect(externalItem).toBeTruthy();
+
+    // Select the external note match -> adds to Agenda as read-only pointer
+    externalItem!.dispatch('click');
+    await flushMicrotasks();
+
+    const extTasks = Object.values(controller.engine.state.tasks).filter(
+      (t) => t.externalPath === 'Projects/Q4 Architecture Plan.md',
+    );
+    expect(extTasks).toHaveLength(1);
+    const extTask = extTasks[0]!;
+    expect(extTask.readOnly).toBe(true);
+    expect(controller.getTaskFilePath(extTask.id)).toBe('Projects/Q4 Architecture Plan.md');
+
+    // Target file on disk is 100% untouched and no proxy file was created in Tasks/
+    expect(await vault.read(vault.getAbstractFileByPath('Projects/Q4 Architecture Plan.md') as ObsidianTFile)).toBe(
+      externalNoteContent,
+    );
+    expect(vault.getMarkdownFiles().filter((f) => f.path.startsWith('Tasks/') && f.path !== 'Tasks/stream-and-stones.md')).toHaveLength(0);
+
+    // Opening as Sub-Agenda is blocked cleanly with status message
+    await controller.viewModel.openSubAgenda(extTask.id);
+    expect(controller.viewModel.activeSubAgendaParentId).toBeNull();
+    expect(controller.viewModel.getSnapshot().statusMessage).toMatch(/Read-only external note/i);
+
+    controller.unload();
   });
 });

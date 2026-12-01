@@ -183,11 +183,22 @@ export const DEFAULT_MOBILE_GESTURES: MobileGestureSettings = {
 /**
  * Unified UI/UX & workspace settings schema shared across TUI, Obsidian Desktop, and Obsidian Mobile.
  */
+export type QuickAddScope = 'tasks-folder' | 'folders' | 'vault';
+
+/**
+ * Canonical settings surface shared across TUI, Desktop, and Mobile.
+ */
 export interface CoreSettings {
   /** Home folder storing flat task `.md` files (vault-relative in Obsidian, path in TUI). */
   readonly homeFolder: string;
   /** Default folder for standalone exported Agenda `.md` files (empty = same as `homeFolder`). */
   readonly exportFolder: string;
+  /** Scope for Quick-Add / Re-Add fuzzy search across Vault Markdown notes. */
+  readonly quickAddScope: QuickAddScope;
+  /** Vault-relative folders (with subfolders) included when `quickAddScope === 'folders'`. */
+  readonly quickAddFolders: readonly string[];
+  /** Vault-relative folders excluded from Vault/folder Quick-Add fuzzy search. */
+  readonly quickAddExcludeFolders: readonly string[];
   /** Prepared i18n locale identifier (`'en'` only for now). */
   readonly locale: LocaleCode;
   /** Timezone identifier (`'local'` or any IANA zone such as `'America/New_York'`). */
@@ -207,6 +218,9 @@ export interface CoreSettings {
 export const DEFAULT_CORE_SETTINGS: CoreSettings = {
   homeFolder: './tasks',
   exportFolder: '',
+  quickAddScope: 'tasks-folder',
+  quickAddFolders: [],
+  quickAddExcludeFolders: [],
   locale: DEFAULT_LOCALE,
   timeZone: DEFAULT_TIME_ZONE,
   tickIntervalMs: 5_000,
@@ -626,6 +640,30 @@ export function sanitizeMobileGestures(
   };
 }
 
+function sanitizeFolderList(raw: unknown, fallback: readonly string[]): readonly string[] {
+  if (!Array.isArray(raw)) {
+    return [...fallback];
+  }
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (clean.length > 0 && !seen.has(clean)) {
+      seen.add(clean);
+      result.push(clean);
+    }
+  }
+  return result;
+}
+
+function sanitizeQuickAddScope(raw: unknown, fallback: QuickAddScope): QuickAddScope {
+  if (raw === 'tasks-folder' || raw === 'folders' || raw === 'vault') {
+    return raw;
+  }
+  return fallback;
+}
+
 /**
  * Sanitizes and merges raw JSON settings into a validated `CoreSettings` object.
  */
@@ -636,6 +674,8 @@ export function sanitizeCoreSettings(
   if (typeof raw !== 'object' || raw === null) {
     return {
       ...defaults,
+      quickAddFolders: [...defaults.quickAddFolders],
+      quickAddExcludeFolders: [...defaults.quickAddExcludeFolders],
       keybindings: mergeKeybindings(defaults.keybindings),
       mouse: { ...defaults.mouse },
       mobile: { ...defaults.mobile },
@@ -664,6 +704,12 @@ export function sanitizeCoreSettings(
   return {
     homeFolder: homeFolderRaw.trim(),
     exportFolder: exportFolderRaw,
+    quickAddScope: sanitizeQuickAddScope(r.quickAddScope, defaults.quickAddScope),
+    quickAddFolders: sanitizeFolderList(r.quickAddFolders, defaults.quickAddFolders),
+    quickAddExcludeFolders: sanitizeFolderList(
+      r.quickAddExcludeFolders,
+      defaults.quickAddExcludeFolders,
+    ),
     locale,
     timeZone,
     tickIntervalMs: clampInt(

@@ -1,5 +1,16 @@
 import type { EngineState, WorkflowPhase } from './state.js';
-import { cloneTaskNode, type TaskNode } from './types.js';
+import { cloneTaskNode, isExternalTask, type TaskNode, type TaskStatus } from './types.js';
+
+export interface ExternalTaskMeta {
+  readonly id: string;
+  readonly externalPath: string;
+  readonly title: string;
+  readonly status: TaskStatus;
+  readonly anchored: boolean;
+  readonly due?: string;
+  readonly completedAt?: string;
+  readonly duration: number;
+}
 
 export interface WorkspaceMeta {
   readonly version: 1;
@@ -7,6 +18,7 @@ export interface WorkspaceMeta {
   readonly triageQueue: readonly string[];
   readonly nowOrder: readonly string[];
   readonly laterOrder: readonly string[];
+  readonly externalTasks?: readonly ExternalTaskMeta[];
 }
 
 export interface LoadTasksResult {
@@ -51,6 +63,24 @@ export function reconcileEngineState(
   for (const task of tasks) {
     if (!(task.id in taskRecord)) {
       taskRecord[task.id] = cloneTaskNode(task);
+    }
+  }
+  if (meta?.externalTasks) {
+    for (const ext of meta.externalTasks) {
+      if (!(ext.id in taskRecord)) {
+        taskRecord[ext.id] = {
+          id: ext.id,
+          title: ext.title,
+          status: ext.status,
+          anchored: ext.anchored,
+          ...(ext.due !== undefined ? { due: ext.due } : {}),
+          ...(ext.completedAt !== undefined ? { completedAt: ext.completedAt } : {}),
+          duration: ext.duration,
+          links: [],
+          externalPath: ext.externalPath,
+          readOnly: true,
+        };
+      }
     }
   }
 
@@ -107,12 +137,34 @@ export function reconcileEngineState(
 }
 
 export function extractWorkspaceMeta(state: EngineState): WorkspaceMeta {
+  const activeIds = new Set<string>([
+    ...state.triageQueue,
+    ...state.nowOrder,
+    ...state.laterOrder,
+  ]);
+  const externalTasks: ExternalTaskMeta[] = [];
+  for (const id of activeIds) {
+    const task = state.tasks[id];
+    if (task && isExternalTask(task) && task.externalPath) {
+      externalTasks.push({
+        id: task.id,
+        externalPath: task.externalPath,
+        title: task.title,
+        status: task.status,
+        anchored: task.anchored,
+        ...(task.due !== undefined ? { due: task.due } : {}),
+        ...(task.completedAt !== undefined ? { completedAt: task.completedAt } : {}),
+        duration: task.duration,
+      });
+    }
+  }
   return {
     version: 1,
     phase: state.phase,
     triageQueue: [...state.triageQueue],
     nowOrder: [...state.nowOrder],
     laterOrder: [...state.laterOrder],
+    ...(externalTasks.length > 0 ? { externalTasks } : {}),
   };
 }
 
@@ -157,6 +209,8 @@ export function areTasksEqual(a: TaskNode, b: TaskNode): boolean {
     a.completedAt !== b.completedAt ||
     a.duration !== b.duration ||
     a.body !== b.body ||
+    a.externalPath !== b.externalPath ||
+    Boolean(a.readOnly) !== Boolean(b.readOnly) ||
     a.links.length !== b.links.length ||
     aExtra.length !== bExtra.length
   ) {

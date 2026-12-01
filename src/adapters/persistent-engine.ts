@@ -6,6 +6,7 @@ import {
   diffRemovedTaskIds,
   extractDigestCandidateTargets,
   isAgendaExportMarkdown,
+  isExternalTask,
   isLinkListMarkdown,
   isWorkspaceMetaMarkdown,
   reconcileEngineState,
@@ -211,8 +212,18 @@ export class PersistentEngine {
 
     const modified = diffModifiedTasks(prev, next);
     const removedIds = diffRemovedTaskIds(prev, next);
+    const managedModified = modified.filter((node) => !isExternalTask(node));
+    const managedRemovedIds = removedIds.filter((id) => {
+      const prevTask = prev.tasks[id];
+      return !prevTask || !isExternalTask(prevTask);
+    });
+    const externalChanged =
+      managedModified.length !== modified.length ||
+      managedRemovedIds.length !== removedIds.length;
+
     const metaChanged =
       !this.hasPersistedMeta ||
+      externalChanged ||
       prev.phase !== next.phase ||
       !areStringArraysEqual(prev.triageQueue, next.triageQueue) ||
       !areStringArraysEqual(prev.nowOrder, next.nowOrder) ||
@@ -222,12 +233,12 @@ export class PersistentEngine {
 
     if (
       meta !== null &&
-      modified.length === 0 &&
-      removedIds.length === 0 &&
+      managedModified.length === 0 &&
+      managedRemovedIds.length === 0 &&
       this.hasPersistedMeta &&
       this.metaDebounceMs > 0
     ) {
-      // Rapid ordering-only burst: coalesce workspace meta writes via trailing debounce
+      // Rapid ordering-only or external-meta-only burst: coalesce workspace meta writes via trailing debounce
       this.pendingMetaToWrite = meta;
       this.scheduleDebouncedMetaWrite();
       return;
@@ -276,22 +287,22 @@ export class PersistentEngine {
     };
 
     const task = async (): Promise<void> => {
-      for (const node of modified) {
+      for (const node of managedModified) {
         ensureAdoptedPathBinding(node.id);
       }
-      if (modified.length === 1 && removedIds.length === 0 && meta === null) {
-        await this.repository.saveTask(modified[0]!);
+      if (managedModified.length === 1 && managedRemovedIds.length === 0 && meta === null) {
+        await this.repository.saveTask(managedModified[0]!);
         return;
       }
       // On cold first write before workspace meta exists, ensure the first write initializes
       // the target directory before fanning out remaining file writes in parallel.
-      if (!this.hasPersistedMeta && modified.length > 0) {
-        await this.repository.saveTask(modified[0]!);
+      if (!this.hasPersistedMeta && managedModified.length > 0) {
+        await this.repository.saveTask(managedModified[0]!);
         const remainingWrites: Array<Promise<void>> = [];
-        for (let i = 1; i < modified.length; i++) {
-          remainingWrites.push(this.repository.saveTask(modified[i]!));
+        for (let i = 1; i < managedModified.length; i++) {
+          remainingWrites.push(this.repository.saveTask(managedModified[i]!));
         }
-        for (const removedId of removedIds) {
+        for (const removedId of managedRemovedIds) {
           const op = removeOrRestoreTask(removedId);
           if (op) {
             remainingWrites.push(op);
@@ -311,10 +322,10 @@ export class PersistentEngine {
       }
 
       const writes: Array<Promise<void>> = [];
-      for (const node of modified) {
+      for (const node of managedModified) {
         writes.push(this.repository.saveTask(node));
       }
-      for (const removedId of removedIds) {
+      for (const removedId of managedRemovedIds) {
         const op = removeOrRestoreTask(removedId);
         if (op) {
           writes.push(op);
@@ -435,6 +446,19 @@ export class PersistentEngine {
     onMutated?: (state: EngineState) => void,
   ): Promise<EngineState> {
     return this.run(() => this.machine.readdExistingTask(taskId, placement, options), onMutated);
+  }
+
+  async addExternalNote(
+    externalPath: string,
+    options?: {
+      readonly title?: string;
+      readonly placement?: QuickAddPlacement;
+      readonly duration?: number;
+      readonly reopen?: boolean;
+    },
+    onMutated?: (task: TaskNode) => void,
+  ): Promise<TaskNode> {
+    return this.run(() => this.machine.addExternalNote(externalPath, options), onMutated);
   }
 
   async addExistingSubtaskToParent(

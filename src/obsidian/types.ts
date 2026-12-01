@@ -15,6 +15,7 @@ import {
   type LocaleCode,
   type MobileGestureSettings,
   type MouseControlSettings,
+  type QuickAddScope,
   type TimeZoneId,
 } from '../core/index.js';
 
@@ -27,6 +28,12 @@ export interface ObsidianPluginSettings {
   readonly tasksFolder: string;
   /** Default Vault-relative folder for standalone exported Agenda `.md` files (empty = `tasksFolder`). */
   readonly exportFolder: string;
+  /** Scope for Quick-Add / Re-Add fuzzy search across Vault Markdown notes. */
+  readonly quickAddScope: QuickAddScope;
+  /** Vault-relative folders (with subfolders) included when `quickAddScope === 'folders'`. */
+  readonly quickAddFolders: readonly string[];
+  /** Vault-relative folders excluded from Vault/folder Quick-Add fuzzy search. */
+  readonly quickAddExcludeFolders: readonly string[];
   /** Live clock tick interval in milliseconds for present-time primacy updates. */
   readonly tickIntervalMs: number;
   /** Horizontal pointer drag distance (px) required to commit a Triage swipe (synced with `mobile.swipeThresholdPx`). */
@@ -48,6 +55,9 @@ export interface ObsidianPluginSettings {
 export const DEFAULT_OBSIDIAN_SETTINGS: ObsidianPluginSettings = {
   tasksFolder: 'StreamAndStones',
   exportFolder: '',
+  quickAddScope: 'tasks-folder',
+  quickAddFolders: [],
+  quickAddExcludeFolders: [],
   tickIntervalMs: 5_000,
   swipeThresholdPx: DEFAULT_MOBILE_GESTURES.swipeThresholdPx,
   defaultDurationMinutes: DEFAULT_DURATION_MINUTES,
@@ -71,6 +81,9 @@ export function sanitizeObsidianSettings(raw: unknown): ObsidianPluginSettings {
   const core = sanitizeCoreSettings(raw, {
     homeFolder: DEFAULT_OBSIDIAN_SETTINGS.tasksFolder,
     exportFolder: DEFAULT_OBSIDIAN_SETTINGS.exportFolder,
+    quickAddScope: DEFAULT_OBSIDIAN_SETTINGS.quickAddScope,
+    quickAddFolders: DEFAULT_OBSIDIAN_SETTINGS.quickAddFolders,
+    quickAddExcludeFolders: DEFAULT_OBSIDIAN_SETTINGS.quickAddExcludeFolders,
     locale: DEFAULT_OBSIDIAN_SETTINGS.locale,
     timeZone: DEFAULT_OBSIDIAN_SETTINGS.timeZone,
     tickIntervalMs: DEFAULT_OBSIDIAN_SETTINGS.tickIntervalMs,
@@ -86,6 +99,9 @@ export function sanitizeObsidianSettings(raw: unknown): ObsidianPluginSettings {
   return {
     tasksFolder,
     exportFolder,
+    quickAddScope: core.quickAddScope,
+    quickAddFolders: core.quickAddFolders,
+    quickAddExcludeFolders: core.quickAddExcludeFolders,
     tickIntervalMs: core.tickIntervalMs,
     swipeThresholdPx: core.mobile.swipeThresholdPx,
     defaultDurationMinutes: core.defaultDurationMinutes,

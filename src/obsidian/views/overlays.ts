@@ -1,5 +1,6 @@
 import {
   calculateRollupSummary,
+  fastSearchVaultIndex,
   formatActionKeyLabel,
   formatDuration,
   formatDurationBadge,
@@ -8,6 +9,7 @@ import {
   type ControlActionId,
   type FuzzyTaskMatch,
   type TaskNode,
+  type VaultPathSearchMatch,
 } from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
@@ -202,7 +204,11 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
   });
   suggester.style.display = 'none';
 
-  let matches: FuzzyTaskMatch[] = [];
+  type QuickAddCandidate =
+    | { readonly kind: 'task'; readonly match: FuzzyTaskMatch; readonly score: number }
+    | { readonly kind: 'external'; readonly match: VaultPathSearchMatch; readonly score: number };
+
+  let matches: QuickAddCandidate[] = [];
   let itemEls: DomElement[] = [];
   let selectedIdx = 0; // 0 = Create new, 1..k = matches
 
@@ -231,10 +237,39 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     const subParentId =
       host.appendPlacement.target === 'now-after' ? host.viewModel.activeSubAgendaParentId : null;
     const allTasks = Object.values(host.viewModel.engine.state.tasks);
-    matches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
+    const taskMatches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
       limit: 5,
       excludeIds: subParentId ? [subParentId] : undefined,
     });
+    const combined: QuickAddCandidate[] = taskMatches.map((m) => ({
+      kind: 'task',
+      match: m,
+      score: m.score,
+    }));
+
+    const vaultIndex = host.getExternalVaultIndex?.();
+    if (vaultIndex && vaultIndex.length > 0) {
+      const existingExtPaths = new Set<string>();
+      for (const t of allTasks) {
+        if (t.externalPath) {
+          existingExtPaths.add(t.externalPath);
+        }
+      }
+      const extMatches = fastSearchVaultIndex(vaultIndex, q, {
+        limit: 5,
+        excludePaths: existingExtPaths,
+      });
+      for (const em of extMatches) {
+        combined.push({ kind: 'external', match: em, score: em.score });
+      }
+    }
+
+    combined.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.kind !== b.kind) return a.kind === 'task' ? -1 : 1;
+      return 0;
+    });
+    matches = combined.slice(0, 5);
 
     suggester.style.display = 'flex';
 
@@ -257,11 +292,34 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     itemEls.push(createItem);
     suggester.appendChild(createItem);
 
-    // Option 1..k: Fuzzy matched tasks
+    // Option 1..k: Fuzzy matched tasks & external notes
     for (let i = 0; i < matches.length; i++) {
-      const m = matches[i]!;
+      const candidate = matches[i]!;
       const idx = i + 1;
       const isSelected = selectedIdx === idx;
+      if (candidate.kind === 'external') {
+        const em = candidate.match;
+        const item = host.el(
+          'div',
+          `sns-fuzzy-item${isSelected ? ' is-selected' : ''}`,
+          undefined,
+          { 'data-index': String(idx), 'data-external-path': em.path },
+        );
+        item.appendChild(host.el('span', 'sns-fuzzy-status', '[Note]'));
+        item.appendChild(host.el('span', 'sns-fuzzy-title', em.stem));
+        item.appendChild(host.el('span', 'sns-fuzzy-badge', em.folder || 'Vault'));
+        item.addEventListener('click', (ev: DomEvent) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          selectedIdx = idx;
+          commit();
+        });
+        itemEls.push(item);
+        suggester.appendChild(item);
+        continue;
+      }
+
+      const m = candidate.match;
       const item = host.el(
         'div',
         `sns-fuzzy-item${isSelected ? ' is-selected' : ''}`,
@@ -276,7 +334,7 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
       const titleClass = `sns-fuzzy-title${m.task.status === 'done' ? ' is-done' : ''}`;
       item.appendChild(host.el('span', titleClass, m.task.title));
 
-      let queueLabel = 'Vault';
+      let queueLabel = m.task.externalPath ? 'Note' : 'Vault';
       let badgeClass = 'sns-fuzzy-badge';
       if (m.inAgenda) {
         queueLabel = 'Agenda';
@@ -317,7 +375,12 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
 
     if (targetMatch) {
       host.runAsync(async () => {
-        const readded = await host.viewModel.readdExistingTask(targetMatch.task.id, placement);
+        const readded =
+          targetMatch.kind === 'external'
+            ? await host.viewModel.addExternalNote(targetMatch.match.path, placement, {
+                title: targetMatch.match.stem,
+              })
+            : await host.viewModel.readdExistingTask(targetMatch.match.task.id, placement);
         if (host.disposed) {
           return;
         }

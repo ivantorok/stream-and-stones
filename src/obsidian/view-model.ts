@@ -6,6 +6,7 @@ import {
   formatLinkFileLoadStatus,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
+  isExternalTask,
   parseDueInput,
   parseTimestampInTimeZone,
   t,
@@ -228,6 +229,12 @@ export class ObsidianViewModel {
   async openSubAgenda(taskId: string): Promise<void> {
     const task = this.engine.state.tasks[taskId];
     if (!task) {
+      return;
+    }
+    if (isExternalTask(task)) {
+      this.setTransientStatus(
+        `Read-only external note "${task.title}" cannot be opened as a Sub-Agenda; use Open note (o) or Load .md file (f).`,
+      );
       return;
     }
     await this.engine.digestSubAgenda(taskId, this.nowFn());
@@ -736,6 +743,59 @@ export class ObsidianViewModel {
       this.emit();
     }
     return this.engine.state.tasks[taskId] ?? task;
+  }
+
+  async addExternalNote(
+    externalPath: string,
+    placement: QuickAddPlacement = { target: 'triage-next' },
+    options?: { readonly title?: string; readonly duration?: number },
+  ): Promise<TaskNode> {
+    const subParentId = this.activeSubAgendaParentId;
+    if (subParentId) {
+      const added = await this.engine.addExternalNote(externalPath, {
+        ...options,
+        placement: { target: 'later-after' },
+      });
+      await this.engine.addExistingSubtaskToParent(subParentId, added.id, {
+        afterTaskId:
+          placement.target === 'now-after' || placement.target === 'later-after'
+            ? placement.afterTaskId
+            : undefined,
+        beforeTaskId: placement.target === 'now-after' ? placement.beforeTaskId : undefined,
+        reopen: true,
+      });
+      this.setStatus(`Added external note "${added.title}" to sub-agenda.`);
+      this.emit();
+      return this.engine.state.tasks[added.id] ?? added;
+    }
+
+    let emitted = false;
+    const node = await this.engine.addExternalNote(
+      externalPath,
+      { ...options, placement },
+      (created) => {
+        emitted = true;
+        const targetLabel =
+          placement.target === 'now-after'
+            ? 'Agenda'
+            : placement.target === 'later-after'
+              ? 'Later'
+              : 'Triage';
+        this.setStatus(`Added "${created.title}" to ${targetLabel}.`);
+        this.emit();
+      },
+    );
+    if (!emitted) {
+      const targetLabel =
+        placement.target === 'now-after'
+          ? 'Agenda'
+          : placement.target === 'later-after'
+            ? 'Later'
+            : 'Triage';
+      this.setStatus(`Added "${node.title}" to ${targetLabel}.`);
+      this.emit();
+    }
+    return this.engine.state.tasks[node.id] ?? node;
   }
 
   async reorderLiquid(

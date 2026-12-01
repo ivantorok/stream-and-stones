@@ -18,6 +18,39 @@ export interface TaskNode {
    * (e.g. tags, aliases, project, nested metadata) so round-trip edits never drop them.
    */
   extraFrontmatter?: string[];
+  /**
+   * Vault-relative path for read-only external Markdown notes referenced in `stream-and-stones.md`
+   * without creating proxy files or mutating the target `.md` file.
+   */
+  externalPath?: string;
+  /**
+   * True when this task is a read-only external Vault note pointer whose target file must never be written.
+   */
+  readOnly?: boolean;
+}
+
+/**
+ * Returns true if the task is a read-only external note reference (never written to its target `.md` file).
+ */
+export function isExternalTask(task: Pick<TaskNode, 'externalPath' | 'readOnly'>): boolean {
+  return Boolean(task.readOnly || task.externalPath !== undefined);
+}
+
+/**
+ * Computes a deterministic, wikilink-safe opaque task ID (`ext-<hash>-<slug>`) for an external Vault path.
+ * Avoids raw `#`, `|`, `[`, `]` characters from filenames inside `stream-and-stones.md` wikilinks.
+ */
+export function buildExternalTaskId(externalPath: string): string {
+  const normalized = externalPath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  const hashHex = hash.toString(16).padStart(8, '0');
+  const baseName = normalized.split('/').pop()?.replace(/\.md$/i, '') ?? 'note';
+  const slug = sanitizeSlug(baseName) || 'note';
+  return `ext-${hashHex}-${slug}`;
 }
 
 export function cloneTaskNode(task: TaskNode): TaskNode {

@@ -40,9 +40,11 @@ import {
 } from './time.js';
 import { calculateTimeline } from './timeline.js';
 import {
+  buildExternalTaskId,
   cloneTaskNode,
   DEFAULT_DURATION_MINUTES,
   generateTaskId,
+  isExternalTask,
   stepDurationDown,
   stepDurationUp,
   type GhostSlot,
@@ -752,6 +754,102 @@ export class CoreStateMachine {
   }
 
   /**
+   * Adds a read-only external Vault Markdown note reference into Triage or Agenda
+   * without creating a proxy `.md` file or modifying the target note.
+   * If an external reference for `externalPath` already exists, re-adds/reopens it.
+   */
+  addExternalNote(
+    externalPath: string,
+    options?: {
+      readonly title?: string;
+      readonly placement?: QuickAddPlacement;
+      readonly duration?: number;
+      readonly reopen?: boolean;
+    },
+  ): TaskNode {
+    const normalizedPath = externalPath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!normalizedPath) {
+      throw new Error('External note path cannot be empty.');
+    }
+    const placement = options?.placement ?? { target: 'triage-next' };
+    const id = buildExternalTaskId(normalizedPath);
+    const existing =
+      this.current.tasks[id] ??
+      Object.values(this.current.tasks).find((t) => t.externalPath === normalizedPath);
+
+    if (existing) {
+      this.readdExistingTask(existing.id, placement, { reopen: options?.reopen ?? true });
+      return this.current.tasks[existing.id]!;
+    }
+
+    const baseName = normalizedPath.split('/').pop() ?? normalizedPath;
+    const defaultTitle = baseName.toLowerCase().endsWith('.md')
+      ? baseName.slice(0, -3)
+      : baseName;
+    const title = options?.title?.trim() || defaultTitle;
+    const duration =
+      options?.duration !== undefined && Number.isFinite(options.duration) && options.duration >= 0
+        ? Math.round(options.duration)
+        : this._defaultDurationMinutes;
+
+    const node: TaskNode = {
+      id,
+      title,
+      status: 'todo',
+      anchored: false,
+      duration,
+      links: [],
+      externalPath: normalizedPath,
+      readOnly: true,
+    };
+
+    const next = cloneState(this.current);
+    next.tasks[id] = node;
+
+    if (placement.target === 'triage-next') {
+      if (next.triageQueue.length === 0) {
+        next.triageQueue.push(id);
+      } else {
+        next.triageQueue.splice(1, 0, id);
+      }
+    } else if (placement.target === 'triage-end') {
+      next.triageQueue.push(id);
+    } else if (placement.target === 'now-after') {
+      if (placement.afterTaskId) {
+        const idx = next.nowOrder.indexOf(placement.afterTaskId);
+        if (idx !== -1) {
+          next.nowOrder.splice(idx + 1, 0, id);
+        } else {
+          next.nowOrder.push(id);
+        }
+      } else if (placement.beforeTaskId) {
+        const idx = next.nowOrder.indexOf(placement.beforeTaskId);
+        if (idx !== -1) {
+          next.nowOrder.splice(idx, 0, id);
+        } else {
+          next.nowOrder.push(id);
+        }
+      } else {
+        next.nowOrder.push(id);
+      }
+    } else {
+      if (placement.afterTaskId) {
+        const idx = next.laterOrder.indexOf(placement.afterTaskId);
+        if (idx !== -1) {
+          next.laterOrder.splice(idx + 1, 0, id);
+        } else {
+          next.laterOrder.push(id);
+        }
+      } else {
+        next.laterOrder.push(id);
+      }
+    }
+
+    this.commit(next);
+    return node;
+  }
+
+  /**
    * Links an existing task into a parent task's sub-agenda body & links.
    * Optionally reopens completed tasks.
    */
@@ -767,6 +865,11 @@ export class CoreStateMachine {
     const parent = this.current.tasks[parentTaskId];
     if (!parent) {
       throw new Error(`Parent task "${parentTaskId}" not found.`);
+    }
+    if (isExternalTask(parent)) {
+      throw new Error(
+        `Read-only external note "${parent.title}" cannot be modified as a Sub-Agenda; use Open note or Load .md file.`,
+      );
     }
     const child = this.current.tasks[childTaskId];
     if (!child) {
@@ -1559,7 +1662,7 @@ export class CoreStateMachine {
     options: DigestSubAgendaOptions = {},
   ): DigestSubAgendaResult {
     const existingParent = this.current.tasks[parentTaskId];
-    if (!existingParent) {
+    if (!existingParent || isExternalTask(existingParent)) {
       return {
         parentTaskId,
         taskIds: [],
@@ -1762,6 +1865,11 @@ export class CoreStateMachine {
     const parent = this.current.tasks[parentTaskId];
     if (!parent) {
       throw new Error(`Parent task "${parentTaskId}" not found.`);
+    }
+    if (isExternalTask(parent)) {
+      throw new Error(
+        `Read-only external note "${parent.title}" cannot be modified as a Sub-Agenda; use Open note or Load .md file.`,
+      );
     }
     const title = rawTitle.trim();
     if (title.length === 0) {

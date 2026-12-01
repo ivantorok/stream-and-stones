@@ -11,9 +11,11 @@ import {
   type WorkspaceLeaf,
 } from 'obsidian';
 import {
+  buildVaultPathIndex,
   DEFAULT_KEYBINDINGS,
   formatKeybindingList,
   formatLinkFileLoadStatus,
+  isPathInQuickAddScope,
   isValidTimeZone,
   parseKeybindingListInput,
   type ControlActionId,
@@ -25,7 +27,9 @@ import {
   type MouseTimeClickAction,
   type MouseTitleClickAction,
   type MouseTitleDoubleClickAction,
+  type QuickAddScope,
   type TaskNode,
+  type VaultPathIndexEntry,
 } from '../core/index.js';
 import { sortMarkdownFilesForLoadPicker } from './load-file-picker.js';
 import { StreamAndStonesPluginController } from './plugin-controller.js';
@@ -37,28 +41,36 @@ import {
   type DomElement,
 } from './types.js';
 
-class TaskReaddSuggestModal extends FuzzySuggestModal<TaskNode> {
+type TaskReaddModalItem =
+  | { readonly kind: 'task'; readonly task: TaskNode }
+  | { readonly kind: 'external'; readonly entry: VaultPathIndexEntry };
+
+class TaskReaddSuggestModal extends FuzzySuggestModal<TaskReaddModalItem> {
   constructor(
     app: App,
-    private readonly tasks: TaskNode[],
-    private readonly onChoose: (task: TaskNode) => void,
+    private readonly items: TaskReaddModalItem[],
+    private readonly onChoose: (item: TaskReaddModalItem) => void,
     placeholder = 'Select task to re-add…',
   ) {
     super(app);
     this.setPlaceholder?.(placeholder);
   }
 
-  getItems(): TaskNode[] {
-    return this.tasks;
+  getItems(): TaskReaddModalItem[] {
+    return this.items;
   }
 
-  getItemText(task: TaskNode): string {
-    const statusMark = task.status === 'done' ? '[✓] ' : '[○] ';
-    return `${statusMark}${task.title}`;
+  getItemText(item: TaskReaddModalItem): string {
+    if (item.kind === 'external') {
+      const folder = item.entry.folder ? ` (${item.entry.folder})` : '';
+      return `[Note] ${item.entry.stem}${folder}`;
+    }
+    const statusMark = item.task.status === 'done' ? '[✓] ' : '[○] ';
+    return `${statusMark}${item.task.title}`;
   }
 
-  onChooseItem(task: TaskNode, _evt: MouseEvent | KeyboardEvent): void {
-    this.onChoose(task);
+  onChooseItem(item: TaskReaddModalItem, _evt: MouseEvent | KeyboardEvent): void {
+    this.onChoose(item);
   }
 }
 
@@ -227,6 +239,59 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
             await this.controller.updateSettings({ exportFolder: value });
           }),
       );
+
+    new Setting(containerEl)
+      .setName('Quick-Add search scope')
+      .setDesc(
+        'Which Vault Markdown notes appear in Quick-Add / Re-Add fuzzy search (external notes are read-only pointers in stream-and-stones.md and are never modified).',
+      )
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('tasks-folder', 'Tasks folder only (default)')
+          .addOption('folders', 'Selected folders & subfolders')
+          .addOption('vault', 'Entire Vault')
+          .setValue(this.controller.settings.quickAddScope)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({ quickAddScope: value as QuickAddScope });
+            this.display();
+          }),
+      );
+
+    if (this.controller.settings.quickAddScope === 'folders') {
+      new Setting(containerEl)
+        .setName('Quick-Add included folders')
+        .setDesc('Comma-separated Vault folders (scanned recursively) for Quick-Add fuzzy search.')
+        .addText((text) =>
+          text
+            .setPlaceholder('Projects, Areas/Work')
+            .setValue(this.controller.settings.quickAddFolders.join(', '))
+            .onChange(async (value) => {
+              const folders = value
+                .split(',')
+                .map((s) => s.trim())
+                .filter((s) => s.length > 0);
+              await this.controller.updateSettings({ quickAddFolders: folders });
+            }),
+        );
+    }
+
+    if (this.controller.settings.quickAddScope !== 'tasks-folder') {
+      new Setting(containerEl)
+        .setName('Quick-Add excluded folders')
+        .setDesc('Comma-separated Vault folders excluded from Quick-Add fuzzy search.')
+        .addText((text) =>
+          text
+            .setPlaceholder('Templates, Archive')
+            .setValue(this.controller.settings.quickAddExcludeFolders.join(', '))
+            .onChange(async (value) => {
+              const folders = value
+                .split(',')
+                .map((s) => s.trim())
+                .filter((s) => s.length > 0);
+              await this.controller.updateSettings({ quickAddExcludeFolders: folders });
+            }),
+        );
+    }
 
     new Setting(containerEl)
       .setName('Clock tick interval (ms)')
@@ -678,6 +743,7 @@ export default class StreamAndStonesPlugin extends Plugin {
         }
       },
       onLoadFile: (targetPhase) => this.openLoadFilePicker(targetPhase),
+      getExternalVaultIndex: () => this.getExternalVaultIndex(),
     });
 
     await this.controller.load();
@@ -841,14 +907,30 @@ export default class StreamAndStonesPlugin extends Plugin {
         const tasks = Object.values(this.controller.viewModel.engine.state.tasks).filter(
           (task) => task.id !== activeParentId,
         );
-        if (tasks.length === 0) {
+        const modalItems = this.buildTaskReaddModalItems(tasks);
+        if (modalItems.length === 0) {
           new Notice('No tasks found in vault.');
           return;
         }
         new TaskReaddSuggestModal(
           this.app,
-          tasks,
-          async (task) => {
+          modalItems,
+          async (item) => {
+            if (item.kind === 'external') {
+              const added = await this.controller.viewModel.addExternalNote(
+                item.entry.path,
+                { target: 'now-after' },
+                { title: item.entry.stem },
+              );
+              await this.activateView();
+              new Notice(
+                activeParentId
+                  ? `Added "${added.title}" to sub-agenda.`
+                  : `Added "${added.title}" to Agenda.`,
+              );
+              return;
+            }
+            const task = item.task;
             await this.controller.viewModel.readdExistingTask(task.id, { target: 'now-after' });
             await this.activateView();
             new Notice(
@@ -869,14 +951,26 @@ export default class StreamAndStonesPlugin extends Plugin {
       name: 'Re-add existing task into Triage',
       callback: () => {
         const tasks = Object.values(this.controller.viewModel.engine.state.tasks);
-        if (tasks.length === 0) {
+        const modalItems = this.buildTaskReaddModalItems(tasks);
+        if (modalItems.length === 0) {
           new Notice('No tasks found in vault.');
           return;
         }
         new TaskReaddSuggestModal(
           this.app,
-          tasks,
-          async (task) => {
+          modalItems,
+          async (item) => {
+            if (item.kind === 'external') {
+              const added = await this.controller.viewModel.addExternalNote(
+                item.entry.path,
+                { target: 'triage-next' },
+                { title: item.entry.stem },
+              );
+              await this.activateView();
+              new Notice(`Added "${added.title}" to Triage.`);
+              return;
+            }
+            const task = item.task;
             await this.controller.viewModel.readdExistingTask(task.id, { target: 'triage-next' });
             await this.activateView();
             new Notice(`Re-added "${task.title}" to Triage.`);
@@ -921,6 +1015,43 @@ export default class StreamAndStonesPlugin extends Plugin {
     }
     void this.controller?.flush();
     this.controller?.unload();
+  }
+
+  getExternalVaultIndex(): readonly VaultPathIndexEntry[] {
+    const settings = this.controller?.settings;
+    if (!settings || settings.quickAddScope === 'tasks-folder') {
+      return [];
+    }
+    const paths: string[] = [];
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      if (
+        isPathInQuickAddScope(file.path, {
+          tasksFolder: settings.tasksFolder,
+          scope: settings.quickAddScope,
+          includeFolders: settings.quickAddFolders,
+          excludeFolders: settings.quickAddExcludeFolders,
+        })
+      ) {
+        paths.push(file.path);
+      }
+    }
+    return buildVaultPathIndex(paths);
+  }
+
+  private buildTaskReaddModalItems(tasks: TaskNode[]): TaskReaddModalItem[] {
+    const items: TaskReaddModalItem[] = tasks.map((task) => ({ kind: 'task', task }));
+    const existingExtPaths = new Set<string>();
+    for (const task of tasks) {
+      if (task.externalPath) {
+        existingExtPaths.add(task.externalPath);
+      }
+    }
+    for (const entry of this.getExternalVaultIndex()) {
+      if (!existingExtPaths.has(entry.path)) {
+        items.push({ kind: 'external', entry });
+      }
+    }
+    return items;
   }
 
   async activateView(): Promise<void> {

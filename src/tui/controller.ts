@@ -22,6 +22,7 @@ import {
   fuzzySearchTasks,
   getLiquidReorderTargetIndex,
   insertAtCursor,
+  isExternalTask,
   matchesControlAction,
   moveCursorWordLeft,
   moveCursorWordRight,
@@ -338,6 +339,13 @@ export class TuiController {
     if (!task) {
       return;
     }
+    if (isExternalTask(task)) {
+      this.setStatus(
+        `Read-only external note "${task.title}" cannot be opened as a Sub-Agenda; use Open note or Load .md file.`,
+        'info',
+      );
+      return;
+    }
     const currentParent = this.getActiveSubAgendaParentId();
     if (currentParent === taskId) {
       return;
@@ -407,6 +415,10 @@ export class TuiController {
   }
 
   private resolveTaskFilePath(taskId: string): string {
+    const extPath = this.engine.state.tasks[taskId]?.externalPath;
+    if (extPath) {
+      return join(this.ui.workspaceDir, extPath);
+    }
     const repo = this.engine.repository as { getTaskFilePath?: (id: string) => string };
     if (typeof repo.getTaskFilePath === 'function') {
       return repo.getTaskFilePath(taskId);

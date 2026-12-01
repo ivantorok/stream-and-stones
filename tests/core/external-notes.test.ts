@@ -1,0 +1,207 @@
+import { describe, expect, it } from 'vitest';
+import { PersistentEngine } from '../../src/adapters/persistent-engine.js';
+import {
+  buildExternalTaskId,
+  buildVaultPathIndex,
+  CoreStateMachine,
+  fastSearchVaultIndex,
+  isExternalTask,
+  isPathInQuickAddScope,
+  parseWorkspaceMetaMarkdown,
+  reconcileEngineState,
+  sanitizeCoreSettings,
+  serializeWorkspaceMetaMarkdown,
+  type LoadTasksResult,
+  type TaskNode,
+  type TaskRepository,
+  type WorkspaceMeta,
+} from '../../src/core/index.js';
+
+function createSpyMemoryRepository(initialTasks: TaskNode[] = []): TaskRepository & {
+  savedTasks: TaskNode[];
+  deletedTaskIds: string[];
+  savedMetas: WorkspaceMeta[];
+  lastMeta: WorkspaceMeta | null;
+} {
+  const tasks = new Map<string, TaskNode>(initialTasks.map((t) => [t.id, { ...t, links: [...t.links] }]));
+  const repo = {
+    savedTasks: [] as TaskNode[],
+    deletedTaskIds: [] as string[],
+    savedMetas: [] as WorkspaceMeta[],
+    lastMeta: null as WorkspaceMeta | null,
+    async loadTasks(): Promise<LoadTasksResult> {
+      return { tasks: [...tasks.values()], warnings: [] };
+    },
+    async saveTask(task: TaskNode): Promise<void> {
+      repo.savedTasks.push(task);
+      tasks.set(task.id, { ...task, links: [...task.links] });
+    },
+    async deleteTask(taskId: string): Promise<void> {
+      repo.deletedTaskIds.push(taskId);
+      tasks.delete(taskId);
+    },
+    async loadWorkspaceMeta(): Promise<WorkspaceMeta | null> {
+      return repo.lastMeta;
+    },
+    async saveWorkspaceMeta(meta: WorkspaceMeta): Promise<void> {
+      repo.lastMeta = meta;
+      repo.savedMetas.push(meta);
+    },
+  };
+  return repo;
+}
+
+describe('External Vault notes & Quick-Add scope (Card 117)', () => {
+  it('generates deterministic wikilink-safe IDs even for paths with special characters', () => {
+    const id1 = buildExternalTaskId('Projects/Q4 [Draft] #1 | Notes.md');
+    const id2 = buildExternalTaskId('Projects/Q4 [Draft] #1 | Notes.md');
+    const id3 = buildExternalTaskId('Personal/Q4 [Draft] #1 | Notes.md');
+    expect(id1).toBe(id2);
+    expect(id1).not.toBe(id3);
+    expect(id1).toMatch(/^ext-[0-9a-f]{8}-[a-z0-9-]+$/);
+    expect(id1).not.toMatch(/[#|\[\]]/);
+  });
+
+  it('filters Vault paths accurately by quickAddScope, quickAddFolders, and quickAddExcludeFolders', () => {
+    const tasksFolder = 'StreamAndStones';
+    // Default 'tasks-folder' excludes all external paths
+    expect(
+      isPathInQuickAddScope('Projects/Spec.md', { tasksFolder, scope: 'tasks-folder' }),
+    ).toBe(false);
+
+    // 'folders' includes matching folder + subfolders, excludes tasksFolder direct children, dotfiles, and excludeFolders
+    const folderOpts = {
+      tasksFolder,
+      scope: 'folders' as const,
+      includeFolders: ['Projects', 'Areas/Work'],
+      excludeFolders: ['Projects/Archive'],
+    };
+    expect(isPathInQuickAddScope('Projects/Spec.md', folderOpts)).toBe(true);
+    expect(isPathInQuickAddScope('Projects/2026/Roadmap.md', folderOpts)).toBe(true);
+    expect(isPathInQuickAddScope('Areas/Work/Notes.md', folderOpts)).toBe(true);
+    expect(isPathInQuickAddScope('Projects/Archive/Old.md', folderOpts)).toBe(false);
+    expect(isPathInQuickAddScope('Personal/Diary.md', folderOpts)).toBe(false);
+
+    // 'vault' includes everything except tasksFolder direct children, dotfiles, node_modules, stream-and-stones.md, and excludeFolders
+    const vaultOpts = {
+      tasksFolder,
+      scope: 'vault' as const,
+      excludeFolders: ['Templates'],
+    };
+    expect(isPathInQuickAddScope('Personal/Diary.md', vaultOpts)).toBe(true);
+    expect(isPathInQuickAddScope('StreamAndStones/2026-12-01-task.md', vaultOpts)).toBe(false);
+    expect(isPathInQuickAddScope('StreamAndStones/Subfolder/Note.md', vaultOpts)).toBe(true);
+    expect(isPathInQuickAddScope('Templates/Daily.md', vaultOpts)).toBe(false);
+    expect(isPathInQuickAddScope('.obsidian/plugins/foo.md', vaultOpts)).toBe(false);
+    expect(isPathInQuickAddScope('node_modules/pkg/README.md', vaultOpts)).toBe(false);
+    expect(isPathInQuickAddScope('Projects/stream-and-stones.md', vaultOpts)).toBe(false);
+  });
+
+  it('sanitizes quickAddScope settings cleanly with safe defaults', () => {
+    const defaults = sanitizeCoreSettings({});
+    expect(defaults.quickAddScope).toBe('tasks-folder');
+    expect(defaults.quickAddFolders).toEqual([]);
+    expect(defaults.quickAddExcludeFolders).toEqual([]);
+
+    const custom = sanitizeCoreSettings({
+      quickAddScope: 'folders',
+      quickAddFolders: ['Projects/', '/Areas/Work/', 'Projects'],
+      quickAddExcludeFolders: ['Templates\\', ''],
+    });
+    expect(custom.quickAddScope).toBe('folders');
+    expect(custom.quickAddFolders).toEqual(['Projects', 'Areas/Work']);
+    expect(custom.quickAddExcludeFolders).toEqual(['Templates']);
+  });
+
+  it('searches 5,000 indexed Vault paths well within mobile perf budgets', () => {
+    const paths: string[] = [];
+    for (let f = 0; f < 50; f++) {
+      for (let n = 0; n < 100; n++) {
+        paths.push(`Folder${f}/Sub${f % 5}/Architecture Note ${n}.md`);
+      }
+    }
+    paths.push('Projects/Q4 Architecture Plan.md');
+
+    const index = buildVaultPathIndex(paths);
+    expect(index).toHaveLength(5001);
+
+    const t0 = performance.now();
+    for (const q of ['arch', 'q4 plan', 'proj/arch', 'note 99', 'zzzz']) {
+      fastSearchVaultIndex(index, q, { limit: 5 });
+    }
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(1_000);
+
+    const hits = fastSearchVaultIndex(index, 'q4 plan', { limit: 5 });
+    expect(hits[0]?.path).toBe('Projects/Q4 Architecture Plan.md');
+    expect(hits[0]?.folder).toBe('Projects');
+    expect(hits[0]?.stem).toBe('Q4 Architecture Plan');
+  });
+
+  it('adds external notes in CoreStateMachine, deduplicates by path, guards sub-agenda mutation, and round-trips via WorkspaceMeta', () => {
+    const machine = new CoreStateMachine();
+    const ext = machine.addExternalNote('Projects/Q4 Plan.md', {
+      placement: { target: 'now-after' },
+      duration: 45,
+    });
+    expect(isExternalTask(ext)).toBe(true);
+    expect(ext.readOnly).toBe(true);
+    expect(ext.externalPath).toBe('Projects/Q4 Plan.md');
+    expect(ext.title).toBe('Q4 Plan');
+    expect(machine.state.nowOrder).toContain(ext.id);
+
+    // Re-adding the same path reuses the existing TaskNode without creating a duplicate
+    const extAgain = machine.addExternalNote('Projects/Q4 Plan.md', {
+      placement: { target: 'triage-next' },
+    });
+    expect(extAgain.id).toBe(ext.id);
+    expect(Object.keys(machine.state.tasks)).toHaveLength(1);
+    expect(machine.state.triageQueue).toContain(ext.id);
+    expect(machine.state.nowOrder).not.toContain(ext.id);
+
+    // Mutating sub-agenda operations on a read-only external note are blocked
+    expect(() => machine.addSubtaskToParent(ext.id, 'Child')).toThrow(/Read-only external note/i);
+    expect(machine.digestSubAgenda(ext.id).changed).toBe(false);
+
+    // WorkspaceMeta round-trip preserves external tasks in stream-and-stones.md
+    const meta = machine.getWorkspaceMeta();
+    expect(meta.externalTasks).toHaveLength(1);
+    const md = serializeWorkspaceMetaMarkdown(meta);
+    expect(md).toContain('## External');
+    const parsed = parseWorkspaceMetaMarkdown(md);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.externalTasks).toHaveLength(1);
+    expect(parsed!.externalTasks![0]?.externalPath).toBe('Projects/Q4 Plan.md');
+
+    const reconciled = reconcileEngineState([], parsed);
+    expect(reconciled.tasks[ext.id]?.externalPath).toBe('Projects/Q4 Plan.md');
+    expect(reconciled.tasks[ext.id]?.readOnly).toBe(true);
+    expect(reconciled.triageQueue).toContain(ext.id);
+  });
+
+  it('never calls saveTask or deleteTask for external notes in PersistentEngine (including done, duration, rename, and undo)', async () => {
+    const repo = createSpyMemoryRepository();
+    const { engine } = await PersistentEngine.open(repo);
+
+    const ext = await engine.addExternalNote('Notes/Meeting.md', {
+      placement: { target: 'now-after' },
+    });
+    await engine.stepTaskDuration(ext.id, 'up');
+    await engine.setAnchored(ext.id, true, '2026-12-01T10:00');
+    await engine.updateTaskTitle(ext.id, 'Renamed Local Label');
+    await engine.setStatus(ext.id, 'done');
+    await engine.undo(); // back to todo
+    await engine.removeFromAgenda(ext.id);
+    await engine.undo(); // restore to agenda
+
+    expect(repo.savedTasks).toHaveLength(0);
+    expect(repo.deletedTaskIds).toHaveLength(0);
+    expect(repo.lastMeta?.externalTasks?.length).toBe(1);
+
+    // Reloading from repository restores the external note from WorkspaceMeta
+    const reopened = await PersistentEngine.open(repo);
+    expect(reopened.engine.state.tasks[ext.id]?.externalPath).toBe('Notes/Meeting.md');
+    expect(reopened.engine.state.tasks[ext.id]?.title).toBe('Renamed Local Label');
+    expect(reopened.engine.state.nowOrder).toContain(ext.id);
+  });
+});
