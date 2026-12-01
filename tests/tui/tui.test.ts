@@ -2232,4 +2232,41 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(slashFooter).toContain('/: sub');
     expect(slashFooter).toContain('F1: keys');
   });
+
+  it('card 120: Brain Dump word-wraps long thoughts across multiple centered lines instead of horizontal clipping', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo);
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    controller.ui.dumpEditing = true;
+    const longThought =
+      'This is an extensive long thought typed during brain dump that must wrap across multiple lines cleanly on narrow or standard screens';
+    controller.ui.dumpBuffer = longThought;
+    controller.ui.dumpCursor = longThought.length;
+
+    const rendered = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        false,
+        false,
+        { cols: 60, rows: 24 },
+      ),
+    );
+
+    // The text wraps into multiple lines in the 60-col terminal
+    const lines = rendered.split('\n');
+    const thoughtLines = lines.filter(
+      (l) => l.includes('extensive') || l.includes('brain dump') || l.includes('standard screens'),
+    );
+    expect(thoughtLines.length).toBeGreaterThan(1);
+
+    // All wrapped lines stay centered within 60 columns
+    for (const tl of thoughtLines) {
+      expect(tl.length).toBeLessThanOrEqual(60);
+      expect(tl.startsWith(' ')).toBe(true);
+    }
+  });
 });

@@ -112,6 +112,7 @@ export interface DomStyle {
   transform: string;
   opacity: string;
   display?: string;
+  height?: string;
 }
 
 export interface DomEvent {

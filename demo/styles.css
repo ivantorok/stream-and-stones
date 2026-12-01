@@ -331,7 +331,8 @@
   flex-shrink: 0;
 }
 
-.sns-root input.sns-dump-input {
+.sns-root input.sns-dump-input,
+.sns-root textarea.sns-dump-input {
   width: 100%;
   flex: 1 1 auto;
   min-width: 0;
@@ -344,9 +345,18 @@
   text-align: center;
   padding: 6px 0;
   outline: none;
+  resize: none;
+  overflow-y: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  line-height: 1.4;
+  box-sizing: border-box;
 }
 
-.sns-root input.sns-dump-input:focus {
+.sns-root input.sns-dump-input:focus,
+.sns-root textarea.sns-dump-input:focus {
   border: none;
   box-shadow: none;
   outline: none;
@@ -1517,7 +1527,8 @@ body.is-phone:not(.is-hidden-nav) .sns-help-backdrop {
     padding: clamp(36px, 12vh, 88px) clamp(24px, 9vw, 56px);
   }
 
-  .sns-root input.sns-dump-input {
+  .sns-root input.sns-dump-input,
+  .sns-root textarea.sns-dump-input {
     font-size: 1.12em;
   }
 

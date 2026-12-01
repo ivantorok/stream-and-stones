@@ -3554,4 +3554,48 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('card 120: Brain Dump uses an auto-expanding textarea allowing long thoughts to word wrap naturally', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const now = at(10, 0);
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => now,
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+    await controller.openPhase('dump');
+
+    const dumpInput = container.byRole('dump-input');
+    expect(dumpInput.tagName).toBe('TEXTAREA');
+    expect(dumpInput.getAttribute('rows')).toBe('1');
+    expect(dumpInput.getAttribute('enterkeyhint')).toBe('send');
+
+    // Simulate typing a long thought
+    const longThought =
+      'This is a very long thought that previously could not word wrap in an input field and was difficult to navigate';
+    dumpInput.value = longThought;
+    (dumpInput as any).scrollHeight = 56;
+    dumpInput.dispatch('input');
+
+    expect(controller.viewModel.getSnapshot().phase).toBe('dump');
+    expect(dumpInput.style.height).toBe('56px');
+
+    // Enter submits the thought cleanly
+    dumpInput.dispatch('keydown', { key: 'Enter', shiftKey: false });
+    await flushMicrotasks();
+
+    // After submit, draft is cleared and queued count updates
+    expect(dumpInput.value).toBe('');
+    expect(controller.viewModel.getSnapshot().triageCount).toBe(1);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

@@ -187,6 +187,104 @@ function renderTextWithCursor(text: string, cursor: number, maxWidth: number): s
   return `${before}${ANSI.inverse}${atCursor}${ANSI.reset}${after}`;
 }
 
+function renderTextWithCursorAtOffset(text: string, offset: number): string {
+  const before = text.slice(0, offset);
+  let atCursor = ' ';
+  let after = '';
+  if (offset < text.length) {
+    const cp = text.codePointAt(offset)!;
+    const cpLen = cp > 0xffff ? 2 : 1;
+    atCursor = text.slice(offset, offset + cpLen);
+    after = text.slice(offset + cpLen);
+  }
+  return `${before}${ANSI.inverse}${atCursor}${ANSI.reset}${after}`;
+}
+
+function wrapDumpBuffer(
+  text: string,
+  cursor: number,
+  maxWidth: number,
+  isEditing: boolean,
+): string[] {
+  if (text.length === 0) {
+    if (isEditing) {
+      return [`${ANSI.gray}Write a thought…${ANSI.reset}${ANSI.inverse} ${ANSI.reset}`];
+    }
+    return [`${ANSI.gray}(press i to write)${ANSI.reset}  ${ANSI.yellow}[NORMAL]${ANSI.reset}`];
+  }
+
+  if (!isEditing && stringDisplayWidth(text) <= maxWidth - 10) {
+    return [`${text}  ${ANSI.yellow}[NORMAL]${ANSI.reset}`];
+  }
+
+  const words = text.split(/(\s+)/);
+  interface DumpLineSpan {
+    text: string;
+    start: number;
+    end: number;
+  }
+  const lines: DumpLineSpan[] = [];
+  let cur = '';
+  let curStart = 0;
+  let charPos = 0;
+
+  for (const token of words) {
+    if (token.length === 0) continue;
+    const tokenStart = charPos;
+    charPos += token.length;
+
+    const test = cur + token;
+    if (stringDisplayWidth(test) <= maxWidth || cur.length === 0) {
+      if (cur.length === 0) {
+        curStart = tokenStart;
+      }
+      cur = test;
+    } else {
+      lines.push({ text: cur, start: curStart, end: tokenStart });
+      let rem = token;
+      let remStart = tokenStart;
+      while (stringDisplayWidth(rem) > maxWidth) {
+        const { head, tail } = takeByDisplayWidth(rem, maxWidth);
+        lines.push({ text: head, start: remStart, end: remStart + head.length });
+        remStart += head.length;
+        rem = tail;
+      }
+      cur = rem;
+      curStart = remStart;
+    }
+  }
+  if (cur.length > 0 || lines.length === 0) {
+    lines.push({ text: cur, start: curStart, end: text.length });
+  }
+
+  if (isEditing) {
+    let cursorPlaced = false;
+    const rendered: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const isLast = i === lines.length - 1;
+      if (!cursorPlaced && (cursor < line.end || (isLast && cursor >= line.start))) {
+        cursorPlaced = true;
+        const offset = Math.max(0, Math.min(cursor - line.start, line.text.length));
+        rendered.push(renderTextWithCursorAtOffset(line.text, offset));
+      } else {
+        rendered.push(line.text);
+      }
+    }
+    return rendered;
+  } else {
+    const rendered = lines.map((l) => l.text);
+    const lastIdx = rendered.length - 1;
+    const badge = `  ${ANSI.yellow}[NORMAL]${ANSI.reset}`;
+    if (stringDisplayWidth(rendered[lastIdx]!) + 10 <= maxWidth) {
+      rendered[lastIdx] += badge;
+    } else {
+      rendered.push(badge.trimStart());
+    }
+    return rendered;
+  }
+}
+
 function renderDumpPhase(
   state: EngineState,
   ui: TuiUiState,
@@ -199,22 +297,7 @@ function renderDumpPhase(
   const maxContentWidth = Math.max(16, cols - sideMargin * 2);
   const maxDraftWidth = Math.max(10, maxContentWidth - 4);
 
-  let promptContent: string;
-  if (ui.dumpEditing) {
-    promptContent =
-      ui.dumpBuffer.length > 0
-        ? renderTextWithCursor(ui.dumpBuffer, ui.dumpCursor, maxDraftWidth)
-        : `${ANSI.gray}Write a thought…${ANSI.reset}${ANSI.inverse} ${ANSI.reset}`;
-  } else {
-    const normalDraftWidth = Math.max(8, maxDraftWidth - 10);
-    const visibleDraft =
-      ui.dumpBuffer.length > normalDraftWidth
-        ? `…${ui.dumpBuffer.slice(-(normalDraftWidth - 1))}`
-        : ui.dumpBuffer;
-    const shown =
-      visibleDraft.length > 0 ? visibleDraft : `${ANSI.gray}(press i to write)${ANSI.reset}`;
-    promptContent = `${shown}  ${ANSI.yellow}[NORMAL]${ANSI.reset}`;
-  }
+  const promptLines = wrapDumpBuffer(ui.dumpBuffer, ui.dumpCursor, maxDraftWidth, ui.dumpEditing);
 
   const ruleWidth = Math.min(44, maxContentWidth);
   const underline = `${ANSI.gray}${'─'.repeat(ruleWidth)}${ANSI.reset}`;
@@ -231,7 +314,7 @@ function renderDumpPhase(
   }
 
   const block = [
-    centerLine(promptContent, cols),
+    ...promptLines.map((l) => centerLine(l, cols)),
     centerLine(underline, cols),
     quietLine.length > 0 ? centerLine(quietLine, cols) : '',
   ];

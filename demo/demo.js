@@ -10234,14 +10234,23 @@
       }
     );
     host.dom.dumpPromptEl = promptRow;
-    const input = host.el("input", "sns-dump-input", void 0, {
+    const input = host.el("textarea", "sns-dump-input", void 0, {
       "data-role": "dump-input",
       "data-focus-key": "dump",
-      enterkeyhint: "send"
+      enterkeyhint: "send",
+      rows: "1"
     });
-    input.type = "text";
     input.placeholder = "Write a thought\u2026";
     input.value = host.dumpDraft;
+    const autoResize = () => {
+      if (typeof input.style === "object" && input.style !== null) {
+        input.style.height = "auto";
+        if (typeof input.scrollHeight === "number" && input.scrollHeight > 0) {
+          input.style.height = `${input.scrollHeight}px`;
+        }
+      }
+    };
+    autoResize();
     const submit = () => {
       const value = input.value ?? "";
       const trimmed = value.trim();
@@ -10252,6 +10261,7 @@
       host.dumpDraft = "";
       host.dumpNormalMode = false;
       input.value = "";
+      autoResize();
       host.pendingFocusTarget = isDone ? "root" : "dump";
       host.runAsync(() => host.viewModel.submitDumpLine(value));
     };
@@ -10264,6 +10274,7 @@
     input.addEventListener("input", () => {
       host.pendingFocusTarget = null;
       host.dumpDraft = input.value ?? "";
+      autoResize();
     });
     input.addEventListener("keydown", (ev) => {
       const altPhase = getAltPhaseShortcut(ev);
@@ -10288,7 +10299,7 @@
           return;
         }
       }
-      if (ev.key === "Enter") {
+      if (ev.key === "Enter" && !ev.shiftKey) {
         ev.preventDefault();
         ev.stopPropagation();
         submit();
@@ -10304,12 +10315,16 @@
         host.dumpDraft = "";
         host.dumpNormalMode = false;
         input.value = "";
+        autoResize();
         host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.finishDump());
       } else {
-        handleInlineInputEditShortcuts(ev, input, (value) => {
+        const handled = handleInlineInputEditShortcuts(ev, input, (value) => {
           host.dumpDraft = value;
         });
+        if (handled) {
+          autoResize();
+        }
       }
     });
     promptRow.appendChild(input);
@@ -10372,6 +10387,15 @@
     }
     if (dom.dumpCountEl) {
       dom.dumpCountEl.textContent = snapshot.triageCount === 0 ? "" : `${snapshot.triageCount} queued`;
+    }
+    if (dom.dumpInputEl && dom.dumpInputEl.value !== host.dumpDraft) {
+      dom.dumpInputEl.value = host.dumpDraft;
+      if (typeof dom.dumpInputEl.style === "object" && dom.dumpInputEl.style !== null) {
+        dom.dumpInputEl.style.height = "auto";
+        if (typeof dom.dumpInputEl.scrollHeight === "number" && dom.dumpInputEl.scrollHeight > 0) {
+          dom.dumpInputEl.style.height = `${dom.dumpInputEl.scrollHeight}px`;
+        }
+      }
     }
     updateFooterStatusInPlace(host, snapshot);
     const target = host.pendingFocusTarget;
