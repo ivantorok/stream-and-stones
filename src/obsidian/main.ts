@@ -17,7 +17,9 @@ import {
   formatLinkFileLoadStatus,
   isPathInQuickAddScope,
   isValidTimeZone,
+  LOCALE_LABELS,
   parseKeybindingListInput,
+  SUPPORTED_LOCALES,
   type ControlActionId,
   type MobileAgendaLongPressAction,
   type MobileAgendaSwipeAction,
@@ -334,7 +336,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName('Timezone')
       .setDesc(
-        `Use "local" for host system time, or any IANA timezone (e.g. America/New_York, Europe/Berlin, Asia/Tokyo). Language: English (${this.controller.settings.locale}).`,
+        'Use "local" for host system time, or any IANA timezone (e.g. America/New_York, Europe/Berlin, Asia/Tokyo).',
       )
       .addText((text) =>
         text
@@ -351,6 +353,20 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
             }
           }),
       );
+
+    new Setting(containerEl)
+      .setName('Language')
+      .setDesc('Select the UI/core message catalog language.')
+      .addDropdown?.((dropdown) => {
+        for (const code of SUPPORTED_LOCALES) {
+          dropdown.addOption(code, `${LOCALE_LABELS[code]} (${code})`);
+        }
+        dropdown
+          .setValue(this.controller.settings.locale)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({ locale: value });
+          });
+      });
 
     const mouseHeading = containerEl.ownerDocument.createElement('h3');
     mouseHeading.textContent = 'Desktop Mouse Controls';

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createTranslator,
+  DE_MESSAGES,
   DEFAULT_LOCALE,
   DEFAULT_TIME_ZONE,
   EN_MESSAGES,
@@ -12,11 +13,16 @@ import {
   formatTimeline,
   generateTaskId,
   getDateParts,
+  getMessageCatalog,
+  HU_MESSAGES,
   isValidTimeZone,
+  LOCALE_LABELS,
   parseDueInput,
   parseTimestampInTimeZone,
   resolveContextualQuickAdd,
+  SUPPORTED_LOCALES,
   t,
+  type MessageKey,
   type TaskSlot,
 } from '../../src/core/index.js';
 
@@ -66,6 +72,46 @@ describe('i18n and timezone preparation seams', () => {
       customT,
     );
     expect(qa.promptLabel).toBe('Custom Add');
+  });
+
+  it('provides complete Hungarian (hu) and German (de) catalogs with matching placeholders', () => {
+    expect(SUPPORTED_LOCALES).toEqual(['en', 'hu', 'de']);
+    expect(LOCALE_LABELS).toEqual({
+      en: 'English',
+      hu: 'Magyar',
+      de: 'Deutsch',
+    });
+
+    const extractPlaceholders = (text: string): string[] =>
+      [...text.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]!).sort();
+
+    const keys = Object.keys(EN_MESSAGES) as MessageKey[];
+    for (const catalog of [HU_MESSAGES, DE_MESSAGES]) {
+      expect(Object.keys(catalog).sort()).toEqual([...keys].sort());
+      for (const key of keys) {
+        expect(catalog[key].trim().length, `Empty translation for ${key}`).toBeGreaterThan(0);
+        expect(extractPlaceholders(catalog[key]), `Placeholder mismatch for ${key}`).toEqual(
+          extractPlaceholders(EN_MESSAGES[key]),
+        );
+      }
+    }
+
+    expect(getMessageCatalog('hu')).toBe(HU_MESSAGES);
+    expect(getMessageCatalog('hu-HU')).toBe(HU_MESSAGES);
+    expect(getMessageCatalog('de_DE')).toBe(DE_MESSAGES);
+    expect(getMessageCatalog('fr')).toBe(EN_MESSAGES);
+
+    const huT = createTranslator(undefined, 'hu');
+    expect(huT('phase.agenda')).toBe('Napirend');
+    expect(huT('status.addedAgenda', { title: 'Spec' })).toBe('"Spec" hozzáadva a Napirendhez.');
+
+    const deT = createTranslator(undefined, 'de');
+    expect(deT('phase.dump')).toBe('Gedankensammlung');
+    expect(deT('status.addedAgenda', { title: 'Spec' })).toBe('"Spec" zur Agenda hinzugefügt.');
+
+    const overrideHuT = createTranslator({ 'phase.agenda': 'Napi terv' }, 'hu');
+    expect(overrideHuT('phase.agenda')).toBe('Napi terv');
+    expect(overrideHuT('phase.later')).toBe(HU_MESSAGES['phase.later']);
   });
 
   it('centralizes local date/time formatting behind TimeFormatOptions', () => {

@@ -1,4 +1,5 @@
 import {
+  createTranslator,
   cycleWorkflowPhase,
   DEFAULT_KEYBINDINGS,
   DEFAULT_MOBILE_GESTURES,
@@ -1028,17 +1029,21 @@ export class StreamAndStonesViewRenderer {
 
   private openAppendEditor(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
     this.clearInlineEditors();
-    const resolved = resolveContextualQuickAdd({
-      phase: snapshot.phase,
-      laterOpen: this.laterDrawerOpen,
-      selectedLaterTaskId: snapshot.laterTasks[this.laterSelectedIndex]?.id ?? null,
-      timeline: snapshot.timeline,
-      selectedIndex: this.selectedIndex,
-    });
+    const translate = createTranslator(undefined, this.viewModel.timeOptions.locale);
+    const resolved = resolveContextualQuickAdd(
+      {
+        phase: snapshot.phase,
+        laterOpen: this.laterDrawerOpen,
+        selectedLaterTaskId: snapshot.laterTasks[this.laterSelectedIndex]?.id ?? null,
+        timeline: snapshot.timeline,
+        selectedIndex: this.selectedIndex,
+      },
+      translate,
+    );
     this.appendPlacement = resolved.placement;
     this.appendPlaceholder =
       !this.laterDrawerOpen && snapshot.activeSubAgendaParentId
-        ? 'Add subtask to sub-agenda…'
+        ? translate('quickAdd.subAgenda.placeholder')
         : resolved.placeholder;
     this.appendOpen = true;
     this.appendDraft = '';

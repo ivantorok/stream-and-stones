@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import {
   ALL_CONTROL_ACTION_IDS,
+  createTranslator,
   formatActionKeyLabel,
   formatLinkFileLoadStatus,
   backspaceAtCursor,
@@ -577,20 +578,24 @@ export class TuiController {
     const laterIds = this.ui.showLater ? getActiveLaterTaskIds(this.engine.state) : [];
     const selectedLaterTaskId = laterIds[this.ui.laterSelectedIndex] ?? null;
     const timeline = this.ui.showLater || this.engine.state.phase === 'triage' ? [] : this.getTimeline();
-    const resolved = resolveContextualQuickAdd({
-      phase: this.engine.state.phase,
-      laterOpen: this.ui.showLater,
-      selectedLaterTaskId,
-      timeline,
-      selectedIndex: this.ui.selectedIndex,
-    });
+    const translate = createTranslator(undefined, this.timeOptions.locale);
+    const resolved = resolveContextualQuickAdd(
+      {
+        phase: this.engine.state.phase,
+        laterOpen: this.ui.showLater,
+        selectedLaterTaskId,
+        timeline,
+        selectedIndex: this.ui.selectedIndex,
+      },
+      translate,
+    );
 
     this.ui.inputMode = {
       kind: 'append',
       buffer: '',
       cursor: 0,
       placement: resolved.placement,
-      promptLabel: subParentId ? t('quickAdd.subAgenda.label') : resolved.promptLabel,
+      promptLabel: subParentId ? translate('quickAdd.subAgenda.label') : resolved.promptLabel,
     };
   }
 

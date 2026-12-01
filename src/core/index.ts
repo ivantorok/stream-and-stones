@@ -190,13 +190,19 @@ export {
 
 export {
   createTranslator,
+  DE_MESSAGES,
   DEFAULT_LOCALE,
   EN_MESSAGES,
   formatMessage,
+  getMessageCatalog,
+  HU_MESSAGES,
+  LOCALE_LABELS,
+  SUPPORTED_LOCALES,
   t,
   type LocaleCode,
   type MessageCatalog,
   type MessageKey,
+  type SupportedLocale,
   type TranslationParams,
   type Translator,
 } from './i18n.js';

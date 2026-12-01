@@ -199,7 +199,7 @@ export interface CoreSettings {
   readonly quickAddFolders: readonly string[];
   /** Vault-relative folders excluded from Vault/folder Quick-Add fuzzy search. */
   readonly quickAddExcludeFolders: readonly string[];
-  /** Prepared i18n locale identifier (`'en'` only for now). */
+  /** Prepared i18n locale identifier (`'en'`, `'hu'`, `'de'`). */
   readonly locale: LocaleCode;
   /** Timezone identifier (`'local'` or any IANA zone such as `'America/New_York'`). */
   readonly timeZone: TimeZoneId;

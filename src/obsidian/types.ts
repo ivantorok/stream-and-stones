@@ -40,7 +40,7 @@ export interface ObsidianPluginSettings {
   readonly swipeThresholdPx: number;
   /** Default duration in minutes for newly created tasks. */
   readonly defaultDurationMinutes: number;
-  /** Prepared i18n locale code (`'en'` only for now). */
+  /** Prepared i18n locale code (`'en'`, `'hu'`, `'de'`). */
   readonly locale: LocaleCode;
   /** Timezone identifier (`'local'` or any IANA zone such as `'America/New_York'`). */
   readonly timeZone: TimeZoneId;
