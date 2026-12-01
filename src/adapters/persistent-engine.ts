@@ -588,8 +588,9 @@ export class PersistentEngine {
     taskId: string,
     status: 'todo' | 'done',
     onMutated?: (state: EngineState) => void,
+    timestamp?: Date,
   ): Promise<EngineState> {
-    return this.run(() => this.machine.setStatus(taskId, status), onMutated);
+    return this.run(() => this.machine.setStatus(taskId, status, timestamp), onMutated);
   }
 
   async clearDoneFromAgenda(

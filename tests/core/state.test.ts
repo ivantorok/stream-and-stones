@@ -277,15 +277,24 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     machine.acceptAllTriage();
     machine.deferNowToLater(c.id);
 
-    // Mark 'Second' done in Agenda -> stays in nowOrder at its exact position, with status='done' and 0m timeline duration!
-    machine.setStatus(b.id, 'done');
+    // Mark 'Second' done in Agenda -> stays in nowOrder at its completion time, with status='done' and 0m timeline duration!
+    machine.setStatus(b.id, 'done', at(17, 53));
     expect(machine.state.nowOrder).toEqual([a.id, b.id]);
     expect(machine.state.tasks[b.id]?.status).toBe('done');
+    expect(machine.state.tasks[b.id]?.completedAt).toBe(at(17, 53).toISOString());
     expect(machine.state.tasks[b.id]?.duration).toBe(30);
     expect(formatTimeline(machine.getTimeline(at(17, 23)))).toBe(
       [
         '17:23 - 17:53 [TASK] First (30m)',
         '17:53 - 17:53 [DONE] Second (0m)',
+      ].join('\n'),
+    );
+
+    // Advancing now() does not push 'Second' forward while it remains done
+    expect(formatTimeline(machine.getTimeline(at(18, 10)))).toBe(
+      [
+        '17:53 - 17:53 [DONE] Second (0m)',
+        '18:10 - 18:40 [TASK] First (30m)',
       ].join('\n'),
     );
 
@@ -301,11 +310,12 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     expect(machine.state.nowOrder).toEqual([a.id, b.id]);
     expect(machine.state.tasks[b.id]?.status).toBe('todo');
 
-    // Reopening a done task in Agenda keeps it in place and restores its full 30m timeline duration
-    machine.setStatus(b.id, 'done');
+    // Reopening a done task in Agenda keeps it in place, clears completedAt, and restores its full 30m timeline duration
+    machine.setStatus(b.id, 'done', at(17, 53));
     expect(machine.state.nowOrder).toEqual([a.id, b.id]);
     machine.setStatus(b.id, 'todo');
     expect(machine.state.nowOrder).toEqual([a.id, b.id]);
+    expect(machine.state.tasks[b.id]?.completedAt).toBeUndefined();
 
     // Reconciling persisted meta keeps done tasks in nowOrder while stripping done tasks from laterOrder/triageQueue
     const staleMeta = {

@@ -987,5 +987,28 @@ describe('src/core/parser.ts direct pure unit tests', () => {
       expect(parsed.title).toBe(specialTask.title);
       expect(parsed.links).toEqual(specialTask.links);
     });
+
+    it('round-trips completedAt frontmatter and rejects invalid completedAt timestamps', () => {
+      const doneTask: TaskNode = {
+        id: 'done-ts',
+        title: 'Done With Timestamp',
+        status: 'done',
+        anchored: false,
+        completedAt: '2026-12-01T09:15:00.000Z',
+        duration: 25,
+        links: [],
+        body: '# Done With Timestamp\n',
+      };
+      const serialized = serializeTaskMarkdown(doneTask);
+      expect(serialized).toContain('completedAt: "2026-12-01T09:15:00.000Z"');
+      const parsed = parseTaskMarkdown(serialized);
+      expect(parsed.completedAt).toBe('2026-12-01T09:15:00.000Z');
+      expect(parsed.extraFrontmatter).toBeUndefined();
+
+      const badMd = serialized.replace('2026-12-01T09:15:00.000Z', 'not-a-date');
+      expect(() => parseTaskMarkdown(badMd)).toThrow(
+        'Frontmatter field "completedAt" is not a valid ISO timestamp: "not-a-date".',
+      );
+    });
   });
 });

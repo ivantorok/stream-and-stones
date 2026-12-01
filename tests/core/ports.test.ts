@@ -19,6 +19,7 @@ function makeTask(overrides: Partial<TaskNode> & { id: string }): TaskNode {
     status: overrides.status ?? 'todo',
     anchored: overrides.anchored ?? false,
     due: overrides.due ?? null,
+    completedAt: overrides.completedAt,
     duration: overrides.duration ?? 30,
     body: overrides.body ?? 'Task body content',
     links: overrides.links ?? [],
@@ -375,6 +376,15 @@ describe('core/ports.ts', () => {
       };
       const stateEmpty = reconcileEngineState([], invalidMetaEmpty);
       expect(stateEmpty.phase).toBe('dump');
+    });
+
+    it('treats tasks with different completedAt values as unequal in areTasksEqual', async () => {
+      const { areTasksEqual } = await import('../../src/core/ports.js');
+      const a = makeTask({ id: 't1', status: 'done', completedAt: '2026-12-01T09:15:00.000Z' });
+      const b = makeTask({ id: 't1', status: 'done', completedAt: '2026-12-01T09:20:00.000Z' });
+      const c = makeTask({ id: 't1', status: 'done', completedAt: '2026-12-01T09:15:00.000Z' });
+      expect(areTasksEqual(a, b)).toBe(false);
+      expect(areTasksEqual(a, c)).toBe(true);
     });
   });
 });

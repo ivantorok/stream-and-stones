@@ -322,9 +322,32 @@ const CORE_FRONTMATTER_KEYS = new Set([
   'status',
   'anchored',
   'due',
+  'completedAt',
   'duration',
   'links',
 ]);
+
+function parseOptionalIsoTimestampField(
+  rawField: string | string[] | undefined,
+  fieldName: string,
+  strict: boolean,
+): string | undefined {
+  if (typeof rawField !== 'string') {
+    return undefined;
+  }
+  const unquoted = unquoteYamlString(rawField);
+  const lower = unquoted.toLowerCase();
+  if (unquoted.length === 0 || lower === 'null' || lower === '~') {
+    return undefined;
+  }
+  if (!isValidIsoTimestamp(unquoted)) {
+    if (strict) {
+      throw new Error(`Frontmatter field "${fieldName}" is not a valid ISO timestamp: "${unquoted}".`);
+    }
+    return undefined;
+  }
+  return unquoted;
+}
 
 interface ParsedYamlBlock {
   readonly fields: Record<string, string | string[]>;
@@ -502,20 +525,11 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
   const anchored =
     fields.anchored === undefined ? false : parseBoolean(fields.anchored, 'anchored');
 
-  let due: string | undefined;
-  if (typeof fields.due === 'string') {
-    const unquotedDue = unquoteYamlString(fields.due);
-    const lowerDue = unquotedDue.toLowerCase();
-    if (unquotedDue.length > 0 && lowerDue !== 'null' && lowerDue !== '~') {
-      due = unquotedDue;
-      if (!isValidIsoTimestamp(due)) {
-        throw new Error(`Frontmatter field "due" is not a valid ISO timestamp: "${due}".`);
-      }
-    }
-  }
+  const due = parseOptionalIsoTimestampField(fields.due, 'due', true);
   if (anchored && !due) {
     throw new Error(`Frontmatter field "due" is required when "anchored" is true (task "${id}").`);
   }
+  const completedAt = parseOptionalIsoTimestampField(fields.completedAt, 'completedAt', true);
 
   let duration = DEFAULT_DURATION_MINUTES;
   if (typeof fields.duration === 'string' && fields.duration.length > 0) {
@@ -546,6 +560,10 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
 
   if (due !== undefined) {
     node.due = due;
+  }
+
+  if (completedAt !== undefined) {
+    node.completedAt = completedAt;
   }
 
   if (extraLines.length > 0) {
@@ -661,18 +679,7 @@ export function parseSemiPreparedTaskMarkdown(
     if (fields.anchored !== undefined) {
       anchored = parseBoolean(fields.anchored, 'anchored');
     }
-    if (typeof fields.due === 'string') {
-      const unquotedDue = unquoteYamlString(fields.due);
-      const lowerDue = unquotedDue.toLowerCase();
-      if (
-        unquotedDue.length > 0 &&
-        lowerDue !== 'null' &&
-        lowerDue !== '~' &&
-        isValidIsoTimestamp(unquotedDue)
-      ) {
-        due = unquotedDue;
-      }
-    }
+    due = parseOptionalIsoTimestampField(fields.due, 'due', false);
     if (anchored && !due) {
       anchored = false;
     }
@@ -680,6 +687,7 @@ export function parseSemiPreparedTaskMarkdown(
     anchored = false;
     due = undefined;
   }
+  const completedAt = parseOptionalIsoTimestampField(fields.completedAt, 'completedAt', false);
 
   const body = rawBody.trim().length > 0 ? rawBody : `# ${title}\n`;
   const bodyLinks = extractWikilinks(body);
@@ -697,6 +705,10 @@ export function parseSemiPreparedTaskMarkdown(
   };
   if (due !== undefined) {
     node.due = due;
+  }
+
+  if (completedAt !== undefined) {
+    node.completedAt = completedAt;
   }
   if (extraLines.length > 0) {
     node.extraFrontmatter = extraLines;
@@ -744,6 +756,10 @@ export function serializeTaskMarkdown(task: TaskNode): string {
 
   if (task.due !== undefined) {
     lines.push(`due: "${escapeYamlString(task.due)}"`);
+  }
+
+  if (task.completedAt !== undefined) {
+    lines.push(`completedAt: "${escapeYamlString(task.completedAt)}"`);
   }
 
   lines.push(`duration: ${task.duration}`);

@@ -8,6 +8,8 @@ export interface TaskNode {
   status: TaskStatus;
   anchored: boolean;
   due?: string;
+  /** ISO timestamp recorded when the task was marked `done`; cleared when reopened to `todo`. */
+  completedAt?: string;
   duration: number;
   links: string[];
   body?: string;

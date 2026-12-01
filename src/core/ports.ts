@@ -154,6 +154,7 @@ export function areTasksEqual(a: TaskNode, b: TaskNode): boolean {
     a.status !== b.status ||
     a.anchored !== b.anchored ||
     a.due !== b.due ||
+    a.completedAt !== b.completedAt ||
     a.duration !== b.duration ||
     a.body !== b.body ||
     a.links.length !== b.links.length ||

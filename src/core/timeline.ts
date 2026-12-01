@@ -20,6 +20,62 @@ interface ResolvedStone {
   linkedTodoCount: number;
 }
 
+interface PinnedDoneEntry {
+  task: TaskNode;
+  completedMs: number;
+  index: number;
+  linkedTodoCount: number;
+}
+
+function mergePinnedDoneSlots(
+  slots: TimelineSlot[],
+  pinnedDone: PinnedDoneEntry[],
+  taskIndexMap: ReadonlyMap<string, number>,
+): TimelineSlot[] {
+  if (pinnedDone.length === 0) {
+    return slots;
+  }
+
+  const sortedPinned = [...pinnedDone].sort((a, b) =>
+    a.completedMs !== b.completedMs ? a.completedMs - b.completedMs : a.index - b.index,
+  );
+
+  const merged: TimelineSlot[] = [];
+  let pIdx = 0;
+
+  for (const slot of slots) {
+    const slotStartMs = slot.start.getTime();
+    const slotTaskIdx =
+      slot.kind === 'task' ? (taskIndexMap.get(slot.task.id) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+
+    while (pIdx < sortedPinned.length) {
+      const pinned = sortedPinned[pIdx]!;
+      if (
+        pinned.completedMs < slotStartMs ||
+        (pinned.completedMs === slotStartMs && pinned.index < slotTaskIdx)
+      ) {
+        merged.push(
+          createTaskSlot(pinned.task, pinned.completedMs, pinned.completedMs, 0, pinned.linkedTodoCount),
+        );
+        pIdx++;
+      } else {
+        break;
+      }
+    }
+    merged.push(slot);
+  }
+
+  while (pIdx < sortedPinned.length) {
+    const pinned = sortedPinned[pIdx]!;
+    merged.push(
+      createTaskSlot(pinned.task, pinned.completedMs, pinned.completedMs, 0, pinned.linkedTodoCount),
+    );
+    pIdx++;
+  }
+
+  return merged;
+}
+
 interface LiquidEntry {
   task: TaskNode;
   durationMinutes: number;
@@ -106,6 +162,8 @@ export function calculateTimeline(
   //    (it never forces liquid tasks to jump over it or emits a Ghost gap before a finished task).
   const rawStones: Array<{ task: TaskNode; dueMs: number; index: number }> = [];
   const liquidTasks: LiquidEntry[] = [];
+  const pinnedDoneTasks: PinnedDoneEntry[] = [];
+  const taskIndexMap = new Map<string, number>();
   let linkIndex: TaskLinkIndex | undefined;
   const getLinkIndex = (): TaskLinkIndex => {
     if (!linkIndex) {
@@ -117,6 +175,7 @@ export function calculateTimeline(
   const currentPriorStoneIds: string[] = [];
   for (let i = 0; i < tasks.length; i++) {
     const task = tasks[i]!;
+    taskIndexMap.set(task.id, i);
     const isDone = task.status === 'done';
     if (task.anchored && !isDone) {
       rawStones.push({ task, dueMs: parseStoneDueMs(task, timeOptions), index: i });
@@ -130,6 +189,18 @@ export function calculateTimeline(
         lookupMap,
         task.links.length > 0 ? getLinkIndex() : undefined,
       );
+      if (isDone && task.completedAt) {
+        const completedMs = new Date(task.completedAt).getTime();
+        if (!Number.isNaN(completedMs)) {
+          pinnedDoneTasks.push({
+            task,
+            completedMs,
+            index: i,
+            linkedTodoCount: summary.linkedTodoCount,
+          });
+          continue;
+        }
+      }
       liquidTasks.push({
         task,
         durationMinutes: isDone ? 0 : summary.rollupMinutes,
@@ -260,7 +331,7 @@ export function calculateTimeline(
     stoneIdx++;
   }
 
-  return slots;
+  return mergePinnedDoneSlots(slots, pinnedDoneTasks, taskIndexMap);
 }
 
 export interface FormatTimelineOptions extends TimeFormatOptions {

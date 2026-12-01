@@ -806,9 +806,27 @@
     "status",
     "anchored",
     "due",
+    "completedAt",
     "duration",
     "links"
   ]);
+  function parseOptionalIsoTimestampField(rawField, fieldName, strict) {
+    if (typeof rawField !== "string") {
+      return void 0;
+    }
+    const unquoted = unquoteYamlString(rawField);
+    const lower = unquoted.toLowerCase();
+    if (unquoted.length === 0 || lower === "null" || lower === "~") {
+      return void 0;
+    }
+    if (!isValidIsoTimestamp(unquoted)) {
+      if (strict) {
+        throw new Error(`Frontmatter field "${fieldName}" is not a valid ISO timestamp: "${unquoted}".`);
+      }
+      return void 0;
+    }
+    return unquoted;
+  }
   function parseYamlBlock(yamlText) {
     const lines = yamlText.split(/\r?\n/);
     const fields = {};
@@ -957,20 +975,11 @@
     const title = unquoteYamlString(fields.title);
     const status = parseStatus(fields.status);
     const anchored = fields.anchored === void 0 ? false : parseBoolean(fields.anchored, "anchored");
-    let due;
-    if (typeof fields.due === "string") {
-      const unquotedDue = unquoteYamlString(fields.due);
-      const lowerDue = unquotedDue.toLowerCase();
-      if (unquotedDue.length > 0 && lowerDue !== "null" && lowerDue !== "~") {
-        due = unquotedDue;
-        if (!isValidIsoTimestamp(due)) {
-          throw new Error(`Frontmatter field "due" is not a valid ISO timestamp: "${due}".`);
-        }
-      }
-    }
+    const due = parseOptionalIsoTimestampField(fields.due, "due", true);
     if (anchored && !due) {
       throw new Error(`Frontmatter field "due" is required when "anchored" is true (task "${id}").`);
     }
+    const completedAt = parseOptionalIsoTimestampField(fields.completedAt, "completedAt", true);
     let duration = DEFAULT_DURATION_MINUTES;
     if (typeof fields.duration === "string" && fields.duration.length > 0) {
       const rawDuration = unquoteYamlString(fields.duration);
@@ -997,6 +1006,9 @@
     };
     if (due !== void 0) {
       node.due = due;
+    }
+    if (completedAt !== void 0) {
+      node.completedAt = completedAt;
     }
     if (extraLines.length > 0) {
       node.extraFrontmatter = extraLines;
@@ -1074,13 +1086,7 @@
       if (fields.anchored !== void 0) {
         anchored = parseBoolean(fields.anchored, "anchored");
       }
-      if (typeof fields.due === "string") {
-        const unquotedDue = unquoteYamlString(fields.due);
-        const lowerDue = unquotedDue.toLowerCase();
-        if (unquotedDue.length > 0 && lowerDue !== "null" && lowerDue !== "~" && isValidIsoTimestamp(unquotedDue)) {
-          due = unquotedDue;
-        }
-      }
+      due = parseOptionalIsoTimestampField(fields.due, "due", false);
       if (anchored && !due) {
         anchored = false;
       }
@@ -1088,6 +1094,7 @@
       anchored = false;
       due = void 0;
     }
+    const completedAt = parseOptionalIsoTimestampField(fields.completedAt, "completedAt", false);
     const body = rawBody.trim().length > 0 ? rawBody : `# ${title}
 `;
     const bodyLinks = extractWikilinks(body);
@@ -1104,6 +1111,9 @@
     };
     if (due !== void 0) {
       node.due = due;
+    }
+    if (completedAt !== void 0) {
+      node.completedAt = completedAt;
     }
     if (extraLines.length > 0) {
       node.extraFrontmatter = extraLines;
@@ -1134,6 +1144,9 @@
     ];
     if (task.due !== void 0) {
       lines.push(`due: "${escapeYamlString(task.due)}"`);
+    }
+    if (task.completedAt !== void 0) {
+      lines.push(`completedAt: "${escapeYamlString(task.completedAt)}"`);
     }
     lines.push(`duration: ${task.duration}`);
     if (effectiveLinks.length === 0) {
@@ -2211,6 +2224,40 @@
 
   // src/core/timeline.ts
   var MS_PER_MINUTE = 6e4;
+  function mergePinnedDoneSlots(slots, pinnedDone, taskIndexMap) {
+    if (pinnedDone.length === 0) {
+      return slots;
+    }
+    const sortedPinned = [...pinnedDone].sort(
+      (a, b) => a.completedMs !== b.completedMs ? a.completedMs - b.completedMs : a.index - b.index
+    );
+    const merged = [];
+    let pIdx = 0;
+    for (const slot of slots) {
+      const slotStartMs = slot.start.getTime();
+      const slotTaskIdx = slot.kind === "task" ? taskIndexMap.get(slot.task.id) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+      while (pIdx < sortedPinned.length) {
+        const pinned = sortedPinned[pIdx];
+        if (pinned.completedMs < slotStartMs || pinned.completedMs === slotStartMs && pinned.index < slotTaskIdx) {
+          merged.push(
+            createTaskSlot(pinned.task, pinned.completedMs, pinned.completedMs, 0, pinned.linkedTodoCount)
+          );
+          pIdx++;
+        } else {
+          break;
+        }
+      }
+      merged.push(slot);
+    }
+    while (pIdx < sortedPinned.length) {
+      const pinned = sortedPinned[pIdx];
+      merged.push(
+        createTaskSlot(pinned.task, pinned.completedMs, pinned.completedMs, 0, pinned.linkedTodoCount)
+      );
+      pIdx++;
+    }
+    return merged;
+  }
   function parseStoneDueMs(task, timeOptions) {
     if (!task.due) {
       throw new Error(`Anchored task "${task.id}" is missing a required "due" timestamp.`);
@@ -2254,6 +2301,8 @@
     const lookupMap = toTaskMap(taskLookup ?? tasks);
     const rawStones = [];
     const liquidTasks = [];
+    const pinnedDoneTasks = [];
+    const taskIndexMap = /* @__PURE__ */ new Map();
     let linkIndex;
     const getLinkIndex = () => {
       if (!linkIndex) {
@@ -2264,6 +2313,7 @@
     const currentPriorStoneIds = [];
     for (let i = 0; i < tasks.length; i++) {
       const task = tasks[i];
+      taskIndexMap.set(task.id, i);
       const isDone = task.status === "done";
       if (task.anchored && !isDone) {
         rawStones.push({ task, dueMs: parseStoneDueMs(task, timeOptions), index: i });
@@ -2277,6 +2327,18 @@
           lookupMap,
           task.links.length > 0 ? getLinkIndex() : void 0
         );
+        if (isDone && task.completedAt) {
+          const completedMs = new Date(task.completedAt).getTime();
+          if (!Number.isNaN(completedMs)) {
+            pinnedDoneTasks.push({
+              task,
+              completedMs,
+              index: i,
+              linkedTodoCount: summary.linkedTodoCount
+            });
+            continue;
+          }
+        }
         liquidTasks.push({
           task,
           durationMinutes: isDone ? 0 : summary.rollupMinutes,
@@ -2389,7 +2451,7 @@
       cursorMs = stone.endMs;
       stoneIdx++;
     }
-    return slots;
+    return mergePinnedDoneSlots(slots, pinnedDoneTasks, taskIndexMap);
   }
 
   // src/core/workspace-meta-file.ts
@@ -3185,7 +3247,7 @@
   function areTasksEqual(a, b) {
     const aExtra = a.extraFrontmatter ?? [];
     const bExtra = b.extraFrontmatter ?? [];
-    if (a.id !== b.id || a.title !== b.title || a.status !== b.status || a.anchored !== b.anchored || a.due !== b.due || a.duration !== b.duration || a.body !== b.body || a.links.length !== b.links.length || aExtra.length !== bExtra.length) {
+    if (a.id !== b.id || a.title !== b.title || a.status !== b.status || a.anchored !== b.anchored || a.due !== b.due || a.completedAt !== b.completedAt || a.duration !== b.duration || a.body !== b.body || a.links.length !== b.links.length || aExtra.length !== bExtra.length) {
       return false;
     }
     for (let i = 0; i < a.links.length; i++) {
@@ -3982,7 +4044,7 @@
      * duration and completed styling), while completed tasks in `laterOrder` or `triageQueue` are
      * pruned from those queues.
      */
-    setStatus(taskId, status) {
+    setStatus(taskId, status, timestamp = /* @__PURE__ */ new Date()) {
       const existing = this.current.tasks[taskId];
       if (!existing) {
         throw new Error(`Task "${taskId}" not found.`);
@@ -3991,10 +4053,16 @@
         return this.current;
       }
       const next = cloneState(this.current);
-      next.tasks[taskId] = {
+      const updatedTask = {
         ...cloneTaskNode(existing),
         status
       };
+      if (status === "done") {
+        updatedTask.completedAt = timestamp.toISOString();
+      } else {
+        delete updatedTask.completedAt;
+      }
+      next.tasks[taskId] = updatedTask;
       syncReferencingBodyCheckboxes(next.tasks, taskId);
       if (status === "done") {
         next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
@@ -5419,8 +5487,8 @@
     exportSubAgendaMarkdown(parentTaskId, currentTime, options) {
       return this.machine.exportSubAgendaMarkdown(parentTaskId, currentTime, options);
     }
-    async setStatus(taskId, status, onMutated) {
-      return this.run(() => this.machine.setStatus(taskId, status), onMutated);
+    async setStatus(taskId, status, onMutated, timestamp) {
+      return this.run(() => this.machine.setStatus(taskId, status, timestamp), onMutated);
     }
     async clearDoneFromAgenda(parentTaskId, onMutated) {
       return this.run(() => this.machine.clearDoneFromAgenda(parentTaskId), onMutated);

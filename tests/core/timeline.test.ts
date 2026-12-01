@@ -851,5 +851,50 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
         ].join('\n'),
       );
     });
+
+    it('pins done tasks with completedAt at their completion time without being pushed by now() or stones', () => {
+      const tasks: TaskNode[] = [
+        makeTask({
+          id: 'done-early',
+          title: 'Morning Done',
+          status: 'done',
+          completedAt: isoLocal(9, 15),
+          duration: 30,
+        }),
+        makeTask({
+          id: 'done-stone',
+          title: 'Completed Stone',
+          status: 'done',
+          anchored: true,
+          due: isoLocal(9, 30),
+          completedAt: isoLocal(9, 40),
+          duration: 20,
+        }),
+        makeTask({
+          id: 'todo-liquid',
+          title: 'Active Work',
+          duration: 30,
+        }),
+        makeTask({
+          id: 'future-stone',
+          title: 'Noon Meeting',
+          anchored: true,
+          due: isoLocal(10, 45),
+          duration: 30,
+        }),
+      ];
+
+      // Even at 10:50 (past both completedAt times and past Noon Meeting), done tasks stay pinned at 09:15 and 09:40
+      const slots = calculateTimeline(tasks, at(10, 50));
+
+      expect(formatTimeline(slots)).toBe(
+        [
+          '09:15 - 09:15 [DONE] Morning Done (0m)',
+          '09:40 - 09:40 [DONE] [STONE] Completed Stone (0m)',
+          '10:50 - 11:20 [TASK] [STONE] Noon Meeting (30m)',
+          '11:20 - 11:50 [TASK] Active Work (30m)',
+        ].join('\n'),
+      );
+    });
   });
 });

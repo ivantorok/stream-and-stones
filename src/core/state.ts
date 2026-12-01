@@ -1079,7 +1079,7 @@ export class CoreStateMachine {
    * duration and completed styling), while completed tasks in `laterOrder` or `triageQueue` are
    * pruned from those queues.
    */
-  setStatus(taskId: string, status: 'todo' | 'done'): EngineState {
+  setStatus(taskId: string, status: 'todo' | 'done', timestamp: Date = new Date()): EngineState {
     const existing = this.current.tasks[taskId];
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
@@ -1089,10 +1089,16 @@ export class CoreStateMachine {
     }
 
     const next = cloneState(this.current);
-    next.tasks[taskId] = {
+    const updatedTask: TaskNode = {
       ...cloneTaskNode(existing),
       status,
     };
+    if (status === 'done') {
+      updatedTask.completedAt = timestamp.toISOString();
+    } else {
+      delete updatedTask.completedAt;
+    }
+    next.tasks[taskId] = updatedTask;
     syncReferencingBodyCheckboxes(next.tasks, taskId);
 
     if (status === 'done') {
