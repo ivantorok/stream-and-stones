@@ -45,6 +45,7 @@ export {
   type TaskMenuAction,
 } from './renderer.js';
 export {
+  computeNextTickDelayMs,
   StreamAndStonesPluginController,
   type PluginControllerOptions,
 } from './plugin-controller.js';

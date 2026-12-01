@@ -684,9 +684,9 @@ export default class StreamAndStonesPlugin extends Plugin {
 
     if (typeof document !== 'undefined') {
       this.visibilityListener = () => {
-        if (!document.hidden) {
-          this.controller?.tickNow();
-        } else {
+        const visible = !document.hidden;
+        this.controller?.setVisible(visible);
+        if (!visible) {
           void this.controller?.flush();
         }
       };

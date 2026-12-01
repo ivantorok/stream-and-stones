@@ -16,7 +16,10 @@ import {
   formatMobileBenchmarkMarkdown,
   runMobileBenchmark,
 } from '../../src/obsidian/mobile-benchmark.js';
-import { StreamAndStonesPluginController } from '../../src/obsidian/plugin-controller.js';
+import {
+  computeNextTickDelayMs,
+  StreamAndStonesPluginController,
+} from '../../src/obsidian/plugin-controller.js';
 import { StreamAndStonesViewRenderer } from '../../src/obsidian/renderer.js';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
@@ -715,6 +718,29 @@ describe('Obsidian Units & Modular Primitives', () => {
             newNowIds: ['task-999'],
           }),
         ).toBe(false);
+      });
+    });
+
+    describe('computeNextTickDelayMs', () => {
+      it('targets 50ms past the next minute boundary when alignToMinute is true and interval <= 60s', () => {
+        expect(computeNextTickDelayMs(new Date(2026, 10, 19, 17, 23, 0, 50), 5_000, true)).toBe(
+          60_000,
+        );
+        expect(computeNextTickDelayMs(new Date(2026, 10, 19, 17, 23, 30, 0), 5_000, true)).toBe(
+          30_050,
+        );
+        expect(computeNextTickDelayMs(new Date(2026, 10, 19, 17, 23, 59, 900), 5_000, true)).toBe(
+          250,
+        );
+      });
+
+      it('respects configuredIntervalMs when alignToMinute is false or interval > 60s', () => {
+        expect(computeNextTickDelayMs(new Date(2026, 10, 19, 17, 23, 30, 0), 5_000, false)).toBe(
+          5_000,
+        );
+        expect(computeNextTickDelayMs(new Date(2026, 10, 19, 17, 23, 30, 0), 120_000, true)).toBe(
+          120_000,
+        );
       });
     });
   });

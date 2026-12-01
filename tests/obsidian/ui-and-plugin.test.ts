@@ -3644,4 +3644,59 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('battery & idle guard: runs 0 timers when unmounted or hidden, and aligns ticks to minute boundaries when visible', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 10, 19, 17, 23, 30, 0));
+      const vault = new InMemoryVault();
+      const doc = new FakeDocument();
+      const container = new FakeElement('div', doc);
+      container.isRootContainer = true;
+
+      const controller = new StreamAndStonesPluginController({
+        vault,
+        loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 5_000 }),
+        saveSettings: async () => {},
+        alignTicksToMinute: true,
+      });
+
+      await controller.load();
+      // 0 mounted views -> 0 timers scheduled
+      expect(vi.getTimerCount()).toBe(0);
+
+      const mounted = controller.mountView(container, doc);
+      // Mounted & visible -> 1 minute-aligned timeout scheduled (~30.05s from :30.000)
+      expect(vi.getTimerCount()).toBe(1);
+
+      const tickSpy = vi.spyOn(controller.viewModel, 'tick');
+      // Advancing 25s (5x the old 5s interval) does NOT wake up the JS thread
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(tickSpy).not.toHaveBeenCalled();
+
+      // Advancing past the minute boundary (:30 -> :00.050) fires once and schedules next minute
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(tickSpy).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      // Backgrounding / hiding cancels all tick timers (0 wakeups while hidden)
+      controller.setVisible(false);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(tickSpy).toHaveBeenCalledTimes(1);
+
+      // Returning to foreground immediately ticks and resumes minute-aligned timer
+      controller.setVisible(true);
+      expect(tickSpy).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(1);
+
+      // Unmounting the last view cancels all tick timers again
+      controller.unmountView(mounted);
+      expect(vi.getTimerCount()).toBe(0);
+
+      controller.unload();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
