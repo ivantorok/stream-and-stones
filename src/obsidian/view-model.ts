@@ -608,33 +608,37 @@ export class ObsidianViewModel {
     }
   }
 
-  async commitTriageChoice(choice: 'replace' | 'append'): Promise<void> {
+  async commitTriageChoice(
+    choice: 'replace' | 'replace-timestamped' | 'replace-no-snapshot' | 'append',
+  ): Promise<void> {
     const prompt = this.pendingTriagePrompt;
     this.pendingTriagePrompt = null;
     this.triageBaselineNowIds = null;
     if (!prompt) {
       return;
     }
-    if (choice === 'replace') {
-      const snapshotPath = await this.engine
-        .createAgendaSnapshot(this.getNow(), prompt.baselineNowIds)
-        .catch(() => null);
+    if (choice !== 'append') {
+      const snapshotPath =
+        choice === 'replace-no-snapshot'
+          ? null
+          : await this.engine
+              .createAgendaSnapshot(
+                this.getNow(),
+                prompt.baselineNowIds,
+                choice === 'replace-timestamped' ? { timestamped: true } : undefined,
+              )
+              .catch(() => null);
+      const statusText = snapshotPath
+        ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).`
+        : `Replaced Agenda with ${prompt.newCount} item(s).`;
       let emitted = false;
       await this.engine.replaceAgenda(prompt.newNowIds, () => {
         emitted = true;
-        this.setStatus(
-          snapshotPath
-            ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).`
-            : `Replaced Agenda with ${prompt.newCount} item(s).`,
-        );
+        this.setStatus(statusText);
         this.emit();
       });
       if (!emitted) {
-        this.setStatus(
-          snapshotPath
-            ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).`
-            : `Replaced Agenda with ${prompt.newCount} item(s).`,
-        );
+        this.setStatus(statusText);
         this.emit();
       }
     } else {

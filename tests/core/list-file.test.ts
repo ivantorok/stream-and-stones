@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
 import {
   AGENDA_EXPORT_FRONTMATTER_TYPE,
+  buildAgendaTimestampedSnapshotFilename,
   CoreStateMachine,
   digestMarkdownForTasks,
   exportAgendaMarkdown,
@@ -832,5 +833,19 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('builds timestamped agenda snapshot filenames with minute precision and collision suffixes', () => {
+    const d = new Date('2026-11-22T14:05:00.000Z');
+    expect(buildAgendaTimestampedSnapshotFilename(d, [], { timeZone: 'UTC' })).toBe(
+      'agenda-2026-11-22-14-05.md',
+    );
+    expect(
+      buildAgendaTimestampedSnapshotFilename(
+        d,
+        ['agenda-2026-11-22-14-05.md', 'agenda-2026-11-22-14-05-1.md'],
+        { timeZone: 'UTC' },
+      ),
+    ).toBe('agenda-2026-11-22-14-05-2.md');
   });
 });

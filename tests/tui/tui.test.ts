@@ -1637,6 +1637,33 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { sequence: 'E' });
     await press(controller, { name: 'return' });
     expect(controller.ui.statusMessage).toContain('2 task(s)');
+
+    // Dump 1 task -> Now -> triage-finish: 't' exports timestamped snapshot and replaces Agenda
+    await press(controller, { sequence: '1' });
+    await typeText(controller, 'Timestamped Replacement');
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'd', ctrl: true });
+    await press(controller, { sequence: 'l' });
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+    await press(controller, { sequence: 't' });
+    expect(controller.ui.inputMode.kind).toBe('none');
+    expect(engine.state.nowOrder).toHaveLength(1);
+    const filesAfterT = await repo.listMarkdownFileNames();
+    expect(filesAfterT.some((f) => /^agenda-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}\.md$/.test(f))).toBe(true);
+
+    // Dump 1 task -> Now -> triage-finish: 'n' replaces Agenda without creating another snapshot
+    const snapshotCountBeforeN = filesAfterT.filter((f) => f.startsWith('agenda-')).length;
+    await press(controller, { sequence: '1' });
+    await typeText(controller, 'No Export Replacement');
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'd', ctrl: true });
+    await press(controller, { sequence: 'l' });
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+    await press(controller, { sequence: 'n' });
+    expect(controller.ui.inputMode.kind).toBe('none');
+    expect(engine.state.nowOrder).toHaveLength(1);
+    const filesAfterN = await repo.listMarkdownFileNames();
+    expect(filesAfterN.filter((f) => f.startsWith('agenda-')).length).toBe(snapshotCountBeforeN);
   });
 
   it('formats stone anchor status in configured IANA timezone and reports contextual sub-agenda removal', async () => {

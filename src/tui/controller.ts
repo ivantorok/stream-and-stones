@@ -941,11 +941,18 @@ export class TuiController {
         return 'continue';
       }
       const seq = (key.sequence ?? key.name ?? '').toLowerCase();
-      if (seq === 'r') {
+      if (seq === 'r' || seq === 't' || seq === 'n') {
         this.ui.inputMode = { kind: 'none' };
-        const snapshotPath = await this.engine
-          .createAgendaSnapshot(this.getNow(), mode.baselineNowIds)
-          .catch(() => null);
+        const snapshotPath =
+          seq === 'n'
+            ? null
+            : await this.engine
+                .createAgendaSnapshot(
+                  this.getNow(),
+                  mode.baselineNowIds,
+                  seq === 't' ? { timestamped: true } : undefined,
+                )
+                .catch(() => null);
         await this.engine.replaceAgenda(mode.newNowIds);
         this.triageBaselineNowIds = null;
         this.setStatus(

@@ -1,5 +1,6 @@
 import {
   buildAgendaSnapshotFilename,
+  buildAgendaTimestampedSnapshotFilename,
   buildTaskLinkIndex,
   CoreStateMachine,
   diffModifiedTasks,
@@ -642,6 +643,7 @@ export class PersistentEngine {
   async createAgendaSnapshot(
     currentTime: Date = new Date(),
     taskIds?: readonly string[],
+    options?: { timestamped?: boolean },
   ): Promise<string | null> {
     const idsToSnapshot = taskIds ?? this.state.nowOrder;
     if (idsToSnapshot.length === 0) {
@@ -653,7 +655,9 @@ export class PersistentEngine {
     const existingNames = repoWithFiles.listMarkdownFileNames
       ? await repoWithFiles.listMarkdownFileNames().catch(() => [])
       : [];
-    const filename = buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
+    const filename = options?.timestamped
+      ? buildAgendaTimestampedSnapshotFilename(currentTime, existingNames, this.timeOptions)
+      : buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
     const markdown = this.exportAgendaMarkdown(currentTime, {
       taskIds: idsToSnapshot,
       includeDone: true,
@@ -671,10 +675,11 @@ export class PersistentEngine {
     taskIds: readonly string[],
     currentTime: Date = new Date(),
     onMutated?: (state: EngineState) => void,
+    options?: { timestamped?: boolean },
   ): Promise<string | null> {
     let snapshotPath: string | null = null;
     if (this.state.nowOrder.length > 0) {
-      snapshotPath = await this.createAgendaSnapshot(currentTime).catch(() => null);
+      snapshotPath = await this.createAgendaSnapshot(currentTime, undefined, options).catch(() => null);
     }
     await this.replaceAgenda(taskIds, onMutated);
     return snapshotPath;

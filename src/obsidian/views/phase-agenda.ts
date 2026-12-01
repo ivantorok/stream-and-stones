@@ -118,34 +118,60 @@ export function renderAgendaPhase(
     banner.appendChild(message);
 
     const btnGroup = host.el('div', 'sns-triage-prompt-actions');
-    let replaceBtn: DomElement;
-    let appendBtn: DomElement;
-    replaceBtn = host.button(
-      'Replace (archive snapshot)',
-      'sns-ghost-btn is-destructive',
-      'triage-prompt-replace',
-      () => {
-        replaceBtn.disabled = true;
-        appendBtn.disabled = true;
-        host.pendingFocusTarget = 'root';
-        host.runAsync(() => host.viewModel.commitTriageChoice('replace'));
+    const promptButtons: DomElement[] = [];
+    const promptSpecs: ReadonlyArray<{
+      label: string;
+      cls: string;
+      role: string;
+      choice: 'replace' | 'replace-timestamped' | 'replace-no-snapshot' | 'append';
+      title: string;
+    }> = [
+      {
+        label: 'Replace (archive snapshot)',
+        cls: 'sns-ghost-btn is-destructive',
+        role: 'triage-prompt-replace',
+        choice: 'replace',
+        title: 'Replace existing Agenda and save dated snapshot (R)',
       },
-      { title: 'Replace existing Agenda with new items (R)' },
-    );
-    appendBtn = host.button(
-      'Append',
-      'sns-ghost-btn is-accent',
-      'triage-prompt-append',
-      () => {
-        replaceBtn.disabled = true;
-        appendBtn.disabled = true;
-        host.pendingFocusTarget = 'root';
-        host.runAsync(() => host.viewModel.commitTriageChoice('append'));
+      {
+        label: 'Replace (timestamped)',
+        cls: 'sns-ghost-btn is-destructive',
+        role: 'triage-prompt-replace-timestamped',
+        choice: 'replace-timestamped',
+        title: 'Replace existing Agenda and export timestamped .md snapshot (T)',
       },
-      { title: 'Append new items to existing Agenda (A / Enter)' },
-    );
-    btnGroup.appendChild(replaceBtn);
-    btnGroup.appendChild(appendBtn);
+      {
+        label: 'Replace (no export)',
+        cls: 'sns-ghost-btn is-destructive',
+        role: 'triage-prompt-replace-no-snapshot',
+        choice: 'replace-no-snapshot',
+        title: 'Replace existing Agenda without saving a snapshot (N)',
+      },
+      {
+        label: 'Append',
+        cls: 'sns-ghost-btn is-accent',
+        role: 'triage-prompt-append',
+        choice: 'append',
+        title: 'Append new items to existing Agenda (A / Enter)',
+      },
+    ];
+    for (const spec of promptSpecs) {
+      const btn = host.button(
+        spec.label,
+        spec.cls,
+        spec.role,
+        () => {
+          for (const other of promptButtons) {
+            other.disabled = true;
+          }
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.commitTriageChoice(spec.choice));
+        },
+        { title: spec.title },
+      );
+      promptButtons.push(btn);
+      btnGroup.appendChild(btn);
+    }
     banner.appendChild(btnGroup);
     section.appendChild(banner);
   } else {

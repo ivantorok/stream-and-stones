@@ -106,19 +106,26 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
-  // Pending Triage Replace-vs-Append Prompt captures r/R/a/A/Enter/Escape on root Agenda (not while Later drawer is open)
+  // Pending Triage Replace-vs-Append Prompt captures r/t/n/a/Enter/Escape on root Agenda (not while Later drawer is open)
   if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId && !host.laterDrawerOpen) {
-    if (!mod && !ev.altKey && (key === 'r' || key === 'R')) {
-      ev.preventDefault();
-      host.pendingFocusTarget = 'root';
-      host.runAsync(() => host.viewModel.commitTriageChoice('replace'));
-      return;
-    }
-    if (!mod && !ev.altKey && (key === 'a' || key === 'A' || key === 'Enter' || key === 'Escape')) {
-      ev.preventDefault();
-      host.pendingFocusTarget = 'root';
-      host.runAsync(() => host.viewModel.commitTriageChoice('append'));
-      return;
+    if (!mod && !ev.altKey) {
+      const lower = key.toLowerCase();
+      const choice =
+        lower === 'r'
+          ? 'replace'
+          : lower === 't'
+            ? 'replace-timestamped'
+            : lower === 'n'
+              ? 'replace-no-snapshot'
+              : lower === 'a' || key === 'Enter' || key === 'Escape'
+                ? 'append'
+                : null;
+      if (choice) {
+        ev.preventDefault();
+        host.pendingFocusTarget = 'root';
+        host.runAsync(() => host.viewModel.commitTriageChoice(choice));
+        return;
+      }
     }
   }
 

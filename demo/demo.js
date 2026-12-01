@@ -53,6 +53,117 @@
     "error.invalidTime": 'Invalid time "{input}". Hours must be 00-23 and minutes 00-59.',
     "error.invalidDue": 'Invalid due timestamp "{input}". Use HH:MM (e.g. 18:00, 1800) or ISO format.'
   };
+  var HU_MESSAGES = {
+    "app.name": "Stream & Stones",
+    "phase.dump": "Agysz\xFCret",
+    "phase.dumpShort": "Gy\u0171jt\xE9s",
+    "phase.triage": "Sz\u0171r\xE9s",
+    "phase.agenda": "Napirend",
+    "phase.later": "K\xE9s\u0151bb",
+    "timeline.taskTag": "[FELADAT]",
+    "timeline.doneTag": "[K\xC9SZ]",
+    "timeline.stoneTag": "[K\u0150]",
+    "timeline.ghostTag": "[SZELLEM]",
+    "timeline.ghostLabel": "Szellem",
+    "timeline.ghostGap": "Szellemr\xE9s",
+    "badge.stoneTitle": "R\xF6gz\xEDtett k\u0151",
+    "quickAdd.laterBelow.label": "Hozz\xE1ad\xE1s alulra (K\xE9s\u0151bb)",
+    "quickAdd.laterBelow.placeholder": "Feladat hozz\xE1ad\xE1sa a kijel\xF6lt al\xE1 (K\xE9s\u0151bb)\u2026",
+    "quickAdd.later.label": "Hozz\xE1ad\xE1s a K\xE9s\u0151bb list\xE1hoz",
+    "quickAdd.later.placeholder": "Feladat hozz\xE1ad\xE1sa a K\xE9s\u0151bb list\xE1hoz\u2026",
+    "quickAdd.triageNext.label": "Hozz\xE1ad\xE1s k\xF6vetkez\u0151k\xE9nt (Sz\u0171r\xE9s)",
+    "quickAdd.triageNext.placeholder": "K\xF6vetkez\u0151 feladat hozz\xE1ad\xE1sa a Sz\u0171r\xE9sben\u2026",
+    "quickAdd.belowCursor.label": "Hozz\xE1ad\xE1s a kurzor al\xE1",
+    "quickAdd.belowCursor.placeholder": "Feladat hozz\xE1ad\xE1sa a kurzor al\xE1\u2026",
+    "quickAdd.agenda.label": "Hozz\xE1ad\xE1s a Napirendhez",
+    "quickAdd.agenda.placeholder": "Feladat hozz\xE1ad\xE1sa a Napirendhez\u2026",
+    "quickAdd.subAgenda.label": "Alfeladat hozz\xE1ad\xE1sa",
+    "quickAdd.subAgenda.placeholder": "Alfeladat hozz\xE1ad\xE1sa az al-napirendhez\u2026",
+    "status.addedAgenda": '"{title}" hozz\xE1adva a Napirendhez.',
+    "status.addedLater": '"{title}" hozz\xE1adva a K\xE9s\u0151bb list\xE1hoz.',
+    "status.addedTriageNext": '"{title}" hozz\xE1adva k\xF6vetkez\u0151k\xE9nt a Sz\u0171r\xE9sben.',
+    "status.appendedTriage": '"{title}" hozz\xE1f\u0171zve a Sz\u0171r\xE9shez.',
+    "status.addedSubtask": 'Alfeladat hozz\xE1adva: "{title}".',
+    "status.switchedPhase": "\xC1tv\xE1ltva: {label}.",
+    "status.nothingToUndo": "Nincs visszavonhat\xF3 m\u0171velet.",
+    "status.nothingToRedo": "Nincs megism\xE9telhet\u0151 m\u0171velet.",
+    "status.undid": "Utols\xF3 m\u0171velet visszavonva.",
+    "status.redid": "M\u0171velet megism\xE9telve.",
+    "status.exportedAgenda": "Napirend export\xE1lva ({count} feladat) \u2192 {path}",
+    "status.clearedDone": "{count} k\xE9sz feladat elt\xE1vol\xEDtva a Napirendb\u0151l.",
+    "status.removedFromAgenda": '"{title}" elt\xE1vol\xEDtva a Napirendb\u0151l.',
+    "status.noDoneToClear": "Nincs elt\xE1vol\xEDthat\xF3 k\xE9sz feladat a Napirendben.",
+    "status.loadedFile": '{count} feladat bet\xF6ltve innen: "{source}" \u2192 {phase}.',
+    "status.loadedFileEmpty": 'Nincs bet\xF6lthet\u0151 feladat itt: "{source}" \u2014 {phase} v\xE1ltozatlan.',
+    "status.loadedFile.unresolved": "{count} feloldatlan hivatkoz\xE1s",
+    "status.loadedFile.unresolvedHint": "{count} feloldatlan hivatkoz\xE1s \u2014 ellen\u0151rizd a Feladatok mappa be\xE1ll\xEDt\xE1s\xE1t",
+    "status.loadedFile.skippedDone": "{count} k\xE9sz feladat kihagyva",
+    "status.openedSubAgenda": "Al-napirend megnyitva: {title}",
+    "status.closedSubAgenda": "Visszat\xE9rve ide: {target}.",
+    "error.emptyDue": "A hat\xE1rid\u0151 nem lehet \xFCres. Haszn\xE1lj \xD3\xD3:PP (pl. 18:00, 1800) vagy ISO form\xE1tumot.",
+    "error.invalidTime": '\xC9rv\xE9nytelen id\u0151pont: "{input}". Az \xF3ra 00-23, a perc 00-59 lehet.',
+    "error.invalidDue": '\xC9rv\xE9nytelen hat\xE1rid\u0151: "{input}". Haszn\xE1lj \xD3\xD3:PP (pl. 18:00, 1800) vagy ISO form\xE1tumot.'
+  };
+  var DE_MESSAGES = {
+    "app.name": "Stream & Stones",
+    "phase.dump": "Gedankensammlung",
+    "phase.dumpShort": "Sammeln",
+    "phase.triage": "Triage",
+    "phase.agenda": "Agenda",
+    "phase.later": "Sp\xE4ter",
+    "timeline.taskTag": "[AUFGABE]",
+    "timeline.doneTag": "[ERLEDIGT]",
+    "timeline.stoneTag": "[STEIN]",
+    "timeline.ghostTag": "[GEIST]",
+    "timeline.ghostLabel": "Geist",
+    "timeline.ghostGap": "Geisterl\xFCcke",
+    "badge.stoneTitle": "Verankerter Stein",
+    "quickAdd.laterBelow.label": "Darunter hinzuf\xFCgen (Sp\xE4ter)",
+    "quickAdd.laterBelow.placeholder": "Aufgabe unter Auswahl hinzuf\xFCgen (Sp\xE4ter)\u2026",
+    "quickAdd.later.label": "Zu Sp\xE4ter hinzuf\xFCgen",
+    "quickAdd.later.placeholder": "Aufgabe zu Sp\xE4ter hinzuf\xFCgen\u2026",
+    "quickAdd.triageNext.label": "Als N\xE4chstes hinzuf\xFCgen (Triage)",
+    "quickAdd.triageNext.placeholder": "N\xE4chste Aufgabe in Triage hinzuf\xFCgen\u2026",
+    "quickAdd.belowCursor.label": "Unter Cursor hinzuf\xFCgen",
+    "quickAdd.belowCursor.placeholder": "Aufgabe unter Cursor hinzuf\xFCgen\u2026",
+    "quickAdd.agenda.label": "Zur Agenda hinzuf\xFCgen",
+    "quickAdd.agenda.placeholder": "Aufgabe zur Agenda hinzuf\xFCgen\u2026",
+    "quickAdd.subAgenda.label": "Unteraufgabe hinzuf\xFCgen",
+    "quickAdd.subAgenda.placeholder": "Unteraufgabe zur Sub-Agenda hinzuf\xFCgen\u2026",
+    "status.addedAgenda": '"{title}" zur Agenda hinzugef\xFCgt.',
+    "status.addedLater": '"{title}" zu Sp\xE4ter hinzugef\xFCgt.',
+    "status.addedTriageNext": '"{title}" als N\xE4chstes in Triage hinzugef\xFCgt.',
+    "status.appendedTriage": '"{title}" an Triage angeh\xE4ngt.',
+    "status.addedSubtask": 'Unteraufgabe "{title}" hinzugef\xFCgt.',
+    "status.switchedPhase": "Gewechselt zu {label}.",
+    "status.nothingToUndo": "Nichts zum R\xFCckg\xE4ngigmachen.",
+    "status.nothingToRedo": "Nichts zum Wiederherstellen.",
+    "status.undid": "Letzte Aktion r\xFCckg\xE4ngig gemacht.",
+    "status.redid": "Aktion wiederhergestellt.",
+    "status.exportedAgenda": "Agenda exportiert ({count} Aufgabe(n)) \u2192 {path}",
+    "status.clearedDone": "{count} erledigte Aufgabe(n) aus der Agenda entfernt.",
+    "status.removedFromAgenda": '"{title}" aus der Agenda entfernt.',
+    "status.noDoneToClear": "Keine erledigten Aufgaben in der Agenda zum Entfernen.",
+    "status.loadedFile": '{count} Aufgabe(n) aus "{source}" in {phase} geladen.',
+    "status.loadedFileEmpty": 'Keine ladbaren Aufgaben in "{source}" \u2014 {phase} unver\xE4ndert.',
+    "status.loadedFile.unresolved": "{count} unaufgel\xF6ste Verkn\xFCpfung(en)",
+    "status.loadedFile.unresolvedHint": "{count} unaufgel\xF6ste Verkn\xFCpfung(en) \u2014 Aufgaben-Ordner pr\xFCfen",
+    "status.loadedFile.skippedDone": "{count} erledigte Aufgabe(n) \xFCbersprungen",
+    "status.openedSubAgenda": "Sub-Agenda ge\xF6ffnet: {title}",
+    "status.closedSubAgenda": "Zur\xFCck zu {target}.",
+    "error.emptyDue": "F\xE4lligkeitszeit darf nicht leer sein. Verwende HH:MM (z. B. 18:00, 1800) oder ISO-Format.",
+    "error.invalidTime": 'Ung\xFCltige Zeit "{input}". Stunden m\xFCssen 00-23 und Minuten 00-59 sein.',
+    "error.invalidDue": 'Ung\xFCltiger Zeitstempel "{input}". Verwende HH:MM (z. B. 18:00, 1800) oder ISO-Format.'
+  };
+  var MESSAGE_CATALOGS = {
+    en: EN_MESSAGES,
+    hu: HU_MESSAGES,
+    de: DE_MESSAGES
+  };
+  function getMessageCatalog(locale = DEFAULT_LOCALE) {
+    const normalized = String(locale).trim().toLowerCase().split(/[-_]/)[0] ?? "en";
+    return MESSAGE_CATALOGS[normalized] ?? EN_MESSAGES;
+  }
   function formatMessage(template, params) {
     if (!params) {
       return template;
@@ -61,6 +172,16 @@
       const value = params[name];
       return value !== void 0 ? String(value) : match;
     });
+  }
+  function createTranslator(overrides, locale = DEFAULT_LOCALE) {
+    const base = getMessageCatalog(locale);
+    if (!overrides && base === EN_MESSAGES) {
+      return t;
+    }
+    return (key, params) => {
+      const template = overrides?.[key] ?? base[key] ?? EN_MESSAGES[key];
+      return formatMessage(template, params);
+    };
   }
   function t(key, params) {
     return formatMessage(EN_MESSAGES[key], params);
@@ -291,6 +412,21 @@
   }
 
   // src/core/types.ts
+  function isExternalTask(task) {
+    return Boolean(task.readOnly || task.externalPath !== void 0);
+  }
+  function buildExternalTaskId(externalPath) {
+    const normalized = externalPath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+    let hash = 2166136261;
+    for (let i = 0; i < normalized.length; i++) {
+      hash ^= normalized.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    const hashHex = hash.toString(16).padStart(8, "0");
+    const baseName = normalized.split("/").pop()?.replace(/\.md$/i, "") ?? "note";
+    const slug = sanitizeSlug(baseName) || "note";
+    return `ext-${hashHex}-${slug}`;
+  }
   function cloneTaskNode(task) {
     const cloned = {
       ...task,
@@ -1176,6 +1312,20 @@
   function buildAgendaSnapshotFilename(date, existingFilenames, timeOptions) {
     const isoDate = formatLocalIsoDate(date, timeOptions);
     const base = `agenda-${isoDate}`;
+    const existingSet = new Set(existingFilenames);
+    if (!existingSet.has(`${base}.md`)) {
+      return `${base}.md`;
+    }
+    let index = 1;
+    while (existingSet.has(`${base}-${index}.md`)) {
+      index++;
+    }
+    return `${base}-${index}.md`;
+  }
+  function buildAgendaTimestampedSnapshotFilename(date, existingFilenames, timeOptions) {
+    const isoDate = formatLocalIsoDate(date, timeOptions);
+    const hhmm = formatHHMM(date, timeOptions).replace(":", "-");
+    const base = `agenda-${isoDate}-${hhmm}`;
     const existingSet = new Set(existingFilenames);
     if (!existingSet.has(`${base}.md`)) {
       return `${base}.md`;
@@ -2534,6 +2684,25 @@
     for (const id of meta.laterOrder) {
       lines.push(`- [[${id}]]`);
     }
+    if (meta.externalTasks && meta.externalTasks.length > 0) {
+      lines.push("", "## External");
+      for (const ext of meta.externalTasks) {
+        const payload = {
+          externalPath: ext.externalPath,
+          title: ext.title,
+          status: ext.status,
+          duration: ext.duration,
+          anchored: ext.anchored
+        };
+        if (ext.due !== void 0) {
+          payload.due = ext.due;
+        }
+        if (ext.completedAt !== void 0) {
+          payload.completedAt = ext.completedAt;
+        }
+        lines.push(`- \`${ext.id}\`: ${JSON.stringify(payload)}`);
+      }
+    }
     lines.push("");
     return lines.join("\n");
   }
@@ -2578,6 +2747,43 @@
       }
     }
     return items;
+  }
+  function extractExternalTasksSection(sectionText) {
+    const result = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const line of sectionText.split(/\r?\n/)) {
+      const match = line.match(/^[ \t]*-[ \t]+`([^`]+)`:[ \t]*(\{.*\})[ \t]*$/);
+      if (!match) {
+        continue;
+      }
+      const id = match[1].trim();
+      if (!id || seen.has(id)) {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(match[2]);
+        if (!isRecord(parsed)) continue;
+        const externalPath = typeof parsed.externalPath === "string" ? parsed.externalPath.trim() : "";
+        const title = typeof parsed.title === "string" ? parsed.title : externalPath;
+        const status = parsed.status === "done" ? "done" : "todo";
+        const duration = typeof parsed.duration === "number" && Number.isFinite(parsed.duration) ? Math.max(0, Math.round(parsed.duration)) : 30;
+        const anchored = Boolean(parsed.anchored);
+        if (!externalPath) continue;
+        seen.add(id);
+        result.push({
+          id,
+          externalPath,
+          title,
+          status,
+          duration,
+          anchored,
+          ...typeof parsed.due === "string" && parsed.due.trim() ? { due: parsed.due.trim() } : {},
+          ...typeof parsed.completedAt === "string" && parsed.completedAt.trim() ? { completedAt: parsed.completedAt.trim() } : {}
+        });
+      } catch {
+      }
+    }
+    return result;
   }
   function parseWorkspaceMetaMarkdown(markdown) {
     const clean = markdown.charCodeAt(0) === 65279 ? markdown.slice(1) : markdown;
@@ -2658,12 +2864,14 @@
     const nowOrder = "now" in sections ? extractSectionListItems(sections["now"]) : fmLists["nowOrder"] ?? [];
     const triageQueue = "triage" in sections ? extractSectionListItems(sections["triage"]) : fmLists["triageQueue"] ?? [];
     const laterOrder = "later" in sections ? extractSectionListItems(sections["later"]) : fmLists["laterOrder"] ?? [];
+    const externalTasks = "external" in sections ? extractExternalTasksSection(sections["external"]) : [];
     return {
       version: 1,
       phase,
       nowOrder,
       triageQueue,
-      laterOrder
+      laterOrder,
+      ...externalTasks.length > 0 ? { externalTasks } : {}
     };
   }
 
@@ -2762,6 +2970,93 @@
       return a.task.title.localeCompare(b.task.title);
     });
     return results.slice(0, limit);
+  }
+  function fuzzyScoreLower(haystackLower, needleLower) {
+    if (haystackLower === needleLower) {
+      return 1e3;
+    }
+    if (haystackLower.startsWith(needleLower)) {
+      return 600 + needleLower.length * 10;
+    }
+    const subIdx = haystackLower.indexOf(needleLower);
+    if (subIdx !== -1) {
+      const boundaryBonus = subIdx === 0 || " -_/.".includes(haystackLower[subIdx - 1] ?? "") ? 150 : 0;
+      return Math.max(10, 400 + boundaryBonus + needleLower.length * 8 - subIdx * 2);
+    }
+    let hIdx = 0;
+    let score = 0;
+    let consecutive = 0;
+    for (let nIdx = 0; nIdx < needleLower.length; nIdx++) {
+      const ch = needleLower[nIdx];
+      let found = false;
+      while (hIdx < haystackLower.length) {
+        if (haystackLower[hIdx] === ch) {
+          found = true;
+          let charScore = 10;
+          if (hIdx === 0 || " -_/.".includes(haystackLower[hIdx - 1] ?? "")) {
+            charScore += 40;
+          }
+          charScore += consecutive * 20;
+          consecutive++;
+          score += charScore;
+          hIdx++;
+          break;
+        }
+        consecutive = 0;
+        hIdx++;
+      }
+      if (!found) {
+        return 0;
+      }
+    }
+    return Math.max(1, score);
+  }
+  function fastSearchVaultIndex(index, query, options) {
+    const q = query.trim().toLowerCase();
+    const limit = Math.max(1, options?.limit ?? 5);
+    const excludePaths = options?.excludePaths;
+    if (!q) {
+      const initial = [];
+      for (const entry of index) {
+        if (excludePaths?.has(entry.path)) continue;
+        initial.push({
+          path: entry.path,
+          folder: entry.folder,
+          stem: entry.stem,
+          score: 0
+        });
+        if (initial.length >= limit) break;
+      }
+      return initial;
+    }
+    const top = [];
+    for (const entry of index) {
+      if (excludePaths?.has(entry.path)) continue;
+      const stemScore = fuzzyScoreLower(entry.stemLower, q);
+      const pathScore = fuzzyScoreLower(entry.pathLower, q);
+      if (stemScore === 0 && pathScore === 0) {
+        continue;
+      }
+      const best = Math.round(Math.max(stemScore * 1.15, pathScore));
+      if (top.length === limit && best <= top[top.length - 1].score) {
+        continue;
+      }
+      const candidate = {
+        path: entry.path,
+        folder: entry.folder,
+        stem: entry.stem,
+        score: best
+      };
+      let insertAt = top.length;
+      while (insertAt > 0 && top[insertAt - 1].score < best) {
+        insertAt--;
+      }
+      top.splice(insertAt, 0, candidate);
+      if (top.length > limit) {
+        top.pop();
+      }
+    }
+    return top;
   }
 
   // src/core/body-sync.ts
@@ -3168,6 +3463,24 @@
         taskRecord[task.id] = cloneTaskNode(task);
       }
     }
+    if (meta?.externalTasks) {
+      for (const ext of meta.externalTasks) {
+        if (!(ext.id in taskRecord)) {
+          taskRecord[ext.id] = {
+            id: ext.id,
+            title: ext.title,
+            status: ext.status,
+            anchored: ext.anchored,
+            ...ext.due !== void 0 ? { due: ext.due } : {},
+            ...ext.completedAt !== void 0 ? { completedAt: ext.completedAt } : {},
+            duration: ext.duration,
+            links: [],
+            externalPath: ext.externalPath,
+            readOnly: true
+          };
+        }
+      }
+    }
     const assigned = /* @__PURE__ */ new Set();
     const nowOrder = [];
     const laterOrder = [];
@@ -3217,12 +3530,34 @@
     };
   }
   function extractWorkspaceMeta(state) {
+    const activeIds = /* @__PURE__ */ new Set([
+      ...state.triageQueue,
+      ...state.nowOrder,
+      ...state.laterOrder
+    ]);
+    const externalTasks = [];
+    for (const id of activeIds) {
+      const task = state.tasks[id];
+      if (task && isExternalTask(task) && task.externalPath) {
+        externalTasks.push({
+          id: task.id,
+          externalPath: task.externalPath,
+          title: task.title,
+          status: task.status,
+          anchored: task.anchored,
+          ...task.due !== void 0 ? { due: task.due } : {},
+          ...task.completedAt !== void 0 ? { completedAt: task.completedAt } : {},
+          duration: task.duration
+        });
+      }
+    }
     return {
       version: 1,
       phase: state.phase,
       triageQueue: [...state.triageQueue],
       nowOrder: [...state.nowOrder],
-      laterOrder: [...state.laterOrder]
+      laterOrder: [...state.laterOrder],
+      ...externalTasks.length > 0 ? { externalTasks } : {}
     };
   }
   function diffModifiedTasks(prev, next) {
@@ -3247,7 +3582,7 @@
   function areTasksEqual(a, b) {
     const aExtra = a.extraFrontmatter ?? [];
     const bExtra = b.extraFrontmatter ?? [];
-    if (a.id !== b.id || a.title !== b.title || a.status !== b.status || a.anchored !== b.anchored || a.due !== b.due || a.completedAt !== b.completedAt || a.duration !== b.duration || a.body !== b.body || a.links.length !== b.links.length || aExtra.length !== bExtra.length) {
+    if (a.id !== b.id || a.title !== b.title || a.status !== b.status || a.anchored !== b.anchored || a.due !== b.due || a.completedAt !== b.completedAt || a.duration !== b.duration || a.body !== b.body || a.externalPath !== b.externalPath || Boolean(a.readOnly) !== Boolean(b.readOnly) || a.links.length !== b.links.length || aExtra.length !== bExtra.length) {
       return false;
     }
     for (let i = 0; i < a.links.length; i++) {
@@ -3757,6 +4092,80 @@
       return this.commit(next);
     }
     /**
+     * Adds a read-only external Vault Markdown note reference into Triage or Agenda
+     * without creating a proxy `.md` file or modifying the target note.
+     * If an external reference for `externalPath` already exists, re-adds/reopens it.
+     */
+    addExternalNote(externalPath, options) {
+      const normalizedPath = externalPath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!normalizedPath) {
+        throw new Error("External note path cannot be empty.");
+      }
+      const placement = options?.placement ?? { target: "triage-next" };
+      const id = buildExternalTaskId(normalizedPath);
+      const existing = this.current.tasks[id] ?? Object.values(this.current.tasks).find((t2) => t2.externalPath === normalizedPath);
+      if (existing) {
+        this.readdExistingTask(existing.id, placement, { reopen: options?.reopen ?? true });
+        return this.current.tasks[existing.id];
+      }
+      const baseName = normalizedPath.split("/").pop() ?? normalizedPath;
+      const defaultTitle = baseName.toLowerCase().endsWith(".md") ? baseName.slice(0, -3) : baseName;
+      const title = options?.title?.trim() || defaultTitle;
+      const duration = options?.duration !== void 0 && Number.isFinite(options.duration) && options.duration >= 0 ? Math.round(options.duration) : this._defaultDurationMinutes;
+      const node = {
+        id,
+        title,
+        status: "todo",
+        anchored: false,
+        duration,
+        links: [],
+        externalPath: normalizedPath,
+        readOnly: true
+      };
+      const next = cloneState(this.current);
+      next.tasks[id] = node;
+      if (placement.target === "triage-next") {
+        if (next.triageQueue.length === 0) {
+          next.triageQueue.push(id);
+        } else {
+          next.triageQueue.splice(1, 0, id);
+        }
+      } else if (placement.target === "triage-end") {
+        next.triageQueue.push(id);
+      } else if (placement.target === "now-after") {
+        if (placement.afterTaskId) {
+          const idx = next.nowOrder.indexOf(placement.afterTaskId);
+          if (idx !== -1) {
+            next.nowOrder.splice(idx + 1, 0, id);
+          } else {
+            next.nowOrder.push(id);
+          }
+        } else if (placement.beforeTaskId) {
+          const idx = next.nowOrder.indexOf(placement.beforeTaskId);
+          if (idx !== -1) {
+            next.nowOrder.splice(idx, 0, id);
+          } else {
+            next.nowOrder.push(id);
+          }
+        } else {
+          next.nowOrder.push(id);
+        }
+      } else {
+        if (placement.afterTaskId) {
+          const idx = next.laterOrder.indexOf(placement.afterTaskId);
+          if (idx !== -1) {
+            next.laterOrder.splice(idx + 1, 0, id);
+          } else {
+            next.laterOrder.push(id);
+          }
+        } else {
+          next.laterOrder.push(id);
+        }
+      }
+      this.commit(next);
+      return node;
+    }
+    /**
      * Links an existing task into a parent task's sub-agenda body & links.
      * Optionally reopens completed tasks.
      */
@@ -3764,6 +4173,11 @@
       const parent = this.current.tasks[parentTaskId];
       if (!parent) {
         throw new Error(`Parent task "${parentTaskId}" not found.`);
+      }
+      if (isExternalTask(parent)) {
+        throw new Error(
+          `Read-only external note "${parent.title}" cannot be modified as a Sub-Agenda; use Open note or Load .md file.`
+        );
       }
       const child = this.current.tasks[childTaskId];
       if (!child) {
@@ -4470,7 +4884,7 @@
      */
     digestSubAgenda(parentTaskId, options = {}) {
       const existingParent = this.current.tasks[parentTaskId];
-      if (!existingParent) {
+      if (!existingParent || isExternalTask(existingParent)) {
         return {
           parentTaskId,
           taskIds: [],
@@ -4622,6 +5036,11 @@
       const parent = this.current.tasks[parentTaskId];
       if (!parent) {
         throw new Error(`Parent task "${parentTaskId}" not found.`);
+      }
+      if (isExternalTask(parent)) {
+        throw new Error(
+          `Read-only external note "${parent.title}" cannot be modified as a Sub-Agenda; use Open note or Load .md file.`
+        );
       }
       const title = rawTitle.trim();
       if (title.length === 0) {
@@ -5259,10 +5678,16 @@
       }
       const modified = diffModifiedTasks(prev, next);
       const removedIds = diffRemovedTaskIds(prev, next);
-      const metaChanged = !this.hasPersistedMeta || prev.phase !== next.phase || !areStringArraysEqual2(prev.triageQueue, next.triageQueue) || !areStringArraysEqual2(prev.nowOrder, next.nowOrder) || !areStringArraysEqual2(prev.laterOrder, next.laterOrder);
+      const managedModified = modified.filter((node) => !isExternalTask(node));
+      const managedRemovedIds = removedIds.filter((id) => {
+        const prevTask = prev.tasks[id];
+        return !prevTask || !isExternalTask(prevTask);
+      });
+      const externalChanged = managedModified.length !== modified.length || managedRemovedIds.length !== removedIds.length;
+      const metaChanged = !this.hasPersistedMeta || externalChanged || prev.phase !== next.phase || !areStringArraysEqual2(prev.triageQueue, next.triageQueue) || !areStringArraysEqual2(prev.nowOrder, next.nowOrder) || !areStringArraysEqual2(prev.laterOrder, next.laterOrder);
       const hasPendingMeta = this.pendingMetaToWrite !== null;
       const meta = metaChanged || hasPendingMeta ? this.machine.getWorkspaceMeta() : null;
-      if (meta !== null && modified.length === 0 && removedIds.length === 0 && this.hasPersistedMeta && this.metaDebounceMs > 0) {
+      if (meta !== null && managedModified.length === 0 && managedRemovedIds.length === 0 && this.hasPersistedMeta && this.metaDebounceMs > 0) {
         this.pendingMetaToWrite = meta;
         this.scheduleDebouncedMetaWrite();
         return;
@@ -5295,20 +5720,20 @@
         return null;
       };
       const task = async () => {
-        for (const node of modified) {
+        for (const node of managedModified) {
           ensureAdoptedPathBinding(node.id);
         }
-        if (modified.length === 1 && removedIds.length === 0 && meta === null) {
-          await this.repository.saveTask(modified[0]);
+        if (managedModified.length === 1 && managedRemovedIds.length === 0 && meta === null) {
+          await this.repository.saveTask(managedModified[0]);
           return;
         }
-        if (!this.hasPersistedMeta && modified.length > 0) {
-          await this.repository.saveTask(modified[0]);
+        if (!this.hasPersistedMeta && managedModified.length > 0) {
+          await this.repository.saveTask(managedModified[0]);
           const remainingWrites = [];
-          for (let i = 1; i < modified.length; i++) {
-            remainingWrites.push(this.repository.saveTask(modified[i]));
+          for (let i = 1; i < managedModified.length; i++) {
+            remainingWrites.push(this.repository.saveTask(managedModified[i]));
           }
-          for (const removedId of removedIds) {
+          for (const removedId of managedRemovedIds) {
             const op = removeOrRestoreTask(removedId);
             if (op) {
               remainingWrites.push(op);
@@ -5327,10 +5752,10 @@
           return;
         }
         const writes = [];
-        for (const node of modified) {
+        for (const node of managedModified) {
           writes.push(this.repository.saveTask(node));
         }
-        for (const removedId of removedIds) {
+        for (const removedId of managedRemovedIds) {
           const op = removeOrRestoreTask(removedId);
           if (op) {
             writes.push(op);
@@ -5424,6 +5849,9 @@
     async readdExistingTask(taskId, placement = { target: "triage-next" }, options, onMutated) {
       return this.run(() => this.machine.readdExistingTask(taskId, placement, options), onMutated);
     }
+    async addExternalNote(externalPath, options, onMutated) {
+      return this.run(() => this.machine.addExternalNote(externalPath, options), onMutated);
+    }
     async addExistingSubtaskToParent(parentTaskId, childTaskId, options, onMutated) {
       return this.run(
         () => this.machine.addExistingSubtaskToParent(parentTaskId, childTaskId, options),
@@ -5499,14 +5927,14 @@
     async replaceAgenda(taskIds, onMutated) {
       return this.run(() => this.machine.replaceAgenda(taskIds), onMutated);
     }
-    async createAgendaSnapshot(currentTime = /* @__PURE__ */ new Date(), taskIds) {
+    async createAgendaSnapshot(currentTime = /* @__PURE__ */ new Date(), taskIds, options) {
       const idsToSnapshot = taskIds ?? this.state.nowOrder;
       if (idsToSnapshot.length === 0) {
         return null;
       }
       const repoWithFiles = this.repository;
       const existingNames = repoWithFiles.listMarkdownFileNames ? await repoWithFiles.listMarkdownFileNames().catch(() => []) : [];
-      const filename = buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
+      const filename = options?.timestamped ? buildAgendaTimestampedSnapshotFilename(currentTime, existingNames, this.timeOptions) : buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
       const markdown = this.exportAgendaMarkdown(currentTime, {
         taskIds: idsToSnapshot,
         includeDone: true
@@ -5517,10 +5945,10 @@
       }
       return filename;
     }
-    async replaceAgendaWithSnapshot(taskIds, currentTime = /* @__PURE__ */ new Date(), onMutated) {
+    async replaceAgendaWithSnapshot(taskIds, currentTime = /* @__PURE__ */ new Date(), onMutated, options) {
       let snapshotPath = null;
       if (this.state.nowOrder.length > 0) {
-        snapshotPath = await this.createAgendaSnapshot(currentTime).catch(() => null);
+        snapshotPath = await this.createAgendaSnapshot(currentTime, void 0, options).catch(() => null);
       }
       await this.replaceAgenda(taskIds, onMutated);
       return snapshotPath;
@@ -5732,6 +6160,9 @@
   var DEFAULT_OBSIDIAN_SETTINGS = {
     tasksFolder: "StreamAndStones",
     exportFolder: "",
+    quickAddScope: "tasks-folder",
+    quickAddFolders: [],
+    quickAddExcludeFolders: [],
     tickIntervalMs: 5e3,
     swipeThresholdPx: DEFAULT_MOBILE_GESTURES.swipeThresholdPx,
     defaultDurationMinutes: DEFAULT_DURATION_MINUTES,
@@ -6355,6 +6786,12 @@
       if (!task) {
         return;
       }
+      if (isExternalTask(task)) {
+        this.setTransientStatus(
+          `Read-only external note "${task.title}" cannot be opened as a Sub-Agenda; use Open note (o) or Load .md file (f).`
+        );
+        return;
+      }
       await this.engine.digestSubAgenda(taskId, this.nowFn());
       const freshTask = this.engine.state.tasks[taskId] ?? task;
       const existingIdx = this.subAgendaStack.indexOf(taskId);
@@ -6671,20 +7108,21 @@
       if (!prompt) {
         return;
       }
-      if (choice === "replace") {
-        const snapshotPath = await this.engine.createAgendaSnapshot(this.getNow(), prompt.baselineNowIds).catch(() => null);
+      if (choice !== "append") {
+        const snapshotPath = choice === "replace-no-snapshot" ? null : await this.engine.createAgendaSnapshot(
+          this.getNow(),
+          prompt.baselineNowIds,
+          choice === "replace-timestamped" ? { timestamped: true } : void 0
+        ).catch(() => null);
+        const statusText = snapshotPath ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).` : `Replaced Agenda with ${prompt.newCount} item(s).`;
         let emitted = false;
         await this.engine.replaceAgenda(prompt.newNowIds, () => {
           emitted = true;
-          this.setStatus(
-            snapshotPath ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).` : `Replaced Agenda with ${prompt.newCount} item(s).`
-          );
+          this.setStatus(statusText);
           this.emit();
         });
         if (!emitted) {
-          this.setStatus(
-            snapshotPath ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).` : `Replaced Agenda with ${prompt.newCount} item(s).`
-          );
+          this.setStatus(statusText);
           this.emit();
         }
       } else {
@@ -6773,6 +7211,40 @@
         this.emit();
       }
       return this.engine.state.tasks[taskId] ?? task;
+    }
+    async addExternalNote(externalPath, placement = { target: "triage-next" }, options) {
+      const subParentId = this.activeSubAgendaParentId;
+      if (subParentId) {
+        const added = await this.engine.addExternalNote(externalPath, {
+          ...options,
+          placement: { target: "later-after" }
+        });
+        await this.engine.addExistingSubtaskToParent(subParentId, added.id, {
+          afterTaskId: placement.target === "now-after" || placement.target === "later-after" ? placement.afterTaskId : void 0,
+          beforeTaskId: placement.target === "now-after" ? placement.beforeTaskId : void 0,
+          reopen: true
+        });
+        this.setStatus(`Added external note "${added.title}" to sub-agenda.`);
+        this.emit();
+        return this.engine.state.tasks[added.id] ?? added;
+      }
+      let emitted = false;
+      const node = await this.engine.addExternalNote(
+        externalPath,
+        { ...options, placement },
+        (created) => {
+          emitted = true;
+          const targetLabel = placement.target === "now-after" ? "Agenda" : placement.target === "later-after" ? "Later" : "Triage";
+          this.setStatus(`Added "${created.title}" to ${targetLabel}.`);
+          this.emit();
+        }
+      );
+      if (!emitted) {
+        const targetLabel = placement.target === "now-after" ? "Agenda" : placement.target === "later-after" ? "Later" : "Triage";
+        this.setStatus(`Added "${node.title}" to ${targetLabel}.`);
+        this.emit();
+      }
+      return this.engine.state.tasks[node.id] ?? node;
     }
     async reorderLiquid(taskId, delta, keyLabels) {
       const state = this.engine.state;
@@ -7641,17 +8113,15 @@
       return;
     }
     if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId && !host.laterDrawerOpen) {
-      if (!mod && !ev.altKey && (key === "r" || key === "R")) {
-        ev.preventDefault();
-        host.pendingFocusTarget = "root";
-        host.runAsync(() => host.viewModel.commitTriageChoice("replace"));
-        return;
-      }
-      if (!mod && !ev.altKey && (key === "a" || key === "A" || key === "Enter" || key === "Escape")) {
-        ev.preventDefault();
-        host.pendingFocusTarget = "root";
-        host.runAsync(() => host.viewModel.commitTriageChoice("append"));
-        return;
+      if (!mod && !ev.altKey) {
+        const lower = key.toLowerCase();
+        const choice = lower === "r" ? "replace" : lower === "t" ? "replace-timestamped" : lower === "n" ? "replace-no-snapshot" : lower === "a" || key === "Enter" || key === "Escape" ? "append" : null;
+        if (choice) {
+          ev.preventDefault();
+          host.pendingFocusTarget = "root";
+          host.runAsync(() => host.viewModel.commitTriageChoice(choice));
+          return;
+        }
       }
     }
     if (ev.ctrlKey && !ev.metaKey && !ev.altKey && key.toLowerCase() === "d" && snapshot.phase === "dump" && !host.laterDrawerOpen) {
@@ -8267,34 +8737,54 @@
       );
       banner.appendChild(message);
       const btnGroup = host.el("div", "sns-triage-prompt-actions");
-      let replaceBtn;
-      let appendBtn;
-      replaceBtn = host.button(
-        "Replace (archive snapshot)",
-        "sns-ghost-btn is-destructive",
-        "triage-prompt-replace",
-        () => {
-          replaceBtn.disabled = true;
-          appendBtn.disabled = true;
-          host.pendingFocusTarget = "root";
-          host.runAsync(() => host.viewModel.commitTriageChoice("replace"));
+      const promptButtons = [];
+      const promptSpecs = [
+        {
+          label: "Replace (archive snapshot)",
+          cls: "sns-ghost-btn is-destructive",
+          role: "triage-prompt-replace",
+          choice: "replace",
+          title: "Replace existing Agenda and save dated snapshot (R)"
         },
-        { title: "Replace existing Agenda with new items (R)" }
-      );
-      appendBtn = host.button(
-        "Append",
-        "sns-ghost-btn is-accent",
-        "triage-prompt-append",
-        () => {
-          replaceBtn.disabled = true;
-          appendBtn.disabled = true;
-          host.pendingFocusTarget = "root";
-          host.runAsync(() => host.viewModel.commitTriageChoice("append"));
+        {
+          label: "Replace (timestamped)",
+          cls: "sns-ghost-btn is-destructive",
+          role: "triage-prompt-replace-timestamped",
+          choice: "replace-timestamped",
+          title: "Replace existing Agenda and export timestamped .md snapshot (T)"
         },
-        { title: "Append new items to existing Agenda (A / Enter)" }
-      );
-      btnGroup.appendChild(replaceBtn);
-      btnGroup.appendChild(appendBtn);
+        {
+          label: "Replace (no export)",
+          cls: "sns-ghost-btn is-destructive",
+          role: "triage-prompt-replace-no-snapshot",
+          choice: "replace-no-snapshot",
+          title: "Replace existing Agenda without saving a snapshot (N)"
+        },
+        {
+          label: "Append",
+          cls: "sns-ghost-btn is-accent",
+          role: "triage-prompt-append",
+          choice: "append",
+          title: "Append new items to existing Agenda (A / Enter)"
+        }
+      ];
+      for (const spec of promptSpecs) {
+        const btn = host.button(
+          spec.label,
+          spec.cls,
+          spec.role,
+          () => {
+            for (const other of promptButtons) {
+              other.disabled = true;
+            }
+            host.pendingFocusTarget = "root";
+            host.runAsync(() => host.viewModel.commitTriageChoice(spec.choice));
+          },
+          { title: spec.title }
+        );
+        promptButtons.push(btn);
+        btnGroup.appendChild(btn);
+      }
       banner.appendChild(btnGroup);
       section.appendChild(banner);
     } else {
@@ -9640,10 +10130,37 @@
       }
       const subParentId = host.appendPlacement.target === "now-after" ? host.viewModel.activeSubAgendaParentId : null;
       const allTasks = Object.values(host.viewModel.engine.state.tasks);
-      matches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
+      const taskMatches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
         limit: 5,
         excludeIds: subParentId ? [subParentId] : void 0
       });
+      const combined = taskMatches.map((m) => ({
+        kind: "task",
+        match: m,
+        score: m.score
+      }));
+      const vaultIndex = host.getExternalVaultIndex?.();
+      if (vaultIndex && vaultIndex.length > 0) {
+        const existingExtPaths = /* @__PURE__ */ new Set();
+        for (const t2 of allTasks) {
+          if (t2.externalPath) {
+            existingExtPaths.add(t2.externalPath);
+          }
+        }
+        const extMatches = fastSearchVaultIndex(vaultIndex, q, {
+          limit: 5,
+          excludePaths: existingExtPaths
+        });
+        for (const em of extMatches) {
+          combined.push({ kind: "external", match: em, score: em.score });
+        }
+      }
+      combined.sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (a.kind !== b.kind) return a.kind === "task" ? -1 : 1;
+        return 0;
+      });
+      matches = combined.slice(0, 5);
       suggester.style.display = "flex";
       const createItem = host.el(
         "div",
@@ -9663,9 +10180,31 @@
       itemEls.push(createItem);
       suggester.appendChild(createItem);
       for (let i = 0; i < matches.length; i++) {
-        const m = matches[i];
+        const candidate = matches[i];
         const idx = i + 1;
         const isSelected = selectedIdx === idx;
+        if (candidate.kind === "external") {
+          const em = candidate.match;
+          const item2 = host.el(
+            "div",
+            `sns-fuzzy-item${isSelected ? " is-selected" : ""}`,
+            void 0,
+            { "data-index": String(idx), "data-external-path": em.path }
+          );
+          item2.appendChild(host.el("span", "sns-fuzzy-status", "[Note]"));
+          item2.appendChild(host.el("span", "sns-fuzzy-title", em.stem));
+          item2.appendChild(host.el("span", "sns-fuzzy-badge", em.folder || "Vault"));
+          item2.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            selectedIdx = idx;
+            commit();
+          });
+          itemEls.push(item2);
+          suggester.appendChild(item2);
+          continue;
+        }
+        const m = candidate.match;
         const item = host.el(
           "div",
           `sns-fuzzy-item${isSelected ? " is-selected" : ""}`,
@@ -9677,7 +10216,7 @@
         item.appendChild(host.el("span", statusClass, `[${statusIcon}]`));
         const titleClass = `sns-fuzzy-title${m.task.status === "done" ? " is-done" : ""}`;
         item.appendChild(host.el("span", titleClass, m.task.title));
-        let queueLabel = "Vault";
+        let queueLabel = m.task.externalPath ? "Note" : "Vault";
         let badgeClass = "sns-fuzzy-badge";
         if (m.inAgenda) {
           queueLabel = "Agenda";
@@ -9714,7 +10253,9 @@
       host.pendingFocusTarget = "root";
       if (targetMatch) {
         host.runAsync(async () => {
-          const readded = await host.viewModel.readdExistingTask(targetMatch.task.id, placement);
+          const readded = targetMatch.kind === "external" ? await host.viewModel.addExternalNote(targetMatch.match.path, placement, {
+            title: targetMatch.match.stem
+          }) : await host.viewModel.readdExistingTask(targetMatch.match.task.id, placement);
           if (host.disposed) {
             return;
           }
@@ -10932,6 +11473,7 @@
       this.onOpenFile = options.onOpenFile;
       this.onExportAgenda = options.onExportAgenda;
       this.onLoadFile = options.onLoadFile;
+      this.getExternalVaultIndex = options.getExternalVaultIndex;
       this.onShowTaskMenu = options.onShowTaskMenu;
       this.host = this.createHostBridge();
       this.container.addEventListener("keydown", this.boundKeyDown);
@@ -10951,6 +11493,7 @@
     onOpenFile;
     onExportAgenda;
     onLoadFile;
+    getExternalVaultIndex;
     onShowTaskMenu;
     disposed = false;
     hasRenderedOnce = false;
@@ -11021,6 +11564,9 @@
         },
         get onLoadFile() {
           return self.onLoadFile;
+        },
+        get getExternalVaultIndex() {
+          return self.getExternalVaultIndex;
         },
         get dom() {
           return self.dom;
@@ -11246,6 +11792,9 @@
       }
       if ("onLoadFile" in options) {
         this.onLoadFile = options.onLoadFile;
+      }
+      if ("getExternalVaultIndex" in options) {
+        this.getExternalVaultIndex = options.getExternalVaultIndex;
       }
       if ("onShowTaskMenu" in options) {
         this.onShowTaskMenu = options.onShowTaskMenu;
@@ -11745,15 +12294,19 @@
     }
     openAppendEditor(snapshot = this.viewModel.getSnapshot()) {
       this.clearInlineEditors();
-      const resolved = resolveContextualQuickAdd({
-        phase: snapshot.phase,
-        laterOpen: this.laterDrawerOpen,
-        selectedLaterTaskId: snapshot.laterTasks[this.laterSelectedIndex]?.id ?? null,
-        timeline: snapshot.timeline,
-        selectedIndex: this.selectedIndex
-      });
+      const translate = createTranslator(void 0, this.viewModel.timeOptions.locale);
+      const resolved = resolveContextualQuickAdd(
+        {
+          phase: snapshot.phase,
+          laterOpen: this.laterDrawerOpen,
+          selectedLaterTaskId: snapshot.laterTasks[this.laterSelectedIndex]?.id ?? null,
+          timeline: snapshot.timeline,
+          selectedIndex: this.selectedIndex
+        },
+        translate
+      );
       this.appendPlacement = resolved.placement;
-      this.appendPlaceholder = !this.laterDrawerOpen && snapshot.activeSubAgendaParentId ? "Add subtask to sub-agenda\u2026" : resolved.placeholder;
+      this.appendPlaceholder = !this.laterDrawerOpen && snapshot.activeSubAgendaParentId ? translate("quickAdd.subAgenda.placeholder") : resolved.placeholder;
       this.appendOpen = true;
       this.appendDraft = "";
       this.pendingFocusTarget = "append";

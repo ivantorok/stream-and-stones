@@ -34,6 +34,7 @@ export {
   AGENDA_EXPORT_FRONTMATTER_TYPE,
   buildAgendaExportFilename,
   buildAgendaSnapshotFilename,
+  buildAgendaTimestampedSnapshotFilename,
   digestMarkdownForTasks,
   exportAgendaMarkdown,
   extractDigestCandidateTargets,

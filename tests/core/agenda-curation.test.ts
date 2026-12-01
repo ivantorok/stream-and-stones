@@ -341,4 +341,50 @@ describe('063: User-controlled Agenda curation, triage prompt, snapshots, and do
       await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
   });
+
+  it('ObsidianViewModel supports timestamped snapshot and no-export options on Replace (128)', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'sns-triage-replace-opts-'));
+    try {
+      const repo = new FsTaskRepository(tempDir);
+      const { engine } = await PersistentEngine.open(repo, {
+        idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      });
+      const vm = new ObsidianViewModel(engine, { nowFn: () => at(14, 35) });
+
+      await engine.captureThought('Baseline Item', at(8, 0));
+      await engine.finishDump();
+      await engine.triageNext('now');
+      expect(engine.state.nowOrder).toEqual(['baseline-item']);
+
+      // 1. Replace with timestamped export
+      await vm.setPhase('dump');
+      await vm.submitDumpLine('Replacement One');
+      await vm.finishDump();
+      await vm.triageDecision('now');
+      expect(vm.getSnapshot().pendingTriagePrompt).not.toBeNull();
+
+      await vm.commitTriageChoice('replace-timestamped');
+      expect(engine.state.nowOrder).toEqual(['replacement-one']);
+      const filesAfterTimestamped = await repo.listMarkdownFileNames();
+      expect(filesAfterTimestamped).toContain('agenda-2026-11-22-14-35.md');
+      const { content: tsContent } = await repo.readMarkdownFile('agenda-2026-11-22-14-35.md');
+      expect(tsContent).toContain('[[baseline-item|Baseline Item]]');
+
+      // 2. Replace without exporting a snapshot
+      await vm.setPhase('dump');
+      await vm.submitDumpLine('Replacement Two');
+      await vm.finishDump();
+      await vm.triageDecision('now');
+      expect(vm.getSnapshot().pendingTriagePrompt).not.toBeNull();
+
+      await vm.commitTriageChoice('replace-no-snapshot');
+      expect(engine.state.nowOrder).toEqual(['replacement-two']);
+      const filesAfterNoSnapshot = await repo.listMarkdownFileNames();
+      expect(filesAfterNoSnapshot.filter((f) => f.startsWith('agenda-'))).toEqual([
+        'agenda-2026-11-22-14-35.md',
+      ]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 });

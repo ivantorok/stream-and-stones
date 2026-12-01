@@ -1200,9 +1200,9 @@ function renderPrompt(
     const baseCount = mode.baselineNowIds.length;
     const newCount = mode.newNowIds.length;
     const full = mode.sourceLabel
-      ? `Agenda has ${baseCount} task(s). [R]eplace with ${newCount} from "${mode.sourceLabel}" (saves snapshot) or [A]ppend? (r/a/Enter):`
-      : `Agenda has ${baseCount} task(s). [R]eplace (saves snapshot) or [A]ppend ${newCount} task(s)? (r/a/Enter):`;
-    const compact = `Agenda (${baseCount}): [R]eplace or [A]ppend ${newCount}? (r/a)`;
+      ? `Agenda has ${baseCount} task(s). [R]eplace, [T]imestamped export, [N]o-export replace, or [A]ppend ${newCount} from "${mode.sourceLabel}"? (r/t/n/a):`
+      : `Agenda has ${baseCount} task(s). [R]eplace, [T]imestamped export, [N]o-export replace, or [A]ppend ${newCount}? (r/t/n/a):`;
+    const compact = `Agenda (${baseCount}): [R]eplace [T]imestamp [N]o-exp [A]ppend ${newCount}?`;
     const chosen = full.length <= cols ? full : truncate(compact, cols);
     return `${ANSI.yellow}${chosen}${ANSI.reset}`;
   }
@@ -1258,7 +1258,7 @@ function renderFooter(
   let hints: string;
   if (ui.inputMode.kind === 'triage-finish') {
     const undoLabel = ui.inputMode.sourceLabel ? 'undo load' : 'undo triage';
-    hints = `r: replace (archive snapshot) · a/Enter: append · ${k('history.undo')}: ${undoLabel}`;
+    hints = `r: replace (snapshot) · t: timestamped · n: no export · a/Enter: append · ${k('history.undo')}: ${undoLabel}`;
   } else if (ui.inputMode.kind === 'confirm-quit') {
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
   } else if (ui.inputMode.kind === 'load-file') {

@@ -69,6 +69,29 @@ export function buildAgendaSnapshotFilename(
   return `${base}-${index}.md`;
 }
 
+/**
+ * Builds a timestamped boundary snapshot filename (e.g. `agenda-YYYY-MM-DD-HH-mm.md`),
+ * appending collision counters (`-1`, `-2`) if multiple exports occur within the same minute.
+ */
+export function buildAgendaTimestampedSnapshotFilename(
+  date: Date,
+  existingFilenames: Iterable<string>,
+  timeOptions?: TimeFormatOptions,
+): string {
+  const isoDate = formatLocalIsoDate(date, timeOptions);
+  const hhmm = formatHHMM(date, timeOptions).replace(':', '-');
+  const base = `agenda-${isoDate}-${hhmm}`;
+  const existingSet = new Set(existingFilenames);
+  if (!existingSet.has(`${base}.md`)) {
+    return `${base}.md`;
+  }
+  let index = 1;
+  while (existingSet.has(`${base}-${index}.md`)) {
+    index++;
+  }
+  return `${base}-${index}.md`;
+}
+
 export interface ParsedLinkFile {
   readonly title: string | null;
   readonly links: readonly string[];
