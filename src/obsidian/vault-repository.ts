@@ -1,5 +1,7 @@
 import {
+  AGENDA_HISTORY_FILENAME,
   isAgendaExportMarkdown,
+  isAgendaHistoryMarkdown,
   isLinkListMarkdown,
   isWorkspaceMetaMarkdown,
   LEGACY_WORKSPACE_META_FILENAME,
@@ -327,6 +329,7 @@ export class ObsidianVaultRepository implements TaskRepository {
             if (
               isWorkspaceMetaMarkdown(content) ||
               isAgendaExportMarkdown(content) ||
+              isAgendaHistoryMarkdown(content) ||
               isLinkListMarkdown(content)
             ) {
               this.parsedCache.set(file.path, {
@@ -491,6 +494,31 @@ export class ObsidianVaultRepository implements TaskRepository {
         // Ignore migration cleanup error
       }
     }
+  }
+
+  async loadAgendaHistory(): Promise<string | null> {
+    const historyPath = joinVaultPath(this.tasksFolder, AGENDA_HISTORY_FILENAME);
+    const exists = await this.vault.adapter.exists(historyPath);
+    if (!exists) {
+      return null;
+    }
+    return await this.vault.adapter.read(historyPath);
+  }
+
+  async saveAgendaHistory(markdown: string): Promise<void> {
+    await this.ensureFolderExists();
+    const historyPath = joinVaultPath(this.tasksFolder, AGENDA_HISTORY_FILENAME);
+    await this.withSelfWriteGuard(historyPath, async () => {
+      await this.vault.adapter.write(historyPath, markdown);
+    });
+    const saved = this.vault.getAbstractFileByPath(historyPath);
+    const stat = isTFile(saved) ? saved.stat : undefined;
+    this.parsedCache.set(historyPath, {
+      raw: markdown,
+      task: null,
+      mtime: stat?.mtime,
+      size: stat?.size,
+    });
   }
 
   private async ensureParentFoldersForPath(vaultPath: string): Promise<void> {

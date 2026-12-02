@@ -60,6 +60,7 @@ export interface TuiUiState {
   showHelp: boolean;
   helpScrollOffset: number;
   showInspector: boolean;
+  hideDone: boolean;
   inputMode: InputMode;
   searchQuery: string;
   statusMessage: string | null;
@@ -81,6 +82,7 @@ export function createInitialUiState(workspaceDir: string): TuiUiState {
     showHelp: false,
     helpScrollOffset: 0,
     showInspector: false,
+    hideDone: false,
     inputMode: { kind: 'none' },
     searchQuery: '',
     statusMessage: null,

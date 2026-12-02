@@ -1081,6 +1081,7 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         [`${k('task.toggleStone')} / ${k('task.setStoneTime')}`, 'Toggle Stone at position / Set time'],
         [k('task.rename'), 'Rename task'],
         [`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')}`, 'Toggle done / Clear done / Remove'],
+        [k('agenda.toggleHideDone'), 'Hide / show completed tasks'],
         [k('task.defer'), 'Defer to Later'],
         [
           k('task.openEdit', 2) === k('ghost.materialize', 2)

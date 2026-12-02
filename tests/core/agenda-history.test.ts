@@ -1,0 +1,134 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { FsTaskRepository } from '../../src/adapters/fs-repository.js';
+import { PersistentEngine } from '../../src/adapters/persistent-engine.js';
+import {
+  AGENDA_HISTORY_FILENAME,
+  appendAgendaHistoryEntries,
+  CoreStateMachine,
+  deriveAgendaHistoryEvents,
+  isAgendaHistoryMarkdown,
+} from '../../src/core/index.js';
+import { ObsidianViewModel } from '../../src/obsidian/index.js';
+
+describe('agenda-history core & persistence', () => {
+  it('recognizes agenda-history frontmatter and rejects ordinary notes', () => {
+    expect(
+      isAgendaHistoryMarkdown('---\nstream-and-stones-history: true\n---\n\n# Agenda History\n'),
+    ).toBe(true);
+    expect(
+      isAgendaHistoryMarkdown('\uFEFF---\r\nstream-and-stones-history: true\r\n---\r\n'),
+    ).toBe(true);
+    expect(isAgendaHistoryMarkdown('---\nid: foo\ntitle: Foo\n---\n')).toBe(false);
+    expect(isAgendaHistoryMarkdown('# Plain note\n')).toBe(false);
+  });
+
+  it('derives history events for add, move, done, reopen, rename, resize, stone, defer, and remove', () => {
+    const t0 = new Date('2026-12-02T09:00:00.000Z');
+    const machine = new CoreStateMachine({ idGenerator: () => '1' });
+
+    const s0 = machine.state;
+    const taskA = machine.captureThought('Write spec', t0);
+    const s1 = machine.state;
+    const evAdd = deriveAgendaHistoryEvents(s0, s1, t0);
+    expect(evAdd.some((e) => e.action === 'added' && e.taskId === taskA.id)).toBe(true);
+
+    machine.triageNext('now');
+    const s2 = machine.state;
+    expect(deriveAgendaHistoryEvents(s1, s2, t0).some((e) => e.action === 'added' && e.detail === 'triage → agenda')).toBe(true);
+
+    const taskB = machine.appendThought('Review PR', t0);
+    machine.triageNext('now');
+    const s3 = machine.state;
+    expect(deriveAgendaHistoryEvents(s2, s3, t0).some((e) => e.action === 'added' && e.taskId === taskB.id)).toBe(true);
+
+    machine.reorderNow(taskB.id, 0);
+    const s4 = machine.state;
+    expect(deriveAgendaHistoryEvents(s3, s4, t0).some((e) => e.action === 'moved' && e.taskId === taskB.id)).toBe(true);
+
+    machine.stepTaskDuration(taskA.id, 1);
+    const s5 = machine.state;
+    expect(deriveAgendaHistoryEvents(s4, s5, t0).some((e) => e.action === 'resized' && e.taskId === taskA.id)).toBe(true);
+
+    machine.updateTaskTitle(taskA.id, 'Write v2 spec');
+    const s6 = machine.state;
+    expect(deriveAgendaHistoryEvents(s5, s6, t0).some((e) => e.action === 'renamed' && e.taskId === taskA.id)).toBe(true);
+
+    machine.setStatus(taskA.id, 'done', t0);
+    const s7 = machine.state;
+    expect(deriveAgendaHistoryEvents(s6, s7, t0).some((e) => e.action === 'done' && e.taskId === taskA.id)).toBe(true);
+
+    machine.setStatus(taskA.id, 'todo', t0);
+    const s8 = machine.state;
+    expect(deriveAgendaHistoryEvents(s7, s8, t0).some((e) => e.action === 'reopened' && e.taskId === taskA.id)).toBe(true);
+
+    machine.deferNowToLater(taskB.id);
+    const s9 = machine.state;
+    expect(deriveAgendaHistoryEvents(s8, s9, t0).some((e) => e.action === 'deferred' && e.taskId === taskB.id)).toBe(true);
+
+    machine.removeFromAgenda(taskA.id);
+    const s10 = machine.state;
+    expect(deriveAgendaHistoryEvents(s9, s10, t0).some((e) => e.action === 'removed' && e.taskId === taskA.id)).toBe(true);
+  });
+
+  it('appends entries grouped by date heading', () => {
+    const d1 = new Date('2026-12-02T09:15:00.000Z');
+    const d2 = new Date('2026-12-03T10:30:00.000Z');
+    const first = appendAgendaHistoryEntries(
+      null,
+      [{ timestamp: d1, action: 'added', taskId: 'a-1', title: 'First task', detail: '(15m) → agenda' }],
+      { timeZone: 'UTC' },
+    );
+    expect(first).toContain('stream-and-stones-history: true');
+    expect(first).toContain('## 2026-12-02');
+    expect(first).toContain('- `09:15` **added** [[a-1|First task]] (15m) → agenda');
+
+    const second = appendAgendaHistoryEntries(
+      first,
+      [
+        { timestamp: d1, action: 'done', taskId: 'a-1', title: 'First task' },
+        { timestamp: d2, action: 'added', taskId: 'b-2', title: 'Next day' },
+      ],
+      { timeZone: 'UTC' },
+    );
+    expect(second.match(/## 2026-12-02/g)?.length).toBe(1);
+    expect(second).toContain('## 2026-12-03');
+    expect(second).toContain('- `09:15` **done** [[a-1|First task]]');
+    expect(second).toContain('- `10:30` **added** [[b-2|Next day]]');
+  });
+
+  it('persists agenda-history.md via FsTaskRepository and ignores it on reload', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sns-history-'));
+    try {
+      const repo = new FsTaskRepository(dir);
+      const { engine } = await PersistentEngine.open(repo, { recordAgendaHistory: true });
+      const task = await engine.appendThought('Test history');
+      await engine.triageNext('now');
+      await engine.setStatus(task.id, 'done');
+      await engine.flush();
+
+      const historyContent = readFileSync(join(dir, AGENDA_HISTORY_FILENAME), 'utf8');
+      expect(historyContent).toContain('stream-and-stones-history: true');
+      expect(historyContent).toContain(`[[${task.id}|Test history]]`);
+      expect(historyContent).toContain('**done**');
+
+      const reloaded = await repo.loadTasks();
+      expect(reloaded.tasks.map((t) => t.id)).toEqual([task.id]);
+
+      // Toggling hideDone in ObsidianViewModel hides done tasks without deleting them
+      const vm = new ObsidianViewModel(engine);
+      expect(vm.getSnapshot().timeline.some((s) => s.kind === 'task' && s.task.status === 'done')).toBe(true);
+      expect(vm.toggleHideDone()).toBe(true);
+      const hiddenSnap = vm.getSnapshot();
+      expect(hiddenSnap.hideDone).toBe(true);
+      expect(hiddenSnap.hiddenDoneCount).toBe(1);
+      expect(hiddenSnap.timeline.some((s) => s.kind === 'task' && s.task.status === 'done')).toBe(false);
+      expect(vm.toggleHideDone()).toBe(false);
+      expect(vm.getSnapshot().timeline.some((s) => s.kind === 'task' && s.task.status === 'done')).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

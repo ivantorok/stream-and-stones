@@ -673,7 +673,9 @@ function renderAgendaPhase(
     const emptyMsg =
       ui.subAgendaStack.length > 0
         ? `No linked subtasks yet. [${k('task.quickAdd')}] Add subtask · [${backKey}] Back to parent`
-        : `Stream is clear. [${k('phase.dump')}] Dump · [${k('task.quickAdd')}] Append · [${k('agenda.loadFile')}] Load .md · [${k('drawer.later')}] Later`;
+        : ui.hideDone
+          ? `No active tasks (completed tasks hidden). [${k('agenda.toggleHideDone')}] Show done · [${k('task.quickAdd')}] Append`
+          : `Stream is clear. [${k('phase.dump')}] Dump · [${k('task.quickAdd')}] Append · [${k('agenda.loadFile')}] Load .md · [${k('drawer.later')}] Later`;
     lines.push(`${ANSI.gray}${truncate(emptyMsg, cols)}${ANSI.reset}`);
     return lines;
   }
@@ -938,6 +940,7 @@ function renderHelpOverlay(
       `${k('task.openSubAgenda', 2)}  ${k('subAgenda.back')}    Sub-agenda / Back`,
       `${k('ghost.materialize', 2)}   Fill Ghost / Open`,
       `${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')}   Done / Clear / Remove`,
+      `${k('agenda.toggleHideDone')}           Hide / show completed`,
       `${k('task.defer')} / ${k('task.promote')}       Defer / Promote`,
       `${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}   Export / Load file`,
     ];

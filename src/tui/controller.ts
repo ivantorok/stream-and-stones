@@ -385,7 +385,7 @@ export class TuiController {
     return true;
   }
 
-  getTimeline(): TimelineSlot[] {
+  private getRawTimeline(): TimelineSlot[] {
     const state = this.engine.state;
     const now = this.getNow();
     const minuteMs = now.getTime();
@@ -406,7 +406,15 @@ export class TuiController {
         : this.engine.getTimeline(now);
       this.cachedTimeline = { state, minuteMs, subAgendaParentId, timeZone, slots };
     }
-    clampUiSelection(this.ui, state, slots);
+    return slots;
+  }
+
+  getTimeline(): TimelineSlot[] {
+    const rawSlots = this.getRawTimeline();
+    const slots = this.ui.hideDone
+      ? rawSlots.filter((s) => !(s.kind === 'task' && s.task.status === 'done'))
+      : rawSlots;
+    clampUiSelection(this.ui, this.engine.state, slots);
     return slots;
   }
 
@@ -472,7 +480,7 @@ export class TuiController {
 
   private async clearDoneFromAgenda(): Promise<void> {
     const subParentId = this.getActiveSubAgendaParentId();
-    const slotsBefore = this.getTimeline();
+    const slotsBefore = this.getRawTimeline();
     const doneCount = slotsBefore.filter(
       (s) => s.kind === 'task' && s.task.status === 'done',
     ).length;
@@ -503,9 +511,9 @@ export class TuiController {
           return [];
         }
       }
-      const normalized: MarkdownFileCandidate[] = rawEntries.map((entry) =>
-        typeof entry === 'string' ? { name: entry } : entry,
-      );
+      const normalized: MarkdownFileCandidate[] = rawEntries
+        .map((entry) => (typeof entry === 'string' ? { name: entry } : entry))
+        .filter((entry) => entry.name !== 'agenda-history.md');
       return sortMarkdownFileCandidates(normalized).map((c) => c.name);
     } catch {
       return [];
@@ -1595,6 +1603,16 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'agenda.clearDone')) {
       await this.clearDoneFromAgenda();
+      return 'continue';
+    }
+    if (this.matchesAction(key, 'agenda.toggleHideDone')) {
+      this.ui.hideDone = !this.ui.hideDone;
+      this.getTimeline();
+      this.setStatus(
+        this.ui.hideDone
+          ? 'Completed tasks hidden in Agenda.'
+          : 'Showing completed tasks in Agenda.',
+      );
       return 'continue';
     }
     if (this.matchesAction(key, 'view.search')) {

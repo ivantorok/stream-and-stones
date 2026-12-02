@@ -36,6 +36,8 @@ export interface TaskRepository {
   deleteTask?(taskId: string): Promise<void>;
   loadWorkspaceMeta(): Promise<WorkspaceMeta | null>;
   saveWorkspaceMeta(meta: WorkspaceMeta): Promise<void>;
+  loadAgendaHistory?(): Promise<string | null>;
+  saveAgendaHistory?(markdown: string): Promise<void>;
 }
 
 function isValidPhase(value: unknown): value is WorkflowPhase {

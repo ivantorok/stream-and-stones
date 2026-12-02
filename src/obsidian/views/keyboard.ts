@@ -263,11 +263,20 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
 
   if (isCustomBound('agenda.clearDone') && snapshot.phase === 'agenda' && !host.laterDrawerOpen) {
     ev.preventDefault();
-    const hasDone = snapshot.timeline.some((s) => s.kind === 'task' && s.task.status === 'done');
+    const hasDone =
+      snapshot.hiddenDoneCount > 0 ||
+      snapshot.timeline.some((s) => s.kind === 'task' && s.task.status === 'done');
     if (hasDone) {
       host.pendingFocusTarget = 'root';
     }
     host.runAsync(() => host.viewModel.clearDoneFromAgenda());
+    return;
+  }
+
+  if (isCustomBound('agenda.toggleHideDone') && snapshot.phase === 'agenda' && !host.laterDrawerOpen) {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.viewModel.toggleHideDone();
     return;
   }
 

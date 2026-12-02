@@ -209,6 +209,17 @@ export {
 } from './i18n.js';
 
 export {
+  AGENDA_HISTORY_FILENAME,
+  AGENDA_HISTORY_FRONTMATTER_KEY,
+  appendAgendaHistoryEntries,
+  deriveAgendaHistoryEvents,
+  formatAgendaHistoryLine,
+  isAgendaHistoryMarkdown,
+  type AgendaHistoryAction,
+  type AgendaHistoryEvent,
+} from './agenda-history.js';
+
+export {
   isWorkspaceMetaMarkdown,
   LEGACY_WORKSPACE_META_FILENAME,
   parseLegacyWorkspaceMetaJson,

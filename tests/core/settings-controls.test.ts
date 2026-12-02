@@ -74,9 +74,9 @@ describe('Custom UI/UX control & workspace settings (Core, TUI, Obsidian Desktop
     });
   });
 
-  it('registers exactly 44 control action IDs with 100% keybinding map parity', () => {
-    expect(ALL_CONTROL_ACTION_IDS).toHaveLength(44);
-    expect(Object.keys(DEFAULT_KEYBINDINGS)).toHaveLength(44);
+  it('registers exactly 45 control action IDs with 100% keybinding map parity', () => {
+    expect(ALL_CONTROL_ACTION_IDS).toHaveLength(45);
+    expect(Object.keys(DEFAULT_KEYBINDINGS)).toHaveLength(45);
     expect(ALL_CONTROL_ACTION_IDS).toEqual(Object.keys(DEFAULT_KEYBINDINGS));
     expect(ALL_CONTROL_ACTION_IDS).toContain('agenda.loadFile');
     expect(ALL_CONTROL_ACTION_IDS).toContain('triage.loadFile');

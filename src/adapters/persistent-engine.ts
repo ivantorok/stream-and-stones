@@ -1,12 +1,15 @@
 import {
+  appendAgendaHistoryEntries,
   buildAgendaSnapshotFilename,
   buildAgendaTimestampedSnapshotFilename,
   buildTaskLinkIndex,
   CoreStateMachine,
+  deriveAgendaHistoryEvents,
   diffModifiedTasks,
   diffRemovedTaskIds,
   extractDigestCandidateTargets,
   isAgendaExportMarkdown,
+  isAgendaHistoryMarkdown,
   isExternalTask,
   isLinkListMarkdown,
   isWorkspaceMetaMarkdown,
@@ -15,6 +18,7 @@ import {
   serializeTaskMarkdown,
   toFilename,
   toTaskMap,
+  type AgendaHistoryEvent,
   type CoreStateMachineOptions,
   type DigestSubAgendaResult,
   type EngineState,
@@ -39,6 +43,8 @@ export interface PersistentEngineOptions
   readonly metaDebounceMs?: number;
   /** Maximum wait time in milliseconds before forcing a pending debounced workspace meta write. */
   readonly metaMaxWaitMs?: number;
+  /** Record timestamped agenda actions to `agenda-history.md` (default: true). */
+  readonly recordAgendaHistory?: boolean;
 }
 
 export interface OpenPersistentEngineResult {
@@ -90,6 +96,9 @@ export class PersistentEngine {
   private metaDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private metaMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingMetaToWrite: WorkspaceMeta | null = null;
+  private recordAgendaHistory: boolean;
+  private historyCache: string | null | undefined = undefined;
+  private pendingHistoryEvents: AgendaHistoryEvent[] = [];
   /**
    * Tracks pre-existing user Markdown files adopted in-place during digestion so Undo
    * restores their pre-adoption content instead of unlinking the user's original note.
@@ -113,6 +122,11 @@ export class PersistentEngine {
       0,
       options.metaMaxWaitMs ?? (this.metaDebounceMs > 0 ? 1_000 : 0),
     );
+    this.recordAgendaHistory = options.recordAgendaHistory ?? false;
+  }
+
+  setRecordAgendaHistory(enabled: boolean): void {
+    this.recordAgendaHistory = enabled;
   }
 
   get machine(): CoreStateMachine {
@@ -293,6 +307,7 @@ export class PersistentEngine {
       }
       if (managedModified.length === 1 && managedRemovedIds.length === 0 && meta === null) {
         await this.repository.saveTask(managedModified[0]!);
+        await this.flushPendingHistory();
         return;
       }
       // On cold first write before workspace meta exists, ensure the first write initializes
@@ -319,6 +334,7 @@ export class PersistentEngine {
         if (remainingWrites.length > 0) {
           await Promise.all(remainingWrites);
         }
+        await this.flushPendingHistory();
         return;
       }
 
@@ -342,6 +358,7 @@ export class PersistentEngine {
       if (writes.length > 0) {
         await Promise.all(writes);
       }
+      await this.flushPendingHistory();
     };
 
     const nextQueued = this.writeQueue.then(task, task);
@@ -387,9 +404,35 @@ export class PersistentEngine {
     const writeTask = async (): Promise<void> => {
       await this.repository.saveWorkspaceMeta(meta);
       this.hasPersistedMeta = true;
+      await this.flushPendingHistory();
     };
     const nextQueued = this.writeQueue.then(writeTask, writeTask);
     this.writeQueue = nextQueued.catch(() => {});
+  }
+
+  private async flushPendingHistory(): Promise<void> {
+    if (!this.recordAgendaHistory || !this.repository.saveAgendaHistory) {
+      this.pendingHistoryEvents = [];
+      return;
+    }
+    if (this.pendingHistoryEvents.length === 0) {
+      return;
+    }
+    const events = this.pendingHistoryEvents;
+    this.pendingHistoryEvents = [];
+    try {
+      if (this.historyCache === undefined) {
+        this.historyCache = (await this.repository.loadAgendaHistory?.()) ?? null;
+      }
+      const timeOptions = this.machineOptions.timeZone
+        ? { timeZone: this.machineOptions.timeZone }
+        : undefined;
+      const updated = appendAgendaHistoryEntries(this.historyCache, events, timeOptions);
+      this.historyCache = updated;
+      await this.repository.saveAgendaHistory(updated);
+    } catch {
+      // Non-fatal: history audit must never block primary task persistence.
+    }
   }
 
   /**
@@ -398,6 +441,13 @@ export class PersistentEngine {
    */
   async flush(): Promise<void> {
     this.flushPendingDebouncedMeta();
+    if (this.pendingHistoryEvents.length > 0) {
+      const nextQueued = this.writeQueue.then(
+        () => this.flushPendingHistory(),
+        () => this.flushPendingHistory(),
+      );
+      this.writeQueue = nextQueued.catch(() => {});
+    }
     await this.writeQueue;
   }
 
@@ -407,6 +457,12 @@ export class PersistentEngine {
     const next = this.machine.state;
     if (prev !== next) {
       this.mutationGeneration++;
+      if (this.recordAgendaHistory && this.repository.saveAgendaHistory) {
+        const events = deriveAgendaHistoryEvents(prev, next, new Date());
+        if (events.length > 0) {
+          this.pendingHistoryEvents.push(...events);
+        }
+      }
     }
     const persistPromise = this.persistDiff(prev, next);
     onMutated?.(result);
@@ -793,6 +849,7 @@ export class PersistentEngine {
         if (
           isWorkspaceMetaMarkdown(readRes.content) ||
           isAgendaExportMarkdown(readRes.content) ||
+          isAgendaHistoryMarkdown(readRes.content) ||
           isLinkListMarkdown(readRes.content)
         ) {
           continue;
@@ -924,7 +981,7 @@ export class PersistentEngine {
     onMutated?: (result: SingleLayerLinkResult) => void,
     currentTime: Date = new Date(),
   ): Promise<SingleLayerLinkResult> {
-    if (isWorkspaceMetaMarkdown(markdown)) {
+    if (isWorkspaceMetaMarkdown(markdown) || isAgendaHistoryMarkdown(markdown)) {
       const empty = this.machine.loadFromLinkFile(markdown, targetPhase, options);
       onMutated?.(empty);
       return empty;

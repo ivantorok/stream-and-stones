@@ -20,6 +20,7 @@ export type ControlActionId =
   | 'view.searchPrev'
   | 'agenda.export'
   | 'agenda.clearDone'
+  | 'agenda.toggleHideDone'
   | 'agenda.remove'
   | 'agenda.loadFile'
   | 'triage.loadFile'
@@ -69,6 +70,7 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
   'view.searchPrev': ['N'],
   'agenda.export': ['E'],
   'agenda.clearDone': ['X'],
+  'agenda.toggleHideDone': ['H'],
   'agenda.remove': ['D', 'Delete'],
   'agenda.loadFile': ['f'],
   'triage.loadFile': ['F'],
@@ -207,6 +209,8 @@ export interface CoreSettings {
   readonly tickIntervalMs: number;
   /** Default duration (minutes) for newly created tasks. */
   readonly defaultDurationMinutes: number;
+  /** Record timestamped agenda actions to `agenda-history.md` in the tasks folder. */
+  readonly recordAgendaHistory: boolean;
   /** Resolved keyboard shortcut map (user overrides merged over defaults). */
   readonly keybindings: KeybindingMap;
   /** Desktop mouse & pointer control preferences. */
@@ -225,6 +229,7 @@ export const DEFAULT_CORE_SETTINGS: CoreSettings = {
   timeZone: DEFAULT_TIME_ZONE,
   tickIntervalMs: 5_000,
   defaultDurationMinutes: DEFAULT_DURATION_MINUTES,
+  recordAgendaHistory: false,
   keybindings: DEFAULT_KEYBINDINGS,
   mouse: DEFAULT_MOUSE_CONTROLS,
   mobile: DEFAULT_MOBILE_GESTURES,
@@ -724,6 +729,10 @@ export function sanitizeCoreSettings(
       1_440,
       defaults.defaultDurationMinutes,
     ),
+    recordAgendaHistory:
+      typeof r.recordAgendaHistory === 'boolean'
+        ? r.recordAgendaHistory
+        : defaults.recordAgendaHistory,
     keybindings: mergeKeybindings(r.keybindings),
     mouse: sanitizeMouseControls(r.mouse, defaults.mouse),
     mobile: sanitizeMobileGestures(r.mobile, defaults.mobile, r.swipeThresholdPx),

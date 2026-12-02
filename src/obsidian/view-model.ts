@@ -79,6 +79,8 @@ export interface ObsidianViewSnapshot {
   readonly statusMessage: string | null;
   readonly statusTone: 'info' | 'error';
   readonly pendingTriagePrompt: PendingTriagePrompt | null;
+  readonly hideDone: boolean;
+  readonly hiddenDoneCount: number;
 }
 
 export type ObsidianSnapshotListener = (snapshot: ObsidianViewSnapshot) => void;
@@ -115,6 +117,7 @@ export class ObsidianViewModel {
   private subAgendaStack: string[] = [];
   private triageBaselineNowIds: string[] | null = null;
   private pendingTriagePrompt: PendingTriagePrompt | null = null;
+  private hideDone = false;
   private lastEmittedMinuteMs: number | null = null;
   private lastEmittedState: EngineState | null = null;
   private lastEmittedTimeZone: TimeZoneId | null = null;
@@ -144,6 +147,7 @@ export class ObsidianViewModel {
     readonly statusMessage: string | null;
     readonly statusTone: 'info' | 'error';
     readonly pendingTriagePrompt: PendingTriagePrompt | null;
+    readonly hideDone: boolean;
     readonly snapshot: ObsidianViewSnapshot;
   } | null = null;
 
@@ -316,7 +320,8 @@ export class ObsidianViewModel {
       cached.warnings === this.warnings &&
       cached.statusMessage === this.statusMessage &&
       cached.statusTone === this.statusTone &&
-      cached.pendingTriagePrompt === this.pendingTriagePrompt
+      cached.pendingTriagePrompt === this.pendingTriagePrompt &&
+      cached.hideDone === this.hideDone
     ) {
       return cached.snapshot;
     }
@@ -401,6 +406,13 @@ export class ObsidianViewModel {
       this.cachedDerived = derived;
     }
 
+    const hiddenDoneCount = this.hideDone
+      ? derived.timeline.filter((s) => s.kind === 'task' && s.task.status === 'done').length
+      : 0;
+    const visibleTimeline = this.hideDone
+      ? derived.timeline.filter((s) => !(s.kind === 'task' && s.task.status === 'done'))
+      : derived.timeline;
+
     const snapshot: ObsidianViewSnapshot = {
       phase: state.phase,
       now: derived.now,
@@ -408,7 +420,7 @@ export class ObsidianViewModel {
       triageCard: derived.triageCard,
       triageCount: derived.triageCount,
       triageUpcoming: derived.triageUpcoming,
-      timeline: derived.timeline,
+      timeline: visibleTimeline,
       laterTasks: derived.laterTasks,
       subAgendaTrail: derived.subAgendaTrail,
       activeSubAgendaParentId: derived.activeSubAgendaParentId,
@@ -418,6 +430,8 @@ export class ObsidianViewModel {
       statusMessage: this.statusMessage,
       statusTone: this.statusTone,
       pendingTriagePrompt: this.pendingTriagePrompt,
+      hideDone: this.hideDone,
+      hiddenDoneCount,
     };
 
     this.cachedSnapshot = {
@@ -431,6 +445,7 @@ export class ObsidianViewModel {
       statusMessage: this.statusMessage,
       statusTone: this.statusTone,
       pendingTriagePrompt: this.pendingTriagePrompt,
+      hideDone: this.hideDone,
       snapshot,
     };
 
@@ -1025,11 +1040,23 @@ export class ObsidianViewModel {
     }
   }
 
+  toggleHideDone(): boolean {
+    this.hideDone = !this.hideDone;
+    this.setTransientStatus(
+      this.hideDone
+        ? 'Completed tasks hidden in Agenda (press H to show).'
+        : 'Showing completed tasks in Agenda.',
+    );
+    this.emit();
+    return this.hideDone;
+  }
+
   async clearDoneFromAgenda(): Promise<number> {
     const subParentId = this.activeSubAgendaParentId;
-    const doneCount = this.getSnapshot().timeline.filter(
-      (s) => s.kind === 'task' && s.task.status === 'done',
-    ).length;
+    const snap = this.getSnapshot();
+    const doneCount =
+      snap.hiddenDoneCount +
+      snap.timeline.filter((s) => s.kind === 'task' && s.task.status === 'done').length;
     if (doneCount === 0) {
       this.setTransientStatus(t('status.noDoneToClear'));
       return 0;

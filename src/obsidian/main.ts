@@ -649,6 +649,17 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           }),
       );
 
+    new Setting(containerEl)
+      .setName('Record Agenda History (agenda-history.md)')
+      .setDesc('Append timestamped actions (add, move, done, remove) to agenda-history.md in your tasks folder.')
+      .addToggle?.((toggle) =>
+        toggle
+          .setValue(this.controller.settings.recordAgendaHistory)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({ recordAgendaHistory: value });
+          }),
+      );
+
     const keysHeading = containerEl.ownerDocument.createElement('h3');
     keysHeading.textContent = 'Keyboard Shortcuts (Desktop)';
     containerEl.appendChild(keysHeading);
@@ -659,6 +670,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       ['subAgenda.back', 'Return from sub-agenda'],
       ['task.done', 'Mark task done / Reopen'],
       ['agenda.clearDone', 'Clear completed tasks from Agenda'],
+      ['agenda.toggleHideDone', 'Hide / show completed tasks in Agenda'],
       ['agenda.remove', 'Remove task from Agenda'],
       ['task.toggleStone', 'Toggle Stone at current position'],
       ['task.setStoneTime', 'Set / reschedule Stone time'],
@@ -853,6 +865,19 @@ export default class StreamAndStonesPlugin extends Plugin {
       callback: async () => {
         const { path, count } = await this.controller.exportAgendaToFile();
         new Notice(`Exported Agenda (${count} task(s)) to ${path}`);
+      },
+    });
+
+    this.addCommand({
+      id: 'toggle-hide-done-in-agenda',
+      name: 'Toggle hide completed tasks in Agenda',
+      callback: () => {
+        const hidden = this.controller.viewModel.toggleHideDone();
+        new Notice(
+          hidden
+            ? 'Completed tasks hidden in Agenda.'
+            : 'Showing completed tasks in Agenda.',
+        );
       },
     });
 

@@ -969,6 +969,16 @@ export class StreamAndStonesViewRenderer {
           this.runAsync(() => this.viewModel.removeFromAgenda(slot.task.id));
         },
       },
+      {
+        id: 'toggle-hide-done',
+        label: this.viewModel.getSnapshot().hideDone ? 'Show done tasks' : 'Hide done tasks',
+        icon: this.viewModel.getSnapshot().hideDone ? 'eye' : 'eye-off',
+        action: () => {
+          this.clearInlineEditors();
+          this.pendingFocusTarget = 'root';
+          this.viewModel.toggleHideDone();
+        },
+      },
       ...(this.onLoadFile && !this.viewModel.activeSubAgendaParentId
         ? [
             {

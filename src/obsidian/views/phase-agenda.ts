@@ -243,7 +243,28 @@ export function renderAgendaPhase(
         ),
       );
     } else {
-      emptyWrap.appendChild(host.el('div', 'sns-empty', 'Stream is clear.'));
+      emptyWrap.appendChild(
+        host.el(
+          'div',
+          'sns-empty',
+          snapshot.hiddenDoneCount > 0
+            ? `All ${snapshot.hiddenDoneCount} completed task(s) hidden.`
+            : 'Stream is clear.',
+        ),
+      );
+      if (snapshot.hiddenDoneCount > 0) {
+        emptyWrap.appendChild(
+          host.button(
+            `Show done (${snapshot.hiddenDoneCount})`,
+            'sns-ghost-btn is-accent',
+            'agenda-show-done',
+            () => {
+              host.viewModel.toggleHideDone();
+            },
+            { title: `Show completed tasks (${k('agenda.toggleHideDone')})` },
+          ),
+        );
+      }
       emptyWrap.appendChild(
         host.button(
           'Capture a thought',

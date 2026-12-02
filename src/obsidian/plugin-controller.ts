@@ -194,6 +194,7 @@ export class StreamAndStonesPluginController {
         idGenerator: this.options.idGenerator,
         defaultDurationMinutes: this._settings.defaultDurationMinutes,
         timeZone: this._settings.timeZone,
+        recordAgendaHistory: this._settings.recordAgendaHistory,
         metaDebounceMs: 350,
         metaMaxWaitMs: 1_000,
       });
@@ -339,6 +340,9 @@ export class StreamAndStonesPluginController {
       if (next.timeZone !== prev.timeZone) {
         this._engine?.setTimeZone(next.timeZone);
         this._viewModel?.refresh();
+      }
+      if (next.recordAgendaHistory !== prev.recordAgendaHistory) {
+        this._engine?.setRecordAgendaHistory(next.recordAgendaHistory);
       }
     }
     if (next.tickIntervalMs !== prev.tickIntervalMs) {

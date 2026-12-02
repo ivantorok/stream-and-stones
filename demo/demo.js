@@ -5234,6 +5234,7 @@
     "view.searchPrev": ["N"],
     "agenda.export": ["E"],
     "agenda.clearDone": ["X"],
+    "agenda.toggleHideDone": ["H"],
     "agenda.remove": ["D", "Delete"],
     "agenda.loadFile": ["f"],
     "triage.loadFile": ["F"],
@@ -5554,6 +5555,258 @@
     };
   }
 
+  // src/core/agenda-history.ts
+  var AGENDA_HISTORY_FILENAME = "agenda-history.md";
+  var AGENDA_HISTORY_FRONTMATTER_KEY = "stream-and-stones-history";
+  var HISTORY_HEADER = [
+    "---",
+    `${AGENDA_HISTORY_FRONTMATTER_KEY}: true`,
+    "---",
+    "",
+    "# Agenda History"
+  ].join("\n");
+  function isAgendaHistoryMarkdown(markdown) {
+    const normalized = markdown.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    const match = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+    if (!match) {
+      return false;
+    }
+    const frontmatter = match[1] ?? "";
+    return /^\s*stream-and-stones-history\s*:\s*true\s*$/im.test(frontmatter);
+  }
+  function sanitizeWikilinkAlias2(title) {
+    return title.replace(/[\r\n]+/g, " ").replace(/\|/g, "/").replace(/\]\]/g, ")").trim() || "Untitled";
+  }
+  function findPrimaryMovedTask(prevOrder, nextOrder) {
+    const prevIdx = /* @__PURE__ */ new Map();
+    for (let i = 0; i < prevOrder.length; i++) {
+      prevIdx.set(prevOrder[i], i);
+    }
+    const nextIdx = /* @__PURE__ */ new Map();
+    for (let i = 0; i < nextOrder.length; i++) {
+      nextIdx.set(nextOrder[i], i);
+    }
+    const commonPrev = prevOrder.filter((id) => nextIdx.has(id));
+    const commonNext = nextOrder.filter((id) => prevIdx.has(id));
+    if (commonPrev.length <= 1 || commonPrev.length !== commonNext.length) {
+      return null;
+    }
+    let best = null;
+    for (let i = 0; i < commonNext.length; i++) {
+      const id = commonNext[i];
+      const oldCommonPos = commonPrev.indexOf(id);
+      if (oldCommonPos === i) {
+        continue;
+      }
+      const delta = Math.abs(i - oldCommonPos);
+      const fromIndex = prevIdx.get(id);
+      const toIndex = nextIdx.get(id);
+      if (!best || delta > best.delta) {
+        best = { id, fromIndex, toIndex, delta };
+      }
+    }
+    return best ? { id: best.id, fromIndex: best.fromIndex, toIndex: best.toIndex } : null;
+  }
+  function deriveAgendaHistoryEvents(prev, next, timestamp = /* @__PURE__ */ new Date()) {
+    if (prev === next) {
+      return [];
+    }
+    const events = [];
+    const prevNow = new Set(prev.nowOrder);
+    const nextNow = new Set(next.nowOrder);
+    const prevLater = new Set(prev.laterOrder);
+    const nextLater = new Set(next.laterOrder);
+    const prevTriage = new Set(prev.triageQueue);
+    const nextTriage = new Set(next.triageQueue);
+    for (const [id, task] of Object.entries(next.tasks)) {
+      if (id in prev.tasks) {
+        continue;
+      }
+      const bucket = nextNow.has(id) ? "agenda" : nextLater.has(id) ? "later" : nextTriage.has(id) ? "triage" : "dump";
+      events.push({
+        timestamp,
+        action: "added",
+        taskId: id,
+        title: task.title,
+        detail: `(${formatDuration(task.duration)}) \u2192 ${bucket}`
+      });
+    }
+    for (const [id, prevTask] of Object.entries(prev.tasks)) {
+      if (id in next.tasks) {
+        continue;
+      }
+      const detail = prevNow.has(id) ? "from agenda" : prevLater.has(id) ? "from later" : prevTriage.has(id) ? "from triage" : void 0;
+      events.push({
+        timestamp,
+        action: "removed",
+        taskId: id,
+        title: prevTask.title,
+        ...detail ? { detail } : {}
+      });
+    }
+    for (const [id, nextTask] of Object.entries(next.tasks)) {
+      const prevTask = prev.tasks[id];
+      if (!prevTask) {
+        continue;
+      }
+      if (prevTask.status !== nextTask.status) {
+        events.push({
+          timestamp,
+          action: nextTask.status === "done" ? "done" : "reopened",
+          taskId: id,
+          title: nextTask.title
+        });
+      }
+      if (prevTask.title !== nextTask.title) {
+        events.push({
+          timestamp,
+          action: "renamed",
+          taskId: id,
+          title: nextTask.title,
+          detail: `"${prevTask.title}" \u2192 "${nextTask.title}"`
+        });
+      }
+      if (prevTask.duration !== nextTask.duration) {
+        events.push({
+          timestamp,
+          action: "resized",
+          taskId: id,
+          title: nextTask.title,
+          detail: `${formatDuration(prevTask.duration)} \u2192 ${formatDuration(nextTask.duration)}`
+        });
+      }
+      if (prevTask.anchored !== nextTask.anchored) {
+        events.push({
+          timestamp,
+          action: nextTask.anchored ? "anchored" : "unanchored",
+          taskId: id,
+          title: nextTask.title,
+          ...nextTask.anchored && nextTask.due ? { detail: `at ${nextTask.due}` } : {}
+        });
+      } else if (prevTask.anchored && nextTask.anchored && prevTask.due !== nextTask.due) {
+        events.push({
+          timestamp,
+          action: "stone-time",
+          taskId: id,
+          title: nextTask.title,
+          detail: `${prevTask.due ?? "\u2014"} \u2192 ${nextTask.due ?? "\u2014"}`
+        });
+      }
+      const wasInNow = prevNow.has(id);
+      const isInNow = nextNow.has(id);
+      if (wasInNow && !isInNow) {
+        if (nextLater.has(id)) {
+          events.push({
+            timestamp,
+            action: "deferred",
+            taskId: id,
+            title: nextTask.title,
+            detail: "agenda \u2192 later"
+          });
+        } else {
+          events.push({
+            timestamp,
+            action: "removed",
+            taskId: id,
+            title: nextTask.title,
+            detail: "from agenda"
+          });
+        }
+      } else if (!wasInNow && isInNow) {
+        if (prevLater.has(id)) {
+          events.push({
+            timestamp,
+            action: "promoted",
+            taskId: id,
+            title: nextTask.title,
+            detail: "later \u2192 agenda"
+          });
+        } else if (prevTriage.has(id)) {
+          events.push({
+            timestamp,
+            action: "added",
+            taskId: id,
+            title: nextTask.title,
+            detail: "triage \u2192 agenda"
+          });
+        } else {
+          events.push({
+            timestamp,
+            action: "added",
+            taskId: id,
+            title: nextTask.title,
+            detail: "\u2192 agenda"
+          });
+        }
+      }
+    }
+    const moved = findPrimaryMovedTask(prev.nowOrder, next.nowOrder);
+    if (moved) {
+      const task = next.tasks[moved.id];
+      if (task) {
+        events.push({
+          timestamp,
+          action: "moved",
+          taskId: moved.id,
+          title: task.title,
+          detail: `pos ${moved.fromIndex + 1} \u2192 ${moved.toIndex + 1}`
+        });
+      }
+    }
+    return events;
+  }
+  function formatAgendaHistoryLine(event, timeOptions) {
+    const time = formatHHMM(event.timestamp, timeOptions);
+    const alias = sanitizeWikilinkAlias2(event.title);
+    const detail = event.detail ? ` ${event.detail}` : "";
+    return `- \`${time}\` **${event.action}** [[${event.taskId}|${alias}]]${detail}`;
+  }
+  function appendAgendaHistoryEntries(existingMarkdown, events, timeOptions) {
+    const base = existingMarkdown?.trim() ? existingMarkdown.replace(/\r\n?/g, "\n").trimEnd() : HISTORY_HEADER;
+    if (events.length === 0) {
+      return `${base}
+`;
+    }
+    const byDate = /* @__PURE__ */ new Map();
+    for (const event of events) {
+      const dateKey = formatLocalIsoDate(event.timestamp, timeOptions);
+      let list = byDate.get(dateKey);
+      if (!list) {
+        list = [];
+        byDate.set(dateKey, list);
+      }
+      list.push(formatAgendaHistoryLine(event, timeOptions));
+    }
+    let doc = base;
+    for (const [dateKey, lines] of byDate.entries()) {
+      const heading = `## ${dateKey}`;
+      const headingIdx = doc.indexOf(heading);
+      const block = lines.join("\n");
+      if (headingIdx === -1) {
+        doc = `${doc}
+
+${heading}
+
+${block}`;
+      } else {
+        const afterHeadingStart = headingIdx + heading.length;
+        const nextHeadingMatch = doc.slice(afterHeadingStart).match(/\n## /);
+        if (nextHeadingMatch && nextHeadingMatch.index !== void 0) {
+          const insertAt = afterHeadingStart + nextHeadingMatch.index;
+          const prefix = doc.slice(0, insertAt).trimEnd();
+          const suffix = doc.slice(insertAt);
+          doc = `${prefix}
+${block}${suffix}`;
+        } else {
+          doc = `${doc.trimEnd()}
+${block}`;
+        }
+      }
+    }
+    return `${doc.trimEnd()}
+`;
+  }
+
   // src/adapters/persistent-engine.ts
   function areStringArraysEqual2(a, b) {
     return a.length === b.length && a.every((item, idx) => item === b[idx]);
@@ -5580,6 +5833,7 @@
         0,
         options.metaMaxWaitMs ?? (this.metaDebounceMs > 0 ? 1e3 : 0)
       );
+      this.recordAgendaHistory = options.recordAgendaHistory ?? false;
     }
     repository;
     writeQueue = Promise.resolve();
@@ -5593,11 +5847,17 @@
     metaDebounceTimer = null;
     metaMaxWaitTimer = null;
     pendingMetaToWrite = null;
+    recordAgendaHistory;
+    historyCache = void 0;
+    pendingHistoryEvents = [];
     /**
      * Tracks pre-existing user Markdown files adopted in-place during digestion so Undo
      * restores their pre-adoption content instead of unlinking the user's original note.
      */
     adoptedTaskOriginals = /* @__PURE__ */ new Map();
+    setRecordAgendaHistory(enabled) {
+      this.recordAgendaHistory = enabled;
+    }
     get machine() {
       return this._machine;
     }
@@ -5725,6 +5985,7 @@
         }
         if (managedModified.length === 1 && managedRemovedIds.length === 0 && meta === null) {
           await this.repository.saveTask(managedModified[0]);
+          await this.flushPendingHistory();
           return;
         }
         if (!this.hasPersistedMeta && managedModified.length > 0) {
@@ -5749,6 +6010,7 @@
           if (remainingWrites.length > 0) {
             await Promise.all(remainingWrites);
           }
+          await this.flushPendingHistory();
           return;
         }
         const writes = [];
@@ -5771,6 +6033,7 @@
         if (writes.length > 0) {
           await Promise.all(writes);
         }
+        await this.flushPendingHistory();
       };
       const nextQueued = this.writeQueue.then(task, task);
       this.writeQueue = nextQueued.catch(() => {
@@ -5812,10 +6075,32 @@
       const writeTask = async () => {
         await this.repository.saveWorkspaceMeta(meta);
         this.hasPersistedMeta = true;
+        await this.flushPendingHistory();
       };
       const nextQueued = this.writeQueue.then(writeTask, writeTask);
       this.writeQueue = nextQueued.catch(() => {
       });
+    }
+    async flushPendingHistory() {
+      if (!this.recordAgendaHistory || !this.repository.saveAgendaHistory) {
+        this.pendingHistoryEvents = [];
+        return;
+      }
+      if (this.pendingHistoryEvents.length === 0) {
+        return;
+      }
+      const events = this.pendingHistoryEvents;
+      this.pendingHistoryEvents = [];
+      try {
+        if (this.historyCache === void 0) {
+          this.historyCache = await this.repository.loadAgendaHistory?.() ?? null;
+        }
+        const timeOptions = this.machineOptions.timeZone ? { timeZone: this.machineOptions.timeZone } : void 0;
+        const updated = appendAgendaHistoryEntries(this.historyCache, events, timeOptions);
+        this.historyCache = updated;
+        await this.repository.saveAgendaHistory(updated);
+      } catch {
+      }
     }
     /**
      * Waits for all queued persistence operations and any pending debounced
@@ -5823,6 +6108,14 @@
      */
     async flush() {
       this.flushPendingDebouncedMeta();
+      if (this.pendingHistoryEvents.length > 0) {
+        const nextQueued = this.writeQueue.then(
+          () => this.flushPendingHistory(),
+          () => this.flushPendingHistory()
+        );
+        this.writeQueue = nextQueued.catch(() => {
+        });
+      }
       await this.writeQueue;
     }
     async run(mutate, onMutated) {
@@ -5831,6 +6124,12 @@
       const next = this.machine.state;
       if (prev !== next) {
         this.mutationGeneration++;
+        if (this.recordAgendaHistory && this.repository.saveAgendaHistory) {
+          const events = deriveAgendaHistoryEvents(prev, next, /* @__PURE__ */ new Date());
+          if (events.length > 0) {
+            this.pendingHistoryEvents.push(...events);
+          }
+        }
       }
       const persistPromise = this.persistDiff(prev, next);
       onMutated?.(result);
@@ -6020,7 +6319,7 @@
         }
         try {
           const readRes = await repoWithRead.readMarkdownFile(rawTarget, sourcePath);
-          if (isWorkspaceMetaMarkdown(readRes.content) || isAgendaExportMarkdown(readRes.content) || isLinkListMarkdown(readRes.content)) {
+          if (isWorkspaceMetaMarkdown(readRes.content) || isAgendaExportMarkdown(readRes.content) || isAgendaHistoryMarkdown(readRes.content) || isLinkListMarkdown(readRes.content)) {
             continue;
           }
           const path = readRes.vaultPath ?? readRes.resolvedPath;
@@ -6108,7 +6407,7 @@
       );
     }
     async loadFromLinkFile(markdown, targetPhase, options, onMutated, currentTime = /* @__PURE__ */ new Date()) {
-      if (isWorkspaceMetaMarkdown(markdown)) {
+      if (isWorkspaceMetaMarkdown(markdown) || isAgendaHistoryMarkdown(markdown)) {
         const empty = this.machine.loadFromLinkFile(markdown, targetPhase, options);
         onMutated?.(empty);
         return empty;
@@ -6166,6 +6465,7 @@
     tickIntervalMs: 5e3,
     swipeThresholdPx: DEFAULT_MOBILE_GESTURES.swipeThresholdPx,
     defaultDurationMinutes: DEFAULT_DURATION_MINUTES,
+    recordAgendaHistory: false,
     locale: DEFAULT_LOCALE,
     timeZone: DEFAULT_TIME_ZONE,
     keybindings: DEFAULT_KEYBINDINGS,
@@ -6411,7 +6711,7 @@
                 }
                 return cached.task ? { task: cached.task, path: file.path } : { path: file.path };
               }
-              if (isWorkspaceMetaMarkdown(content) || isAgendaExportMarkdown(content) || isLinkListMarkdown(content)) {
+              if (isWorkspaceMetaMarkdown(content) || isAgendaExportMarkdown(content) || isAgendaHistoryMarkdown(content) || isLinkListMarkdown(content)) {
                 this.parsedCache.set(file.path, {
                   raw: content,
                   task: null,
@@ -6561,6 +6861,29 @@
         } catch {
         }
       }
+    }
+    async loadAgendaHistory() {
+      const historyPath = joinVaultPath(this.tasksFolder, AGENDA_HISTORY_FILENAME);
+      const exists = await this.vault.adapter.exists(historyPath);
+      if (!exists) {
+        return null;
+      }
+      return await this.vault.adapter.read(historyPath);
+    }
+    async saveAgendaHistory(markdown) {
+      await this.ensureFolderExists();
+      const historyPath = joinVaultPath(this.tasksFolder, AGENDA_HISTORY_FILENAME);
+      await this.withSelfWriteGuard(historyPath, async () => {
+        await this.vault.adapter.write(historyPath, markdown);
+      });
+      const saved = this.vault.getAbstractFileByPath(historyPath);
+      const stat = isTFile(saved) ? saved.stat : void 0;
+      this.parsedCache.set(historyPath, {
+        raw: markdown,
+        task: null,
+        mtime: stat?.mtime,
+        size: stat?.size
+      });
     }
     async ensureParentFoldersForPath(vaultPath) {
       const clean = vaultPath.replace(/^\/+/, "");
@@ -6721,6 +7044,7 @@
     subAgendaStack = [];
     triageBaselineNowIds = null;
     pendingTriagePrompt = null;
+    hideDone = false;
     lastEmittedMinuteMs = null;
     lastEmittedState = null;
     lastEmittedTimeZone = null;
@@ -6849,7 +7173,7 @@
       const canUndo = this.engine.canUndo;
       const canRedo = this.engine.canRedo;
       const cached = this.cachedSnapshot;
-      if (cached !== null && cached.state === state && cached.minuteMs === minuteMs && cached.subAgendaKey === subAgendaKey && cached.timeZone === timeZone && cached.canUndo === canUndo && cached.canRedo === canRedo && cached.warnings === this.warnings && cached.statusMessage === this.statusMessage && cached.statusTone === this.statusTone && cached.pendingTriagePrompt === this.pendingTriagePrompt) {
+      if (cached !== null && cached.state === state && cached.minuteMs === minuteMs && cached.subAgendaKey === subAgendaKey && cached.timeZone === timeZone && cached.canUndo === canUndo && cached.canRedo === canRedo && cached.warnings === this.warnings && cached.statusMessage === this.statusMessage && cached.statusTone === this.statusTone && cached.pendingTriagePrompt === this.pendingTriagePrompt && cached.hideDone === this.hideDone) {
         return cached.snapshot;
       }
       let derived = this.cachedDerived;
@@ -6918,6 +7242,8 @@
         };
         this.cachedDerived = derived;
       }
+      const hiddenDoneCount = this.hideDone ? derived.timeline.filter((s) => s.kind === "task" && s.task.status === "done").length : 0;
+      const visibleTimeline = this.hideDone ? derived.timeline.filter((s) => !(s.kind === "task" && s.task.status === "done")) : derived.timeline;
       const snapshot = {
         phase: state.phase,
         now: derived.now,
@@ -6925,7 +7251,7 @@
         triageCard: derived.triageCard,
         triageCount: derived.triageCount,
         triageUpcoming: derived.triageUpcoming,
-        timeline: derived.timeline,
+        timeline: visibleTimeline,
         laterTasks: derived.laterTasks,
         subAgendaTrail: derived.subAgendaTrail,
         activeSubAgendaParentId: derived.activeSubAgendaParentId,
@@ -6934,7 +7260,9 @@
         warnings: this.warnings,
         statusMessage: this.statusMessage,
         statusTone: this.statusTone,
-        pendingTriagePrompt: this.pendingTriagePrompt
+        pendingTriagePrompt: this.pendingTriagePrompt,
+        hideDone: this.hideDone,
+        hiddenDoneCount
       };
       this.cachedSnapshot = {
         state,
@@ -6947,6 +7275,7 @@
         statusMessage: this.statusMessage,
         statusTone: this.statusTone,
         pendingTriagePrompt: this.pendingTriagePrompt,
+        hideDone: this.hideDone,
         snapshot
       };
       return snapshot;
@@ -7446,11 +7775,18 @@
         this.emit();
       }
     }
+    toggleHideDone() {
+      this.hideDone = !this.hideDone;
+      this.setTransientStatus(
+        this.hideDone ? "Completed tasks hidden in Agenda (press H to show)." : "Showing completed tasks in Agenda."
+      );
+      this.emit();
+      return this.hideDone;
+    }
     async clearDoneFromAgenda() {
       const subParentId = this.activeSubAgendaParentId;
-      const doneCount = this.getSnapshot().timeline.filter(
-        (s) => s.kind === "task" && s.task.status === "done"
-      ).length;
+      const snap = this.getSnapshot();
+      const doneCount = snap.hiddenDoneCount + snap.timeline.filter((s) => s.kind === "task" && s.task.status === "done").length;
       if (doneCount === 0) {
         this.setTransientStatus(t("status.noDoneToClear"));
         return 0;
@@ -8233,11 +8569,17 @@
     }
     if (isCustomBound("agenda.clearDone") && snapshot.phase === "agenda" && !host.laterDrawerOpen) {
       ev.preventDefault();
-      const hasDone = snapshot.timeline.some((s) => s.kind === "task" && s.task.status === "done");
+      const hasDone = snapshot.hiddenDoneCount > 0 || snapshot.timeline.some((s) => s.kind === "task" && s.task.status === "done");
       if (hasDone) {
         host.pendingFocusTarget = "root";
       }
       host.runAsync(() => host.viewModel.clearDoneFromAgenda());
+      return;
+    }
+    if (isCustomBound("agenda.toggleHideDone") && snapshot.phase === "agenda" && !host.laterDrawerOpen) {
+      ev.preventDefault();
+      host.pendingFocusTarget = "root";
+      host.viewModel.toggleHideDone();
       return;
     }
     if (host.laterDrawerOpen) {
@@ -8854,7 +9196,26 @@
           )
         );
       } else {
-        emptyWrap.appendChild(host.el("div", "sns-empty", "Stream is clear."));
+        emptyWrap.appendChild(
+          host.el(
+            "div",
+            "sns-empty",
+            snapshot.hiddenDoneCount > 0 ? `All ${snapshot.hiddenDoneCount} completed task(s) hidden.` : "Stream is clear."
+          )
+        );
+        if (snapshot.hiddenDoneCount > 0) {
+          emptyWrap.appendChild(
+            host.button(
+              `Show done (${snapshot.hiddenDoneCount})`,
+              "sns-ghost-btn is-accent",
+              "agenda-show-done",
+              () => {
+                host.viewModel.toggleHideDone();
+              },
+              { title: `Show completed tasks (${k("agenda.toggleHideDone")})` }
+            )
+          );
+        }
         emptyWrap.appendChild(
           host.button(
             "Capture a thought",
@@ -10884,6 +11245,7 @@
           [`${k("task.toggleStone")} / ${k("task.setStoneTime")}`, "Toggle Stone at position / Set time"],
           [k("task.rename"), "Rename task"],
           [`${k("task.done", 2)} / ${k("agenda.clearDone")} / ${k("agenda.remove")}`, "Toggle done / Clear done / Remove"],
+          [k("agenda.toggleHideDone"), "Hide / show completed tasks"],
           [k("task.defer"), "Defer to Later"],
           [
             k("task.openEdit", 2) === k("ghost.materialize", 2) ? k("task.openEdit", 2) : `${k("task.openEdit")} / ${k("ghost.materialize", 2)}`,
@@ -12240,6 +12602,16 @@
             this.selectedSlotKey = null;
             this.pendingFocusTarget = "root";
             this.runAsync(() => this.viewModel.removeFromAgenda(slot.task.id));
+          }
+        },
+        {
+          id: "toggle-hide-done",
+          label: this.viewModel.getSnapshot().hideDone ? "Show done tasks" : "Hide done tasks",
+          icon: this.viewModel.getSnapshot().hideDone ? "eye" : "eye-off",
+          action: () => {
+            this.clearInlineEditors();
+            this.pendingFocusTarget = "root";
+            this.viewModel.toggleHideDone();
           }
         },
         ...this.onLoadFile && !this.viewModel.activeSubAgendaParentId ? [

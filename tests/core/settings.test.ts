@@ -78,10 +78,10 @@ describe('core/settings.ts — direct pure unit tests', () => {
   });
 
   describe('Control Actions & Defaults Catalog', () => {
-    it('defines exactly 44 unique control actions in ALL_CONTROL_ACTION_IDS', () => {
-      expect(ALL_CONTROL_ACTION_IDS).toHaveLength(44);
+    it('defines exactly 45 unique control actions in ALL_CONTROL_ACTION_IDS', () => {
+      expect(ALL_CONTROL_ACTION_IDS).toHaveLength(45);
       const unique = new Set(ALL_CONTROL_ACTION_IDS);
-      expect(unique.size).toBe(44);
+      expect(unique.size).toBe(45);
     });
 
     it('provides default keybindings for every control action', () => {

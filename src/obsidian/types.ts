@@ -40,6 +40,8 @@ export interface ObsidianPluginSettings {
   readonly swipeThresholdPx: number;
   /** Default duration in minutes for newly created tasks. */
   readonly defaultDurationMinutes: number;
+  /** Record timestamped agenda actions to `agenda-history.md` in the tasks folder. */
+  readonly recordAgendaHistory: boolean;
   /** Prepared i18n locale code (`'en'`, `'hu'`, `'de'`). */
   readonly locale: LocaleCode;
   /** Timezone identifier (`'local'` or any IANA zone such as `'America/New_York'`). */
@@ -61,6 +63,7 @@ export const DEFAULT_OBSIDIAN_SETTINGS: ObsidianPluginSettings = {
   tickIntervalMs: 5_000,
   swipeThresholdPx: DEFAULT_MOBILE_GESTURES.swipeThresholdPx,
   defaultDurationMinutes: DEFAULT_DURATION_MINUTES,
+  recordAgendaHistory: false,
   locale: DEFAULT_LOCALE,
   timeZone: DEFAULT_TIME_ZONE,
   keybindings: DEFAULT_KEYBINDINGS,
@@ -88,6 +91,7 @@ export function sanitizeObsidianSettings(raw: unknown): ObsidianPluginSettings {
     timeZone: DEFAULT_OBSIDIAN_SETTINGS.timeZone,
     tickIntervalMs: DEFAULT_OBSIDIAN_SETTINGS.tickIntervalMs,
     defaultDurationMinutes: DEFAULT_OBSIDIAN_SETTINGS.defaultDurationMinutes,
+    recordAgendaHistory: DEFAULT_OBSIDIAN_SETTINGS.recordAgendaHistory,
     keybindings: mergeKeybindings(DEFAULT_OBSIDIAN_SETTINGS.keybindings),
     mouse: DEFAULT_OBSIDIAN_SETTINGS.mouse,
     mobile: DEFAULT_OBSIDIAN_SETTINGS.mobile,
@@ -105,6 +109,7 @@ export function sanitizeObsidianSettings(raw: unknown): ObsidianPluginSettings {
     tickIntervalMs: core.tickIntervalMs,
     swipeThresholdPx: core.mobile.swipeThresholdPx,
     defaultDurationMinutes: core.defaultDurationMinutes,
+    recordAgendaHistory: core.recordAgendaHistory,
     locale: core.locale,
     timeZone: core.timeZone,
     keybindings: core.keybindings,

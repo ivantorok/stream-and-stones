@@ -1,7 +1,9 @@
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
+  AGENDA_HISTORY_FILENAME,
   isAgendaExportMarkdown,
+  isAgendaHistoryMarkdown,
   isLinkListMarkdown,
   isWorkspaceMetaMarkdown,
   LEGACY_WORKSPACE_META_FILENAME,
@@ -280,6 +282,7 @@ export class FsTaskRepository implements TaskRepository {
             if (
               isWorkspaceMetaMarkdown(content) ||
               isAgendaExportMarkdown(content) ||
+              isAgendaHistoryMarkdown(content) ||
               isLinkListMarkdown(content)
             ) {
               this.parsedCache.set(entry.name, { raw: content, task: null });
@@ -410,6 +413,23 @@ export class FsTaskRepository implements TaskRepository {
         // Ignore migration cleanup error
       }
     }
+  }
+
+  async loadAgendaHistory(): Promise<string | null> {
+    try {
+      return await readFile(join(this.rootDir, AGENDA_HISTORY_FILENAME), 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async saveAgendaHistory(markdown: string): Promise<void> {
+    await this.withSelfWriteGuard(AGENDA_HISTORY_FILENAME, async () => {
+      await this.writeFileAtomic(join(this.rootDir, AGENDA_HISTORY_FILENAME), markdown);
+    });
   }
 
   /**
