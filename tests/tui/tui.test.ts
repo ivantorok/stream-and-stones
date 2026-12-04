@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -2324,5 +2324,229 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(rendered).toContain('Replaced Agenda with 10 item(s)');
     expect(rendered).toContain('StreamAgenda-2026-11-30-1659.md).');
     expect(rendered).not.toContain('StreamA…');
+  });
+
+  it('card 132: TUI load-file overlay supports recursive fuzzy search, expandable folder tree (^t), parent/sibling navigation, and live path-prefix completion', async () => {
+    // Create a parent vault containing the workspace folder ("tasks") and a sibling folder ("projects")
+    const vaultDir = await mkdtemp(join(tmpdir(), 'sns-tui-tree-'));
+    const tasksDir = join(vaultDir, 'tasks');
+    const exportsDir = join(tasksDir, 'exports');
+    const notesSubDir = join(tasksDir, 'notes', 'nested');
+    const siblingDir = join(vaultDir, 'projects');
+
+    try {
+      await mkdir(exportsDir, { recursive: true });
+      await mkdir(notesSubDir, { recursive: true });
+      await mkdir(siblingDir, { recursive: true });
+
+      const repo = new FsTaskRepository(tasksDir);
+      const { engine } = await PersistentEngine.open(repo, {
+        idGenerator: (title) => `id-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      });
+      const t1 = await engine.captureThought('Alpha Task', at(10, 0));
+      const t2 = await engine.captureThought('Beta Task', at(10, 0));
+      const t3 = await engine.captureThought('Gamma Task', at(10, 0));
+      await engine.finishDump();
+      await engine.triageNext('later');
+      await engine.triageNext('later');
+      await engine.triageNext('later');
+      await engine.flush();
+
+      // Nested exported agenda inside tasks/exports/
+      await writeFile(
+        join(exportsDir, 'agenda-2026-12-04-09-00-00.md'),
+        `---\ntype: stream-and-stones-agenda\n---\n\n- [ ] [[${t1.id}|Alpha Task]]\n`,
+        'utf8',
+      );
+      // Nested note inside tasks/notes/nested/
+      await writeFile(
+        join(notesSubDir, 'weekly-roadmap.md'),
+        `# Weekly Roadmap\n\n- [ ] [[${t2.id}|Beta Task]]\n`,
+        'utf8',
+      );
+      // Sibling file outside workspaceDir inside vault/projects/
+      await writeFile(
+        join(siblingDir, 'launch-plan.md'),
+        `# Launch Plan\n\n- [ ] [[${t3.id}|Gamma Task]]\n`,
+        'utf8',
+      );
+
+      const controller = new TuiController(engine, tasksDir, () => at(10, 0));
+
+      // 1. Open load-file ('f') -> body overlay displays recursive workspace .md files with [Fuzzy] header
+      await press(controller, { sequence: 'f' });
+      expect(controller.ui.inputMode.kind).toBe('load-file');
+      const fuzzyFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 90, rows: 22 },
+        ),
+      );
+      expect(fuzzyFrame).toContain('Load .md → Agenda');
+      expect(fuzzyFrame).toContain('[Fuzzy]');
+      expect(fuzzyFrame).toContain('exports/agenda-2026-12-04-09-00-00.md');
+      expect(fuzzyFrame).toContain('notes/nested/weekly-roadmap.md');
+
+      // 2. Fuzzy filter on nested path containing '/' still selects and loads the matched nested file
+      await typeText(controller, 'notes/road');
+      await press(controller, { name: 'return' });
+      expect(engine.state.phase).toBe('agenda');
+      expect(engine.state.nowOrder).toEqual([t2.id]);
+
+      // 3. Toggle Tree mode (Ctrl+t) on 'F' (Load → Triage), expand 'exports/' with Right/Enter, collapse with Left
+      await press(controller, { sequence: 'F', shift: true });
+      await press(controller, { name: 't', ctrl: true });
+      const treeFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 90, rows: 22 },
+        ),
+      );
+      expect(treeFrame).toContain('Load .md → Triage');
+      expect(treeFrame).toContain('[Tree]');
+      expect(treeFrame).toContain('../');
+      expect(treeFrame).toContain('▸ exports/');
+      expect(treeFrame).toContain('▸ notes/');
+
+      // Row 0 is '../', Row 1 is 'exports/' -> select 'exports/' and expand with ArrowRight
+      await press(controller, { name: 'down' });
+      await press(controller, { name: 'right' });
+      const expandedFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 90, rows: 22 },
+        ),
+      );
+      expect(expandedFrame).toContain('▾ exports/');
+      expect(expandedFrame).toContain('agenda-2026-12-04-09-00-00.md');
+
+      // Collapse back with ArrowLeft
+      await press(controller, { name: 'left' });
+      const collapsedFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 90, rows: 22 },
+        ),
+      );
+      expect(collapsedFrame).toContain('▸ exports/');
+      expect(collapsedFrame).not.toContain('agenda-2026-12-04-09-00-00.md');
+
+      // 4. Step up to parent vault via '../' (Enter on row 0), expand sibling 'projects/', and load 'launch-plan.md' into Triage
+      await press(controller, { name: 'up' }); // back to '../'
+      await press(controller, { name: 'return' });
+      const parentTreeFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 90, rows: 22 },
+        ),
+      );
+      expect(parentTreeFrame).toContain('▸ projects/');
+      expect(parentTreeFrame).toContain('▸ tasks/');
+
+      // Typing a filter while in Tree mode searches recursively under parent vault!
+      await typeText(controller, 'launch');
+      const liveFilterFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 90, rows: 22 },
+        ),
+      );
+      expect(liveFilterFrame).toContain('[Fuzzy]');
+      expect(liveFilterFrame).toContain('projects/launch-plan.md');
+      await press(controller, { name: 'return' });
+      expect(engine.state.phase).toBe('triage');
+      expect(engine.state.triageQueue).toEqual([t3.id]);
+
+      // 5. Live path-prefix completion from workspace ('../' -> 'proj' + Tab -> '../projects/' -> Enter loads launch-plan.md)
+      await press(controller, { sequence: 'F', shift: true });
+      await typeText(controller, '../proj');
+      const pathFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 90, rows: 22 },
+        ),
+      );
+      expect(pathFrame).toContain('[Path]');
+      expect(pathFrame).toContain('▸ projects/');
+
+      await press(controller, { name: 'tab' });
+      if (controller.ui.inputMode.kind === 'load-file') {
+        expect(controller.ui.inputMode.buffer).toBe('../projects/');
+      }
+      const drilledPathFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 90, rows: 22 },
+        ),
+      );
+      expect(drilledPathFrame).toContain('launch-plan.md');
+
+      // 6. Narrow 40x12 terminal stays strictly bounded across all picker modes
+      for (const rows of [12, 8]) {
+        const narrowFrame = stripAnsi(
+          renderTui(
+            engine.state,
+            controller.ui,
+            controller.getTimeline(),
+            controller.getNow(),
+            engine.canUndo,
+            engine.canRedo,
+            { cols: 40, rows },
+          ),
+        );
+        const lines = narrowFrame.split('\n');
+        expect(lines).toHaveLength(rows);
+        for (const line of lines) {
+          expect(line.length).toBeLessThanOrEqual(40);
+        }
+      }
+
+      // Press Enter to load '../projects/launch-plan.md'
+      await press(controller, { name: 'return' });
+      expect(engine.state.phase).toBe('triage');
+      expect(engine.state.triageQueue).toContain(t3.id);
+    } finally {
+      await rm(vaultDir, { recursive: true, force: true });
+    }
   });
 });

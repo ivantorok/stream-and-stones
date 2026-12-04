@@ -62,7 +62,7 @@ Your day calculates itself automatically from the current clock:
 - Click **✓** (or press `x` / `Space`) to mark a task done — completed tasks stay visible in place in the Agenda with **dimmed / italic / strikethrough** styling and their effective timeline duration collapsed to **`0m`** (preserving their saved & rollup durations in the `.md` file, and automatically syncing any `- [ ] [[...]]` ↔ `- [x] [[...]]` checkboxes in referencing parent task notes). Click **✓** (or press `x`) again to reopen a completed task, or press **`X`** (or run **Clear completed (done) tasks from Agenda**) to clear completed tasks from the Agenda view.
 - Click **↳** (or press `O` / `>`) on any task to open its direct `[[wikilinks]]` (including body checkbox links like `- [ ] [[Task Title]]`) as a nested single-layer **Sub-Agenda** with a breadcrumb trail (`Agenda › Parent › Child`), and click **← Back** (or press `<` / `Backspace` / `Esc`) to return with your cursor restored on the parent task.
 - Press **`E`** (or run **Export Agenda to standalone Markdown file**) to save the current Agenda or Sub-Agenda to `agenda-YYYY-MM-DD.md`.
-- Press **`f`** in Agenda or **`F`** in Triage (or click **`Load .md file…`** / run **Load Markdown file into Agenda / Triage…**) to open an interactive fuzzy Markdown file picker (`agenda-*.md` snapshots listed first, newest-first, with live fuzzy search, `Tab` completion, and arrow selection) to load tasks and digest semi-prepared notes non-destructively.
+- Press **`f`** in Agenda or **`F`** in Triage (or click **`Load .md file…`** / run **Load Markdown file into Agenda / Triage…**) to open an interactive Markdown file picker (`agenda-*.md` snapshots listed first, newest-first, with live recursive fuzzy search, `Tab` completion, arrow/page navigation, live path-prefix completion such as `../` or `~/`, and in the TUI a **`Ctrl+t`** expandable folder tree browser) to load tasks and digest semi-prepared notes non-destructively.
 - Tap **`+ Quick-add task`** (bottom of Agenda) or use the card's Local Menu (**`···`**) to rename, add a task below, add a linked subtask, defer to Later, remove from Agenda (with Undo), or open **Later N** in the header to pull deferred tasks back into today.
 
 ![Phase 3: Agenda showing Ghost gap, Stone meeting, and linked subtask Rollup](media/obsidian-03-agenda-stream-and-stones.png)
@@ -143,7 +143,7 @@ npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
 | **Agenda** | `x` or `Space` / `X` | Toggle task done (0m in Agenda) / Clear completed tasks from Agenda |
 | **Agenda** | `d` / `L` | Defer to Later / Open Later drawer (`l` / `→` / `Enter` to promote) |
 | **Global / Agenda** | `E` | Export Agenda or Sub-Agenda to standalone Markdown file (`agenda-*.md`) |
-| **Global / Agenda** | `f` / `F` | Open fuzzy Markdown file picker to load into Agenda (`f`) or Triage (`F`) |
+| **Global / Agenda** | `f` / `F` | Open fuzzy Markdown file picker (TUI: scrollable overlay, live path completion & `Ctrl+t` folder tree) to load into Agenda (`f`) or Triage (`F`) |
 | **Picker Modal** | `↑` / `↓`, `Tab`, `Enter`, `Esc` | Navigate candidate `.md` files, autocomplete filename query, select, or cancel |
 
 #### Scriptable CLI Commands

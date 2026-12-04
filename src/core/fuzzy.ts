@@ -1,3 +1,4 @@
+import { AGENDA_HISTORY_FILENAME } from './agenda-history.js';
 import type { QuickAddScope } from './settings.js';
 import type { EngineState } from './state.js';
 import type { TaskNode } from './types.js';
@@ -173,8 +174,9 @@ function stripMdExt(name: string): string {
 
 /**
  * Orders Markdown files for the Load-File picker: excludes internal workspace state files
- * (`stream-and-stones.md`) and hidden dotfiles, puts exported/snapshot `agenda-*.md` files first,
- * then other `.md` files, each group newest-first (ties broken deterministically by name).
+ * (`stream-and-stones.md`, `agenda-history.md`) and hidden dotfiles, puts exported/snapshot
+ * `agenda-*.md` files first, then other `.md` files, each group newest-first (ties broken
+ * deterministically by name).
  */
 export function sortMarkdownFileCandidates<T extends MarkdownFileCandidate>(
   files: readonly T[],
@@ -183,7 +185,12 @@ export function sortMarkdownFileCandidates<T extends MarkdownFileCandidate>(
   return files
     .filter((f) => {
       const base = getFileBasename(f.name);
-      return base.length > 0 && !base.startsWith('.') && base !== WORKSPACE_META_FILENAME;
+      return (
+        base.length > 0 &&
+        !base.startsWith('.') &&
+        base !== WORKSPACE_META_FILENAME &&
+        base !== AGENDA_HISTORY_FILENAME
+      );
     })
     .sort((a, b) => {
       const agendaDiff = Number(isAgenda(b)) - Number(isAgenda(a));
@@ -193,6 +200,223 @@ export function sortMarkdownFileCandidates<T extends MarkdownFileCandidate>(
       const mtimeDiff = (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0);
       return mtimeDiff !== 0 ? mtimeDiff : a.name.localeCompare(b.name);
     });
+}
+
+export interface DirectoryEntry {
+  readonly name: string;
+  readonly path: string;
+  readonly kind: 'dir' | 'file';
+  readonly mtimeMs?: number;
+}
+
+export interface FileTreeRow {
+  readonly kind: 'parent' | 'dir' | 'file';
+  readonly label: string;
+  readonly path: string;
+  readonly depth: number;
+  readonly expanded?: boolean;
+  readonly isAgendaExport?: boolean;
+}
+
+export interface FuzzyDirectoryEntryMatch {
+  readonly entry: DirectoryEntry;
+  readonly score: number;
+  readonly isAgendaExport: boolean;
+}
+
+export interface PathPrefixQuery {
+  readonly dirPrefix: string;
+  readonly nameQuery: string;
+  readonly isExternalOrRoot: boolean;
+}
+
+const SKIPPED_TREE_DIRS = new Set(['node_modules']);
+
+/**
+ * Sorts direct directory entries for the TUI file tree and path-prefix picker:
+ * non-hidden directories alphabetically first, followed by Markdown files
+ * (`agenda-*.md` newest-first, then other `.md` files newest-first).
+ */
+export function sortDirectoryEntries(entries: readonly DirectoryEntry[]): DirectoryEntry[] {
+  const dirs: DirectoryEntry[] = [];
+  const files: DirectoryEntry[] = [];
+
+  for (const entry of entries) {
+    const base = getFileBasename(entry.name);
+    if (!base || base.startsWith('.')) {
+      continue;
+    }
+    if (entry.kind === 'dir') {
+      if (SKIPPED_TREE_DIRS.has(base)) {
+        continue;
+      }
+      dirs.push(entry);
+    } else if (
+      base.toLowerCase().endsWith('.md') &&
+      base !== WORKSPACE_META_FILENAME &&
+      base !== AGENDA_HISTORY_FILENAME
+    ) {
+      files.push(entry);
+    }
+  }
+
+  dirs.sort((a, b) => {
+    const ci = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    return ci !== 0 ? ci : a.name.localeCompare(b.name);
+  });
+
+  const sortedFiles = sortMarkdownFileCandidates(
+    files.map((entry) => ({
+      name: entry.name,
+      mtimeMs: entry.mtimeMs,
+      entry,
+    })),
+  ).map((item) => item.entry);
+
+  return [...dirs, ...sortedFiles];
+}
+
+/**
+ * Flattens cached directory listings and expanded directory paths into deterministic
+ * visible tree rows for keyboard navigation and scrolling in the TUI Load-File picker.
+ */
+export function buildVisibleFileTreeRows(
+  childrenByDir: Readonly<Record<string, readonly DirectoryEntry[]>>,
+  expandedDirs: ReadonlySet<string> | readonly string[],
+  options?: { readonly includeParent?: boolean },
+): FileTreeRow[] {
+  const expandedSet = expandedDirs instanceof Set ? expandedDirs : new Set(expandedDirs);
+  const rows: FileTreeRow[] = [];
+
+  if (options?.includeParent) {
+    rows.push({
+      kind: 'parent',
+      label: '../',
+      path: '..',
+      depth: 0,
+    });
+  }
+
+  const visited = new Set<string>();
+  const appendDir = (dirKey: string, depth: number): void => {
+    if (visited.has(dirKey)) {
+      return;
+    }
+    visited.add(dirKey);
+    const entries = sortDirectoryEntries(childrenByDir[dirKey] ?? []);
+    for (const entry of entries) {
+      if (entry.kind === 'dir') {
+        const expanded = expandedSet.has(entry.path);
+        rows.push({
+          kind: 'dir',
+          label: `${entry.name}/`,
+          path: entry.path,
+          depth,
+          expanded,
+        });
+        if (expanded) {
+          appendDir(entry.path, depth + 1);
+        }
+      } else {
+        rows.push({
+          kind: 'file',
+          label: entry.name,
+          path: entry.path,
+          depth,
+          isAgendaExport: AGENDA_FILE_BASENAME_REGEX.test(getFileBasename(entry.name)),
+        });
+      }
+    }
+  };
+
+  appendDir('', 0);
+  return rows;
+}
+
+/**
+ * Fuzzy-searches direct entries (directories and `.md` files) inside a targeted directory
+ * during live path-prefix entry (e.g. `../notes/ag` or `/tmp/spr`).
+ */
+export function fuzzySearchDirectoryEntries(
+  entries: readonly DirectoryEntry[],
+  query: string,
+  options?: { readonly limit?: number },
+): FuzzyDirectoryEntryMatch[] {
+  const sorted = sortDirectoryEntries(entries);
+  const limit = options?.limit ?? 50;
+  const q = query.trim().toLowerCase();
+
+  if (!q) {
+    return sorted.slice(0, limit).map((entry) => ({
+      entry,
+      score: 0,
+      isAgendaExport:
+        entry.kind === 'file' && AGENDA_FILE_BASENAME_REGEX.test(getFileBasename(entry.name)),
+    }));
+  }
+
+  const scored: Array<FuzzyDirectoryEntryMatch & { readonly index: number }> = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const entry = sorted[i]!;
+    const stem = entry.kind === 'file' ? stripMdExt(entry.name) : entry.name;
+    const nameScore = fuzzyScore(entry.name, q);
+    const stemScore = fuzzyScore(stem, q);
+    if (nameScore.matches || stemScore.matches) {
+      const best = Math.max(stemScore.score * 1.15, nameScore.score);
+      scored.push({
+        entry,
+        score: Math.round(best),
+        isAgendaExport:
+          entry.kind === 'file' && AGENDA_FILE_BASENAME_REGEX.test(getFileBasename(entry.name)),
+        index: i,
+      });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) {
+      return b.score - a.score;
+    }
+    if (a.isAgendaExport !== b.isAgendaExport) {
+      return a.isAgendaExport ? -1 : 1;
+    }
+    return a.index - b.index;
+  });
+
+  return scored.slice(0, limit).map(({ entry, score, isAgendaExport }) => ({
+    entry,
+    score,
+    isAgendaExport,
+  }));
+}
+
+/**
+ * Parses an explicit path-prefix query when the user types a directory separator
+ * (e.g. `../notes/spr`, `./`, `~/vault/`, `/tmp/`, or `exports/`).
+ */
+export function splitPathPrefixQuery(rawBuffer: string): PathPrefixQuery | null {
+  const trimmed = rawBuffer.trimStart();
+  if (!trimmed) {
+    return null;
+  }
+  const normalized = trimmed.replace(/\\/g, '/');
+  const lastSlash = normalized.lastIndexOf('/');
+  if (lastSlash === -1) {
+    return null;
+  }
+  const dirPrefix = normalized.slice(0, lastSlash + 1);
+  const nameQuery = normalized.slice(lastSlash + 1);
+  const isExternalOrRoot =
+    dirPrefix.startsWith('/') ||
+    dirPrefix.startsWith('~/') ||
+    dirPrefix.startsWith('../') ||
+    dirPrefix.startsWith('./') ||
+    /^[a-zA-Z]:\//.test(dirPrefix);
+  return {
+    dirPrefix,
+    nameQuery,
+    isExternalOrRoot,
+  };
 }
 
 /**

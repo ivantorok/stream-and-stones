@@ -6,7 +6,6 @@ import {
   formatDuration,
   formatDurationBadge,
   formatKeySpecCompact,
-  fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
   sliceVisibleInputWindow,
   stringDisplayWidth,
@@ -18,7 +17,14 @@ import {
   type TimeFormatOptions,
   type TimelineSlot,
 } from '../core/index.js';
-import { clampUiSelection, getActiveLaterTaskIds, type TuiUiState } from './model.js';
+import {
+  clampUiSelection,
+  getActiveLaterTaskIds,
+  resolveLoadFilePickerView,
+  type LoadFileInputMode,
+  type LoadFilePickerView,
+  type TuiUiState,
+} from './model.js';
 import { formatHHMM } from './time.js';
 
 export interface Viewport {
@@ -942,7 +948,7 @@ function renderHelpOverlay(
       `${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')}   Done / Clear / Remove`,
       `${k('agenda.toggleHideDone')} / ${k('agenda.toggleArrangeMode')}       Hide done / Arrange mode`,
       `${k('task.defer')} / ${k('task.promote')}       Defer / Promote`,
-      `${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}   Export / Load file`,
+      `${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}   Export / Load (fuzzy/^t)`,
     ];
 
     const rowCount = Math.max(leftRows.length, rightRows.length);
@@ -997,7 +1003,7 @@ function renderHelpOverlay(
       `${padKey(k('ghost.materialize', 2))}Materialize Ghost (or open/inspect task)`,
       `${padKey(`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')} / ${k('task.defer')}`)}Toggle done / Clear done / Remove from Agenda / Defer (${k('task.promote')}: promote in Later)`,
       `${padKey(`${k('agenda.toggleHideDone')} / ${k('agenda.toggleArrangeMode')}`)}Hide/show completed / Toggle Arrange mode`,
-      `${padKey(`${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}`)}Export Agenda (.md) / Load file → Agenda or Triage`,
+      `${padKey(`${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}`)}Export Agenda (.md) / Load file (fuzzy search & ^t folder tree)`,
       '',
       `${ANSI.gray}Press Esc, ${k('overlay.help')}, or ${k('app.quit')} to close help.${ANSI.reset}`,
     ].map((line) => (visibleLength(line) <= cols ? line : truncate(stripAnsi(line), cols)));
@@ -1077,15 +1083,175 @@ function getAppendPromptFuzzyMatches(
   });
 }
 
-function getLoadFilePromptMatches(
-  ui: TuiUiState,
-): ReturnType<typeof fuzzySearchMarkdownFiles> {
-  if (ui.inputMode.kind !== 'load-file') {
+function renderLoadFileOverlay(
+  mode: LoadFileInputMode,
+  cols: number,
+  bodyBudget: number,
+): string[] {
+  if (bodyBudget <= 0) {
     return [];
   }
-  return fuzzySearchMarkdownFiles(ui.inputMode.candidates ?? [], ui.inputMode.buffer, {
-    limit: 20,
-  });
+
+  const view = resolveLoadFilePickerView(mode);
+  const targetLabel = mode.targetPhase === 'triage' ? 'Triage' : 'Agenda';
+  const modePill =
+    view.activeKind === 'tree'
+      ? '[Tree]'
+      : view.activeKind === 'path'
+        ? '[Path]'
+        : '[Fuzzy]';
+  const dirLabel =
+    view.activeKind === 'path' ? view.pathQuery.dirPrefix : (mode.browseDirLabel ?? '.');
+  const countLabel =
+    view.activeKind === 'tree'
+      ? `${view.totalCount} ${view.totalCount === 1 ? 'item' : 'items'}`
+      : mode.buffer.trim().length > 0
+        ? `${view.totalCount} ${view.totalCount === 1 ? 'match' : 'matches'}`
+        : `${view.totalCount} ${view.totalCount === 1 ? 'file' : 'files'}`;
+
+  const leftTitle = `${ANSI.bold}${ANSI.cyan}Load .md → ${targetLabel}${ANSI.reset} ${ANSI.yellow}${modePill}${ANSI.reset}`;
+  const rightMetaPlain = `${dirLabel} · ${countLabel}`;
+  const rightMeta = `${ANSI.gray}${rightMetaPlain}${ANSI.reset}`;
+  const headerGap = cols - visibleLength(leftTitle) - visibleLength(rightMeta);
+  let headerLine: string;
+  if (headerGap >= 2) {
+    headerLine = `${leftTitle}${' '.repeat(headerGap)}${rightMeta}`;
+  } else {
+    const compact = `Load → ${targetLabel} ${modePill} · ${rightMetaPlain}`;
+    headerLine = `${ANSI.cyan}${truncate(compact, cols)}${ANSI.reset}`;
+  }
+
+  const lines: string[] = [headerLine];
+  if (bodyBudget >= 6) {
+    lines.push('');
+  }
+
+  const listBudget = Math.max(0, bodyBudget - lines.length);
+  if (listBudget === 0) {
+    return lines;
+  }
+
+  if (view.totalCount === 0) {
+    if (view.activeKind === 'tree') {
+      lines.push(
+        `${ANSI.gray}${truncate('  Folder has no subfolders or .md files.', cols)}${ANSI.reset}`,
+      );
+    } else if (view.activeKind === 'path') {
+      lines.push(
+        `${ANSI.gray}${truncate(`  No matching folders or .md files in ${view.pathQuery.dirPrefix}`, cols)}${ANSI.reset}`,
+      );
+      if (lines.length < bodyBudget) {
+        lines.push(
+          `${ANSI.gray}${truncate('  Press Enter to try the typed path verbatim, or Backspace to edit.', cols)}${ANSI.reset}`,
+        );
+      }
+    } else if (mode.buffer.trim().length > 0) {
+      lines.push(
+        `${ANSI.gray}${truncate(`  No .md files match "${mode.buffer.trim()}".`, cols)}${ANSI.reset}`,
+      );
+      if (lines.length < bodyBudget) {
+        lines.push(
+          `${ANSI.gray}${truncate('  Press Ctrl+t for folder tree, or Enter to try path verbatim.', cols)}${ANSI.reset}`,
+        );
+      }
+    } else {
+      lines.push(
+        `${ANSI.gray}${truncate('  No .md files in this folder.', cols)}${ANSI.reset}`,
+      );
+      if (lines.length < bodyBudget) {
+        lines.push(
+          `${ANSI.gray}${truncate('  Press Ctrl+t to browse parent/subfolders, or type a path (e.g. ../).', cols)}${ANSI.reset}`,
+        );
+      }
+    }
+    return lines;
+  }
+
+  const window = computeScrollWindow(view.totalCount, view.selectedIndex, listBudget);
+  const maxTextWidth = Math.max(4, cols - 2);
+
+  if (window.hiddenAbove > 0) {
+    lines.push(`${ANSI.gray}${truncate(`  ▲ ${window.hiddenAbove} more above`, cols)}${ANSI.reset}`);
+  }
+
+  for (let i = window.start; i < window.end; i++) {
+    const isSelected = i === view.selectedIndex;
+    const pointer = isSelected ? `${ANSI.cyan}▸${ANSI.reset}` : ' ';
+
+    if (view.activeKind === 'tree') {
+      const row = view.treeRows[i]!;
+      const maxIndentLevels = Math.max(0, Math.floor((maxTextWidth - 8) / 2));
+      const indent = '  '.repeat(Math.min(row.depth, maxIndentLevels));
+      const agendaSuffix =
+        row.kind === 'file' && row.isAgendaExport && maxTextWidth >= 24 ? ' [agenda]' : '';
+      const rawText =
+        row.kind === 'parent'
+          ? `${indent}../`
+          : row.kind === 'dir'
+            ? `${indent}${row.expanded ? '▾' : '▸'} ${row.label}`
+            : `${indent}· ${row.label}${agendaSuffix}`;
+      const clipped = truncate(rawText, maxTextWidth);
+      if (isSelected) {
+        lines.push(`${pointer} ${ANSI.inverse}${ANSI.cyan}${clipped}${ANSI.reset}`);
+      } else if (row.kind === 'parent') {
+        lines.push(`${pointer} ${ANSI.yellow}${clipped}${ANSI.reset}`);
+      } else if (row.kind === 'dir') {
+        lines.push(`${pointer} ${ANSI.cyan}${clipped}${ANSI.reset}`);
+      } else {
+        lines.push(`${pointer} ${clipped}`);
+      }
+    } else if (view.activeKind === 'path') {
+      const match = view.pathMatches[i]!;
+      const isDir = match.entry.kind === 'dir';
+      const agendaSuffix =
+        !isDir && match.isAgendaExport && maxTextWidth >= 24 ? ' [agenda]' : '';
+      const rawText = isDir
+        ? `▸ ${match.entry.name}/`
+        : `· ${match.entry.name}${agendaSuffix}`;
+      const clipped = truncate(rawText, maxTextWidth);
+      if (isSelected) {
+        lines.push(`${pointer} ${ANSI.inverse}${ANSI.cyan}${clipped}${ANSI.reset}`);
+      } else if (isDir) {
+        lines.push(`${pointer} ${ANSI.cyan}${clipped}${ANSI.reset}`);
+      } else {
+        lines.push(`${pointer} ${clipped}`);
+      }
+    } else {
+      const match = view.fuzzyMatches[i]!;
+      const agendaSuffix = match.isAgendaExport && maxTextWidth >= 24 ? ' [agenda]' : '';
+      const fullPlain = `${match.name}${agendaSuffix}`;
+      if (isSelected) {
+        lines.push(
+          `${pointer} ${ANSI.inverse}${ANSI.cyan}${truncate(fullPlain, maxTextWidth)}${ANSI.reset}`,
+        );
+      } else {
+        const slashIdx = match.name.lastIndexOf('/');
+        if (slashIdx !== -1 && stringDisplayWidth(fullPlain) <= maxTextWidth) {
+          const dirPart = match.name.slice(0, slashIdx + 1);
+          const filePart = match.name.slice(slashIdx + 1);
+          const tagPart = agendaSuffix ? `${ANSI.cyan}${agendaSuffix}${ANSI.reset}` : '';
+          lines.push(`${pointer} ${ANSI.gray}${dirPart}${ANSI.reset}${filePart}${tagPart}`);
+        } else if (agendaSuffix && stringDisplayWidth(fullPlain) <= maxTextWidth) {
+          lines.push(`${pointer} ${match.name}${ANSI.cyan}${agendaSuffix}${ANSI.reset}`);
+        } else {
+          lines.push(`${pointer} ${truncate(fullPlain, maxTextWidth)}`);
+        }
+      }
+    }
+  }
+
+  if (window.hiddenBelow > 0) {
+    lines.push(`${ANSI.gray}${truncate(`  ▼ ${window.hiddenBelow} more below`, cols)}${ANSI.reset}`);
+  }
+
+  return lines;
+}
+
+function getLoadFilePromptView(ui: TuiUiState): LoadFilePickerView | null {
+  if (ui.inputMode.kind !== 'load-file') {
+    return null;
+  }
+  return resolveLoadFilePickerView(ui.inputMode);
 }
 
 function renderPrompt(
@@ -1094,7 +1260,7 @@ function renderPrompt(
   slots: readonly TimelineSlot[],
   cols: number,
   appendMatches: ReturnType<typeof fuzzySearchTasks>,
-  loadFileMatches: ReturnType<typeof fuzzySearchMarkdownFiles>,
+  loadFileView: LoadFilePickerView | null,
 ): string | null {
   const mode = ui.inputMode;
   if (mode.kind === 'none') {
@@ -1184,14 +1350,14 @@ function renderPrompt(
   }
   if (mode.kind === 'load-file') {
     const targetLabel = mode.targetPhase === 'triage' ? 'Triage' : 'Agenda';
-    const selectedIdx = Math.max(
-      0,
-      Math.min(mode.selectedMatchIndex ?? 0, Math.max(0, loadFileMatches.length - 1)),
-    );
-    const chosen = loadFileMatches[selectedIdx];
-    const hint = chosen
-      ? `(${truncate(chosen.name, 26)} · ↓/↑: choose · Tab: fill · Enter: load)`
-      : '(Enter: load · Esc: cancel)';
+    let hint = '(Enter: load · ^t: tree · Esc: cancel)';
+    if (loadFileView?.activeKind === 'tree') {
+      hint = '(type to filter · ^t: fuzzy · Enter: open/load)';
+    } else if (loadFileView?.activeKind === 'path') {
+      hint = '(↓/↑: choose · Tab: complete · Enter: open/load)';
+    } else if (loadFileView && loadFileView.totalCount > 0) {
+      hint = '(↓/↑: choose · Tab: fill · ^t: tree · Enter: load)';
+    }
     return formatBoundedInputPrompt(
       `${ANSI.cyan}Load file → ${targetLabel}:${ANSI.reset} `,
       mode.buffer,
@@ -1246,8 +1412,8 @@ function renderFooter(
   const subBackKey = k('subAgenda.back');
 
   const appendMatches = getAppendPromptFuzzyMatches(state, ui);
-  const loadFileMatches = getLoadFilePromptMatches(ui);
-  const prompt = renderPrompt(state, ui, slots, cols, appendMatches, loadFileMatches);
+  const loadFileView = getLoadFilePromptView(ui);
+  const prompt = renderPrompt(state, ui, slots, cols, appendMatches, loadFileView);
   if (prompt) {
     lines.push(prompt);
   } else if (ui.statusMessage) {
@@ -1266,15 +1432,22 @@ function renderFooter(
   } else if (ui.inputMode.kind === 'confirm-quit') {
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
   } else if (ui.inputMode.kind === 'load-file') {
-    const selectedIdx = Math.max(
-      0,
-      Math.min(ui.inputMode.selectedMatchIndex ?? 0, Math.max(0, loadFileMatches.length - 1)),
-    );
-    const chosen = loadFileMatches[selectedIdx];
-    if (chosen) {
-      hints = `[${selectedIdx + 1}/${loadFileMatches.length}] ${truncate(chosen.name, 30)} · ↓/↑ or ^n/^p: choose · Tab: fill · Enter: load · Esc: cancel`;
+    if (loadFileView?.activeKind === 'tree') {
+      const pos =
+        loadFileView.totalCount > 0
+          ? `[${loadFileView.selectedIndex + 1}/${loadFileView.totalCount}] `
+          : '';
+      hints = `${pos}↓/↑: nav · Enter/→: open/expand · ←/Bksp: collapse/up · Tab: fill · ^t: fuzzy · Esc: cancel`;
+    } else if (loadFileView?.activeKind === 'path') {
+      const pos =
+        loadFileView.totalCount > 0
+          ? `[${loadFileView.selectedIndex + 1}/${loadFileView.totalCount}] `
+          : '';
+      hints = `${pos}↓/↑: choose · Tab: complete · Enter: open/load · ^t: tree · Esc: cancel`;
+    } else if (loadFileView && loadFileView.totalCount > 0) {
+      hints = `[${loadFileView.selectedIndex + 1}/${loadFileView.totalCount}] ↓/↑ or ^n/^p: choose · Tab: fill · ^t: tree · Enter: load · Esc: cancel`;
     } else {
-      hints = 'Type .md path · Enter: load · Esc: cancel';
+      hints = 'Type .md path · ^t: folder tree · Enter: load · Esc: cancel';
     }
   } else if (ui.inputMode.kind === 'append') {
     const q = ui.inputMode.buffer.trim();
@@ -1354,6 +1527,8 @@ export function renderTui(
     body = [];
   } else if (ui.showHelp) {
     body = renderHelpOverlay(cols, bodyBudget, ui, keybindings);
+  } else if (ui.inputMode.kind === 'load-file') {
+    body = renderLoadFileOverlay(ui.inputMode, cols, bodyBudget);
   } else if (ui.showLater) {
     body = renderLaterDrawer(state, ui, cols, bodyBudget);
   } else if (state.phase === 'dump') {

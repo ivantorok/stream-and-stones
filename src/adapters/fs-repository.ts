@@ -1,4 +1,5 @@
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   AGENDA_HISTORY_FILENAME,
@@ -12,8 +13,10 @@ import {
   parseWorkspaceMetaMarkdown,
   serializeTaskMarkdown,
   serializeWorkspaceMetaMarkdown,
+  sortDirectoryEntries,
   toFilename,
   WORKSPACE_META_FILENAME,
+  type DirectoryEntry,
   type LoadTasksResult,
   type MarkdownFileCandidate,
   type TaskNode,
@@ -22,6 +25,26 @@ import {
 } from '../core/index.js';
 
 export { WORKSPACE_META_FILENAME, LEGACY_WORKSPACE_META_FILENAME };
+
+export interface ListMarkdownFilesOptions {
+  readonly baseDir?: string;
+  readonly recursive?: boolean;
+  readonly maxDepth?: number;
+  readonly maxEntries?: number;
+  readonly maxDirs?: number;
+}
+
+const SKIPPED_SCAN_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage']);
+
+function expandHomePath(rawPath: string): string {
+  if (rawPath === '~') {
+    return homedir();
+  }
+  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
+    return join(homedir(), rawPath.slice(2));
+  }
+  return rawPath;
+}
 
 /**
  * Direct File IO adapter implementing the Checkpoint v1 flat Markdown rules:
@@ -205,38 +228,155 @@ export class FsTaskRepository implements TaskRepository {
   }
 
   /**
-   * Lists direct non-hidden `.md` files in `rootDir` (excluding workspace metadata)
+   * Lists non-hidden `.md` files (excluding workspace metadata and agenda history)
    * along with their modification timestamps for the TUI fuzzy file picker.
+   * Performs a bounded BFS walk so shallow workspace files are always discovered first
+   * and nested subdirectories (e.g. `exports/`, `notes/`) are searchable without manual typing.
    */
-  async listMarkdownFilesWithMeta(): Promise<MarkdownFileCandidate[]> {
-    await this.ensureRootDir();
-    const entries = await readdir(this.rootDir, { withFileTypes: true });
-    const names = entries
-      .filter(
-        (e) =>
-          e.isFile() &&
-          e.name.endsWith('.md') &&
-          !e.name.startsWith('.') &&
-          e.name !== WORKSPACE_META_FILENAME,
-      )
-      .map((e) => e.name);
+  async listMarkdownFilesWithMeta(
+    options: ListMarkdownFilesOptions = {},
+  ): Promise<MarkdownFileCandidate[]> {
+    const rawBase = options.baseDir ? expandHomePath(options.baseDir) : this.rootDir;
+    const baseDir = isAbsolute(rawBase) ? rawBase : resolve(this.rootDir, rawBase);
+    const recursive = options.recursive ?? true;
+    const maxDepth = Math.max(0, options.maxDepth ?? 4);
+    const maxEntries = Math.max(1, options.maxEntries ?? 500);
+    const maxDirs = Math.max(1, options.maxDirs ?? 150);
+
+    if (resolve(baseDir) === resolve(this.rootDir)) {
+      await this.ensureRootDir();
+    }
+
+    const discovered: Array<{ readonly relPath: string; readonly absPath: string }> = [];
+    const queue: Array<{ readonly absDir: string; readonly relDir: string; readonly depth: number }> = [
+      { absDir: baseDir, relDir: '', depth: 0 },
+    ];
+    let visitedDirs = 0;
+
+    while (queue.length > 0 && discovered.length < maxEntries && visitedDirs < maxDirs) {
+      const current = queue.shift()!;
+      visitedDirs++;
+      let entries;
+      try {
+        entries = await readdir(current.absDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) {
+          continue;
+        }
+        if (entry.isFile()) {
+          if (
+            entry.name.toLowerCase().endsWith('.md') &&
+            entry.name !== WORKSPACE_META_FILENAME &&
+            entry.name !== AGENDA_HISTORY_FILENAME
+          ) {
+            const relPath = current.relDir ? `${current.relDir}/${entry.name}` : entry.name;
+            discovered.push({ relPath, absPath: join(current.absDir, entry.name) });
+            if (discovered.length >= maxEntries) {
+              break;
+            }
+          }
+        } else if (
+          recursive &&
+          entry.isDirectory() &&
+          current.depth < maxDepth &&
+          !SKIPPED_SCAN_DIRS.has(entry.name)
+        ) {
+          const nextRel = current.relDir ? `${current.relDir}/${entry.name}` : entry.name;
+          queue.push({
+            absDir: join(current.absDir, entry.name),
+            relDir: nextRel,
+            depth: current.depth + 1,
+          });
+        }
+      }
+    }
 
     const results: MarkdownFileCandidate[] = [];
-    for (let offset = 0; offset < names.length; offset += READ_CONCURRENCY) {
-      const batch = names.slice(offset, offset + READ_CONCURRENCY);
+    for (let offset = 0; offset < discovered.length; offset += READ_CONCURRENCY) {
+      const batch = discovered.slice(offset, offset + READ_CONCURRENCY);
       const batchMeta = await Promise.all(
-        batch.map(async (name): Promise<MarkdownFileCandidate> => {
+        batch.map(async (item): Promise<MarkdownFileCandidate> => {
           try {
-            const info = await stat(join(this.rootDir, name));
-            return { name, mtimeMs: info.mtimeMs };
+            const info = await stat(item.absPath);
+            return { name: item.relPath, mtimeMs: info.mtimeMs };
           } catch {
-            return { name, mtimeMs: 0 };
+            return { name: item.relPath, mtimeMs: 0 };
           }
         }),
       );
       results.push(...batchMeta);
     }
     return results;
+  }
+
+  /**
+   * Lists direct non-hidden subdirectories and `.md` files in `targetDir`
+   * (defaulting to `rootDir`) for TUI tree browsing and live path-prefix completion.
+   */
+  async listDirectoryEntries(
+    targetDir?: string,
+    relativePrefix = '',
+  ): Promise<DirectoryEntry[]> {
+    const rawDir = targetDir ? expandHomePath(targetDir) : this.rootDir;
+    const resolvedDir = isAbsolute(rawDir) ? rawDir : resolve(this.rootDir, rawDir);
+
+    if (resolve(resolvedDir) === resolve(this.rootDir)) {
+      await this.ensureRootDir();
+    }
+
+    let entries;
+    try {
+      entries = await readdir(resolvedDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    const dirs: DirectoryEntry[] = [];
+    const fileNames: string[] = [];
+
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) {
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules') {
+          continue;
+        }
+        const relPath = relativePrefix ? `${relativePrefix}/${entry.name}` : entry.name;
+        dirs.push({ name: entry.name, path: relPath, kind: 'dir' });
+      } else if (
+        entry.isFile() &&
+        entry.name.toLowerCase().endsWith('.md') &&
+        entry.name !== WORKSPACE_META_FILENAME &&
+        entry.name !== AGENDA_HISTORY_FILENAME
+      ) {
+        fileNames.push(entry.name);
+      }
+    }
+
+    const files: DirectoryEntry[] = [];
+    for (let offset = 0; offset < fileNames.length; offset += READ_CONCURRENCY) {
+      const batch = fileNames.slice(offset, offset + READ_CONCURRENCY);
+      const batchEntries = await Promise.all(
+        batch.map(async (name): Promise<DirectoryEntry> => {
+          const relPath = relativePrefix ? `${relativePrefix}/${name}` : name;
+          try {
+            const info = await stat(join(resolvedDir, name));
+            return { name, path: relPath, kind: 'file', mtimeMs: info.mtimeMs };
+          } catch {
+            return { name, path: relPath, kind: 'file', mtimeMs: 0 };
+          }
+        }),
+      );
+      files.push(...batchEntries);
+    }
+
+    return sortDirectoryEntries([...dirs, ...files]);
   }
 
   getLegacyMetaFilePath(): string {
@@ -453,14 +593,17 @@ export class FsTaskRepository implements TaskRepository {
       }
     };
 
-    if (isAbsolute(filePath)) {
-      pushWithOptionalExt(filePath);
+    const expandedPath = expandHomePath(filePath);
+    if (isAbsolute(expandedPath)) {
+      pushWithOptionalExt(expandedPath);
     } else {
       if (fromPath) {
-        const fromDir = dirname(isAbsolute(fromPath) ? fromPath : resolve(this.rootDir, fromPath));
-        pushWithOptionalExt(resolve(fromDir, filePath));
+        const fromDir = dirname(
+          isAbsolute(fromPath) ? fromPath : resolve(this.rootDir, expandHomePath(fromPath)),
+        );
+        pushWithOptionalExt(resolve(fromDir, expandedPath));
       }
-      pushWithOptionalExt(resolve(this.rootDir, filePath));
+      pushWithOptionalExt(resolve(this.rootDir, expandedPath));
     }
 
     let lastErr: unknown;

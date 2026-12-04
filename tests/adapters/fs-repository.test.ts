@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -400,5 +400,57 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     const taskFilePath = repo.getTaskFilePath(created.id);
     // Passing getTaskFilePath(id) with a relative rootDir must match parsedCache (no rootDir/rootDir double-join)
     expect(await repo.hasUnchangedCachedFiles([taskFilePath])).toBe(true);
+  });
+
+  it('recursively discovers nested .md files and lists directory entries while skipping hidden/ignored folders (132)', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    await mkdir(join(tempDir, 'exports'), { recursive: true });
+    await mkdir(join(tempDir, 'notes', 'deep'), { recursive: true });
+    await mkdir(join(tempDir, '.hidden'), { recursive: true });
+    await mkdir(join(tempDir, 'node_modules', 'pkg'), { recursive: true });
+
+    await writeFile(join(tempDir, 'root-note.md'), '# Root\n', 'utf8');
+    await writeFile(join(tempDir, 'stream-and-stones.md'), '# Meta\n', 'utf8');
+    await writeFile(join(tempDir, 'agenda-history.md'), '# History\n', 'utf8');
+    await writeFile(join(tempDir, 'exports', 'agenda-2026-12-04.md'), '# Agenda\n', 'utf8');
+    await writeFile(join(tempDir, 'notes', 'sprint.md'), '# Sprint\n', 'utf8');
+    await writeFile(join(tempDir, 'notes', 'deep', 'nested-plan.md'), '# Deep\n', 'utf8');
+    await writeFile(join(tempDir, '.hidden', 'secret.md'), '# Secret\n', 'utf8');
+    await writeFile(join(tempDir, 'node_modules', 'pkg', 'readme.md'), '# Pkg\n', 'utf8');
+
+    const recursive = await repo.listMarkdownFilesWithMeta();
+    const names = recursive.map((c) => c.name).sort();
+    expect(names).toEqual([
+      'exports/agenda-2026-12-04.md',
+      'notes/deep/nested-plan.md',
+      'notes/sprint.md',
+      'root-note.md',
+    ]);
+
+    const shallowOnly = await repo.listMarkdownFilesWithMeta({ recursive: false });
+    expect(shallowOnly.map((c) => c.name)).toEqual(['root-note.md']);
+
+    const depth1 = await repo.listMarkdownFilesWithMeta({ maxDepth: 1 });
+    expect(depth1.map((c) => c.name).sort()).toEqual([
+      'exports/agenda-2026-12-04.md',
+      'notes/sprint.md',
+      'root-note.md',
+    ]);
+
+    const rootEntries = await repo.listDirectoryEntries(tempDir);
+    expect(rootEntries.map((e) => `${e.kind}:${e.path}`)).toEqual([
+      'dir:exports',
+      'dir:notes',
+      'file:root-note.md',
+    ]);
+
+    const nestedEntries = await repo.listDirectoryEntries(join(tempDir, 'notes'), 'notes');
+    expect(nestedEntries.map((e) => `${e.kind}:${e.path}`)).toEqual([
+      'dir:notes/deep',
+      'file:notes/sprint.md',
+    ]);
+
+    // Non-existent directory returns empty array gracefully
+    expect(await repo.listDirectoryEntries(join(tempDir, 'does-not-exist'))).toEqual([]);
   });
 });

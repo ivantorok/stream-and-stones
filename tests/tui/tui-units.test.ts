@@ -20,6 +20,7 @@ import {
   clampUiSelection,
   createInitialUiState,
   getActiveLaterTaskIds,
+  resolveLoadFilePickerView,
   type InputMode,
   type TuiUiState,
 } from '../../src/tui/model.js';
@@ -68,6 +69,7 @@ describe('TUI Units & Barrel Parity', () => {
       expect(tuiBarrel.createInitialUiState).toBe(createInitialUiState);
       expect(tuiBarrel.clampUiSelection).toBe(clampUiSelection);
       expect(tuiBarrel.getActiveLaterTaskIds).toBe(getActiveLaterTaskIds);
+      expect(tuiBarrel.resolveLoadFilePickerView).toBe(resolveLoadFilePickerView);
 
       // Settings
       expect(tuiBarrel.TUI_SETTINGS_FILENAME).toBe(TUI_SETTINGS_FILENAME);
@@ -175,6 +177,69 @@ describe('TUI Units & Barrel Parity', () => {
       ui.selectedIndex = 10;
       clampUiSelection(ui, state, slots);
       expect(ui.selectedIndex).toBe(2);
+    });
+
+    it('resolveLoadFilePickerView switches cleanly between fuzzy, tree, path-prefix, and external-verbatim modes', () => {
+      const fuzzy = resolveLoadFilePickerView({
+        kind: 'load-file',
+        targetPhase: 'agenda',
+        buffer: 'spr',
+        cursor: 3,
+        candidates: ['agenda-2026-12-04.md', 'notes/sprint.md'],
+        selectedMatchIndex: 99,
+      });
+      expect(fuzzy.activeKind).toBe('fuzzy');
+      if (fuzzy.activeKind === 'fuzzy') {
+        expect(fuzzy.fuzzyMatches.map((m) => m.name)).toEqual(['notes/sprint.md']);
+        expect(fuzzy.selectedIndex).toBe(0);
+      }
+
+      const tree = resolveLoadFilePickerView({
+        kind: 'load-file',
+        targetPhase: 'triage',
+        buffer: '',
+        cursor: 0,
+        viewMode: 'tree',
+        hasParentDir: true,
+        treeChildrenByDir: {
+          '': [
+            { name: 'exports', path: 'exports', kind: 'dir' },
+            { name: 'plan.md', path: 'plan.md', kind: 'file', mtimeMs: 10 },
+          ],
+        },
+        expandedDirs: [],
+      });
+      expect(tree.activeKind).toBe('tree');
+      if (tree.activeKind === 'tree') {
+        expect(tree.treeRows.map((r) => r.label)).toEqual(['../', 'exports/', 'plan.md']);
+      }
+
+      const pathView = resolveLoadFilePickerView({
+        kind: 'load-file',
+        targetPhase: 'agenda',
+        buffer: '../proj',
+        cursor: 7,
+        pathPrefixDir: '../',
+        pathPrefixEntries: [
+          { name: 'projects', path: 'projects', kind: 'dir' },
+          { name: 'notes.md', path: 'notes.md', kind: 'file', mtimeMs: 1 },
+        ],
+      });
+      expect(pathView.activeKind).toBe('path');
+      if (pathView.activeKind === 'path') {
+        expect(pathView.pathMatches.map((m) => m.entry.name)).toEqual(['projects']);
+      }
+
+      // Explicit external path with no live pathPrefixEntries must not spuriously match workspace files
+      const externalFallback = resolveLoadFilePickerView({
+        kind: 'load-file',
+        targetPhase: 'agenda',
+        buffer: '/tmp/other/plan.md',
+        cursor: 18,
+        candidates: ['plan.md'],
+      });
+      expect(externalFallback.activeKind).toBe('fuzzy');
+      expect(externalFallback.totalCount).toBe(0);
     });
 
     it('clampUiSelection clamps laterSelectedIndex to active later task bounds', () => {

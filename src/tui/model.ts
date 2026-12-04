@@ -1,4 +1,139 @@
-import type { EngineState, GhostSlot, QuickAddPlacement, TimelineSlot } from '../core/index.js';
+import {
+  buildVisibleFileTreeRows,
+  fuzzySearchDirectoryEntries,
+  fuzzySearchMarkdownFiles,
+  splitPathPrefixQuery,
+  type DirectoryEntry,
+  type EngineState,
+  type FileTreeRow,
+  type FuzzyDirectoryEntryMatch,
+  type FuzzyMarkdownFileMatch,
+  type GhostSlot,
+  type PathPrefixQuery,
+  type QuickAddPlacement,
+  type TimelineSlot,
+} from '../core/index.js';
+
+export type LoadFilePickerMode = 'fuzzy' | 'tree';
+
+export type LoadFileInputMode = {
+  readonly kind: 'load-file';
+  readonly targetPhase: 'triage' | 'agenda';
+  readonly buffer: string;
+  readonly cursor: number;
+  readonly candidates?: readonly string[];
+  readonly selectedMatchIndex?: number;
+  readonly viewMode?: LoadFilePickerMode;
+  readonly browseDir?: string;
+  readonly browseDirLabel?: string;
+  readonly hasParentDir?: boolean;
+  readonly treeChildrenByDir?: Readonly<Record<string, readonly DirectoryEntry[]>>;
+  readonly expandedDirs?: readonly string[];
+  readonly pathPrefixDir?: string;
+  readonly pathPrefixEntries?: readonly DirectoryEntry[];
+};
+
+export type LoadFilePickerView =
+  | {
+      readonly activeKind: 'fuzzy';
+      readonly fuzzyMatches: readonly FuzzyMarkdownFileMatch[];
+      readonly totalCount: number;
+      readonly selectedIndex: number;
+    }
+  | {
+      readonly activeKind: 'tree';
+      readonly treeRows: readonly FileTreeRow[];
+      readonly totalCount: number;
+      readonly selectedIndex: number;
+    }
+  | {
+      readonly activeKind: 'path';
+      readonly pathQuery: PathPrefixQuery;
+      readonly pathMatches: readonly FuzzyDirectoryEntryMatch[];
+      readonly totalCount: number;
+      readonly selectedIndex: number;
+    };
+
+/**
+ * Single source of truth computing the active Load-File picker view (Fuzzy, Tree, or live Path-Prefix)
+ * shared by both TuiController key handling and renderTui overlay rendering.
+ */
+export function resolveLoadFilePickerView(mode: LoadFileInputMode): LoadFilePickerView {
+  const pathQuery = splitPathPrefixQuery(mode.buffer);
+  const hasLivePathEntries =
+    pathQuery !== null &&
+    mode.pathPrefixDir === pathQuery.dirPrefix &&
+    mode.pathPrefixEntries !== undefined;
+
+  if (hasLivePathEntries && pathQuery !== null) {
+    const fuzzyCheck =
+      pathQuery.isExternalOrRoot || pathQuery.nameQuery.length === 0
+        ? []
+        : fuzzySearchMarkdownFiles(mode.candidates ?? [], mode.buffer, { limit: 1 });
+    if (pathQuery.isExternalOrRoot || pathQuery.nameQuery.length === 0 || fuzzyCheck.length === 0) {
+      const pathMatches = fuzzySearchDirectoryEntries(
+        mode.pathPrefixEntries!,
+        pathQuery.nameQuery,
+        { limit: 200 },
+      );
+      const totalCount = pathMatches.length;
+      const selectedIndex =
+        totalCount === 0
+          ? 0
+          : Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, totalCount - 1));
+      return {
+        activeKind: 'path',
+        pathQuery,
+        pathMatches,
+        totalCount,
+        selectedIndex,
+      };
+    }
+  }
+
+  if (mode.viewMode === 'tree' && mode.buffer.trim().length === 0) {
+    const treeRows = buildVisibleFileTreeRows(
+      mode.treeChildrenByDir ?? {},
+      mode.expandedDirs ?? [],
+      { includeParent: Boolean(mode.hasParentDir) },
+    );
+    const totalCount = treeRows.length;
+    const selectedIndex =
+      totalCount === 0
+        ? 0
+        : Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, totalCount - 1));
+    return {
+      activeKind: 'tree',
+      treeRows,
+      totalCount,
+      selectedIndex,
+    };
+  }
+
+  // If the user explicitly typed an external/root path and live directory entries are unavailable,
+  // do not spuriously fuzzy-match workspace-local files against it.
+  if (pathQuery?.isExternalOrRoot) {
+    return {
+      activeKind: 'fuzzy',
+      fuzzyMatches: [],
+      totalCount: 0,
+      selectedIndex: 0,
+    };
+  }
+
+  const fuzzyMatches = fuzzySearchMarkdownFiles(mode.candidates ?? [], mode.buffer, { limit: 200 });
+  const totalCount = fuzzyMatches.length;
+  const selectedIndex =
+    totalCount === 0
+      ? 0
+      : Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, totalCount - 1));
+  return {
+    activeKind: 'fuzzy',
+    fuzzyMatches,
+    totalCount,
+    selectedIndex,
+  };
+}
 
 export type InputMode =
   | { readonly kind: 'none' }
@@ -32,14 +167,7 @@ export type InputMode =
     }
   | { readonly kind: 'search'; readonly buffer: string; readonly cursor: number }
   | { readonly kind: 'export-agenda'; readonly buffer: string; readonly cursor: number }
-  | {
-      readonly kind: 'load-file';
-      readonly targetPhase: 'triage' | 'agenda';
-      readonly buffer: string;
-      readonly cursor: number;
-      readonly candidates?: readonly string[];
-      readonly selectedMatchIndex?: number;
-    }
+  | LoadFileInputMode
   | {
       readonly kind: 'triage-finish';
       readonly baselineNowIds: readonly string[];

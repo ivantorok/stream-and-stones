@@ -1,6 +1,8 @@
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   ALL_CONTROL_ACTION_IDS,
+  buildVisibleFileTreeRows,
   createTranslator,
   formatActionKeyLabel,
   formatLinkFileLoadStatus,
@@ -19,7 +21,6 @@ import {
   findTimelineSearchMatches,
   formatDuration,
   formatQuickAddStatus,
-  fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
   getLiquidReorderTargetIndex,
   insertAtCursor,
@@ -32,11 +33,13 @@ import {
   resolveNextSearchMatchIndex,
   sanitizeCoreSettings,
   sortMarkdownFileCandidates,
+  splitPathPrefixQuery,
   stepCursorLeft,
   stepCursorRight,
   t,
   type ControlActionId,
   type CoreSettings,
+  type DirectoryEntry,
   type EngineState,
   type KeybindingMap,
   type MarkdownFileCandidate,
@@ -48,11 +51,13 @@ import {
   type TimeZoneId,
   type WorkflowPhase,
 } from '../core/index.js';
-import type { PersistentEngine } from '../adapters/index.js';
+import type { ListMarkdownFilesOptions, PersistentEngine } from '../adapters/index.js';
 import {
   clampUiSelection,
   createInitialUiState,
   getActiveLaterTaskIds,
+  resolveLoadFilePickerView,
+  type LoadFileInputMode,
   type TuiUiState,
 } from './model.js';
 import { floorToMinute, formatHHMM, parseDueInput } from './time.js';
@@ -71,6 +76,10 @@ export interface TuiControllerOptions {
   readonly onReadMarkdownFile?: (filePath: string) => Promise<{ resolvedPath: string; content: string }>;
   readonly onWriteMarkdownFile?: (filePath: string, content: string) => Promise<string>;
   readonly onListMarkdownFiles?: () => Promise<readonly (string | MarkdownFileCandidate)[]>;
+  readonly onListDirectoryEntries?: (
+    dirPath: string,
+    relativePrefix?: string,
+  ) => Promise<readonly DirectoryEntry[]>;
 }
 
 const TUI_NAMED_KEY_MAP: Readonly<Record<string, string>> = {
@@ -249,6 +258,10 @@ export class TuiController {
   ) => Promise<{ resolvedPath: string; content: string }>;
   private readonly onWriteMarkdownFile?: (filePath: string, content: string) => Promise<string>;
   private readonly onListMarkdownFiles?: () => Promise<readonly (string | MarkdownFileCandidate)[]>;
+  private readonly onListDirectoryEntries?: (
+    dirPath: string,
+    relativePrefix?: string,
+  ) => Promise<readonly DirectoryEntry[]>;
   private cachedTimeline: {
     readonly state: EngineState;
     readonly minuteMs: number;
@@ -279,6 +292,7 @@ export class TuiController {
     this.onReadMarkdownFile = options.onReadMarkdownFile;
     this.onWriteMarkdownFile = options.onWriteMarkdownFile;
     this.onListMarkdownFiles = options.onListMarkdownFiles;
+    this.onListDirectoryEntries = options.onListDirectoryEntries;
   }
 
   get timeOptions(): TimeFormatOptions {
@@ -493,35 +507,110 @@ export class TuiController {
     this.setStatus(t('status.clearedDone', { count: doneCount }));
   }
 
-  private async listLoadFileCandidates(): Promise<string[]> {
+  private formatBrowseDirLabel(dirPath: string): string {
+    const resolvedDir = resolve(dirPath);
+    const resolvedWs = resolve(this.ui.workspaceDir);
+    if (resolvedDir === resolvedWs) {
+      return '.';
+    }
+    const rel = relative(resolvedWs, resolvedDir).replace(/\\/g, '/');
+    if (rel.length > 0 && !rel.startsWith('../../..') && rel.length <= 40) {
+      return rel;
+    }
+    const home = homedir();
+    if (resolvedDir === home) {
+      return '~';
+    }
+    const homePrefix = home.endsWith('/') || home.endsWith('\\') ? home : `${home}/`;
+    const normalizedDir = resolvedDir.replace(/\\/g, '/');
+    const normalizedHomePrefix = homePrefix.replace(/\\/g, '/');
+    if (normalizedDir.startsWith(normalizedHomePrefix)) {
+      return `~/${normalizedDir.slice(normalizedHomePrefix.length)}`;
+    }
+    return normalizedDir;
+  }
+
+  private resolveDirectoryTarget(dirPrefix: string, browseDir: string): string {
+    const expanded =
+      dirPrefix === '~'
+        ? homedir()
+        : dirPrefix.startsWith('~/') || dirPrefix.startsWith('~\\')
+          ? join(homedir(), dirPrefix.slice(2))
+          : dirPrefix;
+    return isAbsolute(expanded) ? resolve(expanded) : resolve(browseDir, expanded);
+  }
+
+  private resolveLoadTargetPath(rawTarget: string, browseDir: string): string {
+    if (
+      rawTarget.startsWith('~') ||
+      isAbsolute(rawTarget) ||
+      resolve(browseDir) === resolve(this.ui.workspaceDir)
+    ) {
+      return rawTarget;
+    }
+    return resolve(browseDir, rawTarget);
+  }
+
+  private async listLoadFileCandidates(baseDir?: string): Promise<string[]> {
     try {
+      const isWorkspaceRoot = !baseDir || resolve(baseDir) === resolve(this.ui.workspaceDir);
       let rawEntries: readonly (string | MarkdownFileCandidate)[];
-      if (this.onListMarkdownFiles) {
+      if (this.onListMarkdownFiles && isWorkspaceRoot) {
         rawEntries = await this.onListMarkdownFiles();
       } else {
         const repo = this.engine.repository as {
-          listMarkdownFilesWithMeta?: () => Promise<readonly MarkdownFileCandidate[]>;
+          listMarkdownFilesWithMeta?: (
+            options?: ListMarkdownFilesOptions,
+          ) => Promise<readonly MarkdownFileCandidate[]>;
           listMarkdownFileNames?: () => Promise<readonly string[]>;
         };
         if (typeof repo.listMarkdownFilesWithMeta === 'function') {
-          rawEntries = await repo.listMarkdownFilesWithMeta();
-        } else if (typeof repo.listMarkdownFileNames === 'function') {
+          rawEntries = await repo.listMarkdownFilesWithMeta(baseDir ? { baseDir } : undefined);
+        } else if (isWorkspaceRoot && typeof repo.listMarkdownFileNames === 'function') {
           rawEntries = await repo.listMarkdownFileNames();
         } else {
           return [];
         }
       }
-      const normalized: MarkdownFileCandidate[] = rawEntries
-        .map((entry) => (typeof entry === 'string' ? { name: entry } : entry))
-        .filter((entry) => entry.name !== 'agenda-history.md');
+      const normalized: MarkdownFileCandidate[] = rawEntries.map((entry) =>
+        typeof entry === 'string' ? { name: entry } : entry,
+      );
       return sortMarkdownFileCandidates(normalized).map((c) => c.name);
     } catch {
       return [];
     }
   }
 
+  private async listDirectoryEntries(
+    dirPath: string,
+    relativePrefix = '',
+  ): Promise<DirectoryEntry[]> {
+    try {
+      if (this.onListDirectoryEntries) {
+        return [...(await this.onListDirectoryEntries(dirPath, relativePrefix))];
+      }
+      const repo = this.engine.repository as {
+        listDirectoryEntries?: (
+          targetDir?: string,
+          relativePrefix?: string,
+        ) => Promise<readonly DirectoryEntry[]>;
+      };
+      if (typeof repo.listDirectoryEntries === 'function') {
+        return [...(await repo.listDirectoryEntries(dirPath, relativePrefix))];
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  }
+
   private async openLoadFilePrompt(targetPhase: 'triage' | 'agenda'): Promise<void> {
-    const candidates = await this.listLoadFileCandidates();
+    const browseDir = resolve(this.ui.workspaceDir);
+    const hasParentDir = dirname(browseDir) !== browseDir;
+    const [candidates, rootEntries] = await Promise.all([
+      this.listLoadFileCandidates(browseDir),
+      this.listDirectoryEntries(browseDir, ''),
+    ]);
     this.ui.inputMode = {
       kind: 'load-file',
       targetPhase,
@@ -529,7 +618,136 @@ export class TuiController {
       cursor: 0,
       candidates,
       selectedMatchIndex: 0,
+      viewMode: 'fuzzy',
+      browseDir,
+      browseDirLabel: this.formatBrowseDirLabel(browseDir),
+      hasParentDir,
+      treeChildrenByDir: { '': rootEntries },
+      expandedDirs: [],
     };
+  }
+
+  private async navigateLoadFileBrowseDir(
+    mode: LoadFileInputMode,
+    nextDir: string,
+  ): Promise<void> {
+    const browseDir = resolve(nextDir);
+    const hasParentDir = dirname(browseDir) !== browseDir;
+    const [candidates, rootEntries] = await Promise.all([
+      this.listLoadFileCandidates(browseDir),
+      this.listDirectoryEntries(browseDir, ''),
+    ]);
+    this.ui.inputMode = {
+      ...mode,
+      buffer: '',
+      cursor: 0,
+      candidates,
+      selectedMatchIndex: 0,
+      browseDir,
+      browseDirLabel: this.formatBrowseDirLabel(browseDir),
+      hasParentDir,
+      treeChildrenByDir: { '': rootEntries },
+      expandedDirs: [],
+      pathPrefixDir: undefined,
+      pathPrefixEntries: undefined,
+    };
+  }
+
+  private async syncLoadFilePathPrefix(mode: LoadFileInputMode): Promise<LoadFileInputMode> {
+    const pathQuery = splitPathPrefixQuery(mode.buffer);
+    if (!pathQuery) {
+      if (mode.pathPrefixDir !== undefined || mode.pathPrefixEntries !== undefined) {
+        return {
+          ...mode,
+          pathPrefixDir: undefined,
+          pathPrefixEntries: undefined,
+        };
+      }
+      return mode;
+    }
+    if (mode.pathPrefixDir === pathQuery.dirPrefix && mode.pathPrefixEntries !== undefined) {
+      return mode;
+    }
+    const browseDir = mode.browseDir ?? resolve(this.ui.workspaceDir);
+    const targetDir = this.resolveDirectoryTarget(pathQuery.dirPrefix, browseDir);
+    const entries = await this.listDirectoryEntries(targetDir, '');
+    return {
+      ...mode,
+      pathPrefixDir: pathQuery.dirPrefix,
+      pathPrefixEntries: entries,
+    };
+  }
+
+  private async toggleTreeFolderExpanded(
+    mode: LoadFileInputMode,
+    dirRelPath: string,
+    forceExpand?: boolean,
+  ): Promise<LoadFileInputMode> {
+    const currentExpanded = mode.expandedDirs ?? [];
+    const isExpanded = currentExpanded.includes(dirRelPath);
+    if (isExpanded && !forceExpand) {
+      const nextExpanded = currentExpanded.filter(
+        (p) => p !== dirRelPath && !p.startsWith(`${dirRelPath}/`),
+      );
+      return { ...mode, expandedDirs: nextExpanded };
+    }
+    if (isExpanded && forceExpand) {
+      return mode;
+    }
+    const browseDir = mode.browseDir ?? resolve(this.ui.workspaceDir);
+    const existingChildren = mode.treeChildrenByDir ?? {};
+    let nextChildren = existingChildren;
+    if (!existingChildren[dirRelPath]) {
+      const loaded = await this.listDirectoryEntries(join(browseDir, dirRelPath), dirRelPath);
+      nextChildren = { ...existingChildren, [dirRelPath]: loaded };
+    }
+    return {
+      ...mode,
+      treeChildrenByDir: nextChildren,
+      expandedDirs: [...currentExpanded, dirRelPath],
+    };
+  }
+
+  private async executeLoadMarkdownFile(
+    targetPhase: 'triage' | 'agenda',
+    readPath: string,
+    displayLabel: string,
+  ): Promise<void> {
+    const { resolvedPath, content } = await this.readMarkdownFile(readPath);
+    const baselineNowIds = targetPhase === 'agenda' ? [...this.engine.state.nowOrder] : [];
+    const shouldPromptReplaceOrAppend =
+      targetPhase === 'agenda' && baselineNowIds.length > 0;
+    const result = await this.engine.loadFromLinkFile(
+      content,
+      targetPhase,
+      {
+        sourcePath: resolvedPath,
+        ...(shouldPromptReplaceOrAppend ? { mode: 'append' as const } : {}),
+      },
+      undefined,
+      this.nowFn(),
+    );
+    if (result.applied !== false) {
+      this.ui.subAgendaStack.length = 0;
+      this.ui.showLater = false;
+      this.ui.searchQuery = '';
+      this.ui.selectedIndex = 0;
+      this.triageBaselineNowIds = null;
+      const appliedIds = result.appliedTaskIds ?? [];
+      if (shouldPromptReplaceOrAppend && appliedIds.length > 0) {
+        this.ui.inputMode = {
+          kind: 'triage-finish',
+          baselineNowIds,
+          newNowIds: [...appliedIds],
+          sourceLabel: result.sourceTitle ?? displayLabel,
+        };
+      }
+    }
+    const status = formatLinkFileLoadStatus(result, {
+      source: result.sourceTitle ?? displayLabel,
+      phase: targetPhase === 'triage' ? 'Triage' : 'Agenda',
+    });
+    this.setStatus(status.message, status.level === 'warning' ? 'error' : 'info');
   }
 
   private async openTaskInEditor(taskId: string): Promise<void> {
@@ -1026,33 +1244,163 @@ export class TuiController {
     }
 
     if (mode.kind === 'load-file') {
-      const matches = fuzzySearchMarkdownFiles(mode.candidates ?? [], mode.buffer, { limit: 20 });
-      if (key.name === 'down' || (key.ctrl && (key.name === 'n' || key.sequence === '\x0e'))) {
-        const maxIdx = Math.max(0, matches.length - 1);
-        const currentIdx = mode.selectedMatchIndex ?? 0;
+      const browseDir = mode.browseDir ?? resolve(this.ui.workspaceDir);
+      // Ctrl+t toggles between Fuzzy search list and expandable Tree folder browser
+      if (key.ctrl && (key.name === 't' || key.sequence === '\x14')) {
+        const nextViewMode = mode.viewMode === 'tree' ? 'fuzzy' : 'tree';
+        let treeChildrenByDir = mode.treeChildrenByDir;
+        if (nextViewMode === 'tree' && !treeChildrenByDir?.['']) {
+          const rootEntries = await this.listDirectoryEntries(browseDir, '');
+          treeChildrenByDir = { ...(treeChildrenByDir ?? {}), '': rootEntries };
+        }
         this.ui.inputMode = {
           ...mode,
-          selectedMatchIndex: Math.min(maxIdx, currentIdx + 1),
+          viewMode: nextViewMode,
+          ...(nextViewMode === 'tree'
+            ? {
+                buffer: '',
+                cursor: 0,
+                pathPrefixDir: undefined,
+                pathPrefixEntries: undefined,
+              }
+            : {}),
+          treeChildrenByDir,
+          selectedMatchIndex: 0,
+        };
+        return 'continue';
+      }
+
+      const view = resolveLoadFilePickerView(mode);
+      const maxIdx = Math.max(0, view.totalCount - 1);
+
+      if (key.name === 'down' || (key.ctrl && (key.name === 'n' || key.sequence === '\x0e'))) {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.min(maxIdx, view.selectedIndex + 1),
         };
         return 'continue';
       }
       if (key.name === 'up' || (key.ctrl && (key.name === 'p' || key.sequence === '\x10'))) {
-        const currentIdx = mode.selectedMatchIndex ?? 0;
         this.ui.inputMode = {
           ...mode,
-          selectedMatchIndex: Math.max(0, currentIdx - 1),
+          selectedMatchIndex: Math.max(0, view.selectedIndex - 1),
         };
         return 'continue';
       }
-      if (key.name === 'tab' && !key.shift && matches.length > 0) {
-        const idx = Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, matches.length - 1));
-        const chosen = matches[idx]!.name;
+      if (key.name === 'pagedown') {
         this.ui.inputMode = {
           ...mode,
-          buffer: chosen,
-          cursor: chosen.length,
-          selectedMatchIndex: 0,
+          selectedMatchIndex: Math.min(maxIdx, view.selectedIndex + HALF_PAGE_STEP),
         };
+        return 'continue';
+      }
+      if (key.name === 'pageup') {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.max(0, view.selectedIndex - HALF_PAGE_STEP),
+        };
+        return 'continue';
+      }
+      if (mode.buffer.length === 0 && key.name === 'home') {
+        this.ui.inputMode = { ...mode, selectedMatchIndex: 0 };
+        return 'continue';
+      }
+      if (mode.buffer.length === 0 && key.name === 'end') {
+        this.ui.inputMode = { ...mode, selectedMatchIndex: maxIdx };
+        return 'continue';
+      }
+
+      // Tree-mode keyboard-first folder controls when prompt buffer is empty
+      if (view.activeKind === 'tree') {
+        const selectedRow = view.treeRows[view.selectedIndex];
+        if (key.name === 'right' && !key.ctrl && !key.meta && selectedRow) {
+          if (selectedRow.kind === 'parent') {
+            await this.navigateLoadFileBrowseDir(mode, dirname(browseDir));
+            return 'continue';
+          }
+          if (selectedRow.kind === 'dir') {
+            if (!selectedRow.expanded) {
+              this.ui.inputMode = await this.toggleTreeFolderExpanded(mode, selectedRow.path, true);
+              return 'continue';
+            }
+            const nextRow = view.treeRows[view.selectedIndex + 1];
+            if (nextRow && nextRow.depth > selectedRow.depth) {
+              this.ui.inputMode = { ...mode, selectedMatchIndex: view.selectedIndex + 1 };
+              return 'continue';
+            }
+            await this.navigateLoadFileBrowseDir(mode, join(browseDir, selectedRow.path));
+            return 'continue';
+          }
+        }
+        if (key.name === 'left' && !key.ctrl && !key.meta) {
+          if (selectedRow?.kind === 'dir' && selectedRow.expanded) {
+            this.ui.inputMode = await this.toggleTreeFolderExpanded(mode, selectedRow.path, false);
+            return 'continue';
+          }
+          if (selectedRow && selectedRow.depth > 0) {
+            const parentRel = selectedRow.path.includes('/')
+              ? selectedRow.path.slice(0, selectedRow.path.lastIndexOf('/'))
+              : '';
+            if (parentRel) {
+              const collapsed = await this.toggleTreeFolderExpanded(mode, parentRel, false);
+              const nextRows = buildVisibleFileTreeRows(
+                collapsed.treeChildrenByDir ?? {},
+                collapsed.expandedDirs ?? [],
+                { includeParent: Boolean(collapsed.hasParentDir) },
+              );
+              const parentIdx = nextRows.findIndex(
+                (r) => r.kind === 'dir' && r.path === parentRel,
+              );
+              this.ui.inputMode = {
+                ...collapsed,
+                selectedMatchIndex: parentIdx !== -1 ? parentIdx : 0,
+              };
+              return 'continue';
+            }
+          }
+          if (mode.hasParentDir) {
+            await this.navigateLoadFileBrowseDir(mode, dirname(browseDir));
+            return 'continue';
+          }
+        }
+        if ((key.name === 'backspace' || (key.ctrl && key.name === 'h')) && mode.hasParentDir) {
+          await this.navigateLoadFileBrowseDir(mode, dirname(browseDir));
+          return 'continue';
+        }
+      }
+
+      if (key.name === 'tab' && !key.shift && view.totalCount > 0) {
+        let filled: string | null = null;
+        if (view.activeKind === 'tree') {
+          const row = view.treeRows[view.selectedIndex];
+          if (row) {
+            filled =
+              row.kind === 'parent'
+                ? '../'
+                : row.kind === 'dir'
+                  ? `${row.path}/`
+                  : row.path;
+          }
+        } else if (view.activeKind === 'path') {
+          const chosen = view.pathMatches[view.selectedIndex];
+          if (chosen) {
+            filled = `${view.pathQuery.dirPrefix}${chosen.entry.name}${chosen.entry.kind === 'dir' ? '/' : ''}`;
+          }
+        } else {
+          const chosen = view.fuzzyMatches[view.selectedIndex];
+          if (chosen) {
+            filled = chosen.name;
+          }
+        }
+        if (filled !== null) {
+          const updated: LoadFileInputMode = {
+            ...mode,
+            buffer: filled,
+            cursor: filled.length,
+            selectedMatchIndex: 0,
+          };
+          this.ui.inputMode = await this.syncLoadFilePathPrefix(updated);
+        }
         return 'continue';
       }
     }
@@ -1224,58 +1572,57 @@ export class TuiController {
             t('status.exportedAgenda', { count: taskCount, path: writtenPath }),
           );
         } else if (mode.kind === 'load-file') {
-          const fileMatches = fuzzySearchMarkdownFiles(mode.candidates ?? [], value, { limit: 20 });
-          const selectedIdx = Math.max(
-            0,
-            Math.min(mode.selectedMatchIndex ?? 0, Math.max(0, fileMatches.length - 1)),
-          );
-          const chosenMatch = fileMatches[selectedIdx];
-          const isExplicitPath = value.includes('/') || value.includes('\\');
-          const targetFile =
-            isExplicitPath || (value.length > 0 && !chosenMatch)
-              ? value
-              : (chosenMatch?.name ?? value);
+          const browseDir = mode.browseDir ?? resolve(this.ui.workspaceDir);
+          const view = resolveLoadFilePickerView(mode);
 
-          if (targetFile.length === 0) {
-            this.setStatus('File path cannot be empty.', 'error');
-            return 'continue';
-          }
-          const { resolvedPath, content } = await this.readMarkdownFile(targetFile);
-          const baselineNowIds =
-            mode.targetPhase === 'agenda' ? [...this.engine.state.nowOrder] : [];
-          const shouldPromptReplaceOrAppend =
-            mode.targetPhase === 'agenda' && baselineNowIds.length > 0;
-          const result = await this.engine.loadFromLinkFile(
-            content,
-            mode.targetPhase,
-            {
-              sourcePath: resolvedPath,
-              ...(shouldPromptReplaceOrAppend ? { mode: 'append' as const } : {}),
-            },
-            undefined,
-            this.nowFn(),
-          );
-          if (result.applied !== false) {
-            this.ui.subAgendaStack.length = 0;
-            this.ui.showLater = false;
-            this.ui.searchQuery = '';
-            this.ui.selectedIndex = 0;
-            this.triageBaselineNowIds = null;
-            const appliedIds = result.appliedTaskIds ?? [];
-            if (shouldPromptReplaceOrAppend && appliedIds.length > 0) {
-              this.ui.inputMode = {
-                kind: 'triage-finish',
-                baselineNowIds,
-                newNowIds: [...appliedIds],
-                sourceLabel: result.sourceTitle ?? targetFile,
-              };
+          if (view.activeKind === 'tree') {
+            const row = view.treeRows[view.selectedIndex];
+            if (!row) {
+              this.setStatus('No file selected.', 'error');
+              return 'continue';
             }
+            if (row.kind === 'parent') {
+              await this.navigateLoadFileBrowseDir(mode, dirname(browseDir));
+              return 'continue';
+            }
+            if (row.kind === 'dir') {
+              this.ui.inputMode = await this.toggleTreeFolderExpanded(mode, row.path);
+              return 'continue';
+            }
+            const readPath = this.resolveLoadTargetPath(row.path, browseDir);
+            await this.executeLoadMarkdownFile(mode.targetPhase, readPath, row.path);
+          } else if (view.activeKind === 'path') {
+            const chosen = view.pathMatches[view.selectedIndex];
+            if (chosen && chosen.entry.kind === 'dir') {
+              const nextBuf = `${view.pathQuery.dirPrefix}${chosen.entry.name}/`;
+              const updated: LoadFileInputMode = {
+                ...mode,
+                buffer: nextBuf,
+                cursor: nextBuf.length,
+                selectedMatchIndex: 0,
+              };
+              this.ui.inputMode = await this.syncLoadFilePathPrefix(updated);
+              return 'continue';
+            }
+            const rawTarget = chosen
+              ? `${view.pathQuery.dirPrefix}${chosen.entry.name}`
+              : value;
+            if (rawTarget.length === 0) {
+              this.setStatus('File path cannot be empty.', 'error');
+              return 'continue';
+            }
+            const readPath = this.resolveLoadTargetPath(rawTarget, browseDir);
+            await this.executeLoadMarkdownFile(mode.targetPhase, readPath, rawTarget);
+          } else {
+            const chosenMatch = view.fuzzyMatches[view.selectedIndex];
+            const targetFile = chosenMatch?.name ?? value;
+            if (targetFile.length === 0) {
+              this.setStatus('File path cannot be empty.', 'error');
+              return 'continue';
+            }
+            const readPath = this.resolveLoadTargetPath(targetFile, browseDir);
+            await this.executeLoadMarkdownFile(mode.targetPhase, readPath, targetFile);
           }
-          const status = formatLinkFileLoadStatus(result, {
-            source: result.sourceTitle ?? targetFile,
-            phase: mode.targetPhase === 'triage' ? 'Triage' : 'Agenda',
-          });
-          this.setStatus(status.message, status.level === 'warning' ? 'error' : 'info');
         }
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : String(err), 'error');
@@ -1285,7 +1632,18 @@ export class TuiController {
 
     const edited = applyTextEditKey(mode.buffer, mode.cursor, key);
     if (edited) {
-      if (mode.kind === 'append' || mode.kind === 'load-file') {
+      if (mode.kind === 'load-file') {
+        const textChanged = edited.text !== mode.buffer;
+        const nextMode: LoadFileInputMode = {
+          ...mode,
+          buffer: edited.text,
+          cursor: edited.cursor,
+          selectedMatchIndex: textChanged ? 0 : (mode.selectedMatchIndex ?? 0),
+        };
+        this.ui.inputMode = textChanged
+          ? await this.syncLoadFilePathPrefix(nextMode)
+          : nextMode;
+      } else if (mode.kind === 'append') {
         const textChanged = edited.text !== mode.buffer;
         this.ui.inputMode = {
           ...mode,

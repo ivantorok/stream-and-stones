@@ -16,7 +16,11 @@ export {
   clampUiSelection,
   createInitialUiState,
   getActiveLaterTaskIds,
+  resolveLoadFilePickerView,
   type InputMode,
+  type LoadFileInputMode,
+  type LoadFilePickerMode,
+  type LoadFilePickerView,
   type TuiUiState,
 } from './model.js';
 export { renderTui, stripAnsi, type Viewport } from './render.js';

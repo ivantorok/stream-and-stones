@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AGENDA_HISTORY_FILENAME,
+  buildVisibleFileTreeRows,
   CoreStateMachine,
   fuzzyScore,
+  fuzzySearchDirectoryEntries,
   fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
+  sortDirectoryEntries,
   sortMarkdownFileCandidates,
+  splitPathPrefixQuery,
+  type DirectoryEntry,
   type EngineState,
   type TaskNode,
 } from '../../src/core/index.js';
@@ -203,5 +209,97 @@ describe('Re-add existing tasks (src/core/state.ts)', () => {
     expect(fuzzySearchMarkdownFiles(names, '28')[0]?.name).toBe('agenda-2026-11-28.md');
     expect(fuzzySearchMarkdownFiles(names, 'spr')[0]?.name).toBe('sprint-plan.md');
     expect(fuzzySearchMarkdownFiles(names, 'zzz')).toEqual([]);
+  });
+
+  it('excludes agenda-history.md and supports directory tree sorting, flattening, and path-prefix queries (132)', () => {
+    const filtered = sortMarkdownFileCandidates([
+      { name: AGENDA_HISTORY_FILENAME, mtimeMs: 9999 },
+      { name: 'exports/agenda-2026-12-04.md', mtimeMs: 500 },
+      { name: 'notes/plan.md', mtimeMs: 800 },
+    ]);
+    expect(filtered.map((c) => c.name)).toEqual([
+      'exports/agenda-2026-12-04.md',
+      'notes/plan.md',
+    ]);
+
+    const rawEntries: DirectoryEntry[] = [
+      { name: '.git', path: '.git', kind: 'dir' },
+      { name: 'node_modules', path: 'node_modules', kind: 'dir' },
+      { name: 'zebra', path: 'zebra', kind: 'dir' },
+      { name: 'alpha', path: 'alpha', kind: 'dir' },
+      { name: 'readme.txt', path: 'readme.txt', kind: 'file', mtimeMs: 999 },
+      { name: 'stream-and-stones.md', path: 'stream-and-stones.md', kind: 'file', mtimeMs: 999 },
+      { name: AGENDA_HISTORY_FILENAME, path: AGENDA_HISTORY_FILENAME, kind: 'file', mtimeMs: 999 },
+      { name: 'notes.md', path: 'notes.md', kind: 'file', mtimeMs: 300 },
+      { name: 'agenda-2026-12-01.md', path: 'agenda-2026-12-01.md', kind: 'file', mtimeMs: 100 },
+      { name: 'agenda-2026-12-04.md', path: 'agenda-2026-12-04.md', kind: 'file', mtimeMs: 200 },
+    ];
+    const sorted = sortDirectoryEntries(rawEntries);
+    expect(sorted.map((e) => `${e.kind}:${e.name}`)).toEqual([
+      'dir:alpha',
+      'dir:zebra',
+      'file:agenda-2026-12-04.md',
+      'file:agenda-2026-12-01.md',
+      'file:notes.md',
+    ]);
+
+    const treeRows = buildVisibleFileTreeRows(
+      {
+        '': sorted,
+        alpha: [
+          { name: 'nested', path: 'alpha/nested', kind: 'dir' },
+          { name: 'launch.md', path: 'alpha/launch.md', kind: 'file', mtimeMs: 50 },
+        ],
+        'alpha/nested': [
+          { name: 'agenda-sub.md', path: 'alpha/nested/agenda-sub.md', kind: 'file', mtimeMs: 90 },
+        ],
+      },
+      ['alpha', 'alpha/nested'],
+      { includeParent: true },
+    );
+    expect(treeRows.map((r) => `${r.depth}:${r.kind}:${r.label}`)).toEqual([
+      '0:parent:../',
+      '0:dir:alpha/',
+      '1:dir:nested/',
+      '2:file:agenda-sub.md',
+      '1:file:launch.md',
+      '0:dir:zebra/',
+      '0:file:agenda-2026-12-04.md',
+      '0:file:agenda-2026-12-01.md',
+      '0:file:notes.md',
+    ]);
+    expect(treeRows[3]?.isAgendaExport).toBe(true);
+
+    const dirFuzzy = fuzzySearchDirectoryEntries(sorted, 'zeb');
+    expect(dirFuzzy.map((m) => m.entry.name)).toEqual(['zebra']);
+    const fileFuzzy = fuzzySearchDirectoryEntries(sorted, 'not');
+    expect(fileFuzzy.map((m) => m.entry.name)).toEqual(['notes.md']);
+
+    expect(splitPathPrefixQuery('sprint')).toBeNull();
+    expect(splitPathPrefixQuery('exports/ag')).toEqual({
+      dirPrefix: 'exports/',
+      nameQuery: 'ag',
+      isExternalOrRoot: false,
+    });
+    expect(splitPathPrefixQuery('../notes/spr')).toEqual({
+      dirPrefix: '../notes/',
+      nameQuery: 'spr',
+      isExternalOrRoot: true,
+    });
+    expect(splitPathPrefixQuery('~/vault/')).toEqual({
+      dirPrefix: '~/vault/',
+      nameQuery: '',
+      isExternalOrRoot: true,
+    });
+    expect(splitPathPrefixQuery('/tmp/plan.md')).toEqual({
+      dirPrefix: '/tmp/',
+      nameQuery: 'plan.md',
+      isExternalOrRoot: true,
+    });
+    expect(splitPathPrefixQuery('C:\\notes\\a')).toEqual({
+      dirPrefix: 'C:/notes/',
+      nameQuery: 'a',
+      isExternalOrRoot: true,
+    });
   });
 });
