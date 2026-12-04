@@ -648,7 +648,7 @@ export class PersistentEngine {
   async reorderSubtaskInParent(
     parentTaskId: string,
     taskId: string,
-    delta: -1 | 1,
+    delta: number,
     onMutated?: (state: EngineState) => void,
   ): Promise<EngineState> {
     return this.run(

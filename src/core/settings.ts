@@ -21,6 +21,7 @@ export type ControlActionId =
   | 'agenda.export'
   | 'agenda.clearDone'
   | 'agenda.toggleHideDone'
+  | 'agenda.toggleArrangeMode'
   | 'agenda.remove'
   | 'agenda.loadFile'
   | 'triage.loadFile'
@@ -71,6 +72,7 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
   'agenda.export': ['E'],
   'agenda.clearDone': ['X'],
   'agenda.toggleHideDone': ['H'],
+  'agenda.toggleArrangeMode': ['M'],
   'agenda.remove': ['D', 'Delete'],
   'agenda.loadFile': ['f'],
   'triage.loadFile': ['F'],

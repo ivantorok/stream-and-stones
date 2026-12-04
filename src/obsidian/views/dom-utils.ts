@@ -75,6 +75,8 @@ export interface RendererDomRefs {
   lastRenderedSubAgendaParentId: string | null;
   lastRenderedLaterOpen: boolean;
   lastRenderedHelpOpen: boolean;
+  lastRenderedArrangeMode: boolean;
+  lastRenderedHideDone: boolean;
   lastRenderedPendingTriagePrompt: PendingTriagePrompt | null;
   lastRenderedStatusMessage: string | null;
   lastRenderedStatusTone: 'info' | 'error';
@@ -111,6 +113,8 @@ export function createEmptyDomRefs(): RendererDomRefs {
     lastRenderedSubAgendaParentId: null,
     lastRenderedLaterOpen: false,
     lastRenderedHelpOpen: false,
+    lastRenderedArrangeMode: false,
+    lastRenderedHideDone: false,
     lastRenderedPendingTriagePrompt: null,
     lastRenderedStatusMessage: null,
     lastRenderedStatusTone: 'info',

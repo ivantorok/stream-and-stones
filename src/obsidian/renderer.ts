@@ -979,6 +979,16 @@ export class StreamAndStonesViewRenderer {
           this.viewModel.toggleHideDone();
         },
       },
+      {
+        id: 'toggle-arrange-mode',
+        label: this.viewModel.getSnapshot().arrangeMode ? 'Exit Arrange mode' : 'Arrange mode (drag & drop)',
+        icon: 'grip-vertical',
+        action: () => {
+          this.clearInlineEditors();
+          this.pendingFocusTarget = 'root';
+          this.viewModel.toggleArrangeMode();
+        },
+      },
       ...(this.onLoadFile && !this.viewModel.activeSubAgendaParentId
         ? [
             {
@@ -1077,13 +1087,17 @@ export class StreamAndStonesViewRenderer {
     }
 
     const engineState = this.viewModel.engine.state;
-    const sameChrome =
-      !forceRebuild &&
+    const sameScrollContext =
       this.dom.rootEl !== null &&
       snapshot.phase === this.dom.lastRenderedPhase &&
       snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId &&
-      this.laterDrawerOpen === this.dom.lastRenderedLaterOpen &&
+      this.laterDrawerOpen === this.dom.lastRenderedLaterOpen;
+    const sameChrome =
+      !forceRebuild &&
+      sameScrollContext &&
       this.helpOpen === this.dom.lastRenderedHelpOpen &&
+      snapshot.arrangeMode === this.dom.lastRenderedArrangeMode &&
+      snapshot.hideDone === this.dom.lastRenderedHideDone &&
       arePendingTriagePromptsEqual(
         this.dom.lastRenderedPendingTriagePrompt,
         snapshot.pendingTriagePrompt,
@@ -1298,7 +1312,7 @@ export class StreamAndStonesViewRenderer {
 
     const wasLaterOpen = this.dom.lastRenderedLaterOpen;
     const prevBodyScrollTop =
-      sameChrome && this.dom.bodyEl && typeof this.dom.bodyEl.scrollTop === 'number'
+      sameScrollContext && this.dom.bodyEl && typeof this.dom.bodyEl.scrollTop === 'number'
         ? this.dom.bodyEl.scrollTop
         : null;
     this.resetDomRefs();
@@ -1376,6 +1390,8 @@ export class StreamAndStonesViewRenderer {
     this.dom.lastRenderedSubAgendaParentId = snapshot.activeSubAgendaParentId;
     this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
     this.dom.lastRenderedHelpOpen = this.helpOpen;
+    this.dom.lastRenderedArrangeMode = snapshot.arrangeMode;
+    this.dom.lastRenderedHideDone = snapshot.hideDone;
     this.dom.lastRenderedPendingTriagePrompt = snapshot.pendingTriagePrompt;
     this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
     this.dom.lastRenderedStatusTone = snapshot.statusTone;

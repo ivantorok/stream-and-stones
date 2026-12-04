@@ -940,7 +940,7 @@ function renderHelpOverlay(
       `${k('task.openSubAgenda', 2)}  ${k('subAgenda.back')}    Sub-agenda / Back`,
       `${k('ghost.materialize', 2)}   Fill Ghost / Open`,
       `${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')}   Done / Clear / Remove`,
-      `${k('agenda.toggleHideDone')}           Hide / show completed`,
+      `${k('agenda.toggleHideDone')} / ${k('agenda.toggleArrangeMode')}       Hide done / Arrange mode`,
       `${k('task.defer')} / ${k('task.promote')}       Defer / Promote`,
       `${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}   Export / Load file`,
     ];
@@ -996,6 +996,7 @@ function renderHelpOverlay(
       `${padKey(`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`)}Open task as sub-agenda / Return to parent agenda`,
       `${padKey(k('ghost.materialize', 2))}Materialize Ghost (or open/inspect task)`,
       `${padKey(`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')} / ${k('task.defer')}`)}Toggle done / Clear done / Remove from Agenda / Defer (${k('task.promote')}: promote in Later)`,
+      `${padKey(`${k('agenda.toggleHideDone')} / ${k('agenda.toggleArrangeMode')}`)}Hide/show completed / Toggle Arrange mode`,
       `${padKey(`${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}`)}Export Agenda (.md) / Load file → Agenda or Triage`,
       '',
       `${ANSI.gray}Press Esc, ${k('overlay.help')}, or ${k('app.quit')} to close help.${ANSI.reset}`,
@@ -1307,6 +1308,8 @@ function renderFooter(
         selected?.kind === 'ghost' ? k('ghost.materialize') : k('task.openEdit');
       const openOrFillLabel = selected?.kind === 'ghost' ? 'fill' : 'open';
       hints = `/${ui.searchQuery} · ${k('view.searchNext')}/${k('view.searchPrev')}: match · Esc: clear · ${openOrFillKey}: ${openOrFillLabel} · ${k('overlay.help')}: keys`;
+    } else if (ui.arrangeMode) {
+      hints = `[ARRANGE] ${navPair}: move task · ${k('agenda.toggleArrangeMode')}/Esc: done · ${k('history.undo')}: undo`;
     } else if (selected?.kind === 'ghost') {
       hints = `${k('ghost.materialize', 2)}: fill gap · ${navPair}: nav · ${k('view.search')}: find · ${k('task.quickAdd')}: add · ${k('history.undo')}: undo · ${k('overlay.help')}: keys · ${k('app.quit')}: quit`;
     } else if (selected?.kind === 'task' && selected.anchored) {

@@ -1944,99 +1944,115 @@ export class CoreStateMachine {
   }
 
   /**
-   * Reorders a liquid subtask up (-1) or down (+1) among a parent task's direct liquid subtasks,
-   * updating both `parent.links` and the parent's Markdown wikilink order.
+   * Reorders a liquid subtask up (negative `delta`) or down (positive `delta`) among a parent
+   * task's direct subtasks in a single atomic commit, updating both `parent.links` and the
+   * parent's Markdown wikilink order.
    */
   reorderSubtaskInParent(
     parentTaskId: string,
     taskId: string,
-    delta: -1 | 1,
+    delta: number,
   ): EngineState {
     const parent = this.current.tasks[parentTaskId];
     if (!parent) {
       throw new Error(`Parent task "${parentTaskId}" not found.`);
     }
     const target = this.current.tasks[taskId];
-    if (!target || target.anchored) {
+    const totalSteps = Math.abs(Math.trunc(delta));
+    if (!target || target.anchored || totalSteps === 0) {
       return this.current;
     }
 
+    const stepDir: -1 | 1 = delta < 0 ? -1 : 1;
     const allTasks = Object.values(this.current.tasks);
     const allTasksMap = toTaskMap(allTasks);
-    const directIds = getDirectLinkedTaskIds(parent, allTasks, { includeDone: true });
-    const currentPos = directIds.indexOf(taskId);
-    if (currentPos === -1) {
-      return this.current;
-    }
-    const nextPos = currentPos + delta;
-    if (nextPos < 0 || nextPos >= directIds.length) {
-      return this.current;
-    }
-    const swapWithId = directIds[nextPos]!;
-
     const updatedParent = cloneTaskNode(parent);
-    const nextBody = swapLinkedLinesInBody(updatedParent.body, taskId, swapWithId, allTasksMap);
-    if (nextBody !== undefined && nextBody !== updatedParent.body) {
-      updatedParent.body = nextBody;
-      updatedParent.links = mergeParentBodyAndHeadLinks(
-        extractWikilinks(nextBody),
-        updatedParent.links,
-        allTasksMap,
-        new Set([parentTaskId]),
-      );
-    } else {
-      // Check if one task is in body and the other is head-only: since `getDirectLinkedTaskIds`
-      // always orders body links ahead of head-only links, materialize the head-only link into
-      // the body at the swapped position so the reorder takes effect immediately.
-      const bodyLinkIds = new Set(
-        updatedParent.body
-          ? extractWikilinks(updatedParent.body)
-              .map((l) => resolveLinkedTask(l, allTasksMap)?.id)
-              .filter((id): id is string => Boolean(id))
-          : [],
-      );
-      const taskInBody = bodyLinkIds.has(taskId);
-      const swapInBody = bodyLinkIds.has(swapWithId);
+    let changed = false;
 
-      if (taskInBody !== swapInBody) {
-        const headOnlyId = taskInBody ? swapWithId : taskId;
-        const bodyAnchorId = taskInBody ? taskId : swapWithId;
-        const headOnlyTask = this.current.tasks[headOnlyId];
-        if (headOnlyTask) {
-          // If moving the head-only task UP (`delta < 0`), place it before the body anchor;
-          // if moving the body task DOWN (`delta > 0`), place the head-only task before it too.
-          const placeBefore =
-            (headOnlyId === taskId && delta < 0) || (bodyAnchorId === taskId && delta > 0);
-          updatedParent.body = insertWikilinkLineIntoBody(
-            updatedParent.body,
-            updatedParent.title,
-            headOnlyTask.id,
-            headOnlyTask.title,
-            allTasksMap,
-            placeBefore ? { beforeTaskId: bodyAnchorId } : { afterTaskId: bodyAnchorId },
-            headOnlyTask.status,
-          );
-          updatedParent.links = mergeParentBodyAndHeadLinks(
-            extractWikilinks(updatedParent.body),
-            updatedParent.links,
-            allTasksMap,
-            new Set([parentTaskId]),
-          );
-        } else {
-          return this.current;
-        }
-      } else {
-        const links = [...updatedParent.links];
-        const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);
-        const linkIdxB = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === swapWithId);
-        if (linkIdxA === -1 || linkIdxB === -1) {
-          return this.current;
-        }
-        const tmp = links[linkIdxA]!;
-        links[linkIdxA] = links[linkIdxB]!;
-        links[linkIdxB] = tmp;
-        updatedParent.links = links;
+    for (let step = 0; step < totalSteps; step++) {
+      const directIds = getDirectLinkedTaskIds(updatedParent, allTasks, { includeDone: true });
+      const currentPos = directIds.indexOf(taskId);
+      if (currentPos === -1) {
+        break;
       }
+      const nextPos = currentPos + stepDir;
+      if (nextPos < 0 || nextPos >= directIds.length) {
+        break;
+      }
+      const swapWithId = directIds[nextPos]!;
+
+      const nextBody = swapLinkedLinesInBody(updatedParent.body, taskId, swapWithId, allTasksMap);
+      if (nextBody !== undefined && nextBody !== updatedParent.body) {
+        updatedParent.body = nextBody;
+        updatedParent.links = mergeParentBodyAndHeadLinks(
+          extractWikilinks(nextBody),
+          updatedParent.links,
+          allTasksMap,
+          new Set([parentTaskId]),
+        );
+        changed = true;
+      } else {
+        // Check if one task is in body and the other is head-only: since `getDirectLinkedTaskIds`
+        // always orders body links ahead of head-only links, materialize the head-only link into
+        // the body at the swapped position so the reorder takes effect immediately.
+        const bodyLinkIds = new Set(
+          updatedParent.body
+            ? extractWikilinks(updatedParent.body)
+                .map((l) => resolveLinkedTask(l, allTasksMap)?.id)
+                .filter((id): id is string => Boolean(id))
+            : [],
+        );
+        const taskInBody = bodyLinkIds.has(taskId);
+        const swapInBody = bodyLinkIds.has(swapWithId);
+
+        if (taskInBody !== swapInBody) {
+          const headOnlyId = taskInBody ? swapWithId : taskId;
+          const bodyAnchorId = taskInBody ? taskId : swapWithId;
+          const headOnlyTask = this.current.tasks[headOnlyId];
+          if (headOnlyTask) {
+            // If moving the head-only task UP (`stepDir < 0`), place it before the body anchor;
+            // if moving the body task DOWN (`stepDir > 0`), place the head-only task before it too.
+            const placeBefore =
+              (headOnlyId === taskId && stepDir < 0) || (bodyAnchorId === taskId && stepDir > 0);
+            updatedParent.body = insertWikilinkLineIntoBody(
+              updatedParent.body,
+              updatedParent.title,
+              headOnlyTask.id,
+              headOnlyTask.title,
+              allTasksMap,
+              placeBefore ? { beforeTaskId: bodyAnchorId } : { afterTaskId: bodyAnchorId },
+              headOnlyTask.status,
+            );
+            updatedParent.links = mergeParentBodyAndHeadLinks(
+              extractWikilinks(updatedParent.body),
+              updatedParent.links,
+              allTasksMap,
+              new Set([parentTaskId]),
+            );
+            changed = true;
+          } else {
+            break;
+          }
+        } else {
+          const links = [...updatedParent.links];
+          const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);
+          const linkIdxB = links.findIndex(
+            (l) => resolveLinkedTask(l, allTasksMap)?.id === swapWithId,
+          );
+          if (linkIdxA === -1 || linkIdxB === -1) {
+            break;
+          }
+          const tmp = links[linkIdxA]!;
+          links[linkIdxA] = links[linkIdxB]!;
+          links[linkIdxB] = tmp;
+          updatedParent.links = links;
+          changed = true;
+        }
+      }
+    }
+
+    if (!changed) {
+      return this.current;
     }
 
     const next = cloneState(this.current);

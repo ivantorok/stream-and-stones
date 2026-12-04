@@ -671,6 +671,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       ['task.done', 'Mark task done / Reopen'],
       ['agenda.clearDone', 'Clear completed tasks from Agenda'],
       ['agenda.toggleHideDone', 'Hide / show completed tasks in Agenda'],
+      ['agenda.toggleArrangeMode', 'Toggle Arrange (drag-and-drop) mode in Agenda'],
       ['agenda.remove', 'Remove task from Agenda'],
       ['task.toggleStone', 'Toggle Stone at current position'],
       ['task.setStoneTime', 'Set / reschedule Stone time'],
@@ -877,6 +878,19 @@ export default class StreamAndStonesPlugin extends Plugin {
           hidden
             ? 'Completed tasks hidden in Agenda.'
             : 'Showing completed tasks in Agenda.',
+        );
+      },
+    });
+
+    this.addCommand({
+      id: 'toggle-arrange-mode-in-agenda',
+      name: 'Toggle Arrange (drag-and-drop) mode in Agenda',
+      callback: () => {
+        const arranging = this.controller.viewModel.toggleArrangeMode();
+        new Notice(
+          arranging
+            ? 'Arrange mode enabled: drag ≡ on left, scroll on right.'
+            : 'Scroll mode restored.',
         );
       },
     });

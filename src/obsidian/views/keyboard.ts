@@ -280,6 +280,13 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
+  if (isCustomBound('agenda.toggleArrangeMode') && snapshot.phase === 'agenda' && !host.laterDrawerOpen) {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.viewModel.toggleArrangeMode();
+    return;
+  }
+
   // Later drawer keyboard navigation takes priority when open
   if (host.laterDrawerOpen) {
     if (isCustomBound('task.quickAdd')) {
@@ -598,6 +605,12 @@ function handleAgendaKeyDown(
       host.searchQuery = '';
       host.pendingFocusTarget = 'root';
       host.renderSnapshot(snapshot);
+      return;
+    }
+    if (snapshot.arrangeMode) {
+      ev.preventDefault();
+      host.pendingFocusTarget = 'root';
+      host.viewModel.setArrangeMode(false);
       return;
     }
     if (snapshot.activeSubAgendaParentId) {

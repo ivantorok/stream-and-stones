@@ -686,6 +686,7 @@ export class TuiController {
     this.ui.searchQuery = '';
     if (phase !== 'agenda') {
       this.ui.subAgendaStack.length = 0;
+      this.ui.arrangeMode = false;
     }
     if (phase === 'triage') {
       this.initTriageTracking();
@@ -1569,6 +1570,11 @@ export class TuiController {
         this.setStatus('Search cleared.');
         return 'continue';
       }
+      if (this.ui.arrangeMode) {
+        this.ui.arrangeMode = false;
+        this.setStatus('Scroll mode restored.');
+        return 'continue';
+      }
       if (this.closeSubAgenda()) {
         return 'continue';
       }
@@ -1615,6 +1621,16 @@ export class TuiController {
       );
       return 'continue';
     }
+    if (this.matchesAction(key, 'agenda.toggleArrangeMode')) {
+      this.ui.arrangeMode = !this.ui.arrangeMode;
+      const navPair = `${formatActionKeyLabel(this.keybindings, 'nav.down', 1)}/${formatActionKeyLabel(this.keybindings, 'nav.up', 1)}`;
+      this.setStatus(
+        this.ui.arrangeMode
+          ? `Arrange mode: ${navPair} moves selected task (Esc to exit).`
+          : 'Scroll mode restored.',
+      );
+      return 'continue';
+    }
     if (this.matchesAction(key, 'view.search')) {
       this.ui.inputMode = { kind: 'search', buffer: '', cursor: 0 };
       return 'continue';
@@ -1634,6 +1650,7 @@ export class TuiController {
     if (this.matchesAction(key, 'drawer.later')) {
       this.ui.showLater = true;
       this.ui.searchQuery = '';
+      this.ui.arrangeMode = false;
       this.setStatus('Opened Later list.');
       return 'continue';
     }
@@ -1647,12 +1664,32 @@ export class TuiController {
     const selected = slots[this.ui.selectedIndex];
 
     if (this.matchesAction(key, 'nav.down')) {
+      if (this.ui.arrangeMode && selected?.kind === 'task') {
+        if (selected.anchored) {
+          this.setStatus('Stones are anchored to due time (unanchor to move).');
+        } else if (selected.task.status === 'done' && Boolean(selected.task.completedAt)) {
+          this.setStatus('Completed task is pinned at completion time.');
+        } else {
+          await this.reorderLiquidRelative(selected.task.id, 1);
+        }
+        return 'continue';
+      }
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.min(slots.length - 1, this.ui.selectedIndex + 1);
       }
       return 'continue';
     }
     if (this.matchesAction(key, 'nav.up')) {
+      if (this.ui.arrangeMode && selected?.kind === 'task') {
+        if (selected.anchored) {
+          this.setStatus('Stones are anchored to due time (unanchor to move).');
+        } else if (selected.task.status === 'done' && Boolean(selected.task.completedAt)) {
+          this.setStatus('Completed task is pinned at completion time.');
+        } else {
+          await this.reorderLiquidRelative(selected.task.id, -1);
+        }
+        return 'continue';
+      }
       if (slots.length > 0) {
         this.ui.selectedIndex = Math.max(0, this.ui.selectedIndex - 1);
       }

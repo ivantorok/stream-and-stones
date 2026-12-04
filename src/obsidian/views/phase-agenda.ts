@@ -305,6 +305,29 @@ export function renderAgendaPhase(
     return section;
   }
 
+  const modeBar = host.el('div', 'sns-agenda-mode-bar', undefined, {
+    'data-role': 'agenda-mode-bar',
+  });
+  modeBar.appendChild(
+    host.button(
+      snapshot.arrangeMode ? 'Done arranging' : 'Arrange',
+      `sns-ghost-btn sns-btn-compact${snapshot.arrangeMode ? ' is-active' : ''}`,
+      'toggle-arrange-mode',
+      () => {
+        host.clearInlineEditors();
+        host.pendingFocusTarget = 'root';
+        host.viewModel.toggleArrangeMode();
+      },
+      { title: `Toggle Arrange mode (${k('agenda.toggleArrangeMode')})` },
+    ),
+  );
+  if (snapshot.arrangeMode) {
+    modeBar.appendChild(
+      host.el('span', 'sns-agenda-mode-hint', 'Drag ≡ on left · Scroll on right'),
+    );
+  }
+  section.appendChild(modeBar);
+
   const list = host.el('div', 'sns-timeline-list', undefined, { 'data-role': 'timeline-list' });
   const nowOrderSet = new Set(host.viewModel.engine.state.nowOrder);
   const isSubAgenda = Boolean(snapshot.activeSubAgendaParentId);
@@ -338,6 +361,7 @@ export function renderAgendaPhase(
           canMoveDown,
           inRootNowOrder: nowOrderSet.has(slot.task.id),
           isSubAgenda,
+          arrangeMode: snapshot.arrangeMode,
         },
         focusTargets,
       );
@@ -470,12 +494,15 @@ export function renderTaskCard(
     canMoveDown: boolean;
     inRootNowOrder?: boolean;
     isSubAgenda?: boolean;
+    arrangeMode?: boolean;
   },
   focusTargets: Map<string, DomElement>,
 ): DomElement {
   const k = (action: ControlActionId, maxSpecs = 1): string =>
     formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
   const isDone = slot.task.status === 'done';
+  const isArrangeMode = Boolean(reorder.arrangeMode);
+  const isDragLocked = slot.anchored || (isDone && Boolean(slot.task.completedAt));
   const isEditing =
     !host.laterDrawerOpen &&
     (host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id);
@@ -489,6 +516,7 @@ export function renderTaskCard(
     isSelected ? 'is-selected' : '',
     isEditing ? 'is-editing' : '',
     isSearchMatch ? 'is-search-match' : '',
+    isArrangeMode ? 'is-arrange-mode' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -510,11 +538,106 @@ export function renderTaskCard(
   let lastClientX = 0;
   let lastClientY = 0;
   let pendingDeltaX = 0;
-  let dragLock: 'pending' | 'horizontal' | 'vertical' = 'pending';
+  let dragLock: 'pending' | 'horizontal' | 'vertical' | 'arrange' = 'pending';
   let longPressTriggered = false;
   let horizontalDragCommitted = false;
   let longPressTimer: ReturnType<typeof setTimeout> | null = null;
   let gestureResetTimer: ReturnType<typeof setTimeout> | null = null;
+  let autoScrollRafId: number | null = null;
+  let arrangeScrollEl: DomElement | null = null;
+  let initialScrollTop = 0;
+  let dropBeforeSlotIndex: number | null = null;
+
+  const cancelAutoScrollRaf = (): void => {
+    if (autoScrollRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(autoScrollRafId);
+      autoScrollRafId = null;
+    }
+  };
+
+  const clearDropIndicators = (): void => {
+    for (const el of host.dom.slotCardEls) {
+      el.classList.remove('is-drop-before', 'is-drop-after');
+    }
+  };
+
+  const findScrollContainer = (): DomElement | null => {
+    const candidates = [host.dom.bodyEl, host.dom.rootEl];
+    for (const el of candidates) {
+      if (el && (el.scrollHeight ?? 0) > (el.clientHeight ?? 0)) {
+        return el;
+      }
+    }
+    return host.dom.bodyEl ?? host.dom.rootEl;
+  };
+
+  const updateDropTarget = (clientY: number): void => {
+    const cards = host.dom.slotCardEls;
+    if (cards.length === 0) {
+      dropBeforeSlotIndex = null;
+      return;
+    }
+    let nextDropIdx = cards.length;
+    for (let i = 0; i < cards.length; i++) {
+      // Skip the dragged card itself: its CSS transform moves its bounding rect with the pointer.
+      if (i === index) {
+        continue;
+      }
+      const rect = cards[i]?.getBoundingClientRect?.();
+      if (rect && clientY < rect.top + rect.height / 2) {
+        nextDropIdx = i;
+        break;
+      }
+    }
+    dropBeforeSlotIndex = nextDropIdx;
+    clearDropIndicators();
+    if (nextDropIdx === index || nextDropIdx === index + 1) {
+      return;
+    }
+    if (nextDropIdx < cards.length) {
+      cards[nextDropIdx]?.classList.add('is-drop-before');
+    } else {
+      cards[cards.length - 1]?.classList.add('is-drop-after');
+    }
+  };
+
+  const stepAutoScroll = (): void => {
+    autoScrollRafId = null;
+    if (dragLock !== 'arrange' || activePointerId === null || host.disposed || !arrangeScrollEl) {
+      return;
+    }
+    const rect = arrangeScrollEl.getBoundingClientRect?.();
+    if (!rect || typeof arrangeScrollEl.scrollTop !== 'number') {
+      return;
+    }
+    const edgePx = 48;
+    let scrollDelta = 0;
+    if (lastClientY < rect.top + edgePx) {
+      const ratio = Math.min(1, Math.max(0, (rect.top + edgePx - lastClientY) / edgePx));
+      scrollDelta = -Math.max(3, Math.round(ratio * 12));
+    } else if (lastClientY > rect.bottom - edgePx) {
+      const ratio = Math.min(1, Math.max(0, (lastClientY - (rect.bottom - edgePx)) / edgePx));
+      scrollDelta = Math.max(3, Math.round(ratio * 12));
+    }
+    if (scrollDelta === 0) {
+      return;
+    }
+    const maxScroll = Math.max(
+      0,
+      (arrangeScrollEl.scrollHeight ?? 0) - (arrangeScrollEl.clientHeight ?? 0),
+    );
+    const prevScroll = arrangeScrollEl.scrollTop;
+    const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + scrollDelta));
+    if (nextScroll !== prevScroll) {
+      arrangeScrollEl.scrollTop = nextScroll;
+      const dy = lastClientY - startY + (nextScroll - initialScrollTop);
+      card.style.transform = `translate3d(0, ${dy}px, 0)`;
+      updateDropTarget(lastClientY);
+    }
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      autoScrollRafId = globalThis.requestAnimationFrame(stepAutoScroll);
+    }
+  };
 
   const clearLongPress = (): void => {
     if (longPressTimer !== null) {
@@ -566,6 +689,32 @@ export function renderTaskCard(
       host.selectSlotAt(index, host.viewModel.getSnapshot());
     }
   });
+
+  if (isArrangeMode) {
+    if (!isDragLocked) {
+      const handle = host.el('button', 'sns-drag-handle', '≡', {
+        type: 'button',
+        'data-role': 'drag-handle',
+        'data-task-id': slot.task.id,
+        'data-ignore-swipe': 'true',
+        'aria-label': `Drag ${slot.task.title} to reorder`,
+        title: 'Drag to reorder',
+      });
+      card.appendChild(handle);
+    } else {
+      const lockedHandle = host.el(
+        'span',
+        'sns-drag-handle is-locked',
+        slot.anchored ? '⚓' : '✓',
+        {
+          'data-role': 'drag-handle-locked',
+          'aria-hidden': 'true',
+          title: slot.anchored ? 'Stone is anchored to due time' : 'Pinned at completion time',
+        },
+      );
+      card.appendChild(lockedHandle);
+    }
+  }
 
   const main = host.el('div', 'sns-slot-main', undefined, { 'data-ignore-swipe': 'true' });
   const timeBtn = host.el(
@@ -624,6 +773,7 @@ export function renderTaskCard(
     main.appendChild(form);
   } else {
     const titleBtn = host.el('button', 'sns-slot-title', slot.task.title, {
+      'data-role': 'slot-title',
       'data-action': 'open-task',
       'data-task-id': slot.task.id,
       'data-ignore-swipe': 'true',
@@ -1011,9 +1161,22 @@ export function renderTaskCard(
   // Touch and pointer gestures: long-press and horizontal swipe with scroll & drawer protection
   card.addEventListener(
     'touchstart',
-    (ev: { touches?: ArrayLike<{ clientX: number }>; stopPropagation?: () => void }) => {
+    (ev: {
+      target?: { closest?: (s: string) => unknown };
+      touches?: ArrayLike<{ clientX: number }>;
+      stopPropagation?: () => void;
+    }) => {
       if (isEditing) {
         activeTouchAllowed = false;
+        return;
+      }
+      const onArrangeHandle =
+        isArrangeMode &&
+        !isDragLocked &&
+        Boolean(ev.target?.closest?.('.sns-drag-handle:not(.is-locked)'));
+      if (onArrangeHandle) {
+        activeTouchAllowed = true;
+        ev.stopPropagation?.();
         return;
       }
       const firstTouch = ev.touches && ev.touches.length > 0 ? ev.touches[0] : null;
@@ -1033,7 +1196,7 @@ export function renderTaskCard(
         return;
       }
       ev.stopPropagation?.();
-      if (dragLock === 'horizontal') {
+      if (dragLock === 'horizontal' || dragLock === 'arrange') {
         ev.preventDefault?.();
       }
     },
@@ -1071,6 +1234,36 @@ export function renderTaskCard(
     ) {
       return;
     }
+    if (isArrangeMode) {
+      const onHandle =
+        target &&
+        typeof target.closest === 'function' &&
+        Boolean(target.closest('.sns-drag-handle:not(.is-locked)'));
+      if (!onHandle || isDragLocked) {
+        return;
+      }
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      clearGestureResetTimer();
+      activePointerId = ev.pointerId;
+      longPressPointerId = null;
+      startX = ev.clientX;
+      startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
+      lastClientX = startX;
+      lastClientY = startY;
+      dragLock = 'arrange';
+      longPressTriggered = false;
+      horizontalDragCommitted = false;
+      arrangeScrollEl = findScrollContainer();
+      initialScrollTop = arrangeScrollEl?.scrollTop ?? 0;
+      dropBeforeSlotIndex = index;
+      host.isDraggingCard = true;
+      card.classList.add('is-arranging');
+      safeSetPointerCapture(card, ev.pointerId);
+      updateDropTarget(lastClientY);
+      return;
+    }
+
     if (isTouchEdgeGesture(ev, host.mobile.touchEdgeGuardPx)) {
       return;
     }
@@ -1128,6 +1321,20 @@ export function renderTaskCard(
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
 
+    if (dragLock === 'arrange') {
+      const scrollOffset = (arrangeScrollEl?.scrollTop ?? 0) - initialScrollTop;
+      const dy = lastClientY - startY + scrollOffset;
+      card.style.transform = `translate3d(0, ${dy}px, 0)`;
+      updateDropTarget(lastClientY);
+      if (autoScrollRafId === null && arrangeScrollEl && typeof globalThis.requestAnimationFrame === 'function') {
+        const rect = arrangeScrollEl.getBoundingClientRect?.();
+        if (rect && (lastClientY < rect.top + 48 || lastClientY > rect.bottom - 48)) {
+          autoScrollRafId = globalThis.requestAnimationFrame(stepAutoScroll);
+        }
+      }
+      return;
+    }
+
     if (absX > host.mobile.dragStartSlopPx || absY > host.mobile.dragStartSlopPx) {
       clearLongPress();
     }
@@ -1178,11 +1385,41 @@ export function renderTaskCard(
     if (activePointerId === null || ev.pointerId !== activePointerId) {
       return;
     }
+    const wasArrange = dragLock === 'arrange';
     const wasHorizontal = dragLock === 'horizontal';
     const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
+    const finalDropIndex = dropBeforeSlotIndex;
     const pointerId = activePointerId;
     activePointerId = null;
     dragLock = 'pending';
+    dropBeforeSlotIndex = null;
+
+    if (wasArrange) {
+      cancelAutoScrollRaf();
+      arrangeScrollEl = null;
+      host.isDraggingCard = false;
+      safeReleasePointerCapture(card, pointerId);
+      card.classList.remove('is-arranging');
+      clearDropIndicators();
+      card.style.transform = '';
+      horizontalDragCommitted = true;
+      scheduleGestureFlagReset();
+
+      const pending = host.deferredSnapshot;
+      host.deferredSnapshot = null;
+
+      if (!cancelled && finalDropIndex !== null) {
+        host.runAsync(async () => {
+          const moved = await host.viewModel.reorderLiquidToSlot(slot.task.id, finalDropIndex);
+          if (!moved && pending && !host.disposed) {
+            host.renderSnapshot(pending);
+          }
+        });
+      } else if (pending && !host.disposed) {
+        host.renderSnapshot(pending);
+      }
+      return;
+    }
 
     if (wasHorizontal) {
       cancelSwipeRaf();

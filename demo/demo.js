@@ -2347,6 +2347,81 @@
     const nextPos = currentPos + delta;
     return nextPos >= 0 && nextPos < directIds.length;
   }
+  function computeLiquidDropTargetIndex(timelineSlots, nowOrder, draggedTaskId, dropBeforeSlotIndex) {
+    const currentIdx = nowOrder.indexOf(draggedTaskId);
+    if (currentIdx === -1) {
+      return null;
+    }
+    const clampedDrop = Math.max(0, Math.min(dropBeforeSlotIndex, timelineSlots.length));
+    const remainingNow = nowOrder.filter((id) => id !== draggedTaskId);
+    const remainingSet = new Set(remainingNow);
+    const isAnchorable = (slot) => slot.kind === "task" && !slot.done && Boolean(slot.taskId) && slot.taskId !== draggedTaskId && remainingSet.has(slot.taskId);
+    let minIdxAfterPriorStones = 0;
+    for (let i = 0; i < clampedDrop; i++) {
+      const slot = timelineSlots[i];
+      if (slot.anchored && isAnchorable(slot)) {
+        const stoneIdx = remainingNow.indexOf(slot.taskId);
+        if (stoneIdx !== -1 && stoneIdx + 1 > minIdxAfterPriorStones) {
+          minIdxAfterPriorStones = stoneIdx + 1;
+        }
+      }
+    }
+    let maxIdxBeforeLaterStones = remainingNow.length;
+    for (let i = clampedDrop; i < timelineSlots.length; i++) {
+      const slot = timelineSlots[i];
+      if (slot.anchored && isAnchorable(slot)) {
+        const stoneIdx = remainingNow.indexOf(slot.taskId);
+        if (stoneIdx !== -1 && stoneIdx < maxIdxBeforeLaterStones) {
+          maxIdxBeforeLaterStones = stoneIdx;
+        }
+      }
+    }
+    let nextAnchorId = null;
+    for (let i = clampedDrop; i < timelineSlots.length; i++) {
+      const slot = timelineSlots[i];
+      if (isAnchorable(slot)) {
+        nextAnchorId = slot.taskId;
+        break;
+      }
+    }
+    let prevAnchorId = null;
+    for (let i = clampedDrop - 1; i >= 0; i--) {
+      const slot = timelineSlots[i];
+      if (isAnchorable(slot)) {
+        prevAnchorId = slot.taskId;
+        break;
+      }
+    }
+    let targetIdx = currentIdx;
+    if (nextAnchorId !== null) {
+      targetIdx = remainingNow.indexOf(nextAnchorId);
+    } else if (prevAnchorId !== null) {
+      targetIdx = remainingNow.indexOf(prevAnchorId) + 1;
+    }
+    if (minIdxAfterPriorStones <= maxIdxBeforeLaterStones) {
+      targetIdx = Math.max(minIdxAfterPriorStones, Math.min(maxIdxBeforeLaterStones, targetIdx));
+    } else {
+      targetIdx = Math.max(minIdxAfterPriorStones, targetIdx);
+    }
+    const clampedTarget = Math.max(0, Math.min(targetIdx, nowOrder.length - 1));
+    return clampedTarget === currentIdx ? null : clampedTarget;
+  }
+  function computeSubAgendaLiquidDropSteps(timelineSlots, directTaskIds, draggedTaskId, dropBeforeSlotIndex) {
+    const currentIdx = directTaskIds.indexOf(draggedTaskId);
+    if (currentIdx === -1) {
+      return 0;
+    }
+    const targetIdx = computeLiquidDropTargetIndex(
+      timelineSlots,
+      directTaskIds,
+      draggedTaskId,
+      dropBeforeSlotIndex
+    );
+    if (targetIdx === null) {
+      return 0;
+    }
+    return targetIdx - currentIdx;
+  }
   function formatDuration(minutes) {
     if (!Number.isFinite(minutes) || minutes <= 0) {
       return "0m";
@@ -5103,8 +5178,9 @@
       );
     }
     /**
-     * Reorders a liquid subtask up (-1) or down (+1) among a parent task's direct liquid subtasks,
-     * updating both `parent.links` and the parent's Markdown wikilink order.
+     * Reorders a liquid subtask up (negative `delta`) or down (positive `delta`) among a parent
+     * task's direct subtasks in a single atomic commit, updating both `parent.links` and the
+     * parent's Markdown wikilink order.
      */
     reorderSubtaskInParent(parentTaskId, taskId, delta) {
       const parent = this.current.tasks[parentTaskId];
@@ -5112,73 +5188,86 @@
         throw new Error(`Parent task "${parentTaskId}" not found.`);
       }
       const target = this.current.tasks[taskId];
-      if (!target || target.anchored) {
+      const totalSteps = Math.abs(Math.trunc(delta));
+      if (!target || target.anchored || totalSteps === 0) {
         return this.current;
       }
+      const stepDir = delta < 0 ? -1 : 1;
       const allTasks = Object.values(this.current.tasks);
       const allTasksMap = toTaskMap(allTasks);
-      const directIds = getDirectLinkedTaskIds(parent, allTasks, { includeDone: true });
-      const currentPos = directIds.indexOf(taskId);
-      if (currentPos === -1) {
-        return this.current;
-      }
-      const nextPos = currentPos + delta;
-      if (nextPos < 0 || nextPos >= directIds.length) {
-        return this.current;
-      }
-      const swapWithId = directIds[nextPos];
       const updatedParent = cloneTaskNode(parent);
-      const nextBody = swapLinkedLinesInBody(updatedParent.body, taskId, swapWithId, allTasksMap);
-      if (nextBody !== void 0 && nextBody !== updatedParent.body) {
-        updatedParent.body = nextBody;
-        updatedParent.links = mergeParentBodyAndHeadLinks(
-          extractWikilinks(nextBody),
-          updatedParent.links,
-          allTasksMap,
-          /* @__PURE__ */ new Set([parentTaskId])
-        );
-      } else {
-        const bodyLinkIds = new Set(
-          updatedParent.body ? extractWikilinks(updatedParent.body).map((l) => resolveLinkedTask(l, allTasksMap)?.id).filter((id) => Boolean(id)) : []
-        );
-        const taskInBody = bodyLinkIds.has(taskId);
-        const swapInBody = bodyLinkIds.has(swapWithId);
-        if (taskInBody !== swapInBody) {
-          const headOnlyId = taskInBody ? swapWithId : taskId;
-          const bodyAnchorId = taskInBody ? taskId : swapWithId;
-          const headOnlyTask = this.current.tasks[headOnlyId];
-          if (headOnlyTask) {
-            const placeBefore = headOnlyId === taskId && delta < 0 || bodyAnchorId === taskId && delta > 0;
-            updatedParent.body = insertWikilinkLineIntoBody(
-              updatedParent.body,
-              updatedParent.title,
-              headOnlyTask.id,
-              headOnlyTask.title,
-              allTasksMap,
-              placeBefore ? { beforeTaskId: bodyAnchorId } : { afterTaskId: bodyAnchorId },
-              headOnlyTask.status
-            );
-            updatedParent.links = mergeParentBodyAndHeadLinks(
-              extractWikilinks(updatedParent.body),
-              updatedParent.links,
-              allTasksMap,
-              /* @__PURE__ */ new Set([parentTaskId])
-            );
-          } else {
-            return this.current;
-          }
-        } else {
-          const links = [...updatedParent.links];
-          const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);
-          const linkIdxB = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === swapWithId);
-          if (linkIdxA === -1 || linkIdxB === -1) {
-            return this.current;
-          }
-          const tmp = links[linkIdxA];
-          links[linkIdxA] = links[linkIdxB];
-          links[linkIdxB] = tmp;
-          updatedParent.links = links;
+      let changed = false;
+      for (let step = 0; step < totalSteps; step++) {
+        const directIds = getDirectLinkedTaskIds(updatedParent, allTasks, { includeDone: true });
+        const currentPos = directIds.indexOf(taskId);
+        if (currentPos === -1) {
+          break;
         }
+        const nextPos = currentPos + stepDir;
+        if (nextPos < 0 || nextPos >= directIds.length) {
+          break;
+        }
+        const swapWithId = directIds[nextPos];
+        const nextBody = swapLinkedLinesInBody(updatedParent.body, taskId, swapWithId, allTasksMap);
+        if (nextBody !== void 0 && nextBody !== updatedParent.body) {
+          updatedParent.body = nextBody;
+          updatedParent.links = mergeParentBodyAndHeadLinks(
+            extractWikilinks(nextBody),
+            updatedParent.links,
+            allTasksMap,
+            /* @__PURE__ */ new Set([parentTaskId])
+          );
+          changed = true;
+        } else {
+          const bodyLinkIds = new Set(
+            updatedParent.body ? extractWikilinks(updatedParent.body).map((l) => resolveLinkedTask(l, allTasksMap)?.id).filter((id) => Boolean(id)) : []
+          );
+          const taskInBody = bodyLinkIds.has(taskId);
+          const swapInBody = bodyLinkIds.has(swapWithId);
+          if (taskInBody !== swapInBody) {
+            const headOnlyId = taskInBody ? swapWithId : taskId;
+            const bodyAnchorId = taskInBody ? taskId : swapWithId;
+            const headOnlyTask = this.current.tasks[headOnlyId];
+            if (headOnlyTask) {
+              const placeBefore = headOnlyId === taskId && stepDir < 0 || bodyAnchorId === taskId && stepDir > 0;
+              updatedParent.body = insertWikilinkLineIntoBody(
+                updatedParent.body,
+                updatedParent.title,
+                headOnlyTask.id,
+                headOnlyTask.title,
+                allTasksMap,
+                placeBefore ? { beforeTaskId: bodyAnchorId } : { afterTaskId: bodyAnchorId },
+                headOnlyTask.status
+              );
+              updatedParent.links = mergeParentBodyAndHeadLinks(
+                extractWikilinks(updatedParent.body),
+                updatedParent.links,
+                allTasksMap,
+                /* @__PURE__ */ new Set([parentTaskId])
+              );
+              changed = true;
+            } else {
+              break;
+            }
+          } else {
+            const links = [...updatedParent.links];
+            const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);
+            const linkIdxB = links.findIndex(
+              (l) => resolveLinkedTask(l, allTasksMap)?.id === swapWithId
+            );
+            if (linkIdxA === -1 || linkIdxB === -1) {
+              break;
+            }
+            const tmp = links[linkIdxA];
+            links[linkIdxA] = links[linkIdxB];
+            links[linkIdxB] = tmp;
+            updatedParent.links = links;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) {
+        return this.current;
       }
       const next = cloneState(this.current);
       next.tasks[parentTaskId] = updatedParent;
@@ -5235,6 +5324,7 @@
     "agenda.export": ["E"],
     "agenda.clearDone": ["X"],
     "agenda.toggleHideDone": ["H"],
+    "agenda.toggleArrangeMode": ["M"],
     "agenda.remove": ["D", "Delete"],
     "agenda.loadFile": ["f"],
     "triage.loadFile": ["F"],
@@ -7045,6 +7135,7 @@ ${block}`;
     triageBaselineNowIds = null;
     pendingTriagePrompt = null;
     hideDone = false;
+    arrangeMode = false;
     lastEmittedMinuteMs = null;
     lastEmittedState = null;
     lastEmittedTimeZone = null;
@@ -7173,7 +7264,7 @@ ${block}`;
       const canUndo = this.engine.canUndo;
       const canRedo = this.engine.canRedo;
       const cached = this.cachedSnapshot;
-      if (cached !== null && cached.state === state && cached.minuteMs === minuteMs && cached.subAgendaKey === subAgendaKey && cached.timeZone === timeZone && cached.canUndo === canUndo && cached.canRedo === canRedo && cached.warnings === this.warnings && cached.statusMessage === this.statusMessage && cached.statusTone === this.statusTone && cached.pendingTriagePrompt === this.pendingTriagePrompt && cached.hideDone === this.hideDone) {
+      if (cached !== null && cached.state === state && cached.minuteMs === minuteMs && cached.subAgendaKey === subAgendaKey && cached.timeZone === timeZone && cached.canUndo === canUndo && cached.canRedo === canRedo && cached.warnings === this.warnings && cached.statusMessage === this.statusMessage && cached.statusTone === this.statusTone && cached.pendingTriagePrompt === this.pendingTriagePrompt && cached.hideDone === this.hideDone && cached.arrangeMode === this.arrangeMode) {
         return cached.snapshot;
       }
       let derived = this.cachedDerived;
@@ -7262,7 +7353,8 @@ ${block}`;
         statusTone: this.statusTone,
         pendingTriagePrompt: this.pendingTriagePrompt,
         hideDone: this.hideDone,
-        hiddenDoneCount
+        hiddenDoneCount,
+        arrangeMode: this.arrangeMode
       };
       this.cachedSnapshot = {
         state,
@@ -7276,6 +7368,7 @@ ${block}`;
         statusTone: this.statusTone,
         pendingTriagePrompt: this.pendingTriagePrompt,
         hideDone: this.hideDone,
+        arrangeMode: this.arrangeMode,
         snapshot
       };
       return snapshot;
@@ -7363,6 +7456,7 @@ ${block}`;
     async setPhase(phase) {
       if (phase !== "agenda") {
         this.subAgendaStack = [];
+        this.arrangeMode = false;
       }
       if (phase === "triage") {
         this.initTriageTracking();
@@ -7759,14 +7853,19 @@ ${block}`;
       }
       const title = this.engine.state.tasks[taskId]?.title ?? taskId;
       let emitted = false;
-      await this.engine.setStatus(taskId, status, () => {
-        emitted = true;
-        if (wasInTriage) {
-          this.checkTriageFinishedPrompt();
-        }
-        this.setStatus(status === "done" ? `Marked "${title}" done.` : `Reopened "${title}".`);
-        this.emit();
-      });
+      await this.engine.setStatus(
+        taskId,
+        status,
+        () => {
+          emitted = true;
+          if (wasInTriage) {
+            this.checkTriageFinishedPrompt();
+          }
+          this.setStatus(status === "done" ? `Marked "${title}" done.` : `Reopened "${title}".`);
+          this.emit();
+        },
+        this.nowFn()
+      );
       if (!emitted) {
         if (wasInTriage) {
           this.checkTriageFinishedPrompt();
@@ -7782,6 +7881,87 @@ ${block}`;
       );
       this.emit();
       return this.hideDone;
+    }
+    toggleArrangeMode() {
+      this.arrangeMode = !this.arrangeMode;
+      this.setTransientStatus(
+        this.arrangeMode ? "Arrange mode: drag \u2261 on left to reorder, scroll on right." : "Scroll mode restored."
+      );
+      this.emit();
+      return this.arrangeMode;
+    }
+    setArrangeMode(enabled) {
+      if (this.arrangeMode === enabled) {
+        return;
+      }
+      this.arrangeMode = enabled;
+      this.emit();
+    }
+    async reorderLiquidToSlot(taskId, dropBeforeSlotIndex) {
+      const state = this.engine.state;
+      const target = state.tasks[taskId];
+      if (!target || target.anchored || target.status === "done" && Boolean(target.completedAt)) {
+        return false;
+      }
+      const snap = this.getSnapshot();
+      const descriptors = snap.timeline.map(
+        (s) => s.kind === "task" ? {
+          kind: "task",
+          taskId: s.task.id,
+          anchored: s.anchored,
+          done: s.task.status === "done"
+        } : { kind: "ghost" }
+      );
+      const subParentId = this.activeSubAgendaParentId;
+      if (subParentId) {
+        const parent = state.tasks[subParentId];
+        if (!parent) {
+          return false;
+        }
+        const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+          includeDone: true
+        });
+        const steps = computeSubAgendaLiquidDropSteps(
+          descriptors,
+          directIds,
+          taskId,
+          dropBeforeSlotIndex
+        );
+        if (steps === 0) {
+          return false;
+        }
+        let emitted2 = false;
+        await this.engine.reorderSubtaskInParent(subParentId, taskId, steps, () => {
+          emitted2 = true;
+          this.setStatus(`Moved "${target.title}".`);
+          this.emit();
+        });
+        if (!emitted2) {
+          this.setStatus(`Moved "${target.title}".`);
+          this.emit();
+        }
+        return true;
+      }
+      const targetNowIndex = computeLiquidDropTargetIndex(
+        descriptors,
+        state.nowOrder,
+        taskId,
+        dropBeforeSlotIndex
+      );
+      if (targetNowIndex === null) {
+        return false;
+      }
+      let emitted = false;
+      await this.engine.reorderNow(taskId, targetNowIndex, () => {
+        emitted = true;
+        this.setStatus(`Moved "${target.title}".`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(`Moved "${target.title}".`);
+        this.emit();
+      }
+      return true;
     }
     async clearDoneFromAgenda() {
       const subParentId = this.activeSubAgendaParentId;
@@ -8176,6 +8356,8 @@ ${block}`;
       lastRenderedSubAgendaParentId: null,
       lastRenderedLaterOpen: false,
       lastRenderedHelpOpen: false,
+      lastRenderedArrangeMode: false,
+      lastRenderedHideDone: false,
       lastRenderedPendingTriagePrompt: null,
       lastRenderedStatusMessage: null,
       lastRenderedStatusTone: "info"
@@ -8582,6 +8764,12 @@ ${block}`;
       host.viewModel.toggleHideDone();
       return;
     }
+    if (isCustomBound("agenda.toggleArrangeMode") && snapshot.phase === "agenda" && !host.laterDrawerOpen) {
+      ev.preventDefault();
+      host.pendingFocusTarget = "root";
+      host.viewModel.toggleArrangeMode();
+      return;
+    }
     if (host.laterDrawerOpen) {
       if (isCustomBound("task.quickAdd")) {
         ev.preventDefault();
@@ -8843,6 +9031,12 @@ ${block}`;
         host.searchQuery = "";
         host.pendingFocusTarget = "root";
         host.renderSnapshot(snapshot);
+        return;
+      }
+      if (snapshot.arrangeMode) {
+        ev.preventDefault();
+        host.pendingFocusTarget = "root";
+        host.viewModel.setArrangeMode(false);
         return;
       }
       if (snapshot.activeSubAgendaParentId) {
@@ -9255,6 +9449,28 @@ ${block}`;
       section.appendChild(emptyWrap);
       return section;
     }
+    const modeBar = host.el("div", "sns-agenda-mode-bar", void 0, {
+      "data-role": "agenda-mode-bar"
+    });
+    modeBar.appendChild(
+      host.button(
+        snapshot.arrangeMode ? "Done arranging" : "Arrange",
+        `sns-ghost-btn sns-btn-compact${snapshot.arrangeMode ? " is-active" : ""}`,
+        "toggle-arrange-mode",
+        () => {
+          host.clearInlineEditors();
+          host.pendingFocusTarget = "root";
+          host.viewModel.toggleArrangeMode();
+        },
+        { title: `Toggle Arrange mode (${k("agenda.toggleArrangeMode")})` }
+      )
+    );
+    if (snapshot.arrangeMode) {
+      modeBar.appendChild(
+        host.el("span", "sns-agenda-mode-hint", "Drag \u2261 on left \xB7 Scroll on right")
+      );
+    }
+    section.appendChild(modeBar);
     const list = host.el("div", "sns-timeline-list", void 0, { "data-role": "timeline-list" });
     const nowOrderSet = new Set(host.viewModel.engine.state.nowOrder);
     const isSubAgenda = Boolean(snapshot.activeSubAgendaParentId);
@@ -9278,7 +9494,8 @@ ${block}`;
             canMoveUp,
             canMoveDown,
             inRootNowOrder: nowOrderSet.has(slot.task.id),
-            isSubAgenda
+            isSubAgenda,
+            arrangeMode: snapshot.arrangeMode
           },
           focusTargets
         );
@@ -9392,6 +9609,8 @@ ${block}`;
   function renderTaskCard(host, slot, index, isSelected, reorder, focusTargets) {
     const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
     const isDone = slot.task.status === "done";
+    const isArrangeMode = Boolean(reorder.arrangeMode);
+    const isDragLocked = slot.anchored || isDone && Boolean(slot.task.completedAt);
     const isEditing = !host.laterDrawerOpen && (host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id);
     const isSearchMatch = host.searchQuery.length > 0 && slot.task.title.toLowerCase().includes(host.searchQuery.toLowerCase());
     const classes = [
@@ -9400,7 +9619,8 @@ ${block}`;
       isDone ? "is-done" : "",
       isSelected ? "is-selected" : "",
       isEditing ? "is-editing" : "",
-      isSearchMatch ? "is-search-match" : ""
+      isSearchMatch ? "is-search-match" : "",
+      isArrangeMode ? "is-arrange-mode" : ""
     ].filter(Boolean).join(" ");
     const card = host.el("div", classes, void 0, {
       "data-slot-kind": "task",
@@ -9423,6 +9643,95 @@ ${block}`;
     let horizontalDragCommitted = false;
     let longPressTimer = null;
     let gestureResetTimer = null;
+    let autoScrollRafId = null;
+    let arrangeScrollEl = null;
+    let initialScrollTop = 0;
+    let dropBeforeSlotIndex = null;
+    const cancelAutoScrollRaf = () => {
+      if (autoScrollRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+        globalThis.cancelAnimationFrame(autoScrollRafId);
+        autoScrollRafId = null;
+      }
+    };
+    const clearDropIndicators = () => {
+      for (const el of host.dom.slotCardEls) {
+        el.classList.remove("is-drop-before", "is-drop-after");
+      }
+    };
+    const findScrollContainer = () => {
+      const candidates = [host.dom.bodyEl, host.dom.rootEl];
+      for (const el of candidates) {
+        if (el && (el.scrollHeight ?? 0) > (el.clientHeight ?? 0)) {
+          return el;
+        }
+      }
+      return host.dom.bodyEl ?? host.dom.rootEl;
+    };
+    const updateDropTarget = (clientY) => {
+      const cards = host.dom.slotCardEls;
+      if (cards.length === 0) {
+        dropBeforeSlotIndex = null;
+        return;
+      }
+      let nextDropIdx = cards.length;
+      for (let i = 0; i < cards.length; i++) {
+        if (i === index) {
+          continue;
+        }
+        const rect = cards[i]?.getBoundingClientRect?.();
+        if (rect && clientY < rect.top + rect.height / 2) {
+          nextDropIdx = i;
+          break;
+        }
+      }
+      dropBeforeSlotIndex = nextDropIdx;
+      clearDropIndicators();
+      if (nextDropIdx === index || nextDropIdx === index + 1) {
+        return;
+      }
+      if (nextDropIdx < cards.length) {
+        cards[nextDropIdx]?.classList.add("is-drop-before");
+      } else {
+        cards[cards.length - 1]?.classList.add("is-drop-after");
+      }
+    };
+    const stepAutoScroll = () => {
+      autoScrollRafId = null;
+      if (dragLock !== "arrange" || activePointerId === null || host.disposed || !arrangeScrollEl) {
+        return;
+      }
+      const rect = arrangeScrollEl.getBoundingClientRect?.();
+      if (!rect || typeof arrangeScrollEl.scrollTop !== "number") {
+        return;
+      }
+      const edgePx = 48;
+      let scrollDelta = 0;
+      if (lastClientY < rect.top + edgePx) {
+        const ratio = Math.min(1, Math.max(0, (rect.top + edgePx - lastClientY) / edgePx));
+        scrollDelta = -Math.max(3, Math.round(ratio * 12));
+      } else if (lastClientY > rect.bottom - edgePx) {
+        const ratio = Math.min(1, Math.max(0, (lastClientY - (rect.bottom - edgePx)) / edgePx));
+        scrollDelta = Math.max(3, Math.round(ratio * 12));
+      }
+      if (scrollDelta === 0) {
+        return;
+      }
+      const maxScroll = Math.max(
+        0,
+        (arrangeScrollEl.scrollHeight ?? 0) - (arrangeScrollEl.clientHeight ?? 0)
+      );
+      const prevScroll = arrangeScrollEl.scrollTop;
+      const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + scrollDelta));
+      if (nextScroll !== prevScroll) {
+        arrangeScrollEl.scrollTop = nextScroll;
+        const dy = lastClientY - startY + (nextScroll - initialScrollTop);
+        card.style.transform = `translate3d(0, ${dy}px, 0)`;
+        updateDropTarget(lastClientY);
+      }
+      if (typeof globalThis.requestAnimationFrame === "function") {
+        autoScrollRafId = globalThis.requestAnimationFrame(stepAutoScroll);
+      }
+    };
     const clearLongPress = () => {
       if (longPressTimer !== null) {
         clearTimeout(longPressTimer);
@@ -9467,6 +9776,31 @@ ${block}`;
         host.selectSlotAt(index, host.viewModel.getSnapshot());
       }
     });
+    if (isArrangeMode) {
+      if (!isDragLocked) {
+        const handle = host.el("button", "sns-drag-handle", "\u2261", {
+          type: "button",
+          "data-role": "drag-handle",
+          "data-task-id": slot.task.id,
+          "data-ignore-swipe": "true",
+          "aria-label": `Drag ${slot.task.title} to reorder`,
+          title: "Drag to reorder"
+        });
+        card.appendChild(handle);
+      } else {
+        const lockedHandle = host.el(
+          "span",
+          "sns-drag-handle is-locked",
+          slot.anchored ? "\u2693" : "\u2713",
+          {
+            "data-role": "drag-handle-locked",
+            "aria-hidden": "true",
+            title: slot.anchored ? "Stone is anchored to due time" : "Pinned at completion time"
+          }
+        );
+        card.appendChild(lockedHandle);
+      }
+    }
     const main = host.el("div", "sns-slot-main", void 0, { "data-ignore-swipe": "true" });
     const timeBtn = host.el(
       "button",
@@ -9522,6 +9856,7 @@ ${block}`;
       main.appendChild(form);
     } else {
       const titleBtn = host.el("button", "sns-slot-title", slot.task.title, {
+        "data-role": "slot-title",
         "data-action": "open-task",
         "data-task-id": slot.task.id,
         "data-ignore-swipe": "true"
@@ -9890,6 +10225,12 @@ ${block}`;
           activeTouchAllowed = false;
           return;
         }
+        const onArrangeHandle = isArrangeMode && !isDragLocked && Boolean(ev.target?.closest?.(".sns-drag-handle:not(.is-locked)"));
+        if (onArrangeHandle) {
+          activeTouchAllowed = true;
+          ev.stopPropagation?.();
+          return;
+        }
         const firstTouch = ev.touches && ev.touches.length > 0 ? ev.touches[0] : null;
         if (firstTouch && isClientXAtScreenEdge(firstTouch.clientX, host.mobile.touchEdgeGuardPx)) {
           activeTouchAllowed = false;
@@ -9906,7 +10247,7 @@ ${block}`;
           return;
         }
         ev.stopPropagation?.();
-        if (dragLock === "horizontal") {
+        if (dragLock === "horizontal" || dragLock === "arrange") {
           ev.preventDefault?.();
         }
       }
@@ -9935,6 +10276,32 @@ ${block}`;
       }
       const target = ev.target;
       if (target && typeof target.closest === "function" && (target.closest(".sns-slot-actions") || target.closest("input") || target.closest("form"))) {
+        return;
+      }
+      if (isArrangeMode) {
+        const onHandle = target && typeof target.closest === "function" && Boolean(target.closest(".sns-drag-handle:not(.is-locked)"));
+        if (!onHandle || isDragLocked) {
+          return;
+        }
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        clearGestureResetTimer();
+        activePointerId = ev.pointerId;
+        longPressPointerId = null;
+        startX = ev.clientX;
+        startY = typeof ev.clientY === "number" ? ev.clientY : 0;
+        lastClientX = startX;
+        lastClientY = startY;
+        dragLock = "arrange";
+        longPressTriggered = false;
+        horizontalDragCommitted = false;
+        arrangeScrollEl = findScrollContainer();
+        initialScrollTop = arrangeScrollEl?.scrollTop ?? 0;
+        dropBeforeSlotIndex = index;
+        host.isDraggingCard = true;
+        card.classList.add("is-arranging");
+        safeSetPointerCapture(card, ev.pointerId);
+        updateDropTarget(lastClientY);
         return;
       }
       if (isTouchEdgeGesture(ev, host.mobile.touchEdgeGuardPx)) {
@@ -9982,6 +10349,19 @@ ${block}`;
       const dy = (typeof ev.clientY === "number" ? ev.clientY : startY) - startY;
       const absX = Math.abs(dx);
       const absY = Math.abs(dy);
+      if (dragLock === "arrange") {
+        const scrollOffset = (arrangeScrollEl?.scrollTop ?? 0) - initialScrollTop;
+        const dy2 = lastClientY - startY + scrollOffset;
+        card.style.transform = `translate3d(0, ${dy2}px, 0)`;
+        updateDropTarget(lastClientY);
+        if (autoScrollRafId === null && arrangeScrollEl && typeof globalThis.requestAnimationFrame === "function") {
+          const rect = arrangeScrollEl.getBoundingClientRect?.();
+          if (rect && (lastClientY < rect.top + 48 || lastClientY > rect.bottom - 48)) {
+            autoScrollRafId = globalThis.requestAnimationFrame(stepAutoScroll);
+          }
+        }
+        return;
+      }
       if (absX > host.mobile.dragStartSlopPx || absY > host.mobile.dragStartSlopPx) {
         clearLongPress();
       }
@@ -10027,11 +10407,38 @@ ${block}`;
       if (activePointerId === null || ev.pointerId !== activePointerId) {
         return;
       }
+      const wasArrange = dragLock === "arrange";
       const wasHorizontal = dragLock === "horizontal";
       const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
+      const finalDropIndex = dropBeforeSlotIndex;
       const pointerId = activePointerId;
       activePointerId = null;
       dragLock = "pending";
+      dropBeforeSlotIndex = null;
+      if (wasArrange) {
+        cancelAutoScrollRaf();
+        arrangeScrollEl = null;
+        host.isDraggingCard = false;
+        safeReleasePointerCapture(card, pointerId);
+        card.classList.remove("is-arranging");
+        clearDropIndicators();
+        card.style.transform = "";
+        horizontalDragCommitted = true;
+        scheduleGestureFlagReset();
+        const pending = host.deferredSnapshot;
+        host.deferredSnapshot = null;
+        if (!cancelled && finalDropIndex !== null) {
+          host.runAsync(async () => {
+            const moved = await host.viewModel.reorderLiquidToSlot(slot.task.id, finalDropIndex);
+            if (!moved && pending && !host.disposed) {
+              host.renderSnapshot(pending);
+            }
+          });
+        } else if (pending && !host.disposed) {
+          host.renderSnapshot(pending);
+        }
+        return;
+      }
       if (wasHorizontal) {
         cancelSwipeRaf();
         host.isDraggingCard = false;
@@ -11246,6 +11653,7 @@ ${block}`;
           [k("task.rename"), "Rename task"],
           [`${k("task.done", 2)} / ${k("agenda.clearDone")} / ${k("agenda.remove")}`, "Toggle done / Clear done / Remove"],
           [k("agenda.toggleHideDone"), "Hide / show completed tasks"],
+          [k("agenda.toggleArrangeMode"), "Toggle Arrange (drag-and-drop) mode"],
           [k("task.defer"), "Defer to Later"],
           [
             k("task.openEdit", 2) === k("ghost.materialize", 2) ? k("task.openEdit", 2) : `${k("task.openEdit")} / ${k("ghost.materialize", 2)}`,
@@ -12614,6 +13022,16 @@ ${block}`;
             this.viewModel.toggleHideDone();
           }
         },
+        {
+          id: "toggle-arrange-mode",
+          label: this.viewModel.getSnapshot().arrangeMode ? "Exit Arrange mode" : "Arrange mode (drag & drop)",
+          icon: "grip-vertical",
+          action: () => {
+            this.clearInlineEditors();
+            this.pendingFocusTarget = "root";
+            this.viewModel.toggleArrangeMode();
+          }
+        },
         ...this.onLoadFile && !this.viewModel.activeSubAgendaParentId ? [
           {
             id: "load-file",
@@ -12696,7 +13114,8 @@ ${block}`;
         this.dumpNormalMode = false;
       }
       const engineState = this.viewModel.engine.state;
-      const sameChrome = !forceRebuild && this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen && this.helpOpen === this.dom.lastRenderedHelpOpen && arePendingTriagePromptsEqual(
+      const sameScrollContext = this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen;
+      const sameChrome = !forceRebuild && sameScrollContext && this.helpOpen === this.dom.lastRenderedHelpOpen && snapshot.arrangeMode === this.dom.lastRenderedArrangeMode && snapshot.hideDone === this.dom.lastRenderedHideDone && arePendingTriagePromptsEqual(
         this.dom.lastRenderedPendingTriagePrompt,
         snapshot.pendingTriagePrompt
       );
@@ -12825,7 +13244,7 @@ ${block}`;
         }
       }
       const wasLaterOpen = this.dom.lastRenderedLaterOpen;
-      const prevBodyScrollTop = sameChrome && this.dom.bodyEl && typeof this.dom.bodyEl.scrollTop === "number" ? this.dom.bodyEl.scrollTop : null;
+      const prevBodyScrollTop = sameScrollContext && this.dom.bodyEl && typeof this.dom.bodyEl.scrollTop === "number" ? this.dom.bodyEl.scrollTop : null;
       this.resetDomRefs();
       this.deferredSnapshot = null;
       const focusTargets = /* @__PURE__ */ new Map();
@@ -12884,6 +13303,8 @@ ${block}`;
       this.dom.lastRenderedSubAgendaParentId = snapshot.activeSubAgendaParentId;
       this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
       this.dom.lastRenderedHelpOpen = this.helpOpen;
+      this.dom.lastRenderedArrangeMode = snapshot.arrangeMode;
+      this.dom.lastRenderedHideDone = snapshot.hideDone;
       this.dom.lastRenderedPendingTriagePrompt = snapshot.pendingTriagePrompt;
       this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
       this.dom.lastRenderedStatusTone = snapshot.statusTone;

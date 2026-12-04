@@ -1,10 +1,13 @@
 import {
   canReorderSubAgendaLiquidTask,
+  computeLiquidDropTargetIndex,
+  computeSubAgendaLiquidDropSteps,
   floorToMinute,
   formatDuration,
   formatHHMM,
   formatLinkFileLoadStatus,
   formatQuickAddStatus,
+  getDirectLinkedTaskIds,
   getLiquidReorderTargetIndex,
   isExternalTask,
   parseDueInput,
@@ -81,6 +84,7 @@ export interface ObsidianViewSnapshot {
   readonly pendingTriagePrompt: PendingTriagePrompt | null;
   readonly hideDone: boolean;
   readonly hiddenDoneCount: number;
+  readonly arrangeMode: boolean;
 }
 
 export type ObsidianSnapshotListener = (snapshot: ObsidianViewSnapshot) => void;
@@ -118,6 +122,7 @@ export class ObsidianViewModel {
   private triageBaselineNowIds: string[] | null = null;
   private pendingTriagePrompt: PendingTriagePrompt | null = null;
   private hideDone = false;
+  private arrangeMode = false;
   private lastEmittedMinuteMs: number | null = null;
   private lastEmittedState: EngineState | null = null;
   private lastEmittedTimeZone: TimeZoneId | null = null;
@@ -148,6 +153,7 @@ export class ObsidianViewModel {
     readonly statusTone: 'info' | 'error';
     readonly pendingTriagePrompt: PendingTriagePrompt | null;
     readonly hideDone: boolean;
+    readonly arrangeMode: boolean;
     readonly snapshot: ObsidianViewSnapshot;
   } | null = null;
 
@@ -321,7 +327,8 @@ export class ObsidianViewModel {
       cached.statusMessage === this.statusMessage &&
       cached.statusTone === this.statusTone &&
       cached.pendingTriagePrompt === this.pendingTriagePrompt &&
-      cached.hideDone === this.hideDone
+      cached.hideDone === this.hideDone &&
+      cached.arrangeMode === this.arrangeMode
     ) {
       return cached.snapshot;
     }
@@ -432,6 +439,7 @@ export class ObsidianViewModel {
       pendingTriagePrompt: this.pendingTriagePrompt,
       hideDone: this.hideDone,
       hiddenDoneCount,
+      arrangeMode: this.arrangeMode,
     };
 
     this.cachedSnapshot = {
@@ -446,6 +454,7 @@ export class ObsidianViewModel {
       statusTone: this.statusTone,
       pendingTriagePrompt: this.pendingTriagePrompt,
       hideDone: this.hideDone,
+      arrangeMode: this.arrangeMode,
       snapshot,
     };
 
@@ -549,6 +558,7 @@ export class ObsidianViewModel {
   async setPhase(phase: WorkflowPhase): Promise<void> {
     if (phase !== 'agenda') {
       this.subAgendaStack = [];
+      this.arrangeMode = false;
     }
     if (phase === 'triage') {
       this.initTriageTracking();
@@ -1023,14 +1033,19 @@ export class ObsidianViewModel {
     }
     const title = this.engine.state.tasks[taskId]?.title ?? taskId;
     let emitted = false;
-    await this.engine.setStatus(taskId, status, () => {
-      emitted = true;
-      if (wasInTriage) {
-        this.checkTriageFinishedPrompt();
-      }
-      this.setStatus(status === 'done' ? `Marked "${title}" done.` : `Reopened "${title}".`);
-      this.emit();
-    });
+    await this.engine.setStatus(
+      taskId,
+      status,
+      () => {
+        emitted = true;
+        if (wasInTriage) {
+          this.checkTriageFinishedPrompt();
+        }
+        this.setStatus(status === 'done' ? `Marked "${title}" done.` : `Reopened "${title}".`);
+        this.emit();
+      },
+      this.nowFn(),
+    );
     if (!emitted) {
       if (wasInTriage) {
         this.checkTriageFinishedPrompt();
@@ -1049,6 +1064,97 @@ export class ObsidianViewModel {
     );
     this.emit();
     return this.hideDone;
+  }
+
+  toggleArrangeMode(): boolean {
+    this.arrangeMode = !this.arrangeMode;
+    this.setTransientStatus(
+      this.arrangeMode
+        ? 'Arrange mode: drag ≡ on left to reorder, scroll on right.'
+        : 'Scroll mode restored.',
+    );
+    this.emit();
+    return this.arrangeMode;
+  }
+
+  setArrangeMode(enabled: boolean): void {
+    if (this.arrangeMode === enabled) {
+      return;
+    }
+    this.arrangeMode = enabled;
+    this.emit();
+  }
+
+  async reorderLiquidToSlot(taskId: string, dropBeforeSlotIndex: number): Promise<boolean> {
+    const state = this.engine.state;
+    const target = state.tasks[taskId];
+    if (!target || target.anchored || (target.status === 'done' && Boolean(target.completedAt))) {
+      return false;
+    }
+    const snap = this.getSnapshot();
+    const descriptors = snap.timeline.map((s) =>
+      s.kind === 'task'
+        ? {
+            kind: 'task' as const,
+            taskId: s.task.id,
+            anchored: s.anchored,
+            done: s.task.status === 'done',
+          }
+        : { kind: 'ghost' as const },
+    );
+
+    const subParentId = this.activeSubAgendaParentId;
+    if (subParentId) {
+      const parent = state.tasks[subParentId];
+      if (!parent) {
+        return false;
+      }
+      const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+        includeDone: true,
+      });
+      const steps = computeSubAgendaLiquidDropSteps(
+        descriptors,
+        directIds,
+        taskId,
+        dropBeforeSlotIndex,
+      );
+      if (steps === 0) {
+        return false;
+      }
+      let emitted = false;
+      await this.engine.reorderSubtaskInParent(subParentId, taskId, steps, () => {
+        emitted = true;
+        this.setStatus(`Moved "${target.title}".`);
+        this.emit();
+      });
+      if (!emitted) {
+        this.setStatus(`Moved "${target.title}".`);
+        this.emit();
+      }
+      return true;
+    }
+
+    const targetNowIndex = computeLiquidDropTargetIndex(
+      descriptors,
+      state.nowOrder,
+      taskId,
+      dropBeforeSlotIndex,
+    );
+    if (targetNowIndex === null) {
+      return false;
+    }
+
+    let emitted = false;
+    await this.engine.reorderNow(taskId, targetNowIndex, () => {
+      emitted = true;
+      this.setStatus(`Moved "${target.title}".`);
+      this.emit();
+    });
+    if (!emitted) {
+      this.setStatus(`Moved "${target.title}".`);
+      this.emit();
+    }
+    return true;
   }
 
   async clearDoneFromAgenda(): Promise<number> {

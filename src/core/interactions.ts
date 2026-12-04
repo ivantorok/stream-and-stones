@@ -616,6 +616,127 @@ export function canReorderSubAgendaLiquidTask(
   return nextPos >= 0 && nextPos < directIds.length;
 }
 
+export interface TimelineDropSlotDescriptor {
+  readonly kind: 'task' | 'ghost';
+  readonly taskId?: string;
+  readonly anchored?: boolean;
+  readonly done?: boolean;
+}
+
+/**
+ * Computes the target `nowOrder` index when a liquid task is dropped before
+ * `dropBeforeSlotIndex` (`0 .. timelineSlots.length`) in the visible timeline.
+ * Respects active Stone boundaries (so dragging across a Stone places the task
+ * before or after that Stone in `nowOrder`) and ignores pinned `done` slots.
+ * Returns `null` when the drop would be a no-op or the task is not in `nowOrder`.
+ */
+export function computeLiquidDropTargetIndex(
+  timelineSlots: readonly TimelineDropSlotDescriptor[],
+  nowOrder: readonly string[],
+  draggedTaskId: string,
+  dropBeforeSlotIndex: number,
+): number | null {
+  const currentIdx = nowOrder.indexOf(draggedTaskId);
+  if (currentIdx === -1) {
+    return null;
+  }
+
+  const clampedDrop = Math.max(0, Math.min(dropBeforeSlotIndex, timelineSlots.length));
+  const remainingNow = nowOrder.filter((id) => id !== draggedTaskId);
+  const remainingSet = new Set(remainingNow);
+
+  const isAnchorable = (
+    slot: TimelineDropSlotDescriptor,
+  ): slot is TimelineDropSlotDescriptor & { readonly taskId: string } =>
+    slot.kind === 'task' &&
+    !slot.done &&
+    Boolean(slot.taskId) &&
+    slot.taskId !== draggedTaskId &&
+    remainingSet.has(slot.taskId!);
+
+  let minIdxAfterPriorStones = 0;
+  for (let i = 0; i < clampedDrop; i++) {
+    const slot = timelineSlots[i]!;
+    if (slot.anchored && isAnchorable(slot)) {
+      const stoneIdx = remainingNow.indexOf(slot.taskId);
+      if (stoneIdx !== -1 && stoneIdx + 1 > minIdxAfterPriorStones) {
+        minIdxAfterPriorStones = stoneIdx + 1;
+      }
+    }
+  }
+
+  let maxIdxBeforeLaterStones = remainingNow.length;
+  for (let i = clampedDrop; i < timelineSlots.length; i++) {
+    const slot = timelineSlots[i]!;
+    if (slot.anchored && isAnchorable(slot)) {
+      const stoneIdx = remainingNow.indexOf(slot.taskId);
+      if (stoneIdx !== -1 && stoneIdx < maxIdxBeforeLaterStones) {
+        maxIdxBeforeLaterStones = stoneIdx;
+      }
+    }
+  }
+
+  let nextAnchorId: string | null = null;
+  for (let i = clampedDrop; i < timelineSlots.length; i++) {
+    const slot = timelineSlots[i]!;
+    if (isAnchorable(slot)) {
+      nextAnchorId = slot.taskId;
+      break;
+    }
+  }
+
+  let prevAnchorId: string | null = null;
+  for (let i = clampedDrop - 1; i >= 0; i--) {
+    const slot = timelineSlots[i]!;
+    if (isAnchorable(slot)) {
+      prevAnchorId = slot.taskId;
+      break;
+    }
+  }
+
+  let targetIdx = currentIdx;
+  if (nextAnchorId !== null) {
+    targetIdx = remainingNow.indexOf(nextAnchorId);
+  } else if (prevAnchorId !== null) {
+    targetIdx = remainingNow.indexOf(prevAnchorId) + 1;
+  }
+
+  if (minIdxAfterPriorStones <= maxIdxBeforeLaterStones) {
+    targetIdx = Math.max(minIdxAfterPriorStones, Math.min(maxIdxBeforeLaterStones, targetIdx));
+  } else {
+    targetIdx = Math.max(minIdxAfterPriorStones, targetIdx);
+  }
+
+  const clampedTarget = Math.max(0, Math.min(targetIdx, nowOrder.length - 1));
+  return clampedTarget === currentIdx ? null : clampedTarget;
+}
+
+/**
+ * Computes the signed step count (`negative` = up, `positive` = down) needed to move
+ * a liquid subtask to `dropBeforeSlotIndex` inside a sub-agenda timeline.
+ */
+export function computeSubAgendaLiquidDropSteps(
+  timelineSlots: readonly TimelineDropSlotDescriptor[],
+  directTaskIds: readonly string[],
+  draggedTaskId: string,
+  dropBeforeSlotIndex: number,
+): number {
+  const currentIdx = directTaskIds.indexOf(draggedTaskId);
+  if (currentIdx === -1) {
+    return 0;
+  }
+  const targetIdx = computeLiquidDropTargetIndex(
+    timelineSlots,
+    directTaskIds,
+    draggedTaskId,
+    dropBeforeSlotIndex,
+  );
+  if (targetIdx === null) {
+    return 0;
+  }
+  return targetIdx - currentIdx;
+}
+
 /**
  * Formats a duration in minutes into a human-friendly compact string.
  * Minutes up until 60 display as minutes (e.g. 5m, 30m, 60m).
