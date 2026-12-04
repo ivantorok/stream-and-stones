@@ -55,6 +55,45 @@ function expandHomePath(rawPath: string): string {
  */
 const READ_CONCURRENCY = 16;
 const SELF_DELETE_ECHO_WINDOW_MS = 2_000;
+const TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const TRANSIENT_RENAME_BACKOFF_MS = [15, 35, 75] as const;
+
+function normalizeWatchKey(rawFilename: string): string {
+  return rawFilename.normalize('NFC').replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+async function renameAtomicWithRetry(
+  tmpPath: string,
+  targetPath: string,
+  content: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= TRANSIENT_RENAME_BACKOFF_MS.length; attempt++) {
+    try {
+      await rename(tmpPath, targetPath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (!code || !TRANSIENT_RENAME_ERROR_CODES.has(code)) {
+        throw err;
+      }
+      const delayMs = TRANSIENT_RENAME_BACKOFF_MS[attempt];
+      if (delayMs !== undefined) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  }
+  // On Windows, AV / Search Indexer / cloud sync may hold a brief read handle preventing rename().
+  // Fall back to direct UTF-8 overwrite rather than failing the user's save.
+  if (platform === 'win32') {
+    await writeFile(targetPath, content, 'utf8');
+    await unlink(tmpPath).catch(() => {});
+    return;
+  }
+  throw lastErr;
+}
 
 interface ParsedFileCacheEntry {
   readonly raw: string;
@@ -74,39 +113,50 @@ export class FsTaskRepository implements TaskRepository {
   constructor(public readonly rootDir: string) {}
 
   isSelfWrite(filename: string): boolean {
-    return (this.activeWrites.get(filename) ?? 0) > 0;
+    return (this.activeWrites.get(normalizeWatchKey(filename)) ?? 0) > 0;
   }
 
   private normalizeManagedFilename(rawFilename: string): string {
+    const cleaned = normalizeWatchKey(rawFilename);
     const absRoot = resolve(this.rootDir);
-    if (isAbsolute(rawFilename)) {
+    if (isAbsolute(rawFilename) || /^[a-zA-Z]:[\\/]/.test(rawFilename)) {
       return relative(absRoot, rawFilename);
     }
-    const relToRoot = relative(absRoot, resolve(rawFilename));
+    const relToRoot = relative(absRoot, resolve(cleaned));
     if (
+      relToRoot.length > 0 &&
+      !isAbsolute(relToRoot) &&
+      !/^[a-zA-Z]:/.test(relToRoot) &&
       !relToRoot.startsWith('..') &&
       !relToRoot.includes('/') &&
-      !relToRoot.includes('\\') &&
-      relToRoot.length > 0
+      !relToRoot.includes('\\')
     ) {
       return relToRoot;
     }
-    return rawFilename;
+    return cleaned;
   }
 
   cacheParsedTask(rawFilename: string, raw: string, task: TaskNode): void {
     const filename = this.normalizeManagedFilename(rawFilename);
-    if (!filename.startsWith('..') && !filename.includes('/') && !filename.includes('\\')) {
+    if (
+      filename.length > 0 &&
+      !isAbsolute(filename) &&
+      !/^[a-zA-Z]:/.test(filename) &&
+      !filename.startsWith('..') &&
+      !filename.includes('/') &&
+      !filename.includes('\\')
+    ) {
       this.parsedCache.set(filename, { raw, task });
     }
   }
 
   consumeRecentSelfDelete(filename: string, nowMs: number = Date.now()): boolean {
-    const deletedAt = this.recentSelfDeletes.get(filename);
+    const key = normalizeWatchKey(filename);
+    const deletedAt = this.recentSelfDeletes.get(key);
     if (deletedAt === undefined) {
       return false;
     }
-    this.recentSelfDeletes.delete(filename);
+    this.recentSelfDeletes.delete(key);
     return nowMs - deletedAt <= SELF_DELETE_ECHO_WINDOW_MS;
   }
 
@@ -120,7 +170,11 @@ export class FsTaskRepository implements TaskRepository {
       checkedAny = true;
       const filename = this.normalizeManagedFilename(rawFilename);
       const fullPath = join(this.rootDir, filename);
-      if (filename === WORKSPACE_META_FILENAME || filename === LEGACY_WORKSPACE_META_FILENAME) {
+      const lowerFilename = filename.toLowerCase();
+      if (
+        lowerFilename === WORKSPACE_META_FILENAME ||
+        lowerFilename === LEGACY_WORKSPACE_META_FILENAME
+      ) {
         if (this.lastMetaRaw === null) {
           return false;
         }
@@ -155,15 +209,16 @@ export class FsTaskRepository implements TaskRepository {
   }
 
   private async withSelfWriteGuard<T>(filename: string, operation: () => Promise<T>): Promise<T> {
-    this.activeWrites.set(filename, (this.activeWrites.get(filename) ?? 0) + 1);
+    const key = normalizeWatchKey(filename);
+    this.activeWrites.set(key, (this.activeWrites.get(key) ?? 0) + 1);
     try {
       return await operation();
     } finally {
-      const nextCount = (this.activeWrites.get(filename) ?? 1) - 1;
+      const nextCount = (this.activeWrites.get(key) ?? 1) - 1;
       if (nextCount <= 0) {
-        this.activeWrites.delete(filename);
+        this.activeWrites.delete(key);
       } else {
-        this.activeWrites.set(filename, nextCount);
+        this.activeWrites.set(key, nextCount);
       }
     }
   }
@@ -174,7 +229,7 @@ export class FsTaskRepository implements TaskRepository {
     const tmpPath = join(this.rootDir, tmpName);
     try {
       await writeFile(tmpPath, content, 'utf8');
-      await rename(tmpPath, targetPath);
+      await renameAtomicWithRetry(tmpPath, targetPath, content);
     } catch (err) {
       await unlink(tmpPath).catch(() => {});
       throw err;
@@ -188,18 +243,24 @@ export class FsTaskRepository implements TaskRepository {
 
   /**
    * Returns true iff `filePath` is a direct non-hidden `.md` child of `rootDir`
-   * (excluding workspace metadata `stream-and-stones.md`).
+   * (excluding workspace metadata `stream-and-stones.md` and `agenda-history.md`).
    */
   isManagedMarkdownPath(filePath: string): boolean {
-    const resolvedPath = isAbsolute(filePath) ? filePath : resolve(this.rootDir, filePath);
+    const expanded = expandHomePath(filePath);
+    const resolvedPath = isAbsolute(expanded) ? expanded : resolve(this.rootDir, expanded);
     const rel = relative(this.rootDir, resolvedPath);
+    const lower = rel.toLowerCase();
     return (
+      rel.length > 0 &&
+      !isAbsolute(rel) &&
+      !/^[a-zA-Z]:/.test(rel) &&
       !rel.startsWith('..') &&
       !rel.includes('/') &&
       !rel.includes('\\') &&
-      rel.endsWith('.md') &&
+      lower.endsWith('.md') &&
       !rel.startsWith('.') &&
-      rel !== WORKSPACE_META_FILENAME
+      lower !== WORKSPACE_META_FILENAME &&
+      lower !== AGENDA_HISTORY_FILENAME
     );
   }
 
@@ -223,7 +284,7 @@ export class FsTaskRepository implements TaskRepository {
     await this.ensureRootDir();
     const entries = await readdir(this.rootDir, { withFileTypes: true });
     return entries
-      .filter((e) => e.isFile() && e.name.endsWith('.md'))
+      .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.md'))
       .map((e) => e.name);
   }
 
@@ -269,10 +330,11 @@ export class FsTaskRepository implements TaskRepository {
           continue;
         }
         if (entry.isFile()) {
+          const lower = entry.name.toLowerCase();
           if (
-            entry.name.toLowerCase().endsWith('.md') &&
-            entry.name !== WORKSPACE_META_FILENAME &&
-            entry.name !== AGENDA_HISTORY_FILENAME
+            lower.endsWith('.md') &&
+            lower !== WORKSPACE_META_FILENAME &&
+            lower !== AGENDA_HISTORY_FILENAME
           ) {
             const relPath = current.relDir ? `${current.relDir}/${entry.name}` : entry.name;
             discovered.push({ relPath, absPath: join(current.absDir, entry.name) });
@@ -352,8 +414,8 @@ export class FsTaskRepository implements TaskRepository {
       } else if (
         entry.isFile() &&
         entry.name.toLowerCase().endsWith('.md') &&
-        entry.name !== WORKSPACE_META_FILENAME &&
-        entry.name !== AGENDA_HISTORY_FILENAME
+        entry.name.toLowerCase() !== WORKSPACE_META_FILENAME &&
+        entry.name.toLowerCase() !== AGENDA_HISTORY_FILENAME
       ) {
         fileNames.push(entry.name);
       }
@@ -392,13 +454,16 @@ export class FsTaskRepository implements TaskRepository {
     const nextIdToTaskIndex = new Map<string, number>();
 
     const mdEntries = entries
-      .filter(
-        (entry) =>
+      .filter((entry) => {
+        const lower = entry.name.toLowerCase();
+        return (
           entry.isFile() &&
-          entry.name.endsWith('.md') &&
+          lower.endsWith('.md') &&
           !entry.name.startsWith('.') &&
-          entry.name !== WORKSPACE_META_FILENAME,
-      )
+          lower !== WORKSPACE_META_FILENAME &&
+          lower !== AGENDA_HISTORY_FILENAME
+        );
+      })
       .sort((a, b) => a.name.localeCompare(b.name));
 
     const liveNames = new Set<string>(mdEntries.map((entry) => entry.name));
@@ -492,7 +557,7 @@ export class FsTaskRepository implements TaskRepository {
     const fullPath = join(this.rootDir, filename);
     this.idToFilename.delete(taskId);
     this.parsedCache.delete(filename);
-    this.recentSelfDeletes.set(filename, Date.now());
+    this.recentSelfDeletes.set(normalizeWatchKey(filename), Date.now());
     await this.withSelfWriteGuard(filename, async () => {
       try {
         await unlink(fullPath);
@@ -570,6 +635,7 @@ export class FsTaskRepository implements TaskRepository {
     await this.withSelfWriteGuard(AGENDA_HISTORY_FILENAME, async () => {
       await this.writeFileAtomic(join(this.rootDir, AGENDA_HISTORY_FILENAME), markdown);
     });
+    this.parsedCache.set(AGENDA_HISTORY_FILENAME, { raw: markdown, task: null });
   }
 
   /**
@@ -626,18 +692,25 @@ export class FsTaskRepository implements TaskRepository {
    * parent directories as needed and guarding against watcher echoes if written inside `rootDir`.
    */
   async writeMarkdownFile(filePath: string, content: string): Promise<string> {
-    const resolvedPath = isAbsolute(filePath) ? filePath : resolve(this.rootDir, filePath);
+    const expanded = expandHomePath(filePath);
+    const resolvedPath = isAbsolute(expanded) ? expanded : resolve(this.rootDir, expanded);
     const parentDir = dirname(resolvedPath);
     await mkdir(parentDir, { recursive: true });
     const rel = relative(this.rootDir, resolvedPath);
-    const isDirectRootChild = !rel.startsWith('..') && !rel.includes('/') && !rel.includes('\\');
+    const isDirectRootChild =
+      rel.length > 0 &&
+      !isAbsolute(rel) &&
+      !/^[a-zA-Z]:/.test(rel) &&
+      !rel.startsWith('..') &&
+      !rel.includes('/') &&
+      !rel.includes('\\');
 
     const doWrite = async (): Promise<void> => {
       const tmpName = `.tmp-${process.pid}-${Date.now()}-${++this.writeCounter}`;
       const tmpPath = join(parentDir, tmpName);
       try {
         await writeFile(tmpPath, content, 'utf8');
-        await rename(tmpPath, resolvedPath);
+        await renameAtomicWithRetry(tmpPath, resolvedPath, content);
       } catch (err) {
         await unlink(tmpPath).catch(() => {});
         throw err;

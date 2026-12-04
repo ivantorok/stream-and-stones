@@ -4,6 +4,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { FsTaskRepository, PersistentEngine } from '../adapters/index.js';
 import { DEFAULT_CORE_SETTINGS, formatLinkFileLoadStatus, formatTimeline } from '../core/index.js';
 import { runTuiApp } from './app.js';
+import { expandHomePath } from './platform.js';
 import {
   getDefaultUserSettingsPath,
   loadTuiSettings,
@@ -39,15 +40,16 @@ function printHelp(): void {
 }
 
 async function resolveCliInputPath(inputFile: string): Promise<string> {
-  if (isAbsolute(inputFile)) {
-    return inputFile;
+  const expanded = expandHomePath(inputFile);
+  if (isAbsolute(expanded)) {
+    return expanded;
   }
-  const cwdCandidate = resolve(process.cwd(), inputFile);
+  const cwdCandidate = resolve(process.cwd(), expanded);
   try {
     await access(cwdCandidate);
     return cwdCandidate;
   } catch {
-    if (!inputFile.endsWith('.md')) {
+    if (!expanded.toLowerCase().endsWith('.md')) {
       const cwdWithExt = `${cwdCandidate}.md`;
       try {
         await access(cwdWithExt);
@@ -56,7 +58,7 @@ async function resolveCliInputPath(inputFile: string): Promise<string> {
         // Fall through to workspace-relative lookup
       }
     }
-    return inputFile;
+    return expanded;
   }
 }
 
@@ -212,14 +214,15 @@ async function main(): Promise<void> {
   }
 
   const envDir = process.env.STREAM_AND_STONES_DIR?.trim();
-  const explicitWorkspace = dirArg ?? (envDir && envDir.length > 0 ? envDir : undefined);
+  const rawExplicitWorkspace = dirArg ?? (envDir && envDir.length > 0 ? envDir : undefined);
+  const explicitWorkspace = rawExplicitWorkspace ? expandHomePath(rawExplicitWorkspace) : undefined;
   let loadedConfig = await loadTuiSettings({
     configPath,
     workspaceDir: explicitWorkspace,
   });
   const configuredHome = loadedConfig.settings.homeFolder.trim();
   const workspaceDir = resolve(
-    explicitWorkspace ?? (configuredHome.length > 0 ? configuredHome : './tasks'),
+    explicitWorkspace ?? (configuredHome.length > 0 ? expandHomePath(configuredHome) : './tasks'),
   );
   if (!configPath && !explicitWorkspace) {
     const workspaceConfig = await loadTuiSettings({ workspaceDir });
@@ -263,9 +266,10 @@ async function main(): Promise<void> {
     }
     const now = floorToMinute(new Date(), engine.timeOptions);
     const markdown = engine.exportAgendaMarkdown(now);
-    const resolvedExportPath = isAbsolute(exportAgendaPath)
-      ? exportAgendaPath
-      : resolve(process.cwd(), exportAgendaPath);
+    const expandedExportPath = expandHomePath(exportAgendaPath);
+    const resolvedExportPath = isAbsolute(expandedExportPath)
+      ? expandedExportPath
+      : resolve(process.cwd(), expandedExportPath);
     const writtenPath = await repo.writeMarkdownFile(resolvedExportPath, markdown);
     process.stdout.write(`Exported Agenda → ${writtenPath}\n`);
     return;

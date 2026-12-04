@@ -32,7 +32,7 @@ export function fuzzyScore(target: string, query: string): FuzzyScoreResult {
   const subIdx = haystack.indexOf(needle);
   if (subIdx !== -1) {
     const boundaryBonus =
-      subIdx === 0 || ' -_/.'.includes(haystack[subIdx - 1] ?? '') ? 150 : 0;
+      subIdx === 0 || ' -_/\\.'.includes(haystack[subIdx - 1] ?? '') ? 150 : 0;
     return {
       score: Math.max(10, 400 + boundaryBonus + needle.length * 8 - subIdx * 2),
       matches: true,
@@ -54,7 +54,7 @@ export function fuzzyScore(target: string, query: string): FuzzyScoreResult {
         found = true;
         let charScore = 10;
         // Word boundary bonus
-        if (hIdx === 0 || ' -_/.'.includes(haystack[hIdx - 1] ?? '')) {
+        if (hIdx === 0 || ' -_/\\.'.includes(haystack[hIdx - 1] ?? '')) {
           charScore += 40;
         }
         // Consecutive match bonus
@@ -185,11 +185,12 @@ export function sortMarkdownFileCandidates<T extends MarkdownFileCandidate>(
   return files
     .filter((f) => {
       const base = getFileBasename(f.name);
+      const lower = base.toLowerCase();
       return (
         base.length > 0 &&
         !base.startsWith('.') &&
-        base !== WORKSPACE_META_FILENAME &&
-        base !== AGENDA_HISTORY_FILENAME
+        lower !== WORKSPACE_META_FILENAME &&
+        lower !== AGENDA_HISTORY_FILENAME
       );
     })
     .sort((a, b) => {
@@ -253,8 +254,8 @@ export function sortDirectoryEntries(entries: readonly DirectoryEntry[]): Direct
       dirs.push(entry);
     } else if (
       base.toLowerCase().endsWith('.md') &&
-      base !== WORKSPACE_META_FILENAME &&
-      base !== AGENDA_HISTORY_FILENAME
+      base.toLowerCase() !== WORKSPACE_META_FILENAME &&
+      base.toLowerCase() !== AGENDA_HISTORY_FILENAME
     ) {
       files.push(entry);
     }
@@ -527,7 +528,7 @@ export function isPathInQuickAddScope(
     }
   }
   const base = segments[segments.length - 1] ?? '';
-  if (base === WORKSPACE_META_FILENAME) {
+  if (base.toLowerCase() === WORKSPACE_META_FILENAME) {
     return false;
   }
   const normalizedTasksFolder = normalizeVaultFolder(options.tasksFolder);
@@ -607,7 +608,7 @@ function fuzzyScoreLower(haystackLower: string, needleLower: string): number {
   const subIdx = haystackLower.indexOf(needleLower);
   if (subIdx !== -1) {
     const boundaryBonus =
-      subIdx === 0 || ' -_/.'.includes(haystackLower[subIdx - 1] ?? '') ? 150 : 0;
+      subIdx === 0 || ' -_/\\.'.includes(haystackLower[subIdx - 1] ?? '') ? 150 : 0;
     return Math.max(10, 400 + boundaryBonus + needleLower.length * 8 - subIdx * 2);
   }
   let hIdx = 0;
@@ -620,7 +621,7 @@ function fuzzyScoreLower(haystackLower: string, needleLower: string): number {
       if (haystackLower[hIdx] === ch) {
         found = true;
         let charScore = 10;
-        if (hIdx === 0 || ' -_/.'.includes(haystackLower[hIdx - 1] ?? '')) {
+        if (hIdx === 0 || ' -_/\\.'.includes(haystackLower[hIdx - 1] ?? '')) {
           charScore += 40;
         }
         charScore += consecutive * 20;

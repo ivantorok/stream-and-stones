@@ -11,11 +11,25 @@ import {
 } from '../../src/core/index.js';
 import { runTuiApp } from '../../src/tui/app.js';
 import {
+  canonicalizeTuiKeyEvent,
   normalizeTuiKeyEvent,
   TuiController,
   type KeyEvent,
 } from '../../src/tui/controller.js';
 import * as tuiBarrel from '../../src/tui/index.js';
+import {
+  expandHomePath,
+  formatCrossPlatformDirLabel,
+  getDefaultUserSettingsPaths,
+  getProcessShutdownSignals,
+  isCrossPlatformAbsolutePath,
+  isWindowsDrivePath,
+  normalizeWatchFilename,
+  parseEditorCommand,
+  quoteWindowsCmdArg,
+  resolveExternalEditorInvocation,
+  shouldIgnoreWatchFilename,
+} from '../../src/tui/platform.js';
 import {
   clampUiSelection,
   createInitialUiState,
@@ -78,9 +92,23 @@ describe('TUI Units & Barrel Parity', () => {
       expect(tuiBarrel.saveTuiSettings).toBe(saveTuiSettings);
 
       // Controller & App
+      expect(tuiBarrel.canonicalizeTuiKeyEvent).toBe(canonicalizeTuiKeyEvent);
       expect(tuiBarrel.normalizeTuiKeyEvent).toBe(normalizeTuiKeyEvent);
       expect(tuiBarrel.TuiController).toBe(TuiController);
       expect(tuiBarrel.runTuiApp).toBe(runTuiApp);
+
+      // Cross-platform helpers
+      expect(tuiBarrel.expandHomePath).toBe(expandHomePath);
+      expect(tuiBarrel.formatCrossPlatformDirLabel).toBe(formatCrossPlatformDirLabel);
+      expect(tuiBarrel.getDefaultUserSettingsPaths).toBe(getDefaultUserSettingsPaths);
+      expect(tuiBarrel.getProcessShutdownSignals).toBe(getProcessShutdownSignals);
+      expect(tuiBarrel.isCrossPlatformAbsolutePath).toBe(isCrossPlatformAbsolutePath);
+      expect(tuiBarrel.isWindowsDrivePath).toBe(isWindowsDrivePath);
+      expect(tuiBarrel.normalizeWatchFilename).toBe(normalizeWatchFilename);
+      expect(tuiBarrel.parseEditorCommand).toBe(parseEditorCommand);
+      expect(tuiBarrel.quoteWindowsCmdArg).toBe(quoteWindowsCmdArg);
+      expect(tuiBarrel.resolveExternalEditorInvocation).toBe(resolveExternalEditorInvocation);
+      expect(tuiBarrel.shouldIgnoreWatchFilename).toBe(shouldIgnoreWatchFilename);
 
       // Render
       expect(tuiBarrel.renderTui).toBe(renderTui);

@@ -3,7 +3,13 @@ import { watch, type FSWatcher } from 'node:fs';
 import readline from 'node:readline';
 import { FsTaskRepository, PersistentEngine } from '../adapters/index.js';
 import type { CoreSettings } from '../core/index.js';
-import { TuiController, type KeyEvent } from './controller.js';
+import { canonicalizeTuiKeyEvent, TuiController, type KeyEvent } from './controller.js';
+import {
+  getProcessShutdownSignals,
+  normalizeWatchFilename,
+  resolveExternalEditorInvocation,
+  shouldIgnoreWatchFilename,
+} from './platform.js';
 import { renderTui } from './render.js';
 
 export interface RunTuiOptions {
@@ -58,10 +64,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   let externalEditActive = false;
 
   const openInExternalEditor = (filePath: string): void => {
-    const editorCmd = (process.env.VISUAL || process.env.EDITOR || 'vi').trim();
-    const parts = editorCmd.split(/\s+/).filter(Boolean);
-    const bin = parts[0] || 'vi';
-    const args = [...parts.slice(1), filePath];
+    const invocation = resolveExternalEditorInvocation(filePath);
 
     externalEditActive = true;
     try {
@@ -71,9 +74,29 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       stdin.pause();
       stdout.write(EXIT_ALT_SCREEN);
 
-      const result = spawnSync(bin, args, { stdio: 'inherit' });
+      let result = spawnSync(invocation.command, [...invocation.args], {
+        stdio: 'inherit',
+        ...(invocation.viaCmdShell ? { windowsVerbatimArguments: true } : {}),
+      });
+
+      if (result.error && invocation.windowsFallback) {
+        const errCode = (result.error as NodeJS.ErrnoException).code;
+        if (errCode === 'ENOENT' || errCode === 'EINVAL') {
+          result = spawnSync(
+            invocation.windowsFallback.command,
+            [...invocation.windowsFallback.args],
+            {
+              stdio: 'inherit',
+              windowsVerbatimArguments: true,
+            },
+          );
+        }
+      }
+
       if (result.error) {
-        throw new Error(`Failed to launch editor "${bin}": ${result.error.message}`);
+        throw new Error(
+          `Failed to launch editor "${invocation.displayCommand}": ${result.error.message}`,
+        );
       }
     } finally {
       stdout.write(ENTER_ALT_SCREEN);
@@ -133,6 +156,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   };
 
   let processing = Promise.resolve();
+  const shutdownSignals = getProcessShutdownSignals();
 
   await new Promise<void>((resolve) => {
     const cleanup = (waitForProcessing = false): void => {
@@ -149,9 +173,9 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       watcher = null;
       stdin.off('keypress', onKeypress);
       stdout.off('resize', onResize);
-      process.off('SIGINT', onSignal);
-      process.off('SIGTERM', onSignal);
-      process.off('SIGHUP', onSignal);
+      for (const sig of shutdownSignals) {
+        process.off(sig, onSignal);
+      }
       if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
         stdin.setRawMode(false);
       }
@@ -185,17 +209,17 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       if (closed || externalEditActive) {
         return;
       }
-      if (key?.ctrl && key.name === 'l') {
-        draw(true);
-        return;
-      }
-      const event: KeyEvent = {
+      const event = canonicalizeTuiKeyEvent({
         name: key?.name,
         sequence: key?.sequence ?? _str,
         ctrl: key?.ctrl,
         shift: key?.shift,
         meta: key?.meta,
-      };
+      });
+      if (event.ctrl && event.name === 'l') {
+        draw(true);
+        return;
+      }
 
       processing = processing
         .then(async () => {
@@ -232,14 +256,11 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
         if (closed || externalEditActive) {
           return;
         }
-        const name = typeof filename === 'string' ? filename : '';
-        if (name.startsWith('.tmp-')) {
-          return;
-        }
-        if (name.length > 0 && !name.endsWith('.md') && name !== '.stream-and-stones.json') {
-          return;
-        }
-        if (name.length > 0) {
+        const name = normalizeWatchFilename(filename);
+        if (name !== null) {
+          if (shouldIgnoreWatchFilename(name)) {
+            return;
+          }
           if (repository.isSelfWrite(name) || repository.consumeRecentSelfDelete(name)) {
             return;
           }
@@ -304,9 +325,9 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
     stdin.resume();
     stdin.on('keypress', onKeypress);
     stdout.on('resize', onResize);
-    process.on('SIGINT', onSignal);
-    process.on('SIGTERM', onSignal);
-    process.on('SIGHUP', onSignal);
+    for (const sig of shutdownSignals) {
+      process.on(sig, onSignal);
+    }
 
     stdout.write(ENTER_ALT_SCREEN);
     draw(true);

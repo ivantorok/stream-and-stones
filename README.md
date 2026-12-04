@@ -131,3 +131,13 @@ Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obs
 | Agenda | `m` / `Enter` | Materialize Ghost gap (or open/inspect task) |
 | Agenda | `x` / `Space` / `X` / `d` | Toggle task done (0m in Agenda) / Clear completed tasks / Defer to Later |
 | Global / Agenda | `E` / `f` / `F` | Export Agenda to standalone `.md` / Load `.md` link file into Agenda (`f`) or Triage (`F`) |
+
+### TUI Platform Support (Linux, macOS, Windows)
+
+| Platform | Tested / Supported Terminals | User Settings Location | Default External Editor | Notes & Caveats |
+|---|---|---|---|---|
+| **Linux** | xterm, GNOME Terminal, Alacritty, Kitty, WezTerm, tmux | `$XDG_CONFIG_HOME/stream-and-stones/settings.json` or `~/.config/stream-and-stones/settings.json` | `$VISUAL` → `$EDITOR` → `vi` | Full `Shift+Tab`, `Alt+1–3`, `Ctrl+Backspace`, `F1`–`F12`, `Home`/`End`/`Delete`, CSI u & `inotify` `fs.watch` support. |
+| **macOS** | Terminal.app, iTerm2, Ghostty, WezTerm, Alacritty | `~/.config/stream-and-stones/settings.json` (with `~/Library/Application Support/stream-and-stones/settings.json` fallback) | `$VISUAL` → `$EDITOR` → `vi` (or `open -W -t`) | Enable **Use Option as Meta key** (Terminal.app) or **Esc+** (iTerm2) to use `Option+1/2/3` and `Option+←/→`; `Tab`/`Shift+Tab` and `1`/`2`/`3` work without it. NFD filenames and `FSEvents` null-name reloads handled automatically. |
+| **Windows** | Windows Terminal (recommended), PowerShell, `cmd.exe`, WSL | `%APPDATA%\stream-and-stones\settings.json` (honors `$XDG_CONFIG_HOME` when set; `~/.config/...` fallback) | `$VISUAL` → `$EDITOR` → `notepad` | Supports quoted editor paths with spaces, `.cmd`/`.bat` wrappers (e.g. VS Code `code.cmd`), `\` & `/` separators, drive roots (`C:\`), UNC paths (`\\server\share`), `~/` expansion in PowerShell/`cmd.exe`, `SIGBREAK`, and transient-lock atomic-rename retries. Legacy `cmd.exe` may lack some Unicode glyphs or `Ctrl+Backspace` (use `Ctrl+w` or Windows Terminal). |
+
+See [docs/USER-MANUAL.md](docs/USER-MANUAL.md) for detailed OS setup tips and troubleshooting.

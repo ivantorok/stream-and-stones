@@ -1,5 +1,4 @@
-import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
   ALL_CONTROL_ACTION_IDS,
   buildVisibleFileTreeRows,
@@ -61,6 +60,11 @@ import {
   type LoadFileInputMode,
   type TuiUiState,
 } from './model.js';
+import {
+  expandHomePath,
+  formatCrossPlatformDirLabel,
+  isCrossPlatformAbsolutePath,
+} from './platform.js';
 import { floorToMinute, formatHHMM, parseDueInput } from './time.js';
 
 export interface KeyEvent {
@@ -113,10 +117,254 @@ const TUI_NAMED_KEY_MAP: Readonly<Record<string, string>> = {
   f12: 'F12',
 };
 
-export function normalizeTuiKeyEvent(key: KeyEvent): NormalizedKeyInput {
-  if (key.sequence === '\x1b[Z') {
+const ANSI_SEQUENCE_KEY_MAP: Readonly<Record<string, { readonly name: string; readonly ctrl?: boolean; readonly shift?: boolean; readonly meta?: boolean }>> = {
+  '\x1b[Z': { name: 'tab', shift: true },
+  '\x1b\x7f': { name: 'backspace', meta: true },
+  '\x1b\x08': { name: 'backspace', meta: true },
+  // Arrows (normal & application mode)
+  '\x1b[A': { name: 'up' },
+  '\x1b[B': { name: 'down' },
+  '\x1b[C': { name: 'right' },
+  '\x1b[D': { name: 'left' },
+  '\x1bOA': { name: 'up' },
+  '\x1bOB': { name: 'down' },
+  '\x1bOC': { name: 'right' },
+  '\x1bOD': { name: 'left' },
+  // rxvt / PuTTY Ctrl+Arrows
+  '\x1bOa': { name: 'up', ctrl: true },
+  '\x1bOb': { name: 'down', ctrl: true },
+  '\x1bOc': { name: 'right', ctrl: true },
+  '\x1bOd': { name: 'left', ctrl: true },
+  '\x1b[5A': { name: 'up', ctrl: true },
+  '\x1b[5B': { name: 'down', ctrl: true },
+  '\x1b[5C': { name: 'right', ctrl: true },
+  '\x1b[5D': { name: 'left', ctrl: true },
+  // Home / End / Delete / PageUp / PageDown across xterm, rxvt, VT, macOS Terminal.app, ConPTY
+  '\x1b[H': { name: 'home' },
+  '\x1b[F': { name: 'end' },
+  '\x1bOH': { name: 'home' },
+  '\x1bOF': { name: 'end' },
+  '\x1b[1~': { name: 'home' },
+  '\x1b[4~': { name: 'end' },
+  '\x1b[7~': { name: 'home' },
+  '\x1b[8~': { name: 'end' },
+  '\x1b[3~': { name: 'delete' },
+  '\x1b[5~': { name: 'pageup' },
+  '\x1b[6~': { name: 'pagedown' },
+  // Function keys F1-F12 across xterm, Linux console, rxvt, macOS, Windows Terminal / ConPTY
+  '\x1bOP': { name: 'f1' },
+  '\x1bOQ': { name: 'f2' },
+  '\x1bOR': { name: 'f3' },
+  '\x1bOS': { name: 'f4' },
+  '\x1b[P': { name: 'f1' },
+  '\x1b[Q': { name: 'f2' },
+  '\x1b[R': { name: 'f3' },
+  '\x1b[S': { name: 'f4' },
+  '\x1b[[A': { name: 'f1' },
+  '\x1b[[B': { name: 'f2' },
+  '\x1b[[C': { name: 'f3' },
+  '\x1b[[D': { name: 'f4' },
+  '\x1b[[E': { name: 'f5' },
+  '\x1b[11~': { name: 'f1' },
+  '\x1b[12~': { name: 'f2' },
+  '\x1b[13~': { name: 'f3' },
+  '\x1b[14~': { name: 'f4' },
+  '\x1b[15~': { name: 'f5' },
+  '\x1b[17~': { name: 'f6' },
+  '\x1b[18~': { name: 'f7' },
+  '\x1b[19~': { name: 'f8' },
+  '\x1b[20~': { name: 'f9' },
+  '\x1b[21~': { name: 'f10' },
+  '\x1b[23~': { name: 'f11' },
+  '\x1b[24~': { name: 'f12' },
+};
+
+const CSI_TILDE_KEY_MAP: Readonly<Record<string, string>> = {
+  '1': 'home',
+  '3': 'delete',
+  '4': 'end',
+  '5': 'pageup',
+  '6': 'pagedown',
+  '7': 'home',
+  '8': 'end',
+  '11': 'f1',
+  '12': 'f2',
+  '13': 'f3',
+  '14': 'f4',
+  '15': 'f5',
+  '17': 'f6',
+  '18': 'f7',
+  '19': 'f8',
+  '20': 'f9',
+  '21': 'f10',
+  '23': 'f11',
+  '24': 'f12',
+};
+
+const CSI_FINAL_KEY_MAP: Readonly<Record<string, string>> = {
+  A: 'up',
+  B: 'down',
+  C: 'right',
+  D: 'left',
+  H: 'home',
+  F: 'end',
+  P: 'f1',
+  Q: 'f2',
+  R: 'f3',
+  S: 'f4',
+};
+
+function decodeXtermModifierBits(mod: number): {
+  readonly shift: boolean;
+  readonly meta: boolean;
+  readonly ctrl: boolean;
+} {
+  const bits = Math.max(0, mod - 1);
+  return {
+    shift: Boolean(bits & 1),
+    meta: Boolean((bits & 2) || (bits & 8)),
+    ctrl: Boolean(bits & 4),
+  };
+}
+
+function decodeAnsiSequence(seq: string): KeyEvent | null {
+  const exact = ANSI_SEQUENCE_KEY_MAP[seq];
+  if (exact) {
+    return {
+      name: exact.name,
+      sequence: seq,
+      ctrl: Boolean(exact.ctrl),
+      shift: Boolean(exact.shift),
+      meta: Boolean(exact.meta),
+    };
+  }
+
+  // CSI u / Kitty keyboard protocol: \x1b[<codepoint>(;<mod>(:<eventType>)?)?u
+  const csiUMatch = /^\x1b\[(\d+)(?:;(\d+)(?::(\d+))?)?u$/.exec(seq);
+  if (csiUMatch) {
+    const eventType = csiUMatch[3] ? Number.parseInt(csiUMatch[3], 10) : 1;
+    if (eventType === 3) {
+      // Key release event: ignore cleanly
+      return { name: undefined, sequence: undefined, ctrl: false, shift: false, meta: false };
+    }
+    const codepoint = Number.parseInt(csiUMatch[1]!, 10);
+    const mod = csiUMatch[2] ? Number.parseInt(csiUMatch[2], 10) : 1;
+    const mods = decodeXtermModifierBits(mod);
+    if (codepoint === 9) {
+      return { name: 'tab', sequence: seq, ...mods };
+    }
+    if (codepoint === 13) {
+      return { name: 'return', sequence: seq, ...mods };
+    }
+    if (codepoint === 27) {
+      return { name: 'escape', sequence: seq, ...mods };
+    }
+    if (codepoint === 32) {
+      return { name: 'space', sequence: ' ', ...mods };
+    }
+    if (codepoint === 8 || codepoint === 127) {
+      return { name: 'backspace', sequence: seq, ...mods };
+    }
+    if (codepoint >= 33 && codepoint <= 126) {
+      const ch = String.fromCharCode(codepoint);
+      const lower = ch.toLowerCase();
+      return {
+        name: lower,
+        sequence: mods.ctrl || mods.meta ? seq : mods.shift ? ch.toUpperCase() : ch,
+        ...mods,
+      };
+    }
+  }
+
+  // xterm modified CSI arrows/Home/End/F1-F4: \x1b[1;<mod><final>
+  const csiFinalMatch = /^\x1b\[1;(\d+)([ABCDHFPQRS])$/.exec(seq);
+  if (csiFinalMatch) {
+    const keyName = CSI_FINAL_KEY_MAP[csiFinalMatch[2]!];
+    if (keyName) {
+      const mods = decodeXtermModifierBits(Number.parseInt(csiFinalMatch[1]!, 10));
+      return { name: keyName, sequence: seq, ...mods };
+    }
+  }
+
+  // xterm modified CSI tilde keys (Delete, PageUp/Down, Home/End, F1-F12): \x1b[<code>;<mod>~
+  const csiTildeMatch = /^\x1b\[(\d+);(\d+)~$/.exec(seq);
+  if (csiTildeMatch) {
+    const keyName = CSI_TILDE_KEY_MAP[csiTildeMatch[1]!];
+    if (keyName) {
+      const mods = decodeXtermModifierBits(Number.parseInt(csiTildeMatch[2]!, 10));
+      return { name: keyName, sequence: seq, ...mods };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Canonicalizes raw Node `readline` keypress events across Linux, macOS (Terminal.app / iTerm2 /
+ * Option-as-Meta), and Windows (Windows Terminal / ConPTY / PowerShell / cmd.exe / WSL),
+ * including CSI u sequences (`\x1b[9;2u`, `\x1b[127;5u`, `\x1b[49;3u`), double-ESC Option+Arrow
+ * sequences (`\x1b\x1b[D`), and Node's literal `'undefined'` key name for unknown escape sequences.
+ */
+export function canonicalizeTuiKeyEvent(key: KeyEvent): KeyEvent {
+  const cleanName = key.name && key.name !== 'undefined' ? key.name : undefined;
+  const seq = key.sequence;
+
+  // Double-ESC sequences (\x1b\x1b[D, \x1b\x1b[C, etc.): macOS Terminal.app / tmux Option+Key
+  if (seq && seq.startsWith('\x1b\x1b') && seq.length > 2) {
+    const inner = decodeAnsiSequence(seq.slice(1));
+    return {
+      name: cleanName ?? inner?.name,
+      sequence: seq,
+      ctrl: Boolean(key.ctrl || inner?.ctrl),
+      shift: Boolean(key.shift || inner?.shift),
+      meta: true,
+    };
+  }
+
+  if (seq) {
+    const decoded = decodeAnsiSequence(seq);
+    if (decoded) {
+      return {
+        name: cleanName ?? decoded.name,
+        sequence: decoded.sequence,
+        ctrl: Boolean(key.ctrl || decoded.ctrl),
+        shift: Boolean(key.shift || decoded.shift),
+        meta: Boolean(key.meta || decoded.meta),
+      };
+    }
+
+    // ESC + single printable ASCII (e.g. \x1b1, \x1bb, \x1bf, \x1bd)
+    if (seq.length === 2 && seq.charCodeAt(0) === 0x1b) {
+      const code = seq.charCodeAt(1);
+      if (code >= 0x20 && code <= 0x7e) {
+        const ch = seq[1]!;
+        const isUpperAlpha = ch >= 'A' && ch <= 'Z';
+        return {
+          name: cleanName ?? (ch === ' ' ? 'space' : ch.toLowerCase()),
+          sequence: seq,
+          ctrl: Boolean(key.ctrl),
+          shift: Boolean(key.shift || isUpperAlpha),
+          meta: true,
+        };
+      }
+    }
+  }
+
+  if (cleanName !== key.name) {
+    return {
+      ...key,
+      name: cleanName,
+    };
+  }
+
+  return key;
+}
+
+export function normalizeTuiKeyEvent(rawKey: KeyEvent): NormalizedKeyInput {
+  if (rawKey.sequence === '\x1b[Z') {
     return { key: 'Tab', shift: true };
   }
+  const key = canonicalizeTuiKeyEvent(rawKey);
   const named = key.name ? TUI_NAMED_KEY_MAP[key.name.toLowerCase()] : undefined;
   if (named) {
     return {
@@ -128,12 +376,12 @@ export function normalizeTuiKeyEvent(key: KeyEvent): NormalizedKeyInput {
     };
   }
   if (key.ctrl || key.meta) {
-    let rawKey = key.name ?? key.sequence ?? '';
-    if (key.meta && !key.name && rawKey.startsWith('\x1b') && rawKey.length > 1) {
-      rawKey = rawKey.slice(1);
+    let rawKeyName = key.name ?? key.sequence ?? '';
+    if (key.meta && !key.name && rawKeyName.startsWith('\x1b') && rawKeyName.length > 1) {
+      rawKeyName = rawKeyName.slice(1);
     }
     return {
-      key: rawKey === ' ' ? 'Space' : rawKey,
+      key: rawKeyName === ' ' ? 'Space' : rawKeyName,
       ctrl: Boolean(key.ctrl),
       alt: Boolean(key.meta),
       meta: false,
@@ -443,7 +691,10 @@ export class TuiController {
   private resolveTaskFilePath(taskId: string): string {
     const extPath = this.engine.state.tasks[taskId]?.externalPath;
     if (extPath) {
-      return join(this.ui.workspaceDir, extPath);
+      const expanded = expandHomePath(extPath);
+      return isAbsolute(expanded) || isCrossPlatformAbsolutePath(expanded)
+        ? expanded
+        : resolve(this.ui.workspaceDir, expanded);
     }
     const repo = this.engine.repository as { getTaskFilePath?: (id: string) => string };
     if (typeof repo.getTaskFilePath === 'function') {
@@ -511,42 +762,21 @@ export class TuiController {
   }
 
   private formatBrowseDirLabel(dirPath: string): string {
-    const resolvedDir = resolve(dirPath);
-    const resolvedWs = resolve(this.ui.workspaceDir);
-    if (resolvedDir === resolvedWs) {
-      return '.';
-    }
-    const rel = relative(resolvedWs, resolvedDir).replace(/\\/g, '/');
-    if (rel.length > 0 && !rel.startsWith('../../..') && rel.length <= 40) {
-      return rel;
-    }
-    const home = homedir();
-    if (resolvedDir === home) {
-      return '~';
-    }
-    const homePrefix = home.endsWith('/') || home.endsWith('\\') ? home : `${home}/`;
-    const normalizedDir = resolvedDir.replace(/\\/g, '/');
-    const normalizedHomePrefix = homePrefix.replace(/\\/g, '/');
-    if (normalizedDir.startsWith(normalizedHomePrefix)) {
-      return `~/${normalizedDir.slice(normalizedHomePrefix.length)}`;
-    }
-    return normalizedDir;
+    return formatCrossPlatformDirLabel(dirPath, this.ui.workspaceDir);
   }
 
   private resolveDirectoryTarget(dirPrefix: string, browseDir: string): string {
-    const expanded =
-      dirPrefix === '~'
-        ? homedir()
-        : dirPrefix.startsWith('~/') || dirPrefix.startsWith('~\\')
-          ? join(homedir(), dirPrefix.slice(2))
-          : dirPrefix;
+    const expanded = expandHomePath(dirPrefix);
     return isAbsolute(expanded) ? resolve(expanded) : resolve(browseDir, expanded);
   }
 
   private resolveLoadTargetPath(rawTarget: string, browseDir: string): string {
+    const isHomeShorthand =
+      rawTarget === '~' || rawTarget.startsWith('~/') || rawTarget.startsWith('~\\');
     if (
-      rawTarget.startsWith('~') ||
+      isHomeShorthand ||
       isAbsolute(rawTarget) ||
+      isCrossPlatformAbsolutePath(rawTarget) ||
       resolve(browseDir) === resolve(this.ui.workspaceDir)
     ) {
       return rawTarget;
@@ -927,7 +1157,8 @@ export class TuiController {
     await this.switchToPhase(cycleWorkflowPhase(this.engine.state.phase, direction));
   }
 
-  async handleKey(key: KeyEvent): Promise<'continue' | 'quit'> {
+  async handleKey(rawKey: KeyEvent): Promise<'continue' | 'quit'> {
+    const key = canonicalizeTuiKeyEvent(rawKey);
     if (key.ctrl && key.name === 'c') {
       return 'quit';
     }

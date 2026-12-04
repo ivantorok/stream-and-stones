@@ -1,10 +1,26 @@
 export { runTuiApp, type RunTuiOptions } from './app.js';
 export {
+  canonicalizeTuiKeyEvent,
   normalizeTuiKeyEvent,
   TuiController,
   type KeyEvent,
   type TuiControllerOptions,
 } from './controller.js';
+export {
+  expandHomePath,
+  formatCrossPlatformDirLabel,
+  getDefaultUserSettingsPaths,
+  getProcessShutdownSignals,
+  isCrossPlatformAbsolutePath,
+  isWindowsDrivePath,
+  normalizeWatchFilename,
+  parseEditorCommand,
+  quoteWindowsCmdArg,
+  resolveExternalEditorInvocation,
+  shouldIgnoreWatchFilename,
+  type ExternalEditorInvocation,
+  type PlatformContext,
+} from './platform.js';
 export {
   getDefaultUserSettingsPath,
   loadTuiSettings,

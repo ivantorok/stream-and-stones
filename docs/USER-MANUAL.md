@@ -172,6 +172,27 @@ node dist/tui/cli.js ./tasks --config ./stream-and-stones.settings.json
 node dist/tui/cli.js ./tasks --show-settings
 ```
 
+#### Supported Platforms & OS Notes (Linux, macOS, Windows)
+
+The interactive TUI and scriptable CLI run natively on **Linux**, **macOS**, and **Windows** (Windows Terminal, PowerShell, `cmd.exe`, and WSL) with Node.js:
+
+- **Raw-Mode Keyboard Sequences**:
+  - Recognizes standard xterm/VT/rxvt/ConPTY escape sequences plus modern **CSI u** (Kitty, Ghostty, WezTerm, iTerm2, Windows Terminal) and **double-ESC** (macOS Terminal.app / tmux) sequences for `Shift+Tab` (`\x1b[Z`, `\x1b[9;2u`), `Alt+1/2/3`, `Ctrl+Backspace` / `Alt+Backspace` / `Ctrl+w`, `Home` / `End` / `Delete`, and `F1`–`F12`.
+  - **macOS `Option` key**: By default macOS Terminal.app sends composed symbols (`¡`, `™`, `£`) for `Option+1/2/3`. To use `Option` as `Alt` for `Alt+1/2/3` and word-jump shortcuts (`Option+←/→`), enable **Terminal → Settings → Profiles → Keyboard → Use Option as Meta key** (or set Left Option to **Esc+** in iTerm2). `Tab` / `Shift+Tab`, `1` / `2` / `3`, and `Ctrl+w` always work without changing terminal settings.
+  - **Windows terminals**: **Windows Terminal** (with PowerShell, `cmd.exe`, or WSL) is recommended for crisp UTF-8 box-drawing glyphs and full modifier sequences. In legacy `cmd.exe` (ConHost), plain `Backspace` (`\x08`) deletes a single character safely; use `Ctrl+w` or `Alt+Backspace` for word deletion.
+- **External Editor Launching (`o` / `Enter`)**:
+  - Checks `$VISUAL`, then `$EDITOR`, falling back to **`vi`** on Linux/macOS and **`notepad`** on Windows.
+  - Supports quoted executable paths with spaces and flags across all OSes (for example, `VISUAL='"C:\Program Files\Microsoft VS Code\bin\code.cmd" --wait'` on Windows or `VISUAL='"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --wait'` on macOS).
+  - Windows `.cmd` / `.bat` editor wrappers (such as `code.cmd`) are routed safely through `%ComSpec%` (`cmd.exe /d /s /c`), while `.exe` binaries spawn directly without a shell.
+- **Configuration & Home-Folder Paths**:
+  - **Linux**: `$XDG_CONFIG_HOME/stream-and-stones/settings.json` (defaults to `~/.config/stream-and-stones/settings.json`).
+  - **macOS**: `$XDG_CONFIG_HOME/stream-and-stones/settings.json` or `~/.config/stream-and-stones/settings.json` (falls back to reading `~/Library/Application Support/stream-and-stones/settings.json`).
+  - **Windows**: `%APPDATA%\stream-and-stones\settings.json` (or `%USERPROFILE%\AppData\Roaming\stream-and-stones\settings.json`; honors `$XDG_CONFIG_HOME` when explicitly set in Git Bash/MSYS2, and falls back to reading `~/.config/stream-and-stones/settings.json`).
+  - Both `~/` and `~\` paths are expanded consistently by the CLI and Load-File/Export prompts (even in PowerShell and `cmd.exe`), while literal filenames starting with `~` (such as `~backup.md`) are preserved verbatim.
+- **Paths, Drive Roots & Live Disk Watching (`fs.watch`)**:
+  - Load-File (`f` / `F`) path completion and folder tree browsing accept both `/` and `\`, Windows drive roots (`C:\`, `D:\`), cross-drive paths, and UNC network paths (`\\server\share\`).
+  - `fs.watch` normalizes Windows backslash/prefix paths and macOS HFS+/APFS NFD Unicode filenames, treats `.MD` case variants consistently, triggers full reloads if macOS `FSEvents` omits a filename, and retries atomic file renames on transient Windows file locks (`EPERM`/`EACCES`/`EBUSY`). Press **`R`** at any time for an immediate manual reload on network/virtual filesystems where OS file watchers are unavailable.
+
 ---
 
 ### Option C: Obsidian Plugin (Desktop & Mobile via BRAT)

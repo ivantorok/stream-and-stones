@@ -1,5 +1,4 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
   DEFAULT_CORE_SETTINGS,
@@ -7,13 +6,16 @@ import {
   sanitizeCoreSettings,
   type CoreSettings,
 } from '../core/index.js';
+import {
+  expandHomePath,
+  getDefaultUserSettingsPaths,
+  type PlatformContext,
+} from './platform.js';
 
 export const TUI_SETTINGS_FILENAME = '.stream-and-stones-settings.json';
 
-export function getDefaultUserSettingsPath(): string {
-  const xdgConfig = process.env.XDG_CONFIG_HOME;
-  const base = xdgConfig && xdgConfig.trim().length > 0 ? xdgConfig : join(homedir(), '.config');
-  return join(base, 'stream-and-stones', 'settings.json');
+export function getDefaultUserSettingsPath(options?: PlatformContext): string {
+  return getDefaultUserSettingsPaths(options)[0]!;
 }
 
 async function tryReadJsonFile(filePath: string): Promise<unknown | null> {
@@ -37,7 +39,7 @@ export interface LoadTuiSettingsResult {
  * Loads TUI settings with precedence:
  * 1. Explicit `--config <path>` (if provided)
  * 2. Workspace-local `.stream-and-stones-settings.json` (if present in `workspaceDir`)
- * 3. User-level `~/.config/stream-and-stones/settings.json` (if present)
+ * 3. User-level config (`$XDG_CONFIG_HOME`, `%APPDATA%` on Windows, or `~/.config` / macOS fallback)
  * 4. Built-in `DEFAULT_CORE_SETTINGS`
  */
 export async function loadTuiSettings(options: {
@@ -45,7 +47,7 @@ export async function loadTuiSettings(options: {
   readonly workspaceDir?: string;
 } = {}): Promise<LoadTuiSettingsResult> {
   if (options.configPath) {
-    const resolved = resolve(options.configPath);
+    const resolved = resolve(expandHomePath(options.configPath));
     const raw = await tryReadJsonFile(resolved);
     if (raw === null) {
       throw new Error(`Settings file not found: ${resolved}`);
@@ -57,7 +59,7 @@ export async function loadTuiSettings(options: {
   }
 
   if (options.workspaceDir) {
-    const localPath = join(resolve(options.workspaceDir), TUI_SETTINGS_FILENAME);
+    const localPath = join(resolve(expandHomePath(options.workspaceDir)), TUI_SETTINGS_FILENAME);
     const localRaw = await tryReadJsonFile(localPath);
     if (localRaw !== null) {
       return {
@@ -67,13 +69,14 @@ export async function loadTuiSettings(options: {
     }
   }
 
-  const userPath = getDefaultUserSettingsPath();
-  const userRaw = await tryReadJsonFile(userPath);
-  if (userRaw !== null) {
-    return {
-      settings: sanitizeCoreSettings(userRaw, DEFAULT_CORE_SETTINGS),
-      sourcePath: userPath,
-    };
+  for (const userPath of getDefaultUserSettingsPaths()) {
+    const userRaw = await tryReadJsonFile(userPath);
+    if (userRaw !== null) {
+      return {
+        settings: sanitizeCoreSettings(userRaw, DEFAULT_CORE_SETTINGS),
+        sourcePath: userPath,
+      };
+    }
   }
 
   return {
@@ -90,7 +93,7 @@ export async function saveTuiSettings(
   settings: CoreSettings = DEFAULT_CORE_SETTINGS,
   options: { readonly includeAllKeybindings?: boolean } = {},
 ): Promise<string> {
-  const resolved = resolve(filePath);
+  const resolved = resolve(expandHomePath(filePath));
   await mkdir(dirname(resolved), { recursive: true });
   const payload = {
     homeFolder: settings.homeFolder,

@@ -2727,7 +2727,7 @@ ${block}`;
     }
     const subIdx = haystack.indexOf(needle);
     if (subIdx !== -1) {
-      const boundaryBonus = subIdx === 0 || " -_/.".includes(haystack[subIdx - 1] ?? "") ? 150 : 0;
+      const boundaryBonus = subIdx === 0 || " -_/\\.".includes(haystack[subIdx - 1] ?? "") ? 150 : 0;
       return {
         score: Math.max(10, 400 + boundaryBonus + needle.length * 8 - subIdx * 2),
         matches: true
@@ -2744,7 +2744,7 @@ ${block}`;
         if (hChar === char) {
           found = true;
           let charScore = 10;
-          if (hIdx === 0 || " -_/.".includes(haystack[hIdx - 1] ?? "")) {
+          if (hIdx === 0 || " -_/\\.".includes(haystack[hIdx - 1] ?? "")) {
             charScore += 40;
           }
           charScore += consecutive * 20;
@@ -2817,7 +2817,7 @@ ${block}`;
     }
     const subIdx = haystackLower.indexOf(needleLower);
     if (subIdx !== -1) {
-      const boundaryBonus = subIdx === 0 || " -_/.".includes(haystackLower[subIdx - 1] ?? "") ? 150 : 0;
+      const boundaryBonus = subIdx === 0 || " -_/\\.".includes(haystackLower[subIdx - 1] ?? "") ? 150 : 0;
       return Math.max(10, 400 + boundaryBonus + needleLower.length * 8 - subIdx * 2);
     }
     let hIdx = 0;
@@ -2830,7 +2830,7 @@ ${block}`;
         if (haystackLower[hIdx] === ch) {
           found = true;
           let charScore = 10;
-          if (hIdx === 0 || " -_/.".includes(haystackLower[hIdx - 1] ?? "")) {
+          if (hIdx === 0 || " -_/\\.".includes(haystackLower[hIdx - 1] ?? "")) {
             charScore += 40;
           }
           charScore += consecutive * 20;
