@@ -1,7 +1,6 @@
 import {
   appendAgendaHistoryEntries,
   buildAgendaSnapshotFilename,
-  buildAgendaTimestampedSnapshotFilename,
   buildTaskLinkIndex,
   CoreStateMachine,
   deriveAgendaHistoryEvents,
@@ -699,7 +698,7 @@ export class PersistentEngine {
   async createAgendaSnapshot(
     currentTime: Date = new Date(),
     taskIds?: readonly string[],
-    options?: { timestamped?: boolean },
+    _options?: { timestamped?: boolean },
   ): Promise<string | null> {
     const idsToSnapshot = taskIds ?? this.state.nowOrder;
     if (idsToSnapshot.length === 0) {
@@ -711,9 +710,7 @@ export class PersistentEngine {
     const existingNames = repoWithFiles.listMarkdownFileNames
       ? await repoWithFiles.listMarkdownFileNames().catch(() => [])
       : [];
-    const filename = options?.timestamped
-      ? buildAgendaTimestampedSnapshotFilename(currentTime, existingNames, this.timeOptions)
-      : buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
+    const filename = buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
     const markdown = this.exportAgendaMarkdown(currentTime, {
       taskIds: idsToSnapshot,
       includeDone: true,

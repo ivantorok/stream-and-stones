@@ -304,7 +304,7 @@ describe('Card 062 — Syncable plain-Markdown workspace state & no auto-ingest'
     const vault = new BrowserMemoryVault();
     const repo = new ObsidianVaultRepository(vault, 'StreamAndStones');
     const { engine } = await PersistentEngine.open(repo);
-    const simulatedDate = new Date(2028, 3, 15, 10, 30, 0, 0);
+    const simulatedDate = new Date(2028, 3, 15, 10, 30, 45, 0);
     const vm = new ObsidianViewModel(engine, { nowFn: () => simulatedDate });
 
     const existing = await vm.submitDumpLine('Existing agenda task');
@@ -320,7 +320,7 @@ describe('Card 062 — Syncable plain-Markdown workspace state & no auto-ingest'
     expect(vm.getSnapshot().pendingTriagePrompt?.sourceLabel).toBe('Plan');
     await vm.commitTriageChoice('replace');
 
-    const snapshotPath = 'StreamAndStones/agenda-2028-04-15.md';
+    const snapshotPath = 'StreamAndStones/agenda-2028-04-15-10-30-45.md';
     expect(await vault.adapter.exists(snapshotPath)).toBe(true);
     expect(await vault.adapter.read(snapshotPath)).toContain(existing!.id);
   });

@@ -209,7 +209,7 @@ describe('063: User-controlled Agenda curation, triage prompt, snapshots, and do
       await engine.triageNext('later'); // target2
       await engine.setStatus(t2.id, 'done');
 
-      // First replacement: loads link file into Agenda
+      // First replacement: loads link file into Agenda at 08:10:00 -> timestamped snapshot
       const linkFileMd1 = [
         '# Day 2 Focus',
         `- [[${target1.id}|New Target 1]]`,
@@ -217,20 +217,30 @@ describe('063: User-controlled Agenda curation, triage prompt, snapshots, and do
       await engine.loadFromLinkFile(linkFileMd1, 'agenda', undefined, undefined, at(8, 10));
 
       let files = await repo.listMarkdownFileNames();
-      expect(files).toContain('agenda-2026-11-22.md');
-      const { content: snap1 } = await repo.readMarkdownFile('agenda-2026-11-22.md');
+      expect(files).toContain('agenda-2026-11-22-08-10-00.md');
+      const { content: snap1 } = await repo.readMarkdownFile('agenda-2026-11-22-08-10-00.md');
       expect(snap1).toContain(`- [ ] [[${t1.id}|Active Task]]`);
       expect(snap1).toContain(`- [x] [[${t2.id}|Completed Task]]`);
 
-      // Second replacement on the same day avoids collision: creates agenda-2026-11-22-1.md
+      // Second replacement later the same day gets its own second-precision timestamp (no date+index)
       const linkFileMd2 = [
         '# Day 3 Focus',
         `- [[${target2.id}|New Target 2]]`,
       ].join('\n');
-      await engine.loadFromLinkFile(linkFileMd2, 'agenda', undefined, undefined, at(8, 15));
+      await engine.loadFromLinkFile(
+        linkFileMd2,
+        'agenda',
+        undefined,
+        undefined,
+        new Date(2026, 10, 22, 8, 15, 37, 0),
+      );
 
       files = await repo.listMarkdownFileNames();
-      expect(files).toContain('agenda-2026-11-22-1.md');
+      expect(files).toContain('agenda-2026-11-22-08-15-37.md');
+
+      // Same-second collision still avoids overwriting with -1 suffix
+      const sameSecondSnap = await engine.createAgendaSnapshot(new Date(2026, 10, 22, 8, 15, 37, 0));
+      expect(sameSecondSnap).toContain('agenda-2026-11-22-08-15-37-1.md');
 
       // Single-layer linked task extraction works on the snapshot
       const extracted = extractSingleLayerLinkedTaskIds(
@@ -349,14 +359,16 @@ describe('063: User-controlled Agenda curation, triage prompt, snapshots, and do
       const { engine } = await PersistentEngine.open(repo, {
         idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
       });
-      const vm = new ObsidianViewModel(engine, { nowFn: () => at(14, 35) });
+      const vm = new ObsidianViewModel(engine, {
+        nowFn: () => new Date(2026, 10, 22, 14, 35, 29, 0),
+      });
 
       await engine.captureThought('Baseline Item', at(8, 0));
       await engine.finishDump();
       await engine.triageNext('now');
       expect(engine.state.nowOrder).toEqual(['baseline-item']);
 
-      // 1. Replace with timestamped export
+      // 1. Replace with timestamped export (includes exact seconds from nowFn, not minute-floored)
       await vm.setPhase('dump');
       await vm.submitDumpLine('Replacement One');
       await vm.finishDump();
@@ -366,8 +378,8 @@ describe('063: User-controlled Agenda curation, triage prompt, snapshots, and do
       await vm.commitTriageChoice('replace-timestamped');
       expect(engine.state.nowOrder).toEqual(['replacement-one']);
       const filesAfterTimestamped = await repo.listMarkdownFileNames();
-      expect(filesAfterTimestamped).toContain('agenda-2026-11-22-14-35.md');
-      const { content: tsContent } = await repo.readMarkdownFile('agenda-2026-11-22-14-35.md');
+      expect(filesAfterTimestamped).toContain('agenda-2026-11-22-14-35-29.md');
+      const { content: tsContent } = await repo.readMarkdownFile('agenda-2026-11-22-14-35-29.md');
       expect(tsContent).toContain('[[baseline-item|Baseline Item]]');
 
       // 2. Replace without exporting a snapshot
@@ -381,7 +393,7 @@ describe('063: User-controlled Agenda curation, triage prompt, snapshots, and do
       expect(engine.state.nowOrder).toEqual(['replacement-two']);
       const filesAfterNoSnapshot = await repo.listMarkdownFileNames();
       expect(filesAfterNoSnapshot.filter((f) => f.startsWith('agenda-'))).toEqual([
-        'agenda-2026-11-22-14-35.md',
+        'agenda-2026-11-22-14-35-29.md',
       ]);
     } finally {
       await rm(tempDir, { recursive: true, force: true }).catch(() => {});

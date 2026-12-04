@@ -956,11 +956,7 @@ export class TuiController {
           seq === 'n'
             ? null
             : await this.engine
-                .createAgendaSnapshot(
-                  this.getNow(),
-                  mode.baselineNowIds,
-                  seq === 't' ? { timestamped: true } : undefined,
-                )
+                .createAgendaSnapshot(this.nowFn(), mode.baselineNowIds)
                 .catch(() => null);
         await this.engine.replaceAgenda(mode.newNowIds);
         this.triageBaselineNowIds = null;
@@ -1257,7 +1253,7 @@ export class TuiController {
               ...(shouldPromptReplaceOrAppend ? { mode: 'append' as const } : {}),
             },
             undefined,
-            this.getNow(),
+            this.nowFn(),
           );
           if (result.applied !== false) {
             this.ui.subAgendaStack.length = 0;

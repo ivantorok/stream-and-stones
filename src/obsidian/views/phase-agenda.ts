@@ -123,22 +123,15 @@ export function renderAgendaPhase(
       label: string;
       cls: string;
       role: string;
-      choice: 'replace' | 'replace-timestamped' | 'replace-no-snapshot' | 'append';
+      choice: 'replace' | 'replace-no-snapshot' | 'append';
       title: string;
     }> = [
       {
-        label: 'Replace (archive snapshot)',
+        label: 'Replace (save snapshot)',
         cls: 'sns-ghost-btn is-destructive',
         role: 'triage-prompt-replace',
         choice: 'replace',
-        title: 'Replace existing Agenda and save dated snapshot (R)',
-      },
-      {
-        label: 'Replace (timestamped)',
-        cls: 'sns-ghost-btn is-destructive',
-        role: 'triage-prompt-replace-timestamped',
-        choice: 'replace-timestamped',
-        title: 'Replace existing Agenda and export timestamped .md snapshot (T)',
+        title: 'Replace existing Agenda and export timestamped snapshot (agenda-YYYY-MM-DD-HH-mm-ss.md) (R)',
       },
       {
         label: 'Replace (no export)',

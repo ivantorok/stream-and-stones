@@ -14,6 +14,7 @@ import {
 } from './parser.js';
 import {
   formatHHMM,
+  formatHHMMSS,
   formatLocalIsoDate,
   formatLocalIsoDateTime,
   type TimeFormatOptions,
@@ -48,30 +49,20 @@ export function buildAgendaExportFilename(
 }
 
 /**
- * Builds a standalone dated boundary snapshot filename (e.g. `agenda-YYYY-MM-DD.md`),
- * appending collision counters (`-1`, `-2`) if multiple replacements occur on the same day.
+ * Builds an automatic boundary snapshot filename (`agenda-YYYY-MM-DD-HH-mm-ss.md`),
+ * appending collision counters (`-1`, `-2`) only if multiple snapshots occur within the same second.
  */
 export function buildAgendaSnapshotFilename(
   date: Date,
   existingFilenames: Iterable<string>,
   timeOptions?: TimeFormatOptions,
 ): string {
-  const isoDate = formatLocalIsoDate(date, timeOptions);
-  const base = `agenda-${isoDate}`;
-  const existingSet = new Set(existingFilenames);
-  if (!existingSet.has(`${base}.md`)) {
-    return `${base}.md`;
-  }
-  let index = 1;
-  while (existingSet.has(`${base}-${index}.md`)) {
-    index++;
-  }
-  return `${base}-${index}.md`;
+  return buildAgendaTimestampedSnapshotFilename(date, existingFilenames, timeOptions);
 }
 
 /**
- * Builds a timestamped boundary snapshot filename (e.g. `agenda-YYYY-MM-DD-HH-mm.md`),
- * appending collision counters (`-1`, `-2`) if multiple exports occur within the same minute.
+ * Builds a timestamped boundary snapshot filename (`agenda-YYYY-MM-DD-HH-mm-ss.md`),
+ * appending collision counters (`-1`, `-2`) only if multiple exports occur within the same second.
  */
 export function buildAgendaTimestampedSnapshotFilename(
   date: Date,
@@ -79,8 +70,8 @@ export function buildAgendaTimestampedSnapshotFilename(
   timeOptions?: TimeFormatOptions,
 ): string {
   const isoDate = formatLocalIsoDate(date, timeOptions);
-  const hhmm = formatHHMM(date, timeOptions).replace(':', '-');
-  const base = `agenda-${isoDate}-${hhmm}`;
+  const hhmmss = formatHHMMSS(date, timeOptions).replace(/:/g, '-');
+  const base = `agenda-${isoDate}-${hhmmss}`;
   const existingSet = new Set(existingFilenames);
   if (!existingSet.has(`${base}.md`)) {
     return `${base}.md`;

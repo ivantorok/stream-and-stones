@@ -7,6 +7,7 @@ import {
   EN_MESSAGES,
   floorToMinute,
   formatHHMM,
+  formatHHMMSS,
   formatLocalIsoDate,
   formatLocalIsoDateTime,
   formatMessage,
@@ -128,6 +129,7 @@ describe('i18n and timezone preparation seams', () => {
     });
     expect(floorToMinute(date, opts).getSeconds()).toBe(0);
     expect(formatHHMM(date, opts)).toBe('09:07');
+    expect(formatHHMMSS(date, opts)).toBe('09:07:45');
     expect(formatLocalIsoDate(date, opts)).toBe('2026-11-22');
     expect(formatLocalIsoDateTime(date, opts)).toBe('2026-11-22T09:07:00');
     expect(parseDueInput('18:30', date, opts)).toBe('2026-11-22T18:30:00');
@@ -181,6 +183,7 @@ describe('IANA timezone support', () => {
     const opts = { timeZone: 'America/Los_Angeles' as const };
     // 14:30 UTC = 06:30 PST
     expect(formatHHMM(utcInstant, opts)).toBe('06:30');
+    expect(formatHHMMSS(new Date('2026-11-22T14:30:47Z'), opts)).toBe('06:30:47');
     expect(formatLocalIsoDate(utcInstant, opts)).toBe('2026-11-22');
     expect(formatLocalIsoDateTime(utcInstant, opts)).toBe('2026-11-22T06:30:00');
   });
@@ -208,11 +211,12 @@ describe('IANA timezone support', () => {
   });
 
   it('handles midnight (hour 0) correctly in UTC', () => {
-    const midnight = new Date('2026-11-23T00:05:00Z');
+    const midnight = new Date('2026-11-23T00:05:09Z');
     const parts = getDateParts(midnight, { timeZone: 'UTC' });
     expect(parts.hours).toBe(0);
     expect(parts.minutes).toBe(5);
     expect(parts.day).toBe(23);
+    expect(formatHHMMSS(midnight, { timeZone: 'UTC' })).toBe('00:05:09');
   });
 
   it('formatTimeline renders times in the specified IANA timezone', () => {

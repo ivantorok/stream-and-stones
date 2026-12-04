@@ -43,7 +43,7 @@ Type whatever is on your mind — one thought per line — and press **Enter**.
 You see one card at a time so you never feel overwhelmed by a wall of tasks:
 - **Swipe Right** (or click **Now →** / press `l` in TUI): put it in today's stream.
 - **Swipe Left** (or click **← Later** / press `h` in TUI): park it in your Later list — **without moving files into subfolders**.
-- Click **Accept All** (or press `A`) to send every remaining card straight to today's Agenda. When finishing Triage while tasks already exist in Agenda, you can choose **Replace** (automatically saving a dated `agenda-YYYY-MM-DD.md` snapshot first) or **Append**.
+- Click **Accept All** (or press `A`) to send every remaining card straight to today's Agenda. When finishing Triage or loading a Markdown file while tasks already exist in Agenda, you can choose **Replace (save snapshot)** (automatically saving a second-precision timestamped `agenda-YYYY-MM-DD-HH-mm-ss.md` snapshot first), **Replace (no export)**, or **Append**.
 - Remembered something new? Tap **`+ Add`** (or press `a`) to quick-add a thought or fuzzy-search and re-add any existing task directly as the **next** card in Triage (or directly **below your cursor** in Agenda / Later).
 - Changed your mind? Click **Undo** (or press `u`).
 

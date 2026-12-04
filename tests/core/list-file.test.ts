@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
 import {
   AGENDA_EXPORT_FRONTMATTER_TYPE,
+  buildAgendaSnapshotFilename,
   buildAgendaTimestampedSnapshotFilename,
   CoreStateMachine,
   digestMarkdownForTasks,
@@ -835,17 +836,25 @@ describe('Single-file input for Triage & Agenda + standalone Agenda export', () 
     }
   });
 
-  it('builds timestamped agenda snapshot filenames with minute precision and collision suffixes', () => {
-    const d = new Date('2026-11-22T14:05:00.000Z');
+  it('builds timestamped agenda snapshot filenames with second precision (agenda-YYYY-MM-DD-HH-mm-ss.md) and same-second collision suffixes', () => {
+    const d = new Date('2026-11-22T14:05:09.000Z');
+    expect(buildAgendaSnapshotFilename(d, [], { timeZone: 'UTC' })).toBe(
+      'agenda-2026-11-22-14-05-09.md',
+    );
     expect(buildAgendaTimestampedSnapshotFilename(d, [], { timeZone: 'UTC' })).toBe(
-      'agenda-2026-11-22-14-05.md',
+      'agenda-2026-11-22-14-05-09.md',
     );
     expect(
-      buildAgendaTimestampedSnapshotFilename(
+      buildAgendaSnapshotFilename(
         d,
-        ['agenda-2026-11-22-14-05.md', 'agenda-2026-11-22-14-05-1.md'],
+        ['agenda-2026-11-22-14-05-09.md', 'agenda-2026-11-22-14-05-09-1.md'],
         { timeZone: 'UTC' },
       ),
-    ).toBe('agenda-2026-11-22-14-05-2.md');
+    ).toBe('agenda-2026-11-22-14-05-09-2.md');
+    // Different seconds in the same minute produce distinct timestamped filenames without index suffixes
+    const d2 = new Date('2026-11-22T14:05:42.000Z');
+    expect(
+      buildAgendaSnapshotFilename(d2, ['agenda-2026-11-22-14-05-09.md'], { timeZone: 'UTC' }),
+    ).toBe('agenda-2026-11-22-14-05-42.md');
   });
 });

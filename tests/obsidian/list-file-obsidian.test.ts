@@ -281,13 +281,13 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
     await controller.viewModel.finishDump();
     await controller.viewModel.acceptAllTriage();
 
-    // Boundary snapshot writes into StreamAndStones/agenda-2026-11-22.md, NEVER clobbering vault-root agenda-2026-11-22.md
-    const snapPath = await controller.engine.createAgendaSnapshot(new Date(2026, 10, 22, 9, 0));
-    expect(snapPath).toBe('StreamAndStones/agenda-2026-11-22.md');
+    // Boundary snapshot writes into StreamAndStones/agenda-2026-11-22-09-00-00.md, NEVER clobbering vault-root agenda-2026-11-22.md
+    const snapPath = await controller.engine.createAgendaSnapshot(new Date(2026, 10, 22, 9, 0, 0));
+    expect(snapPath).toBe('StreamAndStones/agenda-2026-11-22-09-00-00.md');
     expect(await vault.read(vault.getAbstractFileByPath('agenda-2026-11-22.md') as any)).toBe(
       vaultRootNote,
     );
-    expect(vault.getAbstractFileByPath('StreamAndStones/agenda-2026-11-22.md')).not.toBeNull();
+    expect(vault.getAbstractFileByPath('StreamAndStones/agenda-2026-11-22-09-00-00.md')).not.toBeNull();
 
     // Default exportAgendaToFile with exportFolder='' also writes into tasksFolder, keeping vault-root note untouched
     const exportResult = await controller.exportAgendaToFile();
@@ -319,7 +319,7 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
       saveSettings: async (next) => {
         savedSettings = next;
       },
-      nowFn: () => at(10, 0),
+      nowFn: () => new Date(2026, 10, 22, 10, 0, 17, 0),
       idGenerator: (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
     });
     await controller.load();
@@ -347,11 +347,13 @@ describe('Obsidian single-file Triage/Agenda input & standalone Agenda export', 
       'imported-two',
     ]);
 
-    // Choosing Replace saves snapshot and replaces Agenda with imported items only
+    // Choosing Replace saves timestamped snapshot (agenda-YYYY-MM-DD-HH-mm-ss.md) and replaces Agenda with imported items only
     await controller.viewModel.commitTriageChoice('replace');
     expect(controller.viewModel.getSnapshot().pendingTriagePrompt).toBeNull();
     expect(controller.engine.state.nowOrder).toEqual(['imported-one', 'imported-two']);
-    expect(vault.getAbstractFileByPath('StreamAndStones/agenda-2026-11-22.md')).not.toBeNull();
+    expect(
+      vault.getAbstractFileByPath('StreamAndStones/agenda-2026-11-22-10-00-17.md'),
+    ).not.toBeNull();
 
     controller.unload();
   });

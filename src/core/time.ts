@@ -43,6 +43,7 @@ function getIanaFormatter(tz: string): Intl.DateTimeFormat {
       day: 'numeric',
       hour: 'numeric',
       minute: 'numeric',
+      second: 'numeric',
       hour12: false,
     });
     ianaFormatterCache.set(tz, fmt);
@@ -66,13 +67,11 @@ export function isValidTimeZone(timeZone: string): boolean {
   }
 }
 
-/**
- * Extracts calendar/clock parts from an absolute `Date` in the requested timezone.
- *
- * - `'local'` (default): uses the host's system timezone via `Date` getters.
- * - Any other string: treated as an IANA timezone and resolved via `Intl.DateTimeFormat`.
- */
-export function getDateParts(date: Date, options?: TimeFormatOptions): CalendarDateParts {
+interface CalendarDateTimeParts extends CalendarDateParts {
+  readonly seconds: number;
+}
+
+function getDateTimeParts(date: Date, options?: TimeFormatOptions): CalendarDateTimeParts {
   const tz = options?.timeZone;
   if (!tz || tz === 'local') {
     return {
@@ -81,6 +80,7 @@ export function getDateParts(date: Date, options?: TimeFormatOptions): CalendarD
       day: date.getDate(),
       hours: date.getHours(),
       minutes: date.getMinutes(),
+      seconds: date.getSeconds(),
     };
   }
 
@@ -92,6 +92,7 @@ export function getDateParts(date: Date, options?: TimeFormatOptions): CalendarD
   let day = 0;
   let hours = 0;
   let minutes = 0;
+  let seconds = 0;
 
   for (const p of partsArr) {
     switch (p.type) {
@@ -111,9 +112,23 @@ export function getDateParts(date: Date, options?: TimeFormatOptions): CalendarD
       case 'minute':
         minutes = Number(p.value);
         break;
+      case 'second':
+        seconds = Number(p.value);
+        break;
     }
   }
 
+  return { year, month, day, hours, minutes, seconds };
+}
+
+/**
+ * Extracts calendar/clock parts from an absolute `Date` in the requested timezone.
+ *
+ * - `'local'` (default): uses the host's system timezone via `Date` getters.
+ * - Any other string: treated as an IANA timezone and resolved via `Intl.DateTimeFormat`.
+ */
+export function getDateParts(date: Date, options?: TimeFormatOptions): CalendarDateParts {
+  const { year, month, day, hours, minutes } = getDateTimeParts(date, options);
   return { year, month, day, hours, minutes };
 }
 
@@ -129,6 +144,11 @@ export function floorToMinute(date: Date, _options?: TimeFormatOptions): Date {
 export function formatHHMM(date: Date, options?: TimeFormatOptions): string {
   const parts = getDateParts(date, options);
   return `${pad2(parts.hours)}:${pad2(parts.minutes)}`;
+}
+
+export function formatHHMMSS(date: Date, options?: TimeFormatOptions): string {
+  const parts = getDateTimeParts(date, options);
+  return `${pad2(parts.hours)}:${pad2(parts.minutes)}:${pad2(parts.seconds)}`;
 }
 
 export function formatLocalIsoDate(date: Date, options?: TimeFormatOptions): string {

@@ -203,6 +203,7 @@
         day: "numeric",
         hour: "numeric",
         minute: "numeric",
+        second: "numeric",
         hour12: false
       });
       ianaFormatterCache.set(tz, fmt);
@@ -224,7 +225,7 @@
       return false;
     }
   }
-  function getDateParts(date, options) {
+  function getDateTimeParts(date, options) {
     const tz = options?.timeZone;
     if (!tz || tz === "local") {
       return {
@@ -232,7 +233,8 @@
         month: date.getMonth() + 1,
         day: date.getDate(),
         hours: date.getHours(),
-        minutes: date.getMinutes()
+        minutes: date.getMinutes(),
+        seconds: date.getSeconds()
       };
     }
     const fmt = getIanaFormatter(tz);
@@ -242,6 +244,7 @@
     let day = 0;
     let hours = 0;
     let minutes = 0;
+    let seconds = 0;
     for (const p of partsArr) {
       switch (p.type) {
         case "year":
@@ -259,8 +262,15 @@
         case "minute":
           minutes = Number(p.value);
           break;
+        case "second":
+          seconds = Number(p.value);
+          break;
       }
     }
+    return { year, month, day, hours, minutes, seconds };
+  }
+  function getDateParts(date, options) {
+    const { year, month, day, hours, minutes } = getDateTimeParts(date, options);
     return { year, month, day, hours, minutes };
   }
   function floorToMinute(date, _options) {
@@ -270,6 +280,10 @@
   function formatHHMM(date, options) {
     const parts = getDateParts(date, options);
     return `${pad2(parts.hours)}:${pad2(parts.minutes)}`;
+  }
+  function formatHHMMSS(date, options) {
+    const parts = getDateTimeParts(date, options);
+    return `${pad2(parts.hours)}:${pad2(parts.minutes)}:${pad2(parts.seconds)}`;
   }
   function formatLocalIsoDate(date, options) {
     const parts = getDateParts(date, options);
@@ -1310,22 +1324,12 @@
     return `agenda-${isoDate}.md`;
   }
   function buildAgendaSnapshotFilename(date, existingFilenames, timeOptions) {
-    const isoDate = formatLocalIsoDate(date, timeOptions);
-    const base = `agenda-${isoDate}`;
-    const existingSet = new Set(existingFilenames);
-    if (!existingSet.has(`${base}.md`)) {
-      return `${base}.md`;
-    }
-    let index = 1;
-    while (existingSet.has(`${base}-${index}.md`)) {
-      index++;
-    }
-    return `${base}-${index}.md`;
+    return buildAgendaTimestampedSnapshotFilename(date, existingFilenames, timeOptions);
   }
   function buildAgendaTimestampedSnapshotFilename(date, existingFilenames, timeOptions) {
     const isoDate = formatLocalIsoDate(date, timeOptions);
-    const hhmm = formatHHMM(date, timeOptions).replace(":", "-");
-    const base = `agenda-${isoDate}-${hhmm}`;
+    const hhmmss = formatHHMMSS(date, timeOptions).replace(/:/g, "-");
+    const base = `agenda-${isoDate}-${hhmmss}`;
     const existingSet = new Set(existingFilenames);
     if (!existingSet.has(`${base}.md`)) {
       return `${base}.md`;
@@ -6316,14 +6320,14 @@ ${block}`;
     async replaceAgenda(taskIds, onMutated) {
       return this.run(() => this.machine.replaceAgenda(taskIds), onMutated);
     }
-    async createAgendaSnapshot(currentTime = /* @__PURE__ */ new Date(), taskIds, options) {
+    async createAgendaSnapshot(currentTime = /* @__PURE__ */ new Date(), taskIds, _options) {
       const idsToSnapshot = taskIds ?? this.state.nowOrder;
       if (idsToSnapshot.length === 0) {
         return null;
       }
       const repoWithFiles = this.repository;
       const existingNames = repoWithFiles.listMarkdownFileNames ? await repoWithFiles.listMarkdownFileNames().catch(() => []) : [];
-      const filename = options?.timestamped ? buildAgendaTimestampedSnapshotFilename(currentTime, existingNames, this.timeOptions) : buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
+      const filename = buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
       const markdown = this.exportAgendaMarkdown(currentTime, {
         taskIds: idsToSnapshot,
         includeDone: true
@@ -7532,11 +7536,7 @@ ${block}`;
         return;
       }
       if (choice !== "append") {
-        const snapshotPath = choice === "replace-no-snapshot" ? null : await this.engine.createAgendaSnapshot(
-          this.getNow(),
-          prompt.baselineNowIds,
-          choice === "replace-timestamped" ? { timestamped: true } : void 0
-        ).catch(() => null);
+        const snapshotPath = choice === "replace-no-snapshot" ? null : await this.engine.createAgendaSnapshot(this.nowFn(), prompt.baselineNowIds).catch(() => null);
         const statusText = snapshotPath ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).` : `Replaced Agenda with ${prompt.newCount} item(s).`;
         let emitted = false;
         await this.engine.replaceAgenda(prompt.newNowIds, () => {
@@ -8119,7 +8119,7 @@ ${block}`;
           ...shouldPromptReplaceOrAppend ? { mode: "append" } : {}
         } : void 0,
         void 0,
-        this.getNow()
+        this.nowFn()
       );
       if (result.applied !== false) {
         this.subAgendaStack = [];
@@ -8633,7 +8633,7 @@ ${block}`;
     if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId && !host.laterDrawerOpen) {
       if (!mod && !ev.altKey) {
         const lower = key.toLowerCase();
-        const choice = lower === "r" ? "replace" : lower === "t" ? "replace-timestamped" : lower === "n" ? "replace-no-snapshot" : lower === "a" || key === "Enter" || key === "Escape" ? "append" : null;
+        const choice = lower === "r" || lower === "t" ? "replace" : lower === "n" ? "replace-no-snapshot" : lower === "a" || key === "Enter" || key === "Escape" ? "append" : null;
         if (choice) {
           ev.preventDefault();
           host.pendingFocusTarget = "root";
@@ -9276,18 +9276,11 @@ ${block}`;
       const promptButtons = [];
       const promptSpecs = [
         {
-          label: "Replace (archive snapshot)",
+          label: "Replace (save snapshot)",
           cls: "sns-ghost-btn is-destructive",
           role: "triage-prompt-replace",
           choice: "replace",
-          title: "Replace existing Agenda and save dated snapshot (R)"
-        },
-        {
-          label: "Replace (timestamped)",
-          cls: "sns-ghost-btn is-destructive",
-          role: "triage-prompt-replace-timestamped",
-          choice: "replace-timestamped",
-          title: "Replace existing Agenda and export timestamped .md snapshot (T)"
+          title: "Replace existing Agenda and export timestamped snapshot (agenda-YYYY-MM-DD-HH-mm-ss.md) (R)"
         },
         {
           label: "Replace (no export)",

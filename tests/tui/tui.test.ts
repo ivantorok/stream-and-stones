@@ -1512,7 +1512,7 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
   it('excludes active parent task from TUI sub-agenda fuzzy picker and uses injected clock for load-file boundary snapshots', async () => {
     const repo = new FsTaskRepository(tempDir);
     const { engine } = await PersistentEngine.open(repo);
-    const fixedDate = new Date(2028, 6, 4, 14, 15, 0, 0);
+    const fixedDate = new Date(2028, 6, 4, 14, 15, 33, 0);
     const controller = new TuiController(engine, tempDir, () => fixedDate);
 
     const parent = await engine.captureThought('Alpha Parent', fixedDate);
@@ -1544,7 +1544,7 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(engine.state.tasks[parent.id]?.links).toContain(other.id);
     expect(engine.state.tasks[parent.id]?.links).not.toContain(parent.id);
 
-    // Loading a link file into Agenda creates a boundary snapshot dated with fixedDate (2028-07-04)
+    // Loading a link file into Agenda creates a second-precision timestamped boundary snapshot
     controller.closeSubAgenda();
     const planPath = join(tempDir, 'plan.md');
     await writeFile(planPath, `# Plan\n\n- [[${other.id}]]\n`, 'utf8');
@@ -1554,7 +1554,7 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(controller.ui.inputMode.kind).toBe('triage-finish');
     await press(controller, { sequence: 'r' });
 
-    const snapshotRaw = await readFile(join(tempDir, 'agenda-2028-07-04.md'), 'utf8');
+    const snapshotRaw = await readFile(join(tempDir, 'agenda-2028-07-04-14-15-33.md'), 'utf8');
     expect(snapshotRaw).toContain(parent.id);
   });
 
@@ -1649,7 +1649,9 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(controller.ui.inputMode.kind).toBe('none');
     expect(engine.state.nowOrder).toHaveLength(1);
     const filesAfterT = await repo.listMarkdownFileNames();
-    expect(filesAfterT.some((f) => /^agenda-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}\.md$/.test(f))).toBe(true);
+    expect(
+      filesAfterT.some((f) => /^agenda-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.md$/.test(f)),
+    ).toBe(true);
 
     // Dump 1 task -> Now -> triage-finish: 'n' replaces Agenda without creating another snapshot
     const snapshotCountBeforeN = filesAfterT.filter((f) => f.startsWith('agenda-')).length;

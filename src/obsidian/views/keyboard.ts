@@ -111,15 +111,13 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     if (!mod && !ev.altKey) {
       const lower = key.toLowerCase();
       const choice =
-        lower === 'r'
+        lower === 'r' || lower === 't'
           ? 'replace'
-          : lower === 't'
-            ? 'replace-timestamped'
-            : lower === 'n'
-              ? 'replace-no-snapshot'
-              : lower === 'a' || key === 'Enter' || key === 'Escape'
-                ? 'append'
-                : null;
+          : lower === 'n'
+            ? 'replace-no-snapshot'
+            : lower === 'a' || key === 'Enter' || key === 'Escape'
+              ? 'append'
+              : null;
       if (choice) {
         ev.preventDefault();
         host.pendingFocusTarget = 'root';

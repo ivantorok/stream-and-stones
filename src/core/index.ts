@@ -131,6 +131,7 @@ export {
   DEFAULT_TIME_ZONE,
   floorToMinute,
   formatHHMM,
+  formatHHMMSS,
   formatLocalIsoDate,
   formatLocalIsoDateTime,
   getDateParts,

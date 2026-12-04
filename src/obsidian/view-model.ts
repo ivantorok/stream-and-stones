@@ -647,11 +647,7 @@ export class ObsidianViewModel {
         choice === 'replace-no-snapshot'
           ? null
           : await this.engine
-              .createAgendaSnapshot(
-                this.getNow(),
-                prompt.baselineNowIds,
-                choice === 'replace-timestamped' ? { timestamped: true } : undefined,
-              )
+              .createAgendaSnapshot(this.nowFn(), prompt.baselineNowIds)
               .catch(() => null);
       const statusText = snapshotPath
         ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).`
@@ -1335,7 +1331,7 @@ export class ObsidianViewModel {
           }
         : undefined,
       undefined,
-      this.getNow(),
+      this.nowFn(),
     );
     if (result.applied !== false) {
       this.subAgendaStack = [];
