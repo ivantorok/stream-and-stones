@@ -678,6 +678,41 @@
       descendants
     };
   }
+  function wouldCreateTaskCycle(parentId, childId, tasks, linkIndex) {
+    if (parentId === childId) {
+      return true;
+    }
+    const taskMap = toTaskMap(tasks);
+    const child = taskMap.get(childId);
+    if (!child || child.links.length === 0) {
+      return false;
+    }
+    const visited = /* @__PURE__ */ new Set([child.id]);
+    const queue = [...child.links];
+    let activeIndex = linkIndex;
+    let head = 0;
+    while (head < queue.length) {
+      const rawLink = queue[head++];
+      if (!activeIndex && !taskMap.has(rawLink)) {
+        activeIndex = buildTaskLinkIndex(taskMap);
+      }
+      const node = resolveLinkedTask(rawLink, taskMap, activeIndex);
+      if (!node) {
+        continue;
+      }
+      if (node.id === parentId) {
+        return true;
+      }
+      if (visited.has(node.id)) {
+        continue;
+      }
+      visited.add(node.id);
+      for (const nextLink of node.links) {
+        queue.push(nextLink);
+      }
+    }
+    return false;
+  }
 
   // src/core/parser.ts
   var CODE_FENCE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
@@ -2154,535 +2189,6 @@
     return lines.join("\n");
   }
 
-  // src/core/interactions.ts
-  var PHASE_ORDER = ["dump", "triage", "agenda"];
-  function cycleWorkflowPhase(current, direction) {
-    const idx = PHASE_ORDER.indexOf(current);
-    return PHASE_ORDER[(idx + direction + PHASE_ORDER.length) % PHASE_ORDER.length];
-  }
-  function deleteLastWord(text) {
-    return text.replace(/\s*\S+\s*$/, "");
-  }
-  function isHighSurrogate(code) {
-    return code >= 55296 && code <= 56319;
-  }
-  function isLowSurrogate(code) {
-    return code >= 56320 && code <= 57343;
-  }
-  function clampCursor(text, cursor) {
-    if (!Number.isFinite(cursor)) {
-      return text.length;
-    }
-    let pos = Math.max(0, Math.min(text.length, Math.floor(cursor)));
-    if (pos > 0 && pos < text.length && isLowSurrogate(text.charCodeAt(pos)) && isHighSurrogate(text.charCodeAt(pos - 1))) {
-      pos--;
-    }
-    return pos;
-  }
-  function deleteWordBeforeCursor(text, cursor) {
-    const pos = clampCursor(text, cursor);
-    const before = deleteLastWord(text.slice(0, pos));
-    return {
-      text: before + text.slice(pos),
-      cursor: before.length
-    };
-  }
-  function deleteWordAfterCursor(text, cursor) {
-    const pos = clampCursor(text, cursor);
-    const nextPos = moveCursorWordRight(text, pos);
-    return {
-      text: text.slice(0, pos) + text.slice(nextPos),
-      cursor: pos
-    };
-  }
-  function deleteToLineStart(text, cursor) {
-    const pos = clampCursor(text, cursor);
-    return {
-      text: text.slice(pos),
-      cursor: 0
-    };
-  }
-  function deleteToLineEnd(text, cursor) {
-    const pos = clampCursor(text, cursor);
-    return {
-      text: text.slice(0, pos),
-      cursor: pos
-    };
-  }
-  function moveCursorWordRight(text, cursor) {
-    let pos = clampCursor(text, cursor);
-    while (pos < text.length && /\s/.test(text[pos])) {
-      pos++;
-    }
-    while (pos < text.length && !/\s/.test(text[pos])) {
-      pos++;
-    }
-    return pos;
-  }
-  function findTimelineSearchMatches(slots, query) {
-    const needle = query.trim().toLowerCase();
-    if (needle.length === 0) {
-      return [];
-    }
-    const matches = [];
-    for (let i = 0; i < slots.length; i++) {
-      const slot = slots[i];
-      if (slot.kind === "task" && slot.task && slot.task.title.toLowerCase().includes(needle)) {
-        matches.push(i);
-      } else if (slot.kind === "ghost" && "ghost gap".includes(needle)) {
-        matches.push(i);
-      }
-    }
-    return matches;
-  }
-  function findLaterSearchMatches(tasks, query) {
-    const needle = query.trim().toLowerCase();
-    if (needle.length === 0) {
-      return [];
-    }
-    const matches = [];
-    for (let i = 0; i < tasks.length; i++) {
-      const task = tasks[i];
-      if (task && task.title.toLowerCase().includes(needle)) {
-        matches.push(i);
-      }
-    }
-    return matches;
-  }
-  function resolveNextSearchMatchIndex(matches, currentIndex, direction, includeCurrent = false) {
-    if (matches.length === 0) {
-      return null;
-    }
-    if (direction === 1) {
-      const next = matches.find((idx) => includeCurrent ? idx >= currentIndex : idx > currentIndex);
-      return next ?? matches[0];
-    }
-    for (let i = matches.length - 1; i >= 0; i--) {
-      const idx = matches[i];
-      if (includeCurrent ? idx <= currentIndex : idx < currentIndex) {
-        return idx;
-      }
-    }
-    return matches[matches.length - 1];
-  }
-  function resolveContextualQuickAdd(ctx, translate = t) {
-    if (ctx.laterOpen) {
-      const afterTaskId = ctx.selectedLaterTaskId ?? null;
-      return {
-        placement: { target: "later-after", afterTaskId },
-        promptLabel: translate(afterTaskId ? "quickAdd.laterBelow.label" : "quickAdd.later.label"),
-        placeholder: translate(
-          afterTaskId ? "quickAdd.laterBelow.placeholder" : "quickAdd.later.placeholder"
-        )
-      };
-    }
-    if (ctx.phase === "triage") {
-      return {
-        placement: { target: "triage-next" },
-        promptLabel: translate("quickAdd.triageNext.label"),
-        placeholder: translate("quickAdd.triageNext.placeholder")
-      };
-    }
-    const selected = ctx.timeline[ctx.selectedIndex];
-    if (selected?.kind === "task" && !selected.anchored && selected.task) {
-      return {
-        placement: { target: "now-after", afterTaskId: selected.task.id },
-        promptLabel: translate("quickAdd.belowCursor.label"),
-        placeholder: translate("quickAdd.belowCursor.placeholder")
-      };
-    }
-    if (selected) {
-      const nextLiquid = ctx.timeline.slice(ctx.selectedIndex + 1).find((slot) => slot.kind === "task" && !slot.anchored && slot.task !== void 0);
-      return {
-        placement: nextLiquid?.task ? { target: "now-after", beforeTaskId: nextLiquid.task.id } : { target: "now-after" },
-        promptLabel: translate("quickAdd.belowCursor.label"),
-        placeholder: translate("quickAdd.belowCursor.placeholder")
-      };
-    }
-    return {
-      placement: { target: "now-after" },
-      promptLabel: translate("quickAdd.agenda.label"),
-      placeholder: translate("quickAdd.agenda.placeholder")
-    };
-  }
-  function formatQuickAddStatus(title, placement, translate = t) {
-    if (placement.target === "now-after") {
-      return translate("status.addedAgenda", { title });
-    }
-    if (placement.target === "later-after") {
-      return translate("status.addedLater", { title });
-    }
-    if (placement.target === "triage-next") {
-      return translate("status.addedTriageNext", { title });
-    }
-    return translate("status.appendedTriage", { title });
-  }
-  function getLiquidReorderTargetIndex(state, taskId, delta) {
-    const target = state.tasks[taskId];
-    if (!target || target.anchored) {
-      return null;
-    }
-    const currentIdx = state.nowOrder.indexOf(taskId);
-    if (currentIdx === -1) {
-      return null;
-    }
-    const targetIdx = currentIdx + delta;
-    if (targetIdx < 0 || targetIdx >= state.nowOrder.length) {
-      return null;
-    }
-    return targetIdx;
-  }
-  function canReorderLiquidTask(state, taskId, delta) {
-    return getLiquidReorderTargetIndex(state, taskId, delta) !== null;
-  }
-  function canReorderSubAgendaLiquidTask(state, parentTaskId, taskId, delta) {
-    const parent = state.tasks[parentTaskId];
-    const target = state.tasks[taskId];
-    if (!parent || !target || target.anchored) {
-      return false;
-    }
-    const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
-      includeDone: true
-    });
-    const currentPos = directIds.indexOf(taskId);
-    if (currentPos === -1) {
-      return false;
-    }
-    const nextPos = currentPos + delta;
-    return nextPos >= 0 && nextPos < directIds.length;
-  }
-  function computeLiquidDropTargetIndex(timelineSlots, nowOrder, draggedTaskId, dropBeforeSlotIndex) {
-    const currentIdx = nowOrder.indexOf(draggedTaskId);
-    if (currentIdx === -1) {
-      return null;
-    }
-    const clampedDrop = Math.max(0, Math.min(dropBeforeSlotIndex, timelineSlots.length));
-    const remainingNow = nowOrder.filter((id) => id !== draggedTaskId);
-    const remainingSet = new Set(remainingNow);
-    const isAnchorable = (slot) => slot.kind === "task" && !slot.done && Boolean(slot.taskId) && slot.taskId !== draggedTaskId && remainingSet.has(slot.taskId);
-    let minIdxAfterPriorStones = 0;
-    for (let i = 0; i < clampedDrop; i++) {
-      const slot = timelineSlots[i];
-      if (slot.anchored && isAnchorable(slot)) {
-        const stoneIdx = remainingNow.indexOf(slot.taskId);
-        if (stoneIdx !== -1 && stoneIdx + 1 > minIdxAfterPriorStones) {
-          minIdxAfterPriorStones = stoneIdx + 1;
-        }
-      }
-    }
-    let maxIdxBeforeLaterStones = remainingNow.length;
-    for (let i = clampedDrop; i < timelineSlots.length; i++) {
-      const slot = timelineSlots[i];
-      if (slot.anchored && isAnchorable(slot)) {
-        const stoneIdx = remainingNow.indexOf(slot.taskId);
-        if (stoneIdx !== -1 && stoneIdx < maxIdxBeforeLaterStones) {
-          maxIdxBeforeLaterStones = stoneIdx;
-        }
-      }
-    }
-    let nextAnchorId = null;
-    for (let i = clampedDrop; i < timelineSlots.length; i++) {
-      const slot = timelineSlots[i];
-      if (isAnchorable(slot)) {
-        nextAnchorId = slot.taskId;
-        break;
-      }
-    }
-    let prevAnchorId = null;
-    for (let i = clampedDrop - 1; i >= 0; i--) {
-      const slot = timelineSlots[i];
-      if (isAnchorable(slot)) {
-        prevAnchorId = slot.taskId;
-        break;
-      }
-    }
-    let targetIdx = currentIdx;
-    if (nextAnchorId !== null) {
-      targetIdx = remainingNow.indexOf(nextAnchorId);
-    } else if (prevAnchorId !== null) {
-      targetIdx = remainingNow.indexOf(prevAnchorId) + 1;
-    }
-    if (minIdxAfterPriorStones <= maxIdxBeforeLaterStones) {
-      targetIdx = Math.max(minIdxAfterPriorStones, Math.min(maxIdxBeforeLaterStones, targetIdx));
-    } else {
-      targetIdx = Math.max(minIdxAfterPriorStones, targetIdx);
-    }
-    const clampedTarget = Math.max(0, Math.min(targetIdx, nowOrder.length - 1));
-    return clampedTarget === currentIdx ? null : clampedTarget;
-  }
-  function computeSubAgendaLiquidDropSteps(timelineSlots, directTaskIds, draggedTaskId, dropBeforeSlotIndex) {
-    const currentIdx = directTaskIds.indexOf(draggedTaskId);
-    if (currentIdx === -1) {
-      return 0;
-    }
-    const targetIdx = computeLiquidDropTargetIndex(
-      timelineSlots,
-      directTaskIds,
-      draggedTaskId,
-      dropBeforeSlotIndex
-    );
-    if (targetIdx === null) {
-      return 0;
-    }
-    return targetIdx - currentIdx;
-  }
-  function formatDuration(minutes) {
-    if (!Number.isFinite(minutes) || minutes <= 0) {
-      return "0m";
-    }
-    const rounded = Math.round(minutes);
-    if (rounded <= 60) {
-      return `${rounded}m`;
-    }
-    const hours = Math.floor(rounded / 60);
-    const remainingMinutes = rounded % 60;
-    if (remainingMinutes === 0) {
-      return `${hours}h`;
-    }
-    return `${hours}h ${remainingMinutes}m`;
-  }
-  function formatDurationBadge(ownDurationMinutes, rollupDurationMinutes, linkedTodoCount) {
-    if (rollupDurationMinutes === 0) {
-      return "";
-    }
-    if (linkedTodoCount > 0 && rollupDurationMinutes !== ownDurationMinutes) {
-      return `${formatDuration(rollupDurationMinutes)} (${formatDuration(ownDurationMinutes)} + ${linkedTodoCount})`;
-    }
-    return formatDuration(rollupDurationMinutes);
-  }
-
-  // src/core/timeline.ts
-  var MS_PER_MINUTE = 6e4;
-  function mergePinnedDoneSlots(slots, pinnedDone, taskIndexMap) {
-    if (pinnedDone.length === 0) {
-      return slots;
-    }
-    const sortedPinned = [...pinnedDone].sort(
-      (a, b) => a.completedMs !== b.completedMs ? a.completedMs - b.completedMs : a.index - b.index
-    );
-    const merged = [];
-    let pIdx = 0;
-    for (const slot of slots) {
-      const slotStartMs = slot.start.getTime();
-      const slotTaskIdx = slot.kind === "task" ? taskIndexMap.get(slot.task.id) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
-      while (pIdx < sortedPinned.length) {
-        const pinned = sortedPinned[pIdx];
-        if (pinned.completedMs < slotStartMs || pinned.completedMs === slotStartMs && pinned.index < slotTaskIdx) {
-          merged.push(
-            createTaskSlot(pinned.task, pinned.completedMs, pinned.completedMs, 0, pinned.linkedTodoCount)
-          );
-          pIdx++;
-        } else {
-          break;
-        }
-      }
-      merged.push(slot);
-    }
-    while (pIdx < sortedPinned.length) {
-      const pinned = sortedPinned[pIdx];
-      merged.push(
-        createTaskSlot(pinned.task, pinned.completedMs, pinned.completedMs, 0, pinned.linkedTodoCount)
-      );
-      pIdx++;
-    }
-    return merged;
-  }
-  function parseStoneDueMs(task, timeOptions) {
-    if (!task.due) {
-      throw new Error(`Anchored task "${task.id}" is missing a required "due" timestamp.`);
-    }
-    const parsed = parseTimestampInTimeZone(task.due, timeOptions);
-    if (Number.isNaN(parsed)) {
-      throw new Error(`Anchored task "${task.id}" has an invalid "due" timestamp: "${task.due}".`);
-    }
-    return parsed;
-  }
-  function createTaskSlot(task, startMs, endMs, durationMinutes, linkedTodoCount) {
-    return {
-      kind: "task",
-      task,
-      start: new Date(startMs),
-      end: new Date(endMs),
-      durationMinutes,
-      anchored: task.anchored,
-      linkedTodoCount
-    };
-  }
-  function createGhostSlot(startMs, endMs, beforeStoneTaskId, beforeLiquidTaskId) {
-    const durationMinutes = Math.round((endMs - startMs) / MS_PER_MINUTE);
-    const slot = {
-      kind: "ghost",
-      start: new Date(startMs),
-      end: new Date(endMs),
-      durationMinutes,
-      beforeStoneTaskId
-    };
-    if (beforeLiquidTaskId !== void 0) {
-      slot.beforeLiquidTaskId = beforeLiquidTaskId;
-    }
-    return slot;
-  }
-  function calculateTimeline(tasks, currentTime, taskLookup, timeOptions) {
-    const nowMs = currentTime.getTime();
-    if (Number.isNaN(nowMs)) {
-      throw new Error("Invalid currentTime provided to calculateTimeline.");
-    }
-    const lookupMap = toTaskMap(taskLookup ?? tasks);
-    const rawStones = [];
-    const liquidTasks = [];
-    const pinnedDoneTasks = [];
-    const taskIndexMap = /* @__PURE__ */ new Map();
-    let linkIndex;
-    const getLinkIndex = () => {
-      if (!linkIndex) {
-        linkIndex = buildTaskLinkIndex(lookupMap);
-      }
-      return linkIndex;
-    };
-    const currentPriorStoneIds = [];
-    for (let i = 0; i < tasks.length; i++) {
-      const task = tasks[i];
-      taskIndexMap.set(task.id, i);
-      const isDone = task.status === "done";
-      if (task.anchored && !isDone) {
-        rawStones.push({ task, dueMs: parseStoneDueMs(task, timeOptions), index: i });
-        currentPriorStoneIds.push(task.id);
-      } else {
-        if (task.anchored) {
-          parseStoneDueMs(task, timeOptions);
-        }
-        const summary = calculateRollupSummary(
-          task.id,
-          lookupMap,
-          task.links.length > 0 ? getLinkIndex() : void 0
-        );
-        if (isDone && task.completedAt) {
-          const completedMs = new Date(task.completedAt).getTime();
-          if (!Number.isNaN(completedMs)) {
-            pinnedDoneTasks.push({
-              task,
-              completedMs,
-              index: i,
-              linkedTodoCount: summary.linkedTodoCount
-            });
-            continue;
-          }
-        }
-        liquidTasks.push({
-          task,
-          durationMinutes: isDone ? 0 : summary.rollupMinutes,
-          linkedTodoCount: summary.linkedTodoCount,
-          priorStoneIds: [...currentPriorStoneIds]
-        });
-      }
-    }
-    rawStones.sort((a, b) => a.dueMs !== b.dueMs ? a.dueMs - b.dueMs : a.index - b.index);
-    const resolvedStones = [];
-    const resolvedStoneMap = /* @__PURE__ */ new Map();
-    let stoneCursorMs = nowMs;
-    for (const entry of rawStones) {
-      const isDone = entry.task.status === "done";
-      const summary = calculateRollupSummary(
-        entry.task.id,
-        lookupMap,
-        entry.task.links.length > 0 ? getLinkIndex() : void 0
-      );
-      const durationMinutes = isDone ? 0 : summary.rollupMinutes;
-      const startMs = Math.max(entry.dueMs, stoneCursorMs);
-      const endMs = startMs + durationMinutes * MS_PER_MINUTE;
-      const resolved = {
-        task: entry.task,
-        startMs,
-        endMs,
-        durationMinutes,
-        linkedTodoCount: summary.linkedTodoCount
-      };
-      resolvedStones.push(resolved);
-      resolvedStoneMap.set(entry.task.id, resolved);
-      stoneCursorMs = endMs;
-    }
-    const slots = [];
-    let cursorMs = nowMs;
-    let stoneIdx = 0;
-    for (const liquid of liquidTasks) {
-      const liquidDurationMs = liquid.durationMinutes * MS_PER_MINUTE;
-      let minStartMs = nowMs;
-      for (const stoneId of liquid.priorStoneIds) {
-        const stone = resolvedStoneMap.get(stoneId);
-        if (stone && stone.endMs > minStartMs) {
-          minStartMs = stone.endMs;
-        }
-      }
-      while (stoneIdx < resolvedStones.length) {
-        const stone = resolvedStones[stoneIdx];
-        if (cursorMs >= stone.startMs) {
-          slots.push(
-            createTaskSlot(
-              stone.task,
-              stone.startMs,
-              stone.endMs,
-              stone.durationMinutes,
-              stone.linkedTodoCount
-            )
-          );
-          cursorMs = stone.endMs;
-          stoneIdx++;
-          continue;
-        }
-        const gapMs = stone.startMs - cursorMs;
-        if (liquidDurationMs <= gapMs && minStartMs <= cursorMs) {
-          break;
-        }
-        if (Math.round(gapMs / MS_PER_MINUTE) > 0) {
-          slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id, liquid.task.id));
-        }
-        slots.push(
-          createTaskSlot(
-            stone.task,
-            stone.startMs,
-            stone.endMs,
-            stone.durationMinutes,
-            stone.linkedTodoCount
-          )
-        );
-        cursorMs = stone.endMs;
-        stoneIdx++;
-      }
-      if (cursorMs < minStartMs) {
-        cursorMs = minStartMs;
-      }
-      const endMs = cursorMs + liquidDurationMs;
-      slots.push(
-        createTaskSlot(
-          liquid.task,
-          cursorMs,
-          endMs,
-          liquid.durationMinutes,
-          liquid.linkedTodoCount
-        )
-      );
-      cursorMs = endMs;
-    }
-    while (stoneIdx < resolvedStones.length) {
-      const stone = resolvedStones[stoneIdx];
-      if (cursorMs < stone.startMs && Math.round((stone.startMs - cursorMs) / MS_PER_MINUTE) > 0) {
-        slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id));
-      }
-      slots.push(
-        createTaskSlot(
-          stone.task,
-          stone.startMs,
-          stone.endMs,
-          stone.durationMinutes,
-          stone.linkedTodoCount
-        )
-      );
-      cursorMs = stone.endMs;
-      stoneIdx++;
-    }
-    return mergePinnedDoneSlots(slots, pinnedDoneTasks, taskIndexMap);
-  }
-
   // src/core/agenda-history.ts
   var AGENDA_HISTORY_FILENAME = "agenda-history.md";
   var AGENDA_HISTORY_FRONTMATTER_KEY = "stream-and-stones-history";
@@ -3388,6 +2894,648 @@ ${block}`;
       }
     }
     return top;
+  }
+
+  // src/core/interactions.ts
+  var PHASE_ORDER = ["dump", "triage", "agenda"];
+  function cycleWorkflowPhase(current, direction) {
+    const idx = PHASE_ORDER.indexOf(current);
+    return PHASE_ORDER[(idx + direction + PHASE_ORDER.length) % PHASE_ORDER.length];
+  }
+  function deleteLastWord(text) {
+    return text.replace(/\s*\S+\s*$/, "");
+  }
+  function isHighSurrogate(code) {
+    return code >= 55296 && code <= 56319;
+  }
+  function isLowSurrogate(code) {
+    return code >= 56320 && code <= 57343;
+  }
+  function clampCursor(text, cursor) {
+    if (!Number.isFinite(cursor)) {
+      return text.length;
+    }
+    let pos = Math.max(0, Math.min(text.length, Math.floor(cursor)));
+    if (pos > 0 && pos < text.length && isLowSurrogate(text.charCodeAt(pos)) && isHighSurrogate(text.charCodeAt(pos - 1))) {
+      pos--;
+    }
+    return pos;
+  }
+  function deleteWordBeforeCursor(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    const before = deleteLastWord(text.slice(0, pos));
+    return {
+      text: before + text.slice(pos),
+      cursor: before.length
+    };
+  }
+  function deleteWordAfterCursor(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    const nextPos = moveCursorWordRight(text, pos);
+    return {
+      text: text.slice(0, pos) + text.slice(nextPos),
+      cursor: pos
+    };
+  }
+  function deleteToLineStart(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    return {
+      text: text.slice(pos),
+      cursor: 0
+    };
+  }
+  function deleteToLineEnd(text, cursor) {
+    const pos = clampCursor(text, cursor);
+    return {
+      text: text.slice(0, pos),
+      cursor: pos
+    };
+  }
+  function moveCursorWordRight(text, cursor) {
+    let pos = clampCursor(text, cursor);
+    while (pos < text.length && /\s/.test(text[pos])) {
+      pos++;
+    }
+    while (pos < text.length && !/\s/.test(text[pos])) {
+      pos++;
+    }
+    return pos;
+  }
+  function findTimelineSearchMatches(slots, query) {
+    const needle = query.trim().toLowerCase();
+    if (needle.length === 0) {
+      return [];
+    }
+    const matches = [];
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      if (slot.kind === "task" && slot.task && slot.task.title.toLowerCase().includes(needle)) {
+        matches.push(i);
+      } else if (slot.kind === "ghost" && "ghost gap".includes(needle)) {
+        matches.push(i);
+      }
+    }
+    return matches;
+  }
+  function findLaterSearchMatches(tasks, query) {
+    const needle = query.trim().toLowerCase();
+    if (needle.length === 0) {
+      return [];
+    }
+    const matches = [];
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i];
+      if (task && task.title.toLowerCase().includes(needle)) {
+        matches.push(i);
+      }
+    }
+    return matches;
+  }
+  function resolveNextSearchMatchIndex(matches, currentIndex, direction, includeCurrent = false) {
+    if (matches.length === 0) {
+      return null;
+    }
+    if (direction === 1) {
+      const next = matches.find((idx) => includeCurrent ? idx >= currentIndex : idx > currentIndex);
+      return next ?? matches[0];
+    }
+    for (let i = matches.length - 1; i >= 0; i--) {
+      const idx = matches[i];
+      if (includeCurrent ? idx <= currentIndex : idx < currentIndex) {
+        return idx;
+      }
+    }
+    return matches[matches.length - 1];
+  }
+  function resolveContextualQuickAdd(ctx, translate = t) {
+    if (ctx.laterOpen) {
+      const afterTaskId = ctx.selectedLaterTaskId ?? null;
+      return {
+        placement: { target: "later-after", afterTaskId },
+        promptLabel: translate(afterTaskId ? "quickAdd.laterBelow.label" : "quickAdd.later.label"),
+        placeholder: translate(
+          afterTaskId ? "quickAdd.laterBelow.placeholder" : "quickAdd.later.placeholder"
+        )
+      };
+    }
+    if (ctx.phase === "triage") {
+      return {
+        placement: { target: "triage-next" },
+        promptLabel: translate("quickAdd.triageNext.label"),
+        placeholder: translate("quickAdd.triageNext.placeholder")
+      };
+    }
+    const selected = ctx.timeline[ctx.selectedIndex];
+    if (selected?.kind === "task" && !selected.anchored && selected.task) {
+      return {
+        placement: { target: "now-after", afterTaskId: selected.task.id },
+        promptLabel: translate("quickAdd.belowCursor.label"),
+        placeholder: translate("quickAdd.belowCursor.placeholder")
+      };
+    }
+    if (selected) {
+      const nextLiquid = ctx.timeline.slice(ctx.selectedIndex + 1).find((slot) => slot.kind === "task" && !slot.anchored && slot.task !== void 0);
+      return {
+        placement: nextLiquid?.task ? { target: "now-after", beforeTaskId: nextLiquid.task.id } : { target: "now-after" },
+        promptLabel: translate("quickAdd.belowCursor.label"),
+        placeholder: translate("quickAdd.belowCursor.placeholder")
+      };
+    }
+    return {
+      placement: { target: "now-after" },
+      promptLabel: translate("quickAdd.agenda.label"),
+      placeholder: translate("quickAdd.agenda.placeholder")
+    };
+  }
+  function formatQuickAddStatus(title, placement, translate = t) {
+    if (placement.target === "now-after") {
+      return translate("status.addedAgenda", { title });
+    }
+    if (placement.target === "later-after") {
+      return translate("status.addedLater", { title });
+    }
+    if (placement.target === "triage-next") {
+      return translate("status.addedTriageNext", { title });
+    }
+    return translate("status.appendedTriage", { title });
+  }
+  function getLiquidReorderTargetIndex(state, taskId, delta) {
+    const target = state.tasks[taskId];
+    if (!target || target.anchored) {
+      return null;
+    }
+    const currentIdx = state.nowOrder.indexOf(taskId);
+    if (currentIdx === -1) {
+      return null;
+    }
+    const targetIdx = currentIdx + delta;
+    if (targetIdx < 0 || targetIdx >= state.nowOrder.length) {
+      return null;
+    }
+    return targetIdx;
+  }
+  function canReorderLiquidTask(state, taskId, delta) {
+    return getLiquidReorderTargetIndex(state, taskId, delta) !== null;
+  }
+  function canReorderSubAgendaLiquidTask(state, parentTaskId, taskId, delta) {
+    const parent = state.tasks[parentTaskId];
+    const target = state.tasks[taskId];
+    if (!parent || !target || target.anchored) {
+      return false;
+    }
+    const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+      includeDone: true
+    });
+    const currentPos = directIds.indexOf(taskId);
+    if (currentPos === -1) {
+      return false;
+    }
+    const nextPos = currentPos + delta;
+    return nextPos >= 0 && nextPos < directIds.length;
+  }
+  function computeLiquidDropTargetIndex(timelineSlots, nowOrder, draggedTaskId, dropBeforeSlotIndex) {
+    const currentIdx = nowOrder.indexOf(draggedTaskId);
+    if (currentIdx === -1) {
+      return null;
+    }
+    const clampedDrop = Math.max(0, Math.min(dropBeforeSlotIndex, timelineSlots.length));
+    const remainingNow = nowOrder.filter((id) => id !== draggedTaskId);
+    const remainingSet = new Set(remainingNow);
+    const isAnchorable = (slot) => slot.kind === "task" && !slot.done && Boolean(slot.taskId) && slot.taskId !== draggedTaskId && remainingSet.has(slot.taskId);
+    let minIdxAfterPriorStones = 0;
+    for (let i = 0; i < clampedDrop; i++) {
+      const slot = timelineSlots[i];
+      if (slot.anchored && isAnchorable(slot)) {
+        const stoneIdx = remainingNow.indexOf(slot.taskId);
+        if (stoneIdx !== -1 && stoneIdx + 1 > minIdxAfterPriorStones) {
+          minIdxAfterPriorStones = stoneIdx + 1;
+        }
+      }
+    }
+    let maxIdxBeforeLaterStones = remainingNow.length;
+    for (let i = clampedDrop; i < timelineSlots.length; i++) {
+      const slot = timelineSlots[i];
+      if (slot.anchored && isAnchorable(slot)) {
+        const stoneIdx = remainingNow.indexOf(slot.taskId);
+        if (stoneIdx !== -1 && stoneIdx < maxIdxBeforeLaterStones) {
+          maxIdxBeforeLaterStones = stoneIdx;
+        }
+      }
+    }
+    let nextAnchorId = null;
+    for (let i = clampedDrop; i < timelineSlots.length; i++) {
+      const slot = timelineSlots[i];
+      if (isAnchorable(slot)) {
+        nextAnchorId = slot.taskId;
+        break;
+      }
+    }
+    let prevAnchorId = null;
+    for (let i = clampedDrop - 1; i >= 0; i--) {
+      const slot = timelineSlots[i];
+      if (isAnchorable(slot)) {
+        prevAnchorId = slot.taskId;
+        break;
+      }
+    }
+    let targetIdx = currentIdx;
+    if (nextAnchorId !== null) {
+      targetIdx = remainingNow.indexOf(nextAnchorId);
+    } else if (prevAnchorId !== null) {
+      targetIdx = remainingNow.indexOf(prevAnchorId) + 1;
+    }
+    if (minIdxAfterPriorStones <= maxIdxBeforeLaterStones) {
+      targetIdx = Math.max(minIdxAfterPriorStones, Math.min(maxIdxBeforeLaterStones, targetIdx));
+    } else {
+      targetIdx = Math.max(minIdxAfterPriorStones, targetIdx);
+    }
+    const clampedTarget = Math.max(0, Math.min(targetIdx, nowOrder.length - 1));
+    return clampedTarget === currentIdx ? null : clampedTarget;
+  }
+  function computeSubAgendaLiquidDropSteps(timelineSlots, directTaskIds, draggedTaskId, dropBeforeSlotIndex) {
+    const currentIdx = directTaskIds.indexOf(draggedTaskId);
+    if (currentIdx === -1) {
+      return 0;
+    }
+    const targetIdx = computeLiquidDropTargetIndex(
+      timelineSlots,
+      directTaskIds,
+      draggedTaskId,
+      dropBeforeSlotIndex
+    );
+    if (targetIdx === null) {
+      return 0;
+    }
+    return targetIdx - currentIdx;
+  }
+  function computeArrangeCardDropZone(clientY, rectTop, rectHeight, allowGroupInto) {
+    if (!Number.isFinite(rectHeight) || rectHeight <= 0) {
+      return "before";
+    }
+    if (!allowGroupInto) {
+      return clientY < rectTop + rectHeight / 2 ? "before" : "after";
+    }
+    const edgeZone = Math.min(16, rectHeight * 0.25);
+    if (clientY < rectTop + edgeZone) {
+      return "before";
+    }
+    if (clientY > rectTop + rectHeight - edgeZone) {
+      return "after";
+    }
+    return "into";
+  }
+  function findGroupParentCandidates(state, childTaskIds, query, options) {
+    const q = query.trim().toLowerCase();
+    const limit = options?.limit ?? 20;
+    const sourceParentId = options?.sourceParentId ?? null;
+    const allTasks = Object.values(state.tasks);
+    const taskMap = toTaskMap(allTasks);
+    const linkIndex = buildTaskLinkIndex(taskMap);
+    const validChildIds = childTaskIds.filter((id) => taskMap.has(id));
+    const excluded = new Set(validChildIds);
+    if (sourceParentId) {
+      excluded.add(sourceParentId);
+    }
+    const nowSet = new Set(state.nowOrder);
+    const triageSet = new Set(state.triageQueue);
+    const laterSet = new Set(state.laterOrder);
+    let currentOrder;
+    if (sourceParentId) {
+      const sourceParent = state.tasks[sourceParentId];
+      currentOrder = sourceParent ? getDirectLinkedTaskIds(sourceParent, allTasks, { includeDone: true }) : [];
+    } else {
+      currentOrder = state.nowOrder;
+    }
+    const currentPosMap = /* @__PURE__ */ new Map();
+    for (let i = 0; i < currentOrder.length; i++) {
+      currentPosMap.set(currentOrder[i], i);
+    }
+    const results = [];
+    for (const task of allTasks) {
+      if (excluded.has(task.id) || isExternalTask(task)) {
+        continue;
+      }
+      let createsCycle = false;
+      for (const childId of validChildIds) {
+        if (wouldCreateTaskCycle(task.id, childId, taskMap, linkIndex)) {
+          createsCycle = true;
+          break;
+        }
+      }
+      if (createsCycle) {
+        continue;
+      }
+      const currentPos = currentPosMap.get(task.id) ?? Number.MAX_SAFE_INTEGER;
+      const inCurrentAgenda = currentPos !== Number.MAX_SAFE_INTEGER;
+      if (!q) {
+        results.push({
+          task,
+          score: inCurrentAgenda ? 100 : 0,
+          inCurrentAgenda,
+          inAgenda: nowSet.has(task.id),
+          inTriage: triageSet.has(task.id),
+          inLater: laterSet.has(task.id),
+          currentPos
+        });
+        continue;
+      }
+      const titleScore = fuzzyScore(task.title, q);
+      const idScore = fuzzyScore(task.id, q);
+      if (titleScore.matches || idScore.matches) {
+        const base = Math.max(titleScore.score * 1.2, idScore.score);
+        const localBoost = inCurrentAgenda ? 120 : 0;
+        results.push({
+          task,
+          score: Math.round(base + localBoost),
+          inCurrentAgenda,
+          inAgenda: nowSet.has(task.id),
+          inTriage: triageSet.has(task.id),
+          inLater: laterSet.has(task.id),
+          currentPos
+        });
+      }
+    }
+    results.sort((a, b) => {
+      if (!q) {
+        if (a.inCurrentAgenda !== b.inCurrentAgenda) {
+          return a.inCurrentAgenda ? -1 : 1;
+        }
+        if (a.task.status !== b.task.status) {
+          return a.task.status === "todo" ? -1 : 1;
+        }
+        if (a.inCurrentAgenda && b.inCurrentAgenda && a.currentPos !== b.currentPos) {
+          return a.currentPos - b.currentPos;
+        }
+        return a.task.title.localeCompare(b.task.title);
+      }
+      if (b.score !== a.score) {
+        return b.score - a.score;
+      }
+      if (a.inCurrentAgenda !== b.inCurrentAgenda) {
+        return a.inCurrentAgenda ? -1 : 1;
+      }
+      if (a.task.status !== b.task.status) {
+        return a.task.status === "todo" ? -1 : 1;
+      }
+      return a.task.title.localeCompare(b.task.title);
+    });
+    return results.slice(0, limit).map(({ currentPos: _pos, ...rest }) => rest);
+  }
+  function formatDuration(minutes) {
+    if (!Number.isFinite(minutes) || minutes <= 0) {
+      return "0m";
+    }
+    const rounded = Math.round(minutes);
+    if (rounded <= 60) {
+      return `${rounded}m`;
+    }
+    const hours = Math.floor(rounded / 60);
+    const remainingMinutes = rounded % 60;
+    if (remainingMinutes === 0) {
+      return `${hours}h`;
+    }
+    return `${hours}h ${remainingMinutes}m`;
+  }
+  function formatDurationBadge(ownDurationMinutes, rollupDurationMinutes, linkedTodoCount) {
+    if (rollupDurationMinutes === 0) {
+      return "";
+    }
+    if (linkedTodoCount > 0 && rollupDurationMinutes !== ownDurationMinutes) {
+      return `${formatDuration(rollupDurationMinutes)} (${formatDuration(ownDurationMinutes)} + ${linkedTodoCount})`;
+    }
+    return formatDuration(rollupDurationMinutes);
+  }
+
+  // src/core/timeline.ts
+  var MS_PER_MINUTE = 6e4;
+  function mergePinnedDoneSlots(slots, pinnedDone, taskIndexMap) {
+    if (pinnedDone.length === 0) {
+      return slots;
+    }
+    const sortedPinned = [...pinnedDone].sort(
+      (a, b) => a.completedMs !== b.completedMs ? a.completedMs - b.completedMs : a.index - b.index
+    );
+    const merged = [];
+    let pIdx = 0;
+    for (const slot of slots) {
+      const slotStartMs = slot.start.getTime();
+      const slotTaskIdx = slot.kind === "task" ? taskIndexMap.get(slot.task.id) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+      while (pIdx < sortedPinned.length) {
+        const pinned = sortedPinned[pIdx];
+        if (pinned.completedMs < slotStartMs || pinned.completedMs === slotStartMs && pinned.index < slotTaskIdx) {
+          merged.push(
+            createTaskSlot(pinned.task, pinned.completedMs, pinned.completedMs, 0, pinned.linkedTodoCount)
+          );
+          pIdx++;
+        } else {
+          break;
+        }
+      }
+      merged.push(slot);
+    }
+    while (pIdx < sortedPinned.length) {
+      const pinned = sortedPinned[pIdx];
+      merged.push(
+        createTaskSlot(pinned.task, pinned.completedMs, pinned.completedMs, 0, pinned.linkedTodoCount)
+      );
+      pIdx++;
+    }
+    return merged;
+  }
+  function parseStoneDueMs(task, timeOptions) {
+    if (!task.due) {
+      throw new Error(`Anchored task "${task.id}" is missing a required "due" timestamp.`);
+    }
+    const parsed = parseTimestampInTimeZone(task.due, timeOptions);
+    if (Number.isNaN(parsed)) {
+      throw new Error(`Anchored task "${task.id}" has an invalid "due" timestamp: "${task.due}".`);
+    }
+    return parsed;
+  }
+  function createTaskSlot(task, startMs, endMs, durationMinutes, linkedTodoCount) {
+    return {
+      kind: "task",
+      task,
+      start: new Date(startMs),
+      end: new Date(endMs),
+      durationMinutes,
+      anchored: task.anchored,
+      linkedTodoCount
+    };
+  }
+  function createGhostSlot(startMs, endMs, beforeStoneTaskId, beforeLiquidTaskId) {
+    const durationMinutes = Math.round((endMs - startMs) / MS_PER_MINUTE);
+    const slot = {
+      kind: "ghost",
+      start: new Date(startMs),
+      end: new Date(endMs),
+      durationMinutes,
+      beforeStoneTaskId
+    };
+    if (beforeLiquidTaskId !== void 0) {
+      slot.beforeLiquidTaskId = beforeLiquidTaskId;
+    }
+    return slot;
+  }
+  function calculateTimeline(tasks, currentTime, taskLookup, timeOptions) {
+    const nowMs = currentTime.getTime();
+    if (Number.isNaN(nowMs)) {
+      throw new Error("Invalid currentTime provided to calculateTimeline.");
+    }
+    const lookupMap = toTaskMap(taskLookup ?? tasks);
+    const rawStones = [];
+    const liquidTasks = [];
+    const pinnedDoneTasks = [];
+    const taskIndexMap = /* @__PURE__ */ new Map();
+    let linkIndex;
+    const getLinkIndex = () => {
+      if (!linkIndex) {
+        linkIndex = buildTaskLinkIndex(lookupMap);
+      }
+      return linkIndex;
+    };
+    const currentPriorStoneIds = [];
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i];
+      taskIndexMap.set(task.id, i);
+      const isDone = task.status === "done";
+      if (task.anchored && !isDone) {
+        rawStones.push({ task, dueMs: parseStoneDueMs(task, timeOptions), index: i });
+        currentPriorStoneIds.push(task.id);
+      } else {
+        if (task.anchored) {
+          parseStoneDueMs(task, timeOptions);
+        }
+        const summary = calculateRollupSummary(
+          task.id,
+          lookupMap,
+          task.links.length > 0 ? getLinkIndex() : void 0
+        );
+        if (isDone && task.completedAt) {
+          const completedMs = new Date(task.completedAt).getTime();
+          if (!Number.isNaN(completedMs)) {
+            pinnedDoneTasks.push({
+              task,
+              completedMs,
+              index: i,
+              linkedTodoCount: summary.linkedTodoCount
+            });
+            continue;
+          }
+        }
+        liquidTasks.push({
+          task,
+          durationMinutes: isDone ? 0 : summary.rollupMinutes,
+          linkedTodoCount: summary.linkedTodoCount,
+          priorStoneIds: [...currentPriorStoneIds]
+        });
+      }
+    }
+    rawStones.sort((a, b) => a.dueMs !== b.dueMs ? a.dueMs - b.dueMs : a.index - b.index);
+    const resolvedStones = [];
+    const resolvedStoneMap = /* @__PURE__ */ new Map();
+    let stoneCursorMs = nowMs;
+    for (const entry of rawStones) {
+      const isDone = entry.task.status === "done";
+      const summary = calculateRollupSummary(
+        entry.task.id,
+        lookupMap,
+        entry.task.links.length > 0 ? getLinkIndex() : void 0
+      );
+      const durationMinutes = isDone ? 0 : summary.rollupMinutes;
+      const startMs = Math.max(entry.dueMs, stoneCursorMs);
+      const endMs = startMs + durationMinutes * MS_PER_MINUTE;
+      const resolved = {
+        task: entry.task,
+        startMs,
+        endMs,
+        durationMinutes,
+        linkedTodoCount: summary.linkedTodoCount
+      };
+      resolvedStones.push(resolved);
+      resolvedStoneMap.set(entry.task.id, resolved);
+      stoneCursorMs = endMs;
+    }
+    const slots = [];
+    let cursorMs = nowMs;
+    let stoneIdx = 0;
+    for (const liquid of liquidTasks) {
+      const liquidDurationMs = liquid.durationMinutes * MS_PER_MINUTE;
+      let minStartMs = nowMs;
+      for (const stoneId of liquid.priorStoneIds) {
+        const stone = resolvedStoneMap.get(stoneId);
+        if (stone && stone.endMs > minStartMs) {
+          minStartMs = stone.endMs;
+        }
+      }
+      while (stoneIdx < resolvedStones.length) {
+        const stone = resolvedStones[stoneIdx];
+        if (cursorMs >= stone.startMs) {
+          slots.push(
+            createTaskSlot(
+              stone.task,
+              stone.startMs,
+              stone.endMs,
+              stone.durationMinutes,
+              stone.linkedTodoCount
+            )
+          );
+          cursorMs = stone.endMs;
+          stoneIdx++;
+          continue;
+        }
+        const gapMs = stone.startMs - cursorMs;
+        if (liquidDurationMs <= gapMs && minStartMs <= cursorMs) {
+          break;
+        }
+        if (Math.round(gapMs / MS_PER_MINUTE) > 0) {
+          slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id, liquid.task.id));
+        }
+        slots.push(
+          createTaskSlot(
+            stone.task,
+            stone.startMs,
+            stone.endMs,
+            stone.durationMinutes,
+            stone.linkedTodoCount
+          )
+        );
+        cursorMs = stone.endMs;
+        stoneIdx++;
+      }
+      if (cursorMs < minStartMs) {
+        cursorMs = minStartMs;
+      }
+      const endMs = cursorMs + liquidDurationMs;
+      slots.push(
+        createTaskSlot(
+          liquid.task,
+          cursorMs,
+          endMs,
+          liquid.durationMinutes,
+          liquid.linkedTodoCount
+        )
+      );
+      cursorMs = endMs;
+    }
+    while (stoneIdx < resolvedStones.length) {
+      const stone = resolvedStones[stoneIdx];
+      if (cursorMs < stone.startMs && Math.round((stone.startMs - cursorMs) / MS_PER_MINUTE) > 0) {
+        slots.push(createGhostSlot(cursorMs, stone.startMs, stone.task.id));
+      }
+      slots.push(
+        createTaskSlot(
+          stone.task,
+          stone.startMs,
+          stone.endMs,
+          stone.durationMinutes,
+          stone.linkedTodoCount
+        )
+      );
+      cursorMs = stone.endMs;
+      stoneIdx++;
+    }
+    return mergePinnedDoneSlots(slots, pinnedDoneTasks, taskIndexMap);
   }
 
   // src/core/body-sync.ts
@@ -5545,6 +5693,427 @@ ${block}`;
       });
     }
     /**
+     * Returns a cloned parent task with all links/body lines referencing `removeIds` stripped cleanly.
+     */
+    unlinkTasksFromParentNode(parent, removeIds, allTasksMap) {
+      const updatedParent = cloneTaskNode(parent);
+      const filteredLinks = updatedParent.links.filter((rawLink) => {
+        const resolved = resolveLinkedTask(rawLink, allTasksMap);
+        return !resolved || !removeIds.has(resolved.id);
+      });
+      if (updatedParent.body !== void 0) {
+        updatedParent.body = filterBodyLinesOutsideCodeFences(updatedParent.body, (line) => {
+          const lineLinks = extractWikilinks(line);
+          if (lineLinks.length === 0) {
+            return true;
+          }
+          return !lineLinks.some((l) => {
+            const resolved = resolveLinkedTask(l, allTasksMap);
+            return Boolean(resolved && removeIds.has(resolved.id));
+          });
+        });
+        const bodyLinks = extractWikilinks(updatedParent.body);
+        updatedParent.links = mergeParentBodyAndHeadLinks(
+          bodyLinks,
+          filteredLinks,
+          allTasksMap,
+          removeIds
+        );
+      } else {
+        updatedParent.links = filteredLinks;
+      }
+      return updatedParent;
+    }
+    /**
+     * Deduplicates `taskIds` against existing tasks and sorts IDs appearing in the active source
+     * list (`nowOrder` or `sourceParentId`'s direct subtasks) in their visible source order.
+     */
+    orderBatchInSource(taskIds, sourceParentId) {
+      const unique = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const id of taskIds) {
+        if (!seen.has(id) && Boolean(this.current.tasks[id])) {
+          seen.add(id);
+          unique.push(id);
+        }
+      }
+      if (unique.length <= 1) {
+        return unique;
+      }
+      let sourceOrder;
+      if (sourceParentId) {
+        const parent = this.current.tasks[sourceParentId];
+        sourceOrder = parent ? getDirectLinkedTaskIds(parent, Object.values(this.current.tasks), { includeDone: true }) : [];
+      } else {
+        sourceOrder = this.current.nowOrder;
+      }
+      if (sourceOrder.length === 0) {
+        return unique;
+      }
+      const ordered = [];
+      const placed = /* @__PURE__ */ new Set();
+      for (const id of sourceOrder) {
+        if (seen.has(id) && !placed.has(id)) {
+          ordered.push(id);
+          placed.add(id);
+        }
+      }
+      for (const id of unique) {
+        if (!placed.has(id)) {
+          ordered.push(id);
+        }
+      }
+      return ordered;
+    }
+    /**
+     * Groups one or more existing tasks into an existing target parent task's sub-agenda
+     * in a single atomic Undo commit, removing them from the active source (`nowOrder` or
+     * `sourceParentId`) when `removeFromSource !== false`.
+     */
+    groupTasksIntoParent(childTaskIds, targetParentId, options) {
+      const targetParent = this.current.tasks[targetParentId];
+      if (!targetParent) {
+        throw new Error(`Target parent task "${targetParentId}" not found.`);
+      }
+      if (isExternalTask(targetParent)) {
+        throw new Error(
+          `Read-only external note "${targetParent.title}" cannot be used as a Sub-Agenda group.`
+        );
+      }
+      const sourceParentId = options?.sourceParentId ?? null;
+      if (sourceParentId) {
+        const sourceParent = this.current.tasks[sourceParentId];
+        if (!sourceParent) {
+          throw new Error(`Source parent task "${sourceParentId}" not found.`);
+        }
+        if (isExternalTask(sourceParent)) {
+          throw new Error(
+            `Read-only external note "${sourceParent.title}" cannot be modified as a Sub-Agenda.`
+          );
+        }
+      }
+      const ordered = this.orderBatchInSource(childTaskIds, sourceParentId).filter(
+        (id) => id !== targetParentId
+      );
+      if (ordered.length === 0) {
+        return { parentTaskId: targetParentId, groupedTaskIds: [], createdParent: false };
+      }
+      const allCurrentTasks = Object.values(this.current.tasks);
+      const allTasksMap = toTaskMap(allCurrentTasks);
+      const linkIndex = buildTaskLinkIndex(allTasksMap);
+      for (const childId of ordered) {
+        if (wouldCreateTaskCycle(targetParentId, childId, allTasksMap, linkIndex)) {
+          const child = this.current.tasks[childId];
+          throw new Error(
+            `Cannot group "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`
+          );
+        }
+      }
+      const next = cloneState(this.current);
+      const updatedTarget = cloneTaskNode(targetParent);
+      const existingTargetChildren = new Set(
+        getDirectLinkedTaskIds(targetParent, allCurrentTasks, { includeDone: true })
+      );
+      let targetChanged = false;
+      for (const childId of ordered) {
+        const child = next.tasks[childId];
+        if (!child || existingTargetChildren.has(childId)) {
+          continue;
+        }
+        updatedTarget.body = insertWikilinkLineIntoBody(
+          updatedTarget.body,
+          updatedTarget.title,
+          child.id,
+          child.title,
+          allTasksMap,
+          {},
+          child.status
+        );
+        updatedTarget.links = mergeParentBodyAndHeadLinks(
+          extractWikilinks(updatedTarget.body),
+          [...updatedTarget.links, child.id],
+          allTasksMap,
+          /* @__PURE__ */ new Set([targetParentId])
+        );
+        existingTargetChildren.add(childId);
+        targetChanged = true;
+      }
+      if (targetChanged) {
+        next.tasks[targetParentId] = updatedTarget;
+      }
+      const removeFromSource = options?.removeFromSource ?? true;
+      if (removeFromSource) {
+        const removeSet = new Set(ordered);
+        if (sourceParentId && sourceParentId !== targetParentId) {
+          const sourceParent = next.tasks[sourceParentId];
+          if (sourceParent) {
+            next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
+              sourceParent,
+              removeSet,
+              toTaskMap(Object.values(next.tasks))
+            );
+          }
+        } else if (!sourceParentId) {
+          next.nowOrder = next.nowOrder.filter((id) => !removeSet.has(id));
+        }
+      }
+      if (areStatesEqual(this.current, next)) {
+        return { parentTaskId: targetParentId, groupedTaskIds: [], createdParent: false };
+      }
+      this.commit(next);
+      return { parentTaskId: targetParentId, groupedTaskIds: ordered, createdParent: false };
+    }
+    /**
+     * Creates a new common parent task (default own duration 0m so timeline rollup equals the
+     * exact sum of its children), links all selected tasks into it, places it at the first
+     * grouped task's slot, and removes the grouped tasks from the active source in one atomic Undo commit.
+     */
+    groupTasksIntoNewParent(childTaskIds, rawParentTitle, options) {
+      const title = rawParentTitle.trim();
+      if (title.length === 0) {
+        throw new Error("Group title cannot be empty.");
+      }
+      const sourceParentId = options?.sourceParentId ?? null;
+      if (sourceParentId) {
+        const sourceParent = this.current.tasks[sourceParentId];
+        if (!sourceParent) {
+          throw new Error(`Source parent task "${sourceParentId}" not found.`);
+        }
+        if (isExternalTask(sourceParent)) {
+          throw new Error(
+            `Read-only external note "${sourceParent.title}" cannot be modified as a Sub-Agenda.`
+          );
+        }
+      }
+      const ordered = this.orderBatchInSource(childTaskIds, sourceParentId);
+      if (ordered.length === 0) {
+        throw new Error("Select at least one task to group.");
+      }
+      const timestamp = options?.timestamp ?? /* @__PURE__ */ new Date();
+      const parentId = this.allocateUniqueId(title, timestamp);
+      const duration = options?.duration !== void 0 && Number.isFinite(options.duration) && options.duration >= 0 ? Math.round(options.duration) : 0;
+      const next = cloneState(this.current);
+      const newParent = {
+        id: parentId,
+        title,
+        status: "todo",
+        anchored: false,
+        duration,
+        links: [],
+        body: `# ${title}
+`
+      };
+      next.tasks[parentId] = newParent;
+      const allTasksMap = toTaskMap(Object.values(next.tasks));
+      for (const childId of ordered) {
+        const child = next.tasks[childId];
+        newParent.body = insertWikilinkLineIntoBody(
+          newParent.body,
+          newParent.title,
+          child.id,
+          child.title,
+          allTasksMap,
+          {},
+          child.status
+        );
+        newParent.links = mergeParentBodyAndHeadLinks(
+          extractWikilinks(newParent.body),
+          [...newParent.links, child.id],
+          allTasksMap,
+          /* @__PURE__ */ new Set([parentId])
+        );
+      }
+      next.tasks[parentId] = newParent;
+      const removeSet = new Set(ordered);
+      if (sourceParentId) {
+        const sourceParent = next.tasks[sourceParentId];
+        if (sourceParent) {
+          const updatedSource = cloneTaskNode(sourceParent);
+          const firstChildId = ordered[0];
+          updatedSource.body = insertWikilinkLineIntoBody(
+            updatedSource.body,
+            updatedSource.title,
+            newParent.id,
+            newParent.title,
+            allTasksMap,
+            { beforeTaskId: firstChildId },
+            newParent.status
+          );
+          updatedSource.links = mergeParentBodyAndHeadLinks(
+            extractWikilinks(updatedSource.body),
+            [...updatedSource.links, newParent.id],
+            allTasksMap,
+            /* @__PURE__ */ new Set([sourceParentId])
+          );
+          next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
+            updatedSource,
+            removeSet,
+            toTaskMap(Object.values(next.tasks))
+          );
+        }
+      } else {
+        let insertIndex = next.nowOrder.length;
+        for (let i = 0; i < next.nowOrder.length; i++) {
+          if (removeSet.has(next.nowOrder[i])) {
+            insertIndex = i;
+            break;
+          }
+        }
+        const filteredNow = next.nowOrder.filter((id) => !removeSet.has(id));
+        const clampedIdx = Math.max(0, Math.min(insertIndex, filteredNow.length));
+        filteredNow.splice(clampedIdx, 0, parentId);
+        next.nowOrder = filteredNow;
+      }
+      this.commit(next);
+      return { parentTaskId: parentId, groupedTaskIds: ordered, createdParent: true };
+    }
+    /**
+     * Elevates one or more tasks out of `sourceParentId`'s sub-agenda to either an ancestor
+     * sub-agenda (`target: 'parent'`) or the root Agenda (`target: 'root'`, either directly
+     * after the parent task or straight to index 0 when `placement: 'top'`), in one atomic Undo commit.
+     */
+    elevateTasksFromSubAgenda(taskIds, sourceParentId, destination) {
+      const sourceParent = this.current.tasks[sourceParentId];
+      if (!sourceParent) {
+        throw new Error(`Source parent task "${sourceParentId}" not found.`);
+      }
+      if (isExternalTask(sourceParent)) {
+        throw new Error(
+          `Read-only external note "${sourceParent.title}" cannot be modified as a Sub-Agenda.`
+        );
+      }
+      const allCurrentTasks = Object.values(this.current.tasks);
+      const directSet = new Set(
+        getDirectLinkedTaskIds(sourceParent, allCurrentTasks, { includeDone: true })
+      );
+      const ordered = this.orderBatchInSource(taskIds, sourceParentId).filter(
+        (id) => directSet.has(id)
+      );
+      if (ordered.length === 0) {
+        return { elevatedTaskIds: [], destination };
+      }
+      const allTasksMap = toTaskMap(allCurrentTasks);
+      const linkIndex = buildTaskLinkIndex(allTasksMap);
+      if (destination.target === "parent") {
+        const targetParent = this.current.tasks[destination.targetParentId];
+        if (!targetParent) {
+          throw new Error(`Destination parent task "${destination.targetParentId}" not found.`);
+        }
+        if (isExternalTask(targetParent)) {
+          throw new Error(
+            `Read-only external note "${targetParent.title}" cannot be modified as a Sub-Agenda.`
+          );
+        }
+        if (destination.targetParentId === sourceParentId) {
+          return { elevatedTaskIds: [], destination };
+        }
+        for (const childId of ordered) {
+          if (wouldCreateTaskCycle(destination.targetParentId, childId, allTasksMap, linkIndex)) {
+            const child = this.current.tasks[childId];
+            throw new Error(
+              `Cannot elevate "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`
+            );
+          }
+        }
+      }
+      const next = cloneState(this.current);
+      const removeSet = new Set(ordered);
+      next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
+        sourceParent,
+        removeSet,
+        allTasksMap
+      );
+      if (destination.target === "parent") {
+        const targetParent = next.tasks[destination.targetParentId];
+        const updatedTarget = cloneTaskNode(targetParent);
+        const nextMap = toTaskMap(Object.values(next.tasks));
+        const existingTargetDirect = new Set(
+          getDirectLinkedTaskIds(updatedTarget, Object.values(next.tasks), { includeDone: true })
+        );
+        let afterId = destination.afterTaskId ?? sourceParentId;
+        for (const childId of ordered) {
+          const child = next.tasks[childId];
+          if (!child) {
+            continue;
+          }
+          if (!existingTargetDirect.has(childId)) {
+            updatedTarget.body = insertWikilinkLineIntoBody(
+              updatedTarget.body,
+              updatedTarget.title,
+              child.id,
+              child.title,
+              nextMap,
+              afterId ? { afterTaskId: afterId } : {},
+              child.status
+            );
+            updatedTarget.links = mergeParentBodyAndHeadLinks(
+              extractWikilinks(updatedTarget.body),
+              [...updatedTarget.links, child.id],
+              nextMap,
+              /* @__PURE__ */ new Set([destination.targetParentId])
+            );
+            existingTargetDirect.add(childId);
+          }
+          afterId = childId;
+        }
+        next.tasks[destination.targetParentId] = updatedTarget;
+      } else {
+        const placement = destination.placement ?? "after-parent";
+        next.triageQueue = next.triageQueue.filter((id) => !removeSet.has(id));
+        next.laterOrder = next.laterOrder.filter((id) => !removeSet.has(id));
+        if (placement === "top") {
+          const remainingNow = next.nowOrder.filter((id) => !removeSet.has(id));
+          next.nowOrder = [...ordered, ...remainingNow];
+        } else if (placement === "end") {
+          const existingNow = new Set(next.nowOrder);
+          next.nowOrder = [...next.nowOrder, ...ordered.filter((id) => !existingNow.has(id))];
+        } else {
+          const existingNow = new Set(next.nowOrder);
+          const toInsert = ordered.filter((id) => !existingNow.has(id));
+          const anchorId = destination.anchorTaskId ?? sourceParentId;
+          const anchorIdx = anchorId ? next.nowOrder.indexOf(anchorId) : -1;
+          if (anchorIdx !== -1) {
+            next.nowOrder.splice(anchorIdx + 1, 0, ...toInsert);
+          } else {
+            next.nowOrder.push(...toInsert);
+          }
+        }
+      }
+      if (areStatesEqual(this.current, next)) {
+        return { elevatedTaskIds: [], destination };
+      }
+      this.commit(next);
+      return { elevatedTaskIds: ordered, destination };
+    }
+    /**
+     * Ungroups (unpacks) all direct subtasks of `parentTaskId` into the surrounding container
+     * (`containerParentId` sub-agenda or root Agenda) directly after `parentTaskId` in one atomic
+     * Undo commit, leaving `parentTaskId` itself intact.
+     */
+    ungroupParentTask(parentTaskId, containerParentId) {
+      const parent = this.current.tasks[parentTaskId];
+      if (!parent) {
+        throw new Error(`Parent task "${parentTaskId}" not found.`);
+      }
+      if (isExternalTask(parent)) {
+        throw new Error(
+          `Read-only external note "${parent.title}" cannot be ungrouped.`
+        );
+      }
+      const directIds = getDirectLinkedTaskIds(parent, Object.values(this.current.tasks), {
+        includeDone: true
+      });
+      if (directIds.length === 0) {
+        return { parentTaskId, ungroupedTaskIds: [] };
+      }
+      const destination = containerParentId ? { target: "parent", targetParentId: containerParentId, afterTaskId: parentTaskId } : { target: "root", placement: "after-parent", anchorTaskId: parentTaskId };
+      const result = this.elevateTasksFromSubAgenda(directIds, parentTaskId, destination);
+      return {
+        parentTaskId,
+        ungroupedTaskIds: result.elevatedTaskIds
+      };
+    }
+    /**
      * Computes the current Agenda timeline from `nowOrder` using all tasks for graph rollup lookup.
      */
     getTimeline(currentTime) {
@@ -5581,6 +6150,7 @@ ${block}`;
     "agenda.clearDone": ["X"],
     "agenda.toggleHideDone": ["H"],
     "agenda.toggleArrangeMode": ["M"],
+    "agenda.toggleSelect": ["v"],
     "agenda.remove": ["D", "Delete"],
     "agenda.loadFile": ["f"],
     "triage.loadFile": ["F"],
@@ -5606,6 +6176,9 @@ ${block}`;
     "task.openEdit": ["o", "Enter"],
     "task.openSubAgenda": ["O", ">"],
     "subAgenda.back": ["<", "Backspace"],
+    "task.group": ["p"],
+    "task.elevate": ["U"],
+    "task.elevateToRoot": ["T"],
     "task.inspect": ["i"],
     "ghost.materialize": ["m", "Enter"]
   };
@@ -5875,6 +6448,8 @@ ${block}`;
         "defer",
         "toggle-stone",
         "open-sub-agenda",
+        "group",
+        "elevate",
         "menu",
         "quick-add",
         "none"
@@ -5885,6 +6460,8 @@ ${block}`;
         "defer",
         "toggle-stone",
         "open-sub-agenda",
+        "group",
+        "elevate",
         "menu",
         "quick-add",
         "none"
@@ -5895,6 +6472,8 @@ ${block}`;
         "toggle-stone",
         "rename",
         "open-sub-agenda",
+        "group",
+        "elevate",
         "quick-add",
         "none"
       ]) ? r.agendaLongPressAction : defaults.agendaLongPressAction
@@ -6302,6 +6881,30 @@ ${block}`;
     async reorderSubtaskInParent(parentTaskId, taskId, delta, onMutated) {
       return this.run(
         () => this.machine.reorderSubtaskInParent(parentTaskId, taskId, delta),
+        onMutated
+      );
+    }
+    async groupTasksIntoParent(childTaskIds, targetParentId, options, onMutated) {
+      return this.run(
+        () => this.machine.groupTasksIntoParent(childTaskIds, targetParentId, options),
+        onMutated
+      );
+    }
+    async groupTasksIntoNewParent(childTaskIds, rawParentTitle, options, onMutated) {
+      return this.run(
+        () => this.machine.groupTasksIntoNewParent(childTaskIds, rawParentTitle, options),
+        onMutated
+      );
+    }
+    async elevateTasksFromSubAgenda(taskIds, sourceParentId, destination, onMutated) {
+      return this.run(
+        () => this.machine.elevateTasksFromSubAgenda(taskIds, sourceParentId, destination),
+        onMutated
+      );
+    }
+    async ungroupParentTask(parentTaskId, containerParentId, onMutated) {
+      return this.run(
+        () => this.machine.ungroupParentTask(parentTaskId, containerParentId),
         onMutated
       );
     }
@@ -7140,6 +7743,7 @@ ${block}`;
     pendingTriagePrompt = null;
     hideDone = false;
     arrangeMode = false;
+    selectedTaskIds = [];
     lastEmittedMinuteMs = null;
     lastEmittedState = null;
     lastEmittedTimeZone = null;
@@ -7221,6 +7825,7 @@ ${block}`;
       }
       this.pendingTriagePrompt = null;
       this.triageBaselineNowIds = null;
+      this.selectedTaskIds = [];
       if (this.engine.state.phase !== "agenda") {
         await this.engine.setPhase("agenda");
       }
@@ -7233,6 +7838,7 @@ ${block}`;
         return false;
       }
       this.subAgendaStack = this.subAgendaStack.slice(0, -1);
+      this.selectedTaskIds = [];
       const parentId = this.activeSubAgendaParentId;
       const target = parentId ? this.engine.state.tasks[parentId]?.title ?? "Sub-agenda" : t("phase.agenda");
       this.setStatus(t("status.closedSubAgenda", { target }));
@@ -7246,6 +7852,7 @@ ${block}`;
         return;
       }
       this.subAgendaStack = this.subAgendaStack.slice(0, clamped);
+      this.selectedTaskIds = [];
       const parentId = this.activeSubAgendaParentId;
       const target = parentId ? this.engine.state.tasks[parentId]?.title ?? "Sub-agenda" : t("phase.agenda");
       this.setStatus(t("status.closedSubAgenda", { target }));
@@ -7267,8 +7874,9 @@ ${block}`;
       const minuteMs = now.getTime();
       const canUndo = this.engine.canUndo;
       const canRedo = this.engine.canRedo;
+      const selectedTaskIdsKey = this.selectedTaskIds.join("\0");
       const cached = this.cachedSnapshot;
-      if (cached !== null && cached.state === state && cached.minuteMs === minuteMs && cached.subAgendaKey === subAgendaKey && cached.timeZone === timeZone && cached.canUndo === canUndo && cached.canRedo === canRedo && cached.warnings === this.warnings && cached.statusMessage === this.statusMessage && cached.statusTone === this.statusTone && cached.pendingTriagePrompt === this.pendingTriagePrompt && cached.hideDone === this.hideDone && cached.arrangeMode === this.arrangeMode) {
+      if (cached !== null && cached.state === state && cached.minuteMs === minuteMs && cached.subAgendaKey === subAgendaKey && cached.timeZone === timeZone && cached.canUndo === canUndo && cached.canRedo === canRedo && cached.warnings === this.warnings && cached.statusMessage === this.statusMessage && cached.statusTone === this.statusTone && cached.pendingTriagePrompt === this.pendingTriagePrompt && cached.hideDone === this.hideDone && cached.arrangeMode === this.arrangeMode && cached.selectedTaskIdsKey === selectedTaskIdsKey) {
         return cached.snapshot;
       }
       let derived = this.cachedDerived;
@@ -7339,6 +7947,20 @@ ${block}`;
       }
       const hiddenDoneCount = this.hideDone ? derived.timeline.filter((s) => s.kind === "task" && s.task.status === "done").length : 0;
       const visibleTimeline = this.hideDone ? derived.timeline.filter((s) => !(s.kind === "task" && s.task.status === "done")) : derived.timeline;
+      if (this.selectedTaskIds.length > 0) {
+        const visibleIds = /* @__PURE__ */ new Set();
+        for (const s of visibleTimeline) {
+          if (s.kind === "task") {
+            visibleIds.add(s.task.id);
+          }
+        }
+        const pruned = this.selectedTaskIds.filter((id) => visibleIds.has(id));
+        if (pruned.length !== this.selectedTaskIds.length) {
+          this.selectedTaskIds = pruned;
+        }
+      }
+      const effectiveSelectedIds = [...this.selectedTaskIds];
+      const effectiveSelectedKey = effectiveSelectedIds.join("\0");
       const snapshot = {
         phase: state.phase,
         now: derived.now,
@@ -7358,7 +7980,8 @@ ${block}`;
         pendingTriagePrompt: this.pendingTriagePrompt,
         hideDone: this.hideDone,
         hiddenDoneCount,
-        arrangeMode: this.arrangeMode
+        arrangeMode: this.arrangeMode,
+        selectedTaskIds: effectiveSelectedIds
       };
       this.cachedSnapshot = {
         state,
@@ -7373,6 +7996,7 @@ ${block}`;
         pendingTriagePrompt: this.pendingTriagePrompt,
         hideDone: this.hideDone,
         arrangeMode: this.arrangeMode,
+        selectedTaskIdsKey: effectiveSelectedKey,
         snapshot
       };
       return snapshot;
@@ -7461,6 +8085,7 @@ ${block}`;
       if (phase !== "agenda") {
         this.subAgendaStack = [];
         this.arrangeMode = false;
+        this.selectedTaskIds = [];
       }
       if (phase === "triage") {
         this.initTriageTracking();
@@ -7885,7 +8510,7 @@ ${block}`;
     toggleArrangeMode() {
       this.arrangeMode = !this.arrangeMode;
       this.setTransientStatus(
-        this.arrangeMode ? "Arrange mode: drag \u2261 on left to reorder, scroll on right." : "Scroll mode restored."
+        this.arrangeMode ? "Arrange mode: drag \u2261 to reorder or onto a card to group \xB7 tap \u25CB to mark \xB7 scroll on right." : "Scroll mode restored."
       );
       this.emit();
       return this.arrangeMode;
@@ -7896,6 +8521,214 @@ ${block}`;
       }
       this.arrangeMode = enabled;
       this.emit();
+    }
+    toggleTaskSelection(taskId) {
+      if (!this.engine.state.tasks[taskId]) {
+        return false;
+      }
+      const idx = this.selectedTaskIds.indexOf(taskId);
+      let nowSelected;
+      if (idx !== -1) {
+        this.selectedTaskIds = this.selectedTaskIds.filter((id) => id !== taskId);
+        nowSelected = false;
+      } else {
+        this.selectedTaskIds = [...this.selectedTaskIds, taskId];
+        nowSelected = true;
+      }
+      const count = this.selectedTaskIds.length;
+      this.setStatus(
+        count === 0 ? "Marked selection cleared." : `${count} task(s) marked (press p to group${this.activeSubAgendaParentId ? ", U to elevate, T for root top" : ""}).`
+      );
+      this.emit();
+      return nowSelected;
+    }
+    clearTaskSelection() {
+      if (this.selectedTaskIds.length === 0) {
+        return;
+      }
+      const cleared = this.selectedTaskIds.length;
+      this.selectedTaskIds = [];
+      this.setStatus(`Cleared ${cleared} marked task(s).`);
+      this.emit();
+    }
+    async groupTasksIntoParent(childTaskIds, targetParentId) {
+      try {
+        const targetTitle = this.engine.state.tasks[targetParentId]?.title ?? targetParentId;
+        let emitted = false;
+        const result = await this.engine.groupTasksIntoParent(
+          childTaskIds,
+          targetParentId,
+          { sourceParentId: this.activeSubAgendaParentId },
+          (res) => {
+            emitted = true;
+            this.selectedTaskIds = [];
+            this.setStatus(
+              res.groupedTaskIds.length > 0 ? `Grouped ${res.groupedTaskIds.length} task(s) into "${targetTitle}".` : `No tasks grouped into "${targetTitle}".`
+            );
+            this.emit();
+          }
+        );
+        if (!emitted) {
+          this.selectedTaskIds = [];
+          this.setStatus(
+            result.groupedTaskIds.length > 0 ? `Grouped ${result.groupedTaskIds.length} task(s) into "${targetTitle}".` : `No tasks grouped into "${targetTitle}".`
+          );
+          this.emit();
+        }
+        return result;
+      } catch (err) {
+        this.setStatus(err instanceof Error ? err.message : String(err), "error");
+        this.emit();
+        return null;
+      }
+    }
+    async groupTasksIntoNewParent(childTaskIds, rawParentTitle) {
+      try {
+        const title = rawParentTitle.trim();
+        let emitted = false;
+        const result = await this.engine.groupTasksIntoNewParent(
+          childTaskIds,
+          title,
+          {
+            sourceParentId: this.activeSubAgendaParentId,
+            timestamp: this.nowFn()
+          },
+          (res) => {
+            emitted = true;
+            this.selectedTaskIds = [];
+            this.setStatus(
+              `Grouped ${res.groupedTaskIds.length} task(s) into new sub-agenda "${title}".`
+            );
+            this.emit();
+          }
+        );
+        if (!emitted) {
+          this.selectedTaskIds = [];
+          this.setStatus(
+            `Grouped ${result.groupedTaskIds.length} task(s) into new sub-agenda "${title}".`
+          );
+          this.emit();
+        }
+        return result;
+      } catch (err) {
+        this.setStatus(err instanceof Error ? err.message : String(err), "error");
+        this.emit();
+        return null;
+      }
+    }
+    async elevateTasksUpOneLevel(taskIds) {
+      const subParentId = this.activeSubAgendaParentId;
+      if (!subParentId) {
+        this.setTransientStatus("Already at root Agenda.");
+        return null;
+      }
+      return this.elevateTasksToSubAgendaDepth(taskIds, this.subAgendaStack.length - 1);
+    }
+    async elevateTasksToSubAgendaDepth(taskIds, targetDepth) {
+      this.pruneSubAgendaStack();
+      const subParentId = this.activeSubAgendaParentId;
+      if (!subParentId) {
+        this.setTransientStatus("Already at root Agenda.");
+        return null;
+      }
+      const clampedDepth = Math.max(0, Math.min(this.subAgendaStack.length - 1, Math.floor(targetDepth)));
+      const targetParentId = clampedDepth > 0 ? this.subAgendaStack[clampedDepth - 1] : null;
+      const anchorInTarget = this.subAgendaStack[clampedDepth] ?? subParentId;
+      const destination = targetParentId ? { target: "parent", targetParentId, afterTaskId: anchorInTarget } : { target: "root", placement: "after-parent", anchorTaskId: anchorInTarget };
+      const targetLabel = targetParentId ? `"${this.engine.state.tasks[targetParentId]?.title ?? targetParentId}"` : "root Agenda";
+      try {
+        let emitted = false;
+        const result = await this.engine.elevateTasksFromSubAgenda(
+          taskIds,
+          subParentId,
+          destination,
+          (res) => {
+            emitted = true;
+            this.selectedTaskIds = [];
+            this.setStatus(
+              res.elevatedTaskIds.length > 0 ? `Elevated ${res.elevatedTaskIds.length} task(s) to ${targetLabel}.` : "No subtasks elevated."
+            );
+            this.emit();
+          }
+        );
+        if (!emitted) {
+          this.selectedTaskIds = [];
+          this.setStatus(
+            result.elevatedTaskIds.length > 0 ? `Elevated ${result.elevatedTaskIds.length} task(s) to ${targetLabel}.` : "No subtasks elevated."
+          );
+          this.emit();
+        }
+        return result;
+      } catch (err) {
+        this.setStatus(err instanceof Error ? err.message : String(err), "error");
+        this.emit();
+        return null;
+      }
+    }
+    async elevateTasksToRootTop(taskIds) {
+      const subParentId = this.activeSubAgendaParentId;
+      if (!subParentId) {
+        this.setTransientStatus("Already at root Agenda.");
+        return null;
+      }
+      try {
+        let emitted = false;
+        const result = await this.engine.elevateTasksFromSubAgenda(
+          taskIds,
+          subParentId,
+          { target: "root", placement: "top" },
+          (res) => {
+            emitted = true;
+            this.selectedTaskIds = [];
+            this.setStatus(
+              res.elevatedTaskIds.length > 0 ? `Elevated ${res.elevatedTaskIds.length} task(s) to top of root Agenda.` : "No subtasks elevated."
+            );
+            this.emit();
+          }
+        );
+        if (!emitted) {
+          this.selectedTaskIds = [];
+          this.setStatus(
+            result.elevatedTaskIds.length > 0 ? `Elevated ${result.elevatedTaskIds.length} task(s) to top of root Agenda.` : "No subtasks elevated."
+          );
+          this.emit();
+        }
+        return result;
+      } catch (err) {
+        this.setStatus(err instanceof Error ? err.message : String(err), "error");
+        this.emit();
+        return null;
+      }
+    }
+    async ungroupParentTask(parentTaskId) {
+      const parentTitle = this.engine.state.tasks[parentTaskId]?.title ?? parentTaskId;
+      try {
+        let emitted = false;
+        const result = await this.engine.ungroupParentTask(
+          parentTaskId,
+          this.activeSubAgendaParentId,
+          (res) => {
+            emitted = true;
+            this.selectedTaskIds = [];
+            this.setStatus(
+              res.ungroupedTaskIds.length > 0 ? `Ungrouped ${res.ungroupedTaskIds.length} subtask(s) out of "${parentTitle}".` : `"${parentTitle}" has no direct subtasks to ungroup.`
+            );
+            this.emit();
+          }
+        );
+        if (!emitted) {
+          this.selectedTaskIds = [];
+          this.setStatus(
+            result.ungroupedTaskIds.length > 0 ? `Ungrouped ${result.ungroupedTaskIds.length} subtask(s) out of "${parentTitle}".` : `"${parentTitle}" has no direct subtasks to ungroup.`
+          );
+          this.emit();
+        }
+        return result;
+      } catch (err) {
+        this.setStatus(err instanceof Error ? err.message : String(err), "error");
+        this.emit();
+        return null;
+      }
     }
     async reorderLiquidToSlot(taskId, dropBeforeSlotIndex) {
       const state = this.engine.state;
@@ -8123,6 +8956,7 @@ ${block}`;
       );
       if (result.applied !== false) {
         this.subAgendaStack = [];
+        this.selectedTaskIds = [];
         this.triageBaselineNowIds = null;
         const appliedIds = result.appliedTaskIds ?? [];
         if (shouldPromptReplaceOrAppend && appliedIds.length > 0) {
@@ -8346,6 +9180,7 @@ ${block}`;
       slotGhostLabelEls: [],
       renderedSlotKeys: [],
       renderedSlotDurations: [],
+      subAgendaDropTargets: [],
       laterItemEls: [],
       laterDrawerEl: null,
       triagePromptBannerEl: null,
@@ -8358,6 +9193,7 @@ ${block}`;
       lastRenderedHelpOpen: false,
       lastRenderedArrangeMode: false,
       lastRenderedHideDone: false,
+      lastRenderedSelectedTaskIdsKey: "",
       lastRenderedPendingTriagePrompt: null,
       lastRenderedStatusMessage: null,
       lastRenderedStatusTone: "info"
@@ -9033,6 +9869,12 @@ ${block}`;
         host.renderSnapshot(snapshot);
         return;
       }
+      if (snapshot.selectedTaskIds.length > 0) {
+        ev.preventDefault();
+        host.pendingFocusTarget = "root";
+        host.viewModel.clearTaskSelection();
+        return;
+      }
       if (snapshot.arrangeMode) {
         ev.preventDefault();
         host.pendingFocusTarget = "root";
@@ -9086,6 +9928,117 @@ ${block}`;
       return;
     }
     const selected = timeline[host.selectedIndex];
+    if (snapshot.arrangeMode && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      const isRight = key === "ArrowRight" || key === "l";
+      const isLeft = key === "ArrowLeft" || key === "h";
+      const isEnter = key === "Enter";
+      if ((isRight || isEnter) && snapshot.selectedTaskIds.length > 0 && selected?.kind === "task" && !snapshot.selectedTaskIds.includes(selected.task.id)) {
+        ev.preventDefault();
+        host.selectedSlotKey = `task:${selected.task.id}`;
+        host.pendingFocusTarget = "root";
+        host.runAsync(
+          () => host.viewModel.groupTasksIntoParent(snapshot.selectedTaskIds, selected.task.id)
+        );
+        return;
+      }
+      if (isRight && snapshot.selectedTaskIds.length === 0 && selected?.kind === "task") {
+        ev.preventDefault();
+        let prevTaskId = null;
+        for (let i = host.selectedIndex - 1; i >= 0; i--) {
+          const candidate = timeline[i];
+          if (candidate?.kind === "task") {
+            prevTaskId = candidate.task.id;
+            break;
+          }
+        }
+        if (!prevTaskId) {
+          const groupKey = formatActionKeyLabel(host.keybindings, "task.group", 1);
+          host.viewModel.setTransientStatus(
+            `No task above to nest into (press ${groupKey} to choose or create a group).`
+          );
+          return;
+        }
+        host.selectedSlotKey = `task:${prevTaskId}`;
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.groupTasksIntoParent([selected.task.id], prevTaskId));
+        return;
+      }
+      if (isLeft) {
+        ev.preventDefault();
+        if (!snapshot.activeSubAgendaParentId) {
+          host.viewModel.setTransientStatus("Already at root Agenda.");
+          return;
+        }
+        const batch = snapshot.selectedTaskIds.length > 0 ? snapshot.selectedTaskIds : selected?.kind === "task" ? [selected.task.id] : [];
+        if (batch.length > 0) {
+          host.pendingFocusTarget = "root";
+          host.runAsync(() => host.viewModel.elevateTasksUpOneLevel(batch));
+        }
+        return;
+      }
+    }
+    if (matchesDomAction(host, ev, "agenda.toggleSelect")) {
+      ev.preventDefault();
+      if (selected?.kind === "task") {
+        const wasMarked = snapshot.selectedTaskIds.includes(selected.task.id);
+        if (!wasMarked && host.selectedIndex < timeline.length - 1) {
+          host.selectedIndex++;
+          const nextSlot = timeline[host.selectedIndex];
+          host.selectedSlotKey = nextSlot ? slotKey(nextSlot) : null;
+        }
+        host.pendingFocusTarget = "root";
+        host.viewModel.toggleTaskSelection(selected.task.id);
+      }
+      return;
+    }
+    if (matchesDomAction(host, ev, "task.group")) {
+      ev.preventDefault();
+      const batch = snapshot.selectedTaskIds.length > 0 ? snapshot.selectedTaskIds : selected?.kind === "task" ? [selected.task.id] : [];
+      if (batch.length === 0) {
+        host.viewModel.setTransientStatus("Select or mark a task to group into a sub-agenda.");
+        return;
+      }
+      host.openGroupEditor(batch, snapshot);
+      return;
+    }
+    if (matchesDomAction(host, ev, "task.elevate")) {
+      ev.preventDefault();
+      if (snapshot.activeSubAgendaParentId) {
+        const batch = snapshot.selectedTaskIds.length > 0 ? snapshot.selectedTaskIds : selected?.kind === "task" ? [selected.task.id] : [];
+        if (batch.length === 0) {
+          host.viewModel.setTransientStatus("Select or mark a subtask to elevate.");
+          return;
+        }
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.elevateTasksUpOneLevel(batch));
+        return;
+      }
+      if (snapshot.selectedTaskIds.length === 0 && selected?.kind === "task") {
+        host.selectedSlotKey = `task:${selected.task.id}`;
+        host.pendingFocusTarget = "root";
+        host.runAsync(() => host.viewModel.ungroupParentTask(selected.task.id));
+        return;
+      }
+      host.viewModel.setTransientStatus(
+        "Open a sub-agenda to elevate tasks, or highlight a parent task to ungroup."
+      );
+      return;
+    }
+    if (matchesDomAction(host, ev, "task.elevateToRoot")) {
+      ev.preventDefault();
+      if (!snapshot.activeSubAgendaParentId) {
+        host.viewModel.setTransientStatus("Already at root Agenda.");
+        return;
+      }
+      const batch = snapshot.selectedTaskIds.length > 0 ? snapshot.selectedTaskIds : selected?.kind === "task" ? [selected.task.id] : [];
+      if (batch.length === 0) {
+        host.viewModel.setTransientStatus("Select or mark a subtask to elevate to root Agenda.");
+        return;
+      }
+      host.pendingFocusTarget = "root";
+      host.runAsync(() => host.viewModel.elevateTasksToRootTop(batch));
+      return;
+    }
     if (!selected) {
       return;
     }
@@ -9321,29 +10274,32 @@ ${block}`;
     }
     if (snapshot.subAgendaTrail.length > 0) {
       const bar = host.el("div", "sns-sub-agenda-bar", void 0, { "data-role": "sub-agenda-bar" });
-      bar.appendChild(
-        host.button(
-          "\u2190 Back",
-          "sns-ghost-btn sns-btn-compact",
-          "sub-agenda-back",
-          () => {
-            host.closeSubAgenda();
-          },
-          { title: `Return to parent agenda (${k("subAgenda.back", 2)})` }
-        )
+      const backBtn = host.button(
+        "\u2190 Back",
+        "sns-ghost-btn sns-btn-compact",
+        "sub-agenda-back",
+        () => {
+          host.closeSubAgenda();
+        },
+        { title: `Return to parent agenda (${k("subAgenda.back", 2)})` }
       );
+      host.dom.subAgendaDropTargets.push({
+        el: backBtn,
+        targetDepth: snapshot.subAgendaTrail.length - 1
+      });
+      bar.appendChild(backBtn);
       const trail = host.el("div", "sns-sub-agenda-trail");
-      trail.appendChild(
-        host.button(
-          "Agenda",
-          "sns-breadcrumb-btn",
-          "sub-agenda-root",
-          () => {
-            host.jumpToSubAgendaDepth(0);
-          },
-          { title: "Return to root Agenda" }
-        )
+      const rootCrumb = host.button(
+        "Agenda",
+        "sns-breadcrumb-btn",
+        "sub-agenda-root",
+        () => {
+          host.jumpToSubAgendaDepth(0);
+        },
+        { title: "Return to root Agenda (or drop task here in Arrange mode to elevate to root)" }
       );
+      host.dom.subAgendaDropTargets.push({ el: rootCrumb, targetDepth: 0 });
+      trail.appendChild(rootCrumb);
       for (let i = 0; i < snapshot.subAgendaTrail.length; i++) {
         const crumb = snapshot.subAgendaTrail[i];
         trail.appendChild(host.el("span", "sns-breadcrumb-sep", "\u203A"));
@@ -9351,17 +10307,20 @@ ${block}`;
           trail.appendChild(host.el("span", "sns-breadcrumb-current", crumb.title));
         } else {
           const depth = i + 1;
-          trail.appendChild(
-            host.button(
-              crumb.title,
-              "sns-breadcrumb-btn",
-              "sub-agenda-jump",
-              () => {
-                host.jumpToSubAgendaDepth(depth);
-              },
-              { extraAttrs: { "data-depth": String(depth) } }
-            )
+          const crumbBtn = host.button(
+            crumb.title,
+            "sns-breadcrumb-btn",
+            "sub-agenda-jump",
+            () => {
+              host.jumpToSubAgendaDepth(depth);
+            },
+            {
+              title: `Jump to ${crumb.title} (or drop task here in Arrange mode to elevate)`,
+              extraAttrs: { "data-depth": String(depth) }
+            }
           );
+          host.dom.subAgendaDropTargets.push({ el: crumbBtn, targetDepth: depth });
+          trail.appendChild(crumbBtn);
         }
       }
       bar.appendChild(trail);
@@ -9455,17 +10414,88 @@ ${block}`;
           host.pendingFocusTarget = "root";
           host.viewModel.toggleArrangeMode();
         },
-        { title: `Toggle Arrange mode (${k("agenda.toggleArrangeMode")})` }
+        { title: `Toggle Arrange & Group mode (${k("agenda.toggleArrangeMode")})` }
       )
     );
-    if (snapshot.arrangeMode) {
+    const markedCount = snapshot.selectedTaskIds.length;
+    if (markedCount > 0) {
+      const selActions = host.el("div", "sns-selection-actions", void 0, {
+        "data-role": "selection-actions"
+      });
+      selActions.appendChild(
+        host.button(
+          `Group (${markedCount})\u2026`,
+          "sns-ghost-btn sns-btn-compact is-accent",
+          "group-selected",
+          () => {
+            const fresh = host.viewModel.getSnapshot();
+            if (fresh.selectedTaskIds.length > 0) {
+              host.openGroupEditor(fresh.selectedTaskIds, fresh);
+            }
+          },
+          { title: `Group marked task(s) into a sub-agenda (${k("task.group")})` }
+        )
+      );
+      if (snapshot.activeSubAgendaParentId) {
+        selActions.appendChild(
+          host.button(
+            "\u2191 Up",
+            "sns-ghost-btn sns-btn-compact",
+            "elevate-selected",
+            () => {
+              host.clearInlineEditors();
+              host.pendingFocusTarget = "root";
+              const ids = host.viewModel.getSnapshot().selectedTaskIds;
+              if (ids.length > 0) {
+                host.runAsync(() => host.viewModel.elevateTasksUpOneLevel(ids));
+              }
+            },
+            { title: `Elevate marked task(s) up one level (${k("task.elevate")})` }
+          )
+        );
+        selActions.appendChild(
+          host.button(
+            "\u2912 Root",
+            "sns-ghost-btn sns-btn-compact",
+            "elevate-root-selected",
+            () => {
+              host.clearInlineEditors();
+              host.pendingFocusTarget = "root";
+              const ids = host.viewModel.getSnapshot().selectedTaskIds;
+              if (ids.length > 0) {
+                host.runAsync(() => host.viewModel.elevateTasksToRootTop(ids));
+              }
+            },
+            { title: `Elevate marked task(s) to top of root Agenda (${k("task.elevateToRoot")})` }
+          )
+        );
+      }
+      selActions.appendChild(
+        host.button(
+          "Clear",
+          "sns-ghost-btn sns-btn-compact",
+          "clear-selection",
+          () => {
+            host.pendingFocusTarget = "root";
+            host.viewModel.clearTaskSelection();
+          },
+          { title: "Clear marked selection (Esc)" }
+        )
+      );
+      modeBar.appendChild(selActions);
+    } else if (snapshot.arrangeMode) {
       modeBar.appendChild(
-        host.el("span", "sns-agenda-mode-hint", "Drag \u2261 on left \xB7 Scroll on right")
+        host.el(
+          "span",
+          "sns-agenda-mode-hint",
+          snapshot.activeSubAgendaParentId ? "Drag \u2261 to reorder, onto card to group, or breadcrumb to elevate" : "Drag \u2261 to reorder or onto card to group \xB7 Scroll on right"
+        )
       );
     }
     section.appendChild(modeBar);
     const list = host.el("div", "sns-timeline-list", void 0, { "data-role": "timeline-list" });
     const nowOrderSet = new Set(host.viewModel.engine.state.nowOrder);
+    const markedSet = new Set(snapshot.selectedTaskIds);
     const isSubAgenda = Boolean(snapshot.activeSubAgendaParentId);
     const subParentId = snapshot.activeSubAgendaParentId;
     const engineState = host.viewModel.engine.state;
@@ -9488,7 +10518,9 @@ ${block}`;
             canMoveDown,
             inRootNowOrder: nowOrderSet.has(slot.task.id),
             isSubAgenda,
-            arrangeMode: snapshot.arrangeMode
+            arrangeMode: snapshot.arrangeMode,
+            isMarked: markedSet.has(slot.task.id),
+            hasAnyMarked: markedSet.size > 0
           },
           focusTargets
         );
@@ -9576,6 +10608,24 @@ ${block}`;
         host.openSubAgenda(slot.task.id);
         break;
       }
+      case "group": {
+        const fresh = host.viewModel.getSnapshot();
+        const batch = fresh.selectedTaskIds.includes(slot.task.id) ? fresh.selectedTaskIds : [slot.task.id];
+        host.openGroupEditor(batch, fresh);
+        break;
+      }
+      case "elevate": {
+        const fresh = host.viewModel.getSnapshot();
+        host.clearInlineEditors();
+        host.pendingFocusTarget = "root";
+        if (fresh.activeSubAgendaParentId) {
+          const batch = fresh.selectedTaskIds.includes(slot.task.id) ? fresh.selectedTaskIds : [slot.task.id];
+          host.runAsync(() => host.viewModel.elevateTasksUpOneLevel(batch));
+        } else {
+          host.runAsync(() => host.viewModel.ungroupParentTask(slot.task.id));
+        }
+        break;
+      }
       case "quick-add": {
         host.laterDrawerOpen = false;
         host.clearInlineEditors();
@@ -9603,6 +10653,8 @@ ${block}`;
     const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
     const isDone = slot.task.status === "done";
     const isArrangeMode = Boolean(reorder.arrangeMode);
+    const isMarked = Boolean(reorder.isMarked);
+    const showMarkToggle = isArrangeMode || Boolean(reorder.hasAnyMarked);
     const isDragLocked = slot.anchored || isDone && Boolean(slot.task.completedAt);
     const isEditing = !host.laterDrawerOpen && (host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id);
     const isSearchMatch = host.searchQuery.length > 0 && slot.task.title.toLowerCase().includes(host.searchQuery.toLowerCase());
@@ -9613,7 +10665,8 @@ ${block}`;
       isSelected ? "is-selected" : "",
       isEditing ? "is-editing" : "",
       isSearchMatch ? "is-search-match" : "",
-      isArrangeMode ? "is-arrange-mode" : ""
+      isArrangeMode ? "is-arrange-mode" : "",
+      isMarked ? "is-marked" : ""
     ].filter(Boolean).join(" ");
     const card = host.el("div", classes, void 0, {
       "data-slot-kind": "task",
@@ -9621,6 +10674,7 @@ ${block}`;
       "data-status": slot.task.status,
       "data-anchored": String(slot.anchored),
       "data-selected": String(isSelected),
+      "data-marked": String(isMarked),
       "data-ignore-swipe": "true"
     });
     let activePointerId = null;
@@ -9639,7 +10693,7 @@ ${block}`;
     let autoScrollRafId = null;
     let arrangeScrollEl = null;
     let initialScrollTop = 0;
-    let dropBeforeSlotIndex = null;
+    let arrangeDropTarget = null;
     const cancelAutoScrollRaf = () => {
       if (autoScrollRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
         globalThis.cancelAnimationFrame(autoScrollRafId);
@@ -9648,7 +10702,10 @@ ${block}`;
     };
     const clearDropIndicators = () => {
       for (const el of host.dom.slotCardEls) {
-        el.classList.remove("is-drop-before", "is-drop-after");
+        el.classList.remove("is-drop-before", "is-drop-after", "is-drop-into");
+      }
+      for (const target of host.dom.subAgendaDropTargets) {
+        target.el.classList.remove("is-drop-elevate");
       }
     };
     const findScrollContainer = () => {
@@ -9660,25 +10717,69 @@ ${block}`;
       }
       return host.dom.bodyEl ?? host.dom.rootEl;
     };
-    const updateDropTarget = (clientY) => {
+    const getDraggedBatchIds = () => {
+      const selected = host.viewModel.getSnapshot().selectedTaskIds;
+      return selected.includes(slot.task.id) ? selected : [slot.task.id];
+    };
+    const updateDropTarget = (clientX, clientY) => {
       const cards = host.dom.slotCardEls;
+      clearDropIndicators();
+      if (reorder.isSubAgenda && host.dom.subAgendaDropTargets.length > 0) {
+        for (const target of host.dom.subAgendaDropTargets) {
+          const rect = target.el.getBoundingClientRect?.();
+          if (!rect || rect.height <= 0) {
+            continue;
+          }
+          const inY = clientY >= rect.top && clientY <= rect.bottom;
+          const hasXBounds = typeof rect.left === "number" && typeof rect.right === "number" && rect.right > rect.left;
+          const inX = !hasXBounds || clientX >= rect.left && clientX <= rect.right;
+          if (inY && inX) {
+            arrangeDropTarget = { kind: "elevate", targetDepth: target.targetDepth };
+            target.el.classList.add("is-drop-elevate");
+            return;
+          }
+        }
+      }
       if (cards.length === 0) {
-        dropBeforeSlotIndex = null;
+        arrangeDropTarget = null;
         return;
       }
+      const snap = host.viewModel.getSnapshot();
+      const draggedBatch = getDraggedBatchIds();
+      const draggedSet = new Set(draggedBatch);
+      const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
       let nextDropIdx = cards.length;
       for (let i = 0; i < cards.length; i++) {
         if (i === index) {
           continue;
         }
         const rect = cards[i]?.getBoundingClientRect?.();
-        if (rect && clientY < rect.top + rect.height / 2) {
+        if (!rect) {
+          continue;
+        }
+        if (clientY < rect.top) {
           nextDropIdx = i;
           break;
         }
+        if (clientY <= rect.bottom) {
+          const targetSlot = snap.timeline[i];
+          let canGroupInto = false;
+          if (targetSlot?.kind === "task" && !isExternalTask(targetSlot.task) && !draggedSet.has(targetSlot.task.id)) {
+            canGroupInto = !draggedBatch.some(
+              (childId) => wouldCreateTaskCycle(targetSlot.task.id, childId, taskMap)
+            );
+          }
+          const zone = computeArrangeCardDropZone(clientY, rect.top, rect.height, canGroupInto);
+          if (zone === "into" && targetSlot?.kind === "task") {
+            arrangeDropTarget = { kind: "group", targetTaskId: targetSlot.task.id };
+            cards[i]?.classList.add("is-drop-into");
+            return;
+          }
+          nextDropIdx = zone === "before" ? i : i + 1;
+          break;
+        }
       }
-      dropBeforeSlotIndex = nextDropIdx;
-      clearDropIndicators();
+      arrangeDropTarget = { kind: "reorder", beforeSlotIndex: nextDropIdx };
       if (nextDropIdx === index || nextDropIdx === index + 1) {
         return;
       }
@@ -9719,7 +10820,7 @@ ${block}`;
         arrangeScrollEl.scrollTop = nextScroll;
         const dy = lastClientY - startY + (nextScroll - initialScrollTop);
         card.style.transform = `translate3d(0, ${dy}px, 0)`;
-        updateDropTarget(lastClientY);
+        updateDropTarget(lastClientX, lastClientY);
       }
       if (typeof globalThis.requestAnimationFrame === "function") {
         autoScrollRafId = globalThis.requestAnimationFrame(stepAutoScroll);
@@ -9793,6 +10894,28 @@ ${block}`;
         );
         card.appendChild(lockedHandle);
       }
+    }
+    if (showMarkToggle) {
+      card.appendChild(
+        host.button(
+          isMarked ? "\u25CF" : "\u25CB",
+          `sns-mark-btn${isMarked ? " is-marked" : ""}`,
+          "toggle-mark",
+          () => {
+            host.pendingFocusTarget = "root";
+            host.viewModel.toggleTaskSelection(slot.task.id);
+          },
+          {
+            title: isMarked ? `Unmark task (${k("agenda.toggleSelect")})` : `Mark task for grouping/elevating (${k("agenda.toggleSelect")})`,
+            extraAttrs: {
+              "data-role": "mark-toggle",
+              "data-task-id": slot.task.id,
+              "data-ignore-swipe": "true",
+              "aria-pressed": String(isMarked)
+            }
+          }
+        )
+      );
     }
     const main = host.el("div", "sns-slot-main", void 0, { "data-ignore-swipe": "true" });
     const timeBtn = host.el(
@@ -10268,7 +11391,7 @@ ${block}`;
         return;
       }
       const target = ev.target;
-      if (target && typeof target.closest === "function" && (target.closest(".sns-slot-actions") || target.closest("input") || target.closest("form"))) {
+      if (target && typeof target.closest === "function" && (target.closest(".sns-slot-actions") || target.closest(".sns-mark-btn") || target.closest("input") || target.closest("form"))) {
         return;
       }
       if (isArrangeMode) {
@@ -10290,11 +11413,11 @@ ${block}`;
         horizontalDragCommitted = false;
         arrangeScrollEl = findScrollContainer();
         initialScrollTop = arrangeScrollEl?.scrollTop ?? 0;
-        dropBeforeSlotIndex = index;
+        arrangeDropTarget = { kind: "reorder", beforeSlotIndex: index };
         host.isDraggingCard = true;
         card.classList.add("is-arranging");
         safeSetPointerCapture(card, ev.pointerId);
-        updateDropTarget(lastClientY);
+        updateDropTarget(lastClientX, lastClientY);
         return;
       }
       if (isTouchEdgeGesture(ev, host.mobile.touchEdgeGuardPx)) {
@@ -10346,7 +11469,7 @@ ${block}`;
         const scrollOffset = (arrangeScrollEl?.scrollTop ?? 0) - initialScrollTop;
         const dy2 = lastClientY - startY + scrollOffset;
         card.style.transform = `translate3d(0, ${dy2}px, 0)`;
-        updateDropTarget(lastClientY);
+        updateDropTarget(lastClientX, lastClientY);
         if (autoScrollRafId === null && arrangeScrollEl && typeof globalThis.requestAnimationFrame === "function") {
           const rect = arrangeScrollEl.getBoundingClientRect?.();
           if (rect && (lastClientY < rect.top + 48 || lastClientY > rect.bottom - 48)) {
@@ -10403,11 +11526,11 @@ ${block}`;
       const wasArrange = dragLock === "arrange";
       const wasHorizontal = dragLock === "horizontal";
       const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
-      const finalDropIndex = dropBeforeSlotIndex;
+      const finalDropTarget = arrangeDropTarget;
       const pointerId = activePointerId;
       activePointerId = null;
       dragLock = "pending";
-      dropBeforeSlotIndex = null;
+      arrangeDropTarget = null;
       if (wasArrange) {
         cancelAutoScrollRaf();
         arrangeScrollEl = null;
@@ -10420,13 +11543,43 @@ ${block}`;
         scheduleGestureFlagReset();
         const pending = host.deferredSnapshot;
         host.deferredSnapshot = null;
-        if (!cancelled && finalDropIndex !== null) {
-          host.runAsync(async () => {
-            const moved = await host.viewModel.reorderLiquidToSlot(slot.task.id, finalDropIndex);
-            if (!moved && pending && !host.disposed) {
-              host.renderSnapshot(pending);
-            }
-          });
+        if (!cancelled && finalDropTarget !== null) {
+          if (finalDropTarget.kind === "group") {
+            const dragBatch = getDraggedBatchIds();
+            host.selectedSlotKey = `task:${finalDropTarget.targetTaskId}`;
+            host.pendingFocusTarget = "root";
+            host.runAsync(async () => {
+              const res = await host.viewModel.groupTasksIntoParent(
+                dragBatch,
+                finalDropTarget.targetTaskId
+              );
+              if ((!res || res.groupedTaskIds.length === 0) && pending && !host.disposed) {
+                host.renderSnapshot(pending);
+              }
+            });
+          } else if (finalDropTarget.kind === "elevate") {
+            const dragBatch = getDraggedBatchIds();
+            host.pendingFocusTarget = "root";
+            host.runAsync(async () => {
+              const res = await host.viewModel.elevateTasksToSubAgendaDepth(
+                dragBatch,
+                finalDropTarget.targetDepth
+              );
+              if ((!res || res.elevatedTaskIds.length === 0) && pending && !host.disposed) {
+                host.renderSnapshot(pending);
+              }
+            });
+          } else {
+            host.runAsync(async () => {
+              const moved = await host.viewModel.reorderLiquidToSlot(
+                slot.task.id,
+                finalDropTarget.beforeSlotIndex
+              );
+              if (!moved && pending && !host.disposed) {
+                host.renderSnapshot(pending);
+              }
+            });
+          }
         } else if (pending && !host.disposed) {
           host.renderSnapshot(pending);
         }
@@ -11124,6 +12277,224 @@ ${block}`;
     }
     return { bar, input };
   }
+  function renderGroupTasksBar(host) {
+    const count = host.groupChildTaskIds.length;
+    const bar = host.el("div", "sns-quick-append sns-group-bar", void 0, {
+      "data-role": "group-bar"
+    });
+    bar.appendChild(host.el("span", "sns-prompt-glyph", "\u21B3"));
+    const input = host.el("input", "sns-inline-input sns-append-input", void 0, {
+      "data-role": "group-input",
+      "data-focus-key": "group"
+    });
+    input.type = "text";
+    const placeholder = `Group ${count} task${count === 1 ? "" : "s"} into existing or new sub-agenda\u2026`;
+    input.placeholder = placeholder;
+    input.setAttribute("placeholder", placeholder);
+    input.value = host.groupDraft;
+    const suggester = host.el("div", "sns-fuzzy-suggester", void 0, {
+      "data-role": "group-suggester"
+    });
+    let options = [];
+    let itemEls = [];
+    let selectedIdx = 0;
+    const updateSelection = (newIdx) => {
+      if (options.length === 0) {
+        selectedIdx = 0;
+        return;
+      }
+      selectedIdx = Math.max(0, Math.min(options.length - 1, newIdx));
+      for (let i = 0; i < itemEls.length; i++) {
+        const it = itemEls[i];
+        if (i === selectedIdx) {
+          it.classList?.add("is-selected");
+        } else {
+          it.classList?.remove("is-selected");
+        }
+      }
+    };
+    const renderSuggester = () => {
+      clearElement(suggester);
+      itemEls = [];
+      const q = (input.value ?? "").trim();
+      const candidates = findGroupParentCandidates(
+        host.viewModel.engine.state,
+        host.groupChildTaskIds,
+        q,
+        {
+          sourceParentId: host.viewModel.activeSubAgendaParentId,
+          limit: 8
+        }
+      );
+      options = [];
+      if (q.length > 0) {
+        options.push({ kind: "create", title: q });
+      }
+      for (const candidate of candidates) {
+        options.push({ kind: "existing", candidate });
+      }
+      if (options.length === 0) {
+        suggester.style.display = "none";
+        return;
+      }
+      selectedIdx = Math.max(0, Math.min(selectedIdx, options.length - 1));
+      suggester.style.display = "flex";
+      for (let i = 0; i < options.length; i++) {
+        const opt = options[i];
+        const isSelected = i === selectedIdx;
+        if (opt.kind === "create") {
+          const createItem = host.el(
+            "div",
+            `sns-fuzzy-item${isSelected ? " is-selected" : ""}`,
+            void 0,
+            { "data-index": String(i), "data-action": "group-create-new" }
+          );
+          createItem.appendChild(host.el("span", "sns-fuzzy-status", "+"));
+          createItem.appendChild(
+            host.el("span", "sns-fuzzy-title", `Create new sub-agenda: "${opt.title}"`)
+          );
+          createItem.appendChild(host.el("span", "sns-fuzzy-badge", "New"));
+          createItem.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            selectedIdx = i;
+            commit();
+          });
+          itemEls.push(createItem);
+          suggester.appendChild(createItem);
+          continue;
+        }
+        const c = opt.candidate;
+        const item = host.el(
+          "div",
+          `sns-fuzzy-item${isSelected ? " is-selected" : ""}`,
+          void 0,
+          {
+            "data-index": String(i),
+            "data-action": "group-into-existing",
+            "data-task-id": c.task.id
+          }
+        );
+        const statusIcon = c.task.status === "done" ? "\u2713" : "\u25CB";
+        const statusClass = `sns-fuzzy-status${c.task.status === "done" ? " is-done" : ""}`;
+        item.appendChild(host.el("span", statusClass, `[${statusIcon}]`));
+        const titleClass = `sns-fuzzy-title${c.task.status === "done" ? " is-done" : ""}`;
+        item.appendChild(host.el("span", titleClass, c.task.title));
+        let badgeLabel = "Vault";
+        let badgeClass = "sns-fuzzy-badge";
+        if (c.inCurrentAgenda) {
+          badgeLabel = "Here";
+          badgeClass += " is-agenda";
+        } else if (c.inAgenda) {
+          badgeLabel = "Agenda";
+          badgeClass += " is-agenda";
+        } else if (c.inLater) {
+          badgeLabel = "Later";
+        } else if (c.inTriage) {
+          badgeLabel = "Triage";
+        }
+        item.appendChild(host.el("span", badgeClass, badgeLabel));
+        item.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          selectedIdx = i;
+          commit();
+        });
+        itemEls.push(item);
+        suggester.appendChild(item);
+      }
+    };
+    const commit = () => {
+      const value = (input.value ?? "").trim();
+      const childIds = [...host.groupChildTaskIds];
+      const chosen = options[selectedIdx];
+      host.groupDraft = "";
+      input.value = "";
+      host.groupOpen = false;
+      host.groupChildTaskIds = [];
+      host.pendingFocusTarget = "root";
+      if (!chosen && value.length === 0) {
+        host.renderSnapshot(host.viewModel.getSnapshot());
+        return;
+      }
+      host.runAsync(async () => {
+        const res = chosen?.kind === "existing" ? await host.viewModel.groupTasksIntoParent(childIds, chosen.candidate.task.id) : await host.viewModel.groupTasksIntoNewParent(
+          childIds,
+          chosen?.kind === "create" ? chosen.title : value
+        );
+        if (host.disposed) {
+          return;
+        }
+        if (!res) {
+          host.renderSnapshot(host.viewModel.getSnapshot());
+          return;
+        }
+        const fresh = host.viewModel.getSnapshot();
+        const parentIdx = fresh.timeline.findIndex(
+          (s) => s.kind === "task" && s.task.id === res.parentTaskId
+        );
+        if (parentIdx !== -1) {
+          host.selectSlotAt(parentIdx, fresh);
+        }
+      });
+    };
+    const cancel = () => {
+      host.groupOpen = false;
+      host.groupDraft = "";
+      host.groupChildTaskIds = [];
+      host.pendingFocusTarget = "root";
+      host.renderSnapshot(host.viewModel.getSnapshot());
+    };
+    input.addEventListener("input", () => {
+      host.groupDraft = input.value ?? "";
+      selectedIdx = 0;
+      renderSuggester();
+    });
+    input.addEventListener("keydown", (ev) => {
+      const altPhase = getAltPhaseShortcut(ev);
+      if (altPhase) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.switchToPhase(altPhase);
+        return;
+      }
+      if (ev.key === "ArrowDown" || ev.ctrlKey && ev.key === "n") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        updateSelection(selectedIdx + 1);
+        return;
+      }
+      if (ev.key === "ArrowUp" || ev.ctrlKey && ev.key === "p") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        updateSelection(selectedIdx - 1);
+        return;
+      }
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        commit();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancel();
+      } else {
+        handleInlineInputEditShortcuts(ev, input, (value) => {
+          host.groupDraft = value;
+          selectedIdx = 0;
+          renderSuggester();
+        });
+      }
+    });
+    bar.appendChild(input);
+    bar.appendChild(
+      host.button("Group", "sns-btn-primary sns-btn-compact", "group-confirm", commit)
+    );
+    bar.appendChild(host.button("\xD7", "sns-ghost-icon", "group-cancel", cancel));
+    bar.appendChild(suggester);
+    renderSuggester();
+    return { bar, input };
+  }
   function renderSearchBar(host) {
     const bar = host.el("div", "sns-search-bar", void 0, { "data-role": "search-bar" });
     bar.appendChild(host.el("span", "sns-prompt-glyph", "/"));
@@ -11407,6 +12778,36 @@ ${block}`;
         { key: k("history.undo"), label: "undo" }
       ];
     }
+    if (snapshot.selectedTaskIds.length > 0) {
+      return snapshot.activeSubAgendaParentId ? [
+        { key: k("task.group"), label: "group" },
+        { key: k("task.elevate"), label: "elevate" },
+        { key: k("task.elevateToRoot"), label: "root top" },
+        { key: k("agenda.toggleSelect"), label: "mark" },
+        { key: "Esc", label: "clear" }
+      ] : [
+        { key: k("task.group"), label: "group" },
+        { key: k("agenda.toggleSelect"), label: "mark" },
+        { key: "Esc", label: "clear" }
+      ];
+    }
+    if (snapshot.arrangeMode) {
+      return snapshot.activeSubAgendaParentId ? [
+        { key: navPair, label: "nav" },
+        { key: "\u2192", label: "nest above" },
+        { key: "\u2190", label: "elevate" },
+        { key: k("agenda.toggleSelect"), label: "mark" },
+        { key: k("task.group"), label: "group" },
+        { key: "Esc", label: "done" }
+      ] : [
+        { key: navPair, label: "nav" },
+        { key: "\u2192", label: "nest above" },
+        { key: k("agenda.toggleSelect"), label: "mark" },
+        { key: k("task.group"), label: "group" },
+        { key: k("task.elevate"), label: "ungroup" },
+        { key: "Esc", label: "done" }
+      ];
+    }
     const selected = snapshot.timeline[host.selectedIndex];
     if (host.searchQuery) {
       return [
@@ -11653,6 +13054,8 @@ ${block}`;
             "Open note / Materialize ghost"
           ],
           [`${k("task.openSubAgenda", 2)}  ${k("subAgenda.back", 2)}`, "Open task as sub-agenda / Back"],
+          [`${k("agenda.toggleSelect")} / ${k("task.group")}`, "Mark tasks / Group into sub-agenda"],
+          [`${k("task.elevate")} / ${k("task.elevateToRoot")}`, "Elevate up (or ungroup) / Elevate to top of root"],
           [k("agenda.export"), "Export Agenda to standalone .md"],
           [`${k("agenda.loadFile")} / ${k("triage.loadFile")}`, "Load .md file \u2192 Agenda / Triage"]
         ]
@@ -12267,12 +13670,15 @@ ${block}`;
     laterSelectedIndex = 0;
     helpOpen = false;
     appendOpen = false;
+    groupOpen = false;
     searchOpen = false;
     dumpDraft = "";
     dumpNormalMode = false;
     appendDraft = "";
     appendPlacement = { target: "triage-next" };
     appendPlaceholder = "Add next in Triage\u2026";
+    groupDraft = "";
+    groupChildTaskIds = [];
     searchDraft = "";
     searchQuery = "";
     anchoringTaskId = null;
@@ -12370,6 +13776,12 @@ ${block}`;
         set appendOpen(v) {
           self.appendOpen = v;
         },
+        get groupOpen() {
+          return self.groupOpen;
+        },
+        set groupOpen(v) {
+          self.groupOpen = v;
+        },
         get searchOpen() {
           return self.searchOpen;
         },
@@ -12405,6 +13817,18 @@ ${block}`;
         },
         set appendPlaceholder(v) {
           self.appendPlaceholder = v;
+        },
+        get groupDraft() {
+          return self.groupDraft;
+        },
+        set groupDraft(v) {
+          self.groupDraft = v;
+        },
+        get groupChildTaskIds() {
+          return self.groupChildTaskIds;
+        },
+        set groupChildTaskIds(v) {
+          self.groupChildTaskIds = v;
         },
         get searchDraft() {
           return self.searchDraft;
@@ -12502,6 +13926,7 @@ ${block}`;
         openGhostEditor: (slot) => self.openGhostEditor(slot),
         openSearchEditor: () => self.openSearchEditor(),
         openAppendEditor: (snap) => self.openAppendEditor(snap),
+        openGroupEditor: (childIds, snap) => self.openGroupEditor(childIds, snap),
         openSubAgenda: (taskId) => self.openSubAgenda(taskId),
         closeSubAgenda: () => self.closeSubAgenda(),
         jumpToSubAgendaDepth: (depth) => self.jumpToSubAgendaDepth(depth),
@@ -12602,6 +14027,19 @@ ${block}`;
       const slot = snapshot.timeline[this.selectedIndex];
       return slot && slot.kind === "task" ? slot.task.id : null;
     }
+    openGroupEditorForSelection() {
+      const snapshot = this.viewModel.getSnapshot();
+      if (snapshot.phase !== "agenda") {
+        return false;
+      }
+      const selectedId = this.getSelectedTaskId();
+      const batch = snapshot.selectedTaskIds.length > 0 ? snapshot.selectedTaskIds : selectedId ? [selectedId] : [];
+      if (batch.length === 0) {
+        return false;
+      }
+      this.openGroupEditor(batch, snapshot);
+      return true;
+    }
     switchToPhase(phase) {
       this.laterDrawerOpen = false;
       this.searchQuery = "";
@@ -12639,7 +14077,7 @@ ${block}`;
     }
     hasOpenInlineEditor() {
       return Boolean(
-        this.appendOpen || this.searchOpen || this.anchoringTaskId || this.renamingTaskId || this.materializingGhostKey
+        this.appendOpen || this.groupOpen || this.searchOpen || this.anchoringTaskId || this.renamingTaskId || this.materializingGhostKey
       );
     }
     /**
@@ -12703,6 +14141,9 @@ ${block}`;
       this.ghostDraft = "";
       this.appendOpen = false;
       this.appendDraft = "";
+      this.groupOpen = false;
+      this.groupDraft = "";
+      this.groupChildTaskIds = [];
       this.searchOpen = false;
       this.searchDraft = "";
       this.dom.activeInlineInputEl = null;
@@ -12881,7 +14322,15 @@ ${block}`;
       };
       const liveSlot = resolveFreshSlot();
       const isDone = liveSlot.task.status === "done";
+      const liveSnap = this.viewModel.getSnapshot();
       const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(liveSlot.task.id);
+      const inSubAgenda = Boolean(liveSnap.activeSubAgendaParentId);
+      const directSubtasks = getDirectLinkedTaskIds(
+        liveSlot.task,
+        Object.values(this.viewModel.engine.state.tasks),
+        { includeDone: true }
+      );
+      const groupBatch = liveSnap.selectedTaskIds.includes(liveSlot.task.id) ? liveSnap.selectedTaskIds : [liveSlot.task.id];
       const actions = [
         {
           id: "toggle-done",
@@ -12927,6 +14376,49 @@ ${block}`;
             this.openSubAgenda(liveSlot.task.id);
           }
         },
+        {
+          id: "group-into-sub-agenda",
+          label: groupBatch.length > 1 ? `Group ${groupBatch.length} marked tasks into sub-agenda\u2026` : "Group into sub-agenda\u2026",
+          icon: "folder-plus",
+          action: () => {
+            this.openGroupEditor(groupBatch, this.viewModel.getSnapshot());
+          }
+        },
+        ...inSubAgenda ? [
+          {
+            id: "elevate-up",
+            label: groupBatch.length > 1 ? `Elevate ${groupBatch.length} marked tasks up one level` : "Elevate up one level",
+            icon: "arrow-up-left",
+            action: () => {
+              this.clearInlineEditors();
+              this.pendingFocusTarget = "root";
+              this.runAsync(() => this.viewModel.elevateTasksUpOneLevel(groupBatch));
+            }
+          },
+          {
+            id: "elevate-root-top",
+            label: groupBatch.length > 1 ? `Elevate ${groupBatch.length} marked tasks to top of root Agenda` : "Elevate to top of root Agenda",
+            icon: "arrow-up-to-line",
+            action: () => {
+              this.clearInlineEditors();
+              this.pendingFocusTarget = "root";
+              this.runAsync(() => this.viewModel.elevateTasksToRootTop(groupBatch));
+            }
+          }
+        ] : [],
+        ...directSubtasks.length > 0 ? [
+          {
+            id: "ungroup-subtasks",
+            label: `Ungroup ${directSubtasks.length} subtask${directSubtasks.length === 1 ? "" : "s"} out`,
+            icon: "folder-open",
+            action: () => {
+              this.clearInlineEditors();
+              this.selectedSlotKey = `task:${liveSlot.task.id}`;
+              this.pendingFocusTarget = "root";
+              this.runAsync(() => this.viewModel.ungroupParentTask(liveSlot.task.id));
+            }
+          }
+        ] : [],
         {
           id: "quick-add",
           label: "Add task below\u2026",
@@ -13095,6 +14587,19 @@ ${block}`;
       this.pendingFocusTarget = "append";
       this.render(snapshot);
     }
+    openGroupEditor(childTaskIds, snapshot = this.viewModel.getSnapshot()) {
+      const valid = childTaskIds.filter((id) => Boolean(this.viewModel.engine.state.tasks[id]));
+      if (valid.length === 0) {
+        return;
+      }
+      this.clearInlineEditors();
+      this.laterDrawerOpen = false;
+      this.groupChildTaskIds = valid;
+      this.groupDraft = "";
+      this.groupOpen = true;
+      this.pendingFocusTarget = "group";
+      this.render(snapshot);
+    }
     render(snapshot, forceRebuild = false) {
       if (this.disposed) {
         return;
@@ -13108,7 +14613,8 @@ ${block}`;
       }
       const engineState = this.viewModel.engine.state;
       const sameScrollContext = this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen;
-      const sameChrome = !forceRebuild && sameScrollContext && this.helpOpen === this.dom.lastRenderedHelpOpen && snapshot.arrangeMode === this.dom.lastRenderedArrangeMode && snapshot.hideDone === this.dom.lastRenderedHideDone && arePendingTriagePromptsEqual(
+      const selectedTaskIdsKey = snapshot.selectedTaskIds.join("\0");
+      const sameChrome = !forceRebuild && sameScrollContext && this.helpOpen === this.dom.lastRenderedHelpOpen && snapshot.arrangeMode === this.dom.lastRenderedArrangeMode && snapshot.hideDone === this.dom.lastRenderedHideDone && selectedTaskIdsKey === this.dom.lastRenderedSelectedTaskIdsKey && arePendingTriagePromptsEqual(
         this.dom.lastRenderedPendingTriagePrompt,
         snapshot.pendingTriagePrompt
       );
@@ -13202,9 +14708,12 @@ ${block}`;
         }
       }
       this.syncSelection(snapshot);
-      if (this.dom.lastRenderedPhase !== null && this.dom.lastRenderedPhase !== snapshot.phase && this.appendOpen) {
+      if (this.dom.lastRenderedPhase !== null && this.dom.lastRenderedPhase !== snapshot.phase && (this.appendOpen || this.groupOpen)) {
         this.appendOpen = false;
         this.appendDraft = "";
+        this.groupOpen = false;
+        this.groupDraft = "";
+        this.groupChildTaskIds = [];
       }
       if (this.anchoringTaskId) {
         const exists = snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
@@ -13259,6 +14768,12 @@ ${block}`;
         focusTargets.set("append", input);
         shell.appendChild(bar);
       }
+      if (this.groupOpen && snapshot.phase === "agenda" && !this.laterDrawerOpen) {
+        const { bar, input } = renderGroupTasksBar(this.host);
+        this.dom.activeInlineInputEl = input;
+        focusTargets.set("group", input);
+        shell.appendChild(bar);
+      }
       if (this.searchOpen && (snapshot.phase !== "dump" || this.laterDrawerOpen)) {
         const { bar, input } = renderSearchBar(this.host);
         this.dom.activeInlineInputEl = input;
@@ -13298,6 +14813,7 @@ ${block}`;
       this.dom.lastRenderedHelpOpen = this.helpOpen;
       this.dom.lastRenderedArrangeMode = snapshot.arrangeMode;
       this.dom.lastRenderedHideDone = snapshot.hideDone;
+      this.dom.lastRenderedSelectedTaskIdsKey = selectedTaskIdsKey;
       this.dom.lastRenderedPendingTriagePrompt = snapshot.pendingTriagePrompt;
       this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
       this.dom.lastRenderedStatusTone = snapshot.statusTone;

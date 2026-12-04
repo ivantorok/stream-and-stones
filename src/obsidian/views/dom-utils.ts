@@ -34,6 +34,7 @@ export type PendingFocusTarget =
   | 'root'
   | 'dump'
   | 'append'
+  | 'group'
   | 'anchor'
   | 'rename'
   | 'ghost'
@@ -65,6 +66,7 @@ export interface RendererDomRefs {
   slotGhostLabelEls: Array<DomElement | null>;
   renderedSlotKeys: string[];
   renderedSlotDurations: number[];
+  subAgendaDropTargets: Array<{ readonly el: DomElement; readonly targetDepth: number }>;
   laterItemEls: DomElement[];
   laterDrawerEl: DomElement | null;
   triagePromptBannerEl: DomElement | null;
@@ -77,6 +79,7 @@ export interface RendererDomRefs {
   lastRenderedHelpOpen: boolean;
   lastRenderedArrangeMode: boolean;
   lastRenderedHideDone: boolean;
+  lastRenderedSelectedTaskIdsKey: string;
   lastRenderedPendingTriagePrompt: PendingTriagePrompt | null;
   lastRenderedStatusMessage: string | null;
   lastRenderedStatusTone: 'info' | 'error';
@@ -103,6 +106,7 @@ export function createEmptyDomRefs(): RendererDomRefs {
     slotGhostLabelEls: [],
     renderedSlotKeys: [],
     renderedSlotDurations: [],
+    subAgendaDropTargets: [],
     laterItemEls: [],
     laterDrawerEl: null,
     triagePromptBannerEl: null,
@@ -115,6 +119,7 @@ export function createEmptyDomRefs(): RendererDomRefs {
     lastRenderedHelpOpen: false,
     lastRenderedArrangeMode: false,
     lastRenderedHideDone: false,
+    lastRenderedSelectedTaskIdsKey: '',
     lastRenderedPendingTriagePrompt: null,
     lastRenderedStatusMessage: null,
     lastRenderedStatusTone: 'info',
@@ -145,12 +150,15 @@ export interface RendererHost {
   laterSelectedIndex: number;
   helpOpen: boolean;
   appendOpen: boolean;
+  groupOpen: boolean;
   searchOpen: boolean;
   dumpDraft: string;
   dumpNormalMode: boolean;
   appendDraft: string;
   appendPlacement: QuickAddPlacement;
   appendPlaceholder: string;
+  groupDraft: string;
+  groupChildTaskIds: readonly string[];
   searchDraft: string;
   searchQuery: string;
   anchoringTaskId: string | null;
@@ -204,6 +212,7 @@ export interface RendererHost {
   openGhostEditor(slot: ObsidianGhostSlotView): void;
   openSearchEditor(): void;
   openAppendEditor(snapshot?: ObsidianViewSnapshot): void;
+  openGroupEditor(childTaskIds: readonly string[], snapshot?: ObsidianViewSnapshot): void;
   openSubAgenda(taskId: string): void;
   closeSubAgenda(): void;
   jumpToSubAgendaDepth(depth: number): void;

@@ -20,7 +20,10 @@ import {
 import {
   clampUiSelection,
   getActiveLaterTaskIds,
+  resolveGroupTasksPickerView,
   resolveLoadFilePickerView,
+  type GroupTasksInputMode,
+  type GroupTasksPickerView,
   type LoadFileInputMode,
   type LoadFilePickerView,
   type TuiUiState,
@@ -662,15 +665,21 @@ function renderAgendaPhase(
 ): string[] {
   const k = (action: ControlActionId): string => formatActionKeyLabel(keybindings, action, 1);
   const backKey = k('subAgenda.back');
+  const markedSet = new Set(ui.selectedTaskIds);
   const lines: string[] = [];
+  const markedBadge =
+    ui.selectedTaskIds.length > 0 ? ` [${ui.selectedTaskIds.length} marked]` : '';
   if (ui.subAgendaStack.length > 0) {
     const trail = ui.subAgendaStack
       .map((id) => state.tasks[id]?.title ?? id)
       .join(' › ');
     const backHint = `(${backKey}: back)`;
     lines.push(
-      `${ANSI.cyan}${ANSI.bold}${truncate(`Agenda › ${trail}`, Math.max(10, cols - backHint.length - 3))}${ANSI.reset}  ${ANSI.gray}${backHint}${ANSI.reset}`,
+      `${ANSI.cyan}${ANSI.bold}${truncate(`Agenda › ${trail}${markedBadge}`, Math.max(10, cols - backHint.length - 3))}${ANSI.reset}  ${ANSI.gray}${backHint}${ANSI.reset}`,
     );
+  } else if (ui.selectedTaskIds.length > 0) {
+    const hint = `${ui.selectedTaskIds.length} marked · ${k('task.group')}: group · Esc: clear`;
+    lines.push(`${ANSI.yellow}${ANSI.bold}${truncate(hint, cols)}${ANSI.reset}`);
   } else if (bodyBudget >= 2 && !(ui.showInspector && bodyBudget < 10)) {
     lines.push('');
   }
@@ -697,7 +706,13 @@ function renderAgendaPhase(
     selectedSlot && selectedSlot.kind === 'task'
       ? (() => {
           const parts = buildAgendaTaskParts(selectedSlot, timeOptions);
-          return wrapSelectedAgendaLine(parts.prefix, parts.titleAndDur, maxTextWidth, listBudget);
+          const markPrefix = markedSet.has(selectedSlot.task.id) ? '[●] ' : '';
+          return wrapSelectedAgendaLine(
+            `${markPrefix}${parts.prefix}`,
+            parts.titleAndDur,
+            maxTextWidth,
+            listBudget,
+          );
         })()
       : null;
   const extraSelectedLines = selectedWrapped ? Math.max(0, selectedWrapped.length - 1) : 0;
@@ -731,14 +746,16 @@ function renderAgendaPhase(
     }
 
     const { prefix, titleAndDur, isDone } = buildAgendaTaskParts(slot, timeOptions);
-    const rawLine = `${prefix}${titleAndDur}`;
+    const isMarked = markedSet.has(slot.task.id);
+    const markPrefix = isMarked ? '[●] ' : '';
+    const rawLine = `${markPrefix}${prefix}${titleAndDur}`;
     const isMatch = needle.length > 0 && slot.task.title.toLowerCase().includes(needle);
 
     if (isSelected) {
       const wrapped = selectedWrapped ?? [truncate(rawLine, maxTextWidth)];
       const stylePrefix = isDone
         ? `${ANSI.inverse}${ANSI.dim}${ANSI.italic}${ANSI.strikethrough}`
-        : `${ANSI.inverse}${slot.anchored ? ANSI.magenta : ANSI.cyan}`;
+        : `${ANSI.inverse}${isMarked ? ANSI.yellow : slot.anchored ? ANSI.magenta : ANSI.cyan}`;
       for (let lineIdx = 0; lineIdx < wrapped.length; lineIdx++) {
         const lead = lineIdx === 0 ? pointer : ' ';
         lines.push(`${lead} ${stylePrefix}${wrapped[lineIdx]!}${ANSI.reset}`);
@@ -747,7 +764,11 @@ function renderAgendaPhase(
     }
 
     const clipped = truncate(rawLine, maxTextWidth);
-    if (isMatch) {
+    if (isMarked) {
+      lines.push(
+        `${pointer} ${ANSI.yellow}${ANSI.bold}${clipped}${ANSI.reset}`,
+      );
+    } else if (isMatch) {
       lines.push(
         `${pointer} ${ANSI.yellow}${isDone ? `${ANSI.italic}${ANSI.strikethrough}` : ''}${clipped}${ANSI.reset}`,
       );
@@ -918,8 +939,7 @@ function renderHelpOverlay(
 
     const leftRows = [
       `${ANSI.bold}Global${ANSI.reset}`,
-      `${k('phase.dump')}/${k('phase.triage')}/${k('phase.agenda')}       Switch phase`,
-      'Alt+1-3     Jump (even typing)',
+      `${k('phase.dump')}/${k('phase.triage')}/${k('phase.agenda')} Alt+1-3 Switch / Jump phase`,
       `${k('phase.next')} / ${k('phase.prev')} Cycle phase`,
       `${k('drawer.later')} / ${k('workspace.reload')}       Later / Reload disk`,
       `${k('history.undo')} / ${k('history.redo')}      Undo / Redo`,
@@ -931,6 +951,8 @@ function renderHelpOverlay(
       `${k('triage.later', 2)}   ${k('triage.now', 2)}   Later / Now`,
       `${k('task.durationUp')}/${k('task.durationDown')}/${k('task.done')}       Duration / Mark done`,
       `${k('triage.acceptAll')}/${k('task.quickAdd')}/${k('task.rename')}/${k('task.openEdit')}     All/Add/Rename/Edit`,
+      `${ANSI.bold}Group & Elevate${ANSI.reset}`,
+      `${k('agenda.toggleSelect')}/${k('task.group')}/${k('task.elevate')}/${k('task.elevateToRoot')}     Mark/Group/Up/Top`,
     ];
 
     const rightRows = [
@@ -1000,6 +1022,7 @@ function renderHelpOverlay(
       `${padKey(`${k('task.toggleStone')} / ${k('task.setStoneTime')}`)}Toggle Stone at current position / Set Stone time`,
       `${padKey(`${k('task.rename')} / ${k('task.inspect')} / ${k('task.openEdit')}`)}Rename / Task inspector / Open .md in $EDITOR`,
       `${padKey(`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`)}Open task as sub-agenda / Return to parent agenda`,
+      `${padKey(`${k('agenda.toggleSelect')} / ${k('task.group')} / ${k('task.elevate')} / ${k('task.elevateToRoot')}`)}Mark tasks / Group into sub-agenda / Elevate up or ungroup / Elevate to top of root`,
       `${padKey(k('ghost.materialize', 2))}Materialize Ghost (or open/inspect task)`,
       `${padKey(`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')} / ${k('task.defer')}`)}Toggle done / Clear done / Remove from Agenda / Defer (${k('task.promote')}: promote in Later)`,
       `${padKey(`${k('agenda.toggleHideDone')} / ${k('agenda.toggleArrangeMode')}`)}Hide/show completed / Toggle Arrange mode`,
@@ -1247,6 +1270,109 @@ function renderLoadFileOverlay(
   return lines;
 }
 
+function renderGroupTasksOverlay(
+  state: EngineState,
+  mode: GroupTasksInputMode,
+  cols: number,
+  bodyBudget: number,
+): string[] {
+  if (bodyBudget <= 0) {
+    return [];
+  }
+
+  const view = resolveGroupTasksPickerView(state, mode);
+  const count = mode.childTaskIds.length;
+  const targetLabel =
+    count === 1
+      ? `"${truncate(state.tasks[mode.childTaskIds[0]!]?.title ?? mode.childTaskIds[0]!, Math.max(10, cols - 32))}"`
+      : `${count} tasks`;
+  const leftTitle = `${ANSI.bold}${ANSI.cyan}Group ${targetLabel} → Sub-Agenda${ANSI.reset}`;
+  const rightMeta = `${ANSI.gray}${view.totalCount} option(s)${ANSI.reset}`;
+  const headerGap = cols - visibleLength(leftTitle) - visibleLength(rightMeta);
+  const headerLine =
+    headerGap >= 2
+      ? `${leftTitle}${' '.repeat(headerGap)}${rightMeta}`
+      : `${ANSI.cyan}${truncate(`Group ${targetLabel} → Sub-Agenda`, cols)}${ANSI.reset}`;
+
+  const lines: string[] = [headerLine];
+  if (bodyBudget >= 6) {
+    lines.push('');
+  }
+
+  const listBudget = Math.max(0, bodyBudget - lines.length);
+  if (listBudget === 0) {
+    return lines;
+  }
+
+  if (view.totalCount === 0) {
+    lines.push(
+      `${ANSI.gray}${truncate('  Type a name to create a new common sub-agenda, then press Enter.', cols)}${ANSI.reset}`,
+    );
+    return lines;
+  }
+
+  const window = computeScrollWindow(view.totalCount, view.selectedIndex, listBudget);
+  const maxTextWidth = Math.max(4, cols - 2);
+
+  if (window.hiddenAbove > 0) {
+    lines.push(`${ANSI.gray}${truncate(`  ▲ ${window.hiddenAbove} more above`, cols)}${ANSI.reset}`);
+  }
+
+  for (let i = window.start; i < window.end; i++) {
+    const row = view.rows[i]!;
+    const isSelected = i === view.selectedIndex;
+    const pointer = isSelected ? `${ANSI.cyan}▸${ANSI.reset}` : ' ';
+
+    if (row.kind === 'create') {
+      const text = `+ Create new sub-agenda: "${row.title}"`;
+      const clipped = truncate(text, maxTextWidth);
+      lines.push(
+        isSelected
+          ? `${pointer} ${ANSI.inverse}${ANSI.green}${clipped}${ANSI.reset}`
+          : `${pointer} ${ANSI.green}${ANSI.bold}${clipped}${ANSI.reset}`,
+      );
+      continue;
+    }
+
+    const c = row.candidate;
+    const statusMark = c.task.status === 'done' ? '[✓]' : '[○]';
+    const badge = c.inCurrentAgenda
+      ? '[Here]'
+      : c.inAgenda
+        ? '[Agenda]'
+        : c.inLater
+          ? '[Later]'
+          : c.inTriage
+            ? '[Triage]'
+            : '[Vault]';
+    const rawText = `${statusMark} ${c.task.title} ${badge}`;
+    const clipped = truncate(rawText, maxTextWidth);
+    if (isSelected) {
+      lines.push(`${pointer} ${ANSI.inverse}${ANSI.cyan}${clipped}${ANSI.reset}`);
+    } else if (c.task.status === 'done') {
+      lines.push(`${pointer} ${ANSI.dim}${ANSI.gray}${clipped}${ANSI.reset}`);
+    } else {
+      lines.push(`${pointer} ${clipped}`);
+    }
+  }
+
+  if (window.hiddenBelow > 0) {
+    lines.push(`${ANSI.gray}${truncate(`  ▼ ${window.hiddenBelow} more below`, cols)}${ANSI.reset}`);
+  }
+
+  return lines;
+}
+
+function getGroupTasksPromptView(
+  state: EngineState,
+  ui: TuiUiState,
+): GroupTasksPickerView | null {
+  if (ui.inputMode.kind !== 'group-tasks') {
+    return null;
+  }
+  return resolveGroupTasksPickerView(state, ui.inputMode);
+}
+
 function getLoadFilePromptView(ui: TuiUiState): LoadFilePickerView | null {
   if (ui.inputMode.kind !== 'load-file') {
     return null;
@@ -1261,6 +1387,7 @@ function renderPrompt(
   cols: number,
   appendMatches: ReturnType<typeof fuzzySearchTasks>,
   loadFileView: LoadFilePickerView | null,
+  groupView: GroupTasksPickerView | null,
 ): string | null {
   const mode = ui.inputMode;
   if (mode.kind === 'none') {
@@ -1366,6 +1493,20 @@ function renderPrompt(
       cols,
     );
   }
+  if (mode.kind === 'group-tasks') {
+    const chosen = groupView?.rows[groupView.selectedIndex];
+    const hint =
+      chosen?.kind === 'create'
+        ? '(Enter: create group · ↓/↑: pick existing · Esc: cancel)'
+        : '(Enter: group · type to filter/create · ↓/↑: choose · Esc: cancel)';
+    return formatBoundedInputPrompt(
+      `${ANSI.cyan}Group into:${ANSI.reset} `,
+      mode.buffer,
+      mode.cursor,
+      hint,
+      cols,
+    );
+  }
   if (mode.kind === 'triage-finish') {
     const baseCount = mode.baselineNowIds.length;
     const newCount = mode.newNowIds.length;
@@ -1413,7 +1554,8 @@ function renderFooter(
 
   const appendMatches = getAppendPromptFuzzyMatches(state, ui);
   const loadFileView = getLoadFilePromptView(ui);
-  const prompt = renderPrompt(state, ui, slots, cols, appendMatches, loadFileView);
+  const groupView = getGroupTasksPromptView(state, ui);
+  const prompt = renderPrompt(state, ui, slots, cols, appendMatches, loadFileView, groupView);
   if (prompt) {
     lines.push(prompt);
   } else if (ui.statusMessage) {
@@ -1431,6 +1573,12 @@ function renderFooter(
     hints = `r: replace (timestamped snapshot) · n: no export · a/Enter: append · ${k('history.undo')}: ${undoLabel}`;
   } else if (ui.inputMode.kind === 'confirm-quit') {
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
+  } else if (ui.inputMode.kind === 'group-tasks') {
+    const pos =
+      groupView && groupView.totalCount > 0
+        ? `[${groupView.selectedIndex + 1}/${groupView.totalCount}] `
+        : '';
+    hints = `${pos}↓/↑ or ^n/^p: choose · type new title or filter · Enter: group · Esc: cancel`;
   } else if (ui.inputMode.kind === 'load-file') {
     if (loadFileView?.activeKind === 'tree') {
       const pos =
@@ -1482,7 +1630,15 @@ function renderFooter(
       const openOrFillLabel = selected?.kind === 'ghost' ? 'fill' : 'open';
       hints = `/${ui.searchQuery} · ${k('view.searchNext')}/${k('view.searchPrev')}: match · Esc: clear · ${openOrFillKey}: ${openOrFillLabel} · ${k('overlay.help')}: keys`;
     } else if (ui.arrangeMode) {
-      hints = `[ARRANGE] ${navPair}: move task · ${k('agenda.toggleArrangeMode')}/Esc: done · ${k('history.undo')}: undo`;
+      const markKey = k('agenda.toggleSelect');
+      const groupKey = k('task.group');
+      const elevKey = k('task.elevate');
+      const topKey = k('task.elevateToRoot');
+      if (ui.selectedTaskIds.length > 0) {
+        hints = `[ARRANGE · ${ui.selectedTaskIds.length} marked] ${navPair}: target · Enter/→: group here · ${groupKey}: new/pick${ui.subAgendaStack.length > 0 ? ` · ←/${elevKey}: up · ${topKey}: top` : ''} · Esc: clear`;
+      } else {
+        hints = `[ARRANGE] ${navPair}: move · →: nest above · ${markKey}: mark · ${groupKey}: group${ui.subAgendaStack.length > 0 ? ` · ←/${elevKey}: elevate · ${topKey}: top` : ` · ${elevKey}: ungroup`} · ${k('agenda.toggleArrangeMode')}/Esc: done`;
+      }
     } else if (selected?.kind === 'ghost') {
       hints = `${k('ghost.materialize', 2)}: fill gap · ${navPair}: nav · ${k('view.search')}: find · ${k('task.quickAdd')}: add · ${k('history.undo')}: undo · ${k('overlay.help')}: keys · ${k('app.quit')}: quit`;
     } else if (selected?.kind === 'task' && selected.anchored) {
@@ -1529,6 +1685,8 @@ export function renderTui(
     body = renderHelpOverlay(cols, bodyBudget, ui, keybindings);
   } else if (ui.inputMode.kind === 'load-file') {
     body = renderLoadFileOverlay(ui.inputMode, cols, bodyBudget);
+  } else if (ui.inputMode.kind === 'group-tasks') {
+    body = renderGroupTasksOverlay(state, ui.inputMode, cols, bodyBudget);
   } else if (ui.showLater) {
     body = renderLaterDrawer(state, ui, cols, bodyBudget);
   } else if (state.phase === 'dump') {

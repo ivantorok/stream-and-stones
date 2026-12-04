@@ -56,6 +56,7 @@ import {
   clampUiSelection,
   createInitialUiState,
   getActiveLaterTaskIds,
+  resolveGroupTasksPickerView,
   resolveLoadFilePickerView,
   type LoadFileInputMode,
   type TuiUiState,
@@ -375,6 +376,7 @@ export class TuiController {
     }
     this.ui.showLater = false;
     this.ui.searchQuery = '';
+    this.ui.selectedTaskIds = [];
     this.ui.selectedIndex = 0;
     this.triageBaselineNowIds = null;
     if (this.engine.state.phase !== 'agenda') {
@@ -389,6 +391,7 @@ export class TuiController {
     }
     const closedId = this.ui.subAgendaStack.pop()!;
     this.ui.searchQuery = '';
+    this.ui.selectedTaskIds = [];
     this.ui.selectedIndex = 0;
     this.followTaskInTimeline(closedId);
     const parentId = this.getActiveSubAgendaParentId();
@@ -902,6 +905,7 @@ export class TuiController {
   private async switchToPhase(phase: WorkflowPhase): Promise<void> {
     this.ui.showLater = false;
     this.ui.searchQuery = '';
+    this.ui.selectedTaskIds = [];
     if (phase !== 'agenda') {
       this.ui.subAgendaStack.length = 0;
       this.ui.arrangeMode = false;
@@ -1238,6 +1242,39 @@ export class TuiController {
         this.ui.inputMode = {
           ...mode,
           selectedMatchIndex: Math.max(0, currentIdx - 1),
+        };
+        return 'continue';
+      }
+    }
+
+    if (mode.kind === 'group-tasks') {
+      const view = resolveGroupTasksPickerView(this.engine.state, mode);
+      const maxIdx = Math.max(0, view.totalCount - 1);
+      if (key.name === 'down' || (key.ctrl && (key.name === 'n' || key.sequence === '\x0e'))) {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.min(maxIdx, view.selectedIndex + 1),
+        };
+        return 'continue';
+      }
+      if (key.name === 'up' || (key.ctrl && (key.name === 'p' || key.sequence === '\x10'))) {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.max(0, view.selectedIndex - 1),
+        };
+        return 'continue';
+      }
+      if (key.name === 'pagedown') {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.min(maxIdx, view.selectedIndex + HALF_PAGE_STEP),
+        };
+        return 'continue';
+      }
+      if (key.name === 'pageup') {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.max(0, view.selectedIndex - HALF_PAGE_STEP),
         };
         return 'continue';
       }
@@ -1623,6 +1660,48 @@ export class TuiController {
             const readPath = this.resolveLoadTargetPath(targetFile, browseDir);
             await this.executeLoadMarkdownFile(mode.targetPhase, readPath, targetFile);
           }
+        } else if (mode.kind === 'group-tasks') {
+          const view = resolveGroupTasksPickerView(this.engine.state, mode);
+          const chosen = view.rows[view.selectedIndex];
+          if (chosen?.kind === 'create') {
+            const result = await this.engine.groupTasksIntoNewParent(
+              mode.childTaskIds,
+              chosen.title,
+              {
+                sourceParentId: mode.sourceParentId,
+                timestamp: this.nowFn(),
+              },
+            );
+            this.ui.selectedTaskIds = [];
+            this.followTaskInTimeline(result.parentTaskId);
+            this.setStatus(
+              `Grouped ${result.groupedTaskIds.length} task(s) into new sub-agenda "${chosen.title}".`,
+            );
+          } else if (chosen?.kind === 'existing') {
+            const targetTitle = chosen.candidate.task.title;
+            const result = await this.engine.groupTasksIntoParent(
+              mode.childTaskIds,
+              chosen.candidate.task.id,
+              { sourceParentId: mode.sourceParentId },
+            );
+            this.ui.selectedTaskIds = [];
+            this.followTaskInTimeline(result.parentTaskId);
+            this.setStatus(
+              `Grouped ${result.groupedTaskIds.length} task(s) into "${targetTitle}".`,
+            );
+          } else if (value.length > 0) {
+            const result = await this.engine.groupTasksIntoNewParent(mode.childTaskIds, value, {
+              sourceParentId: mode.sourceParentId,
+              timestamp: this.nowFn(),
+            });
+            this.ui.selectedTaskIds = [];
+            this.followTaskInTimeline(result.parentTaskId);
+            this.setStatus(
+              `Grouped ${result.groupedTaskIds.length} task(s) into new sub-agenda "${value}".`,
+            );
+          } else {
+            this.setStatus('Select a target task or type a new sub-agenda name.', 'error');
+          }
         }
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : String(err), 'error');
@@ -1632,7 +1711,40 @@ export class TuiController {
 
     const edited = applyTextEditKey(mode.buffer, mode.cursor, key);
     if (edited) {
-      if (mode.kind === 'load-file') {
+      if (mode.kind === 'group-tasks') {
+      const view = resolveGroupTasksPickerView(this.engine.state, mode);
+      const maxIdx = Math.max(0, view.totalCount - 1);
+      if (key.name === 'down' || (key.ctrl && (key.name === 'n' || key.sequence === '\x0e'))) {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.min(maxIdx, view.selectedIndex + 1),
+        };
+        return 'continue';
+      }
+      if (key.name === 'up' || (key.ctrl && (key.name === 'p' || key.sequence === '\x10'))) {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.max(0, view.selectedIndex - 1),
+        };
+        return 'continue';
+      }
+      if (key.name === 'pagedown') {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.min(maxIdx, view.selectedIndex + HALF_PAGE_STEP),
+        };
+        return 'continue';
+      }
+      if (key.name === 'pageup') {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.max(0, view.selectedIndex - HALF_PAGE_STEP),
+        };
+        return 'continue';
+      }
+    }
+
+    if (mode.kind === 'load-file') {
         const textChanged = edited.text !== mode.buffer;
         const nextMode: LoadFileInputMode = {
           ...mode,
@@ -1643,7 +1755,7 @@ export class TuiController {
         this.ui.inputMode = textChanged
           ? await this.syncLoadFilePathPrefix(nextMode)
           : nextMode;
-      } else if (mode.kind === 'append') {
+      } else if (mode.kind === 'append' || mode.kind === 'group-tasks') {
         const textChanged = edited.text !== mode.buffer;
         this.ui.inputMode = {
           ...mode,
@@ -1924,6 +2036,12 @@ export class TuiController {
         this.setStatus('Search cleared.');
         return 'continue';
       }
+      if (this.ui.selectedTaskIds.length > 0) {
+        const cleared = this.ui.selectedTaskIds.length;
+        this.ui.selectedTaskIds = [];
+        this.setStatus(`Cleared ${cleared} marked task(s).`);
+        return 'continue';
+      }
       if (this.ui.arrangeMode) {
         this.ui.arrangeMode = false;
         this.setStatus('Scroll mode restored.');
@@ -1978,9 +2096,11 @@ export class TuiController {
     if (this.matchesAction(key, 'agenda.toggleArrangeMode')) {
       this.ui.arrangeMode = !this.ui.arrangeMode;
       const navPair = `${formatActionKeyLabel(this.keybindings, 'nav.down', 1)}/${formatActionKeyLabel(this.keybindings, 'nav.up', 1)}`;
+      const markKey = formatActionKeyLabel(this.keybindings, 'agenda.toggleSelect', 1);
+      const groupKey = formatActionKeyLabel(this.keybindings, 'task.group', 1);
       this.setStatus(
         this.ui.arrangeMode
-          ? `Arrange mode: ${navPair} moves selected task (Esc to exit).`
+          ? `Arrange mode: ${navPair} move · ${markKey} mark · ${groupKey}/→ group · ← elevate (Esc to exit).`
           : 'Scroll mode restored.',
       );
       return 'continue';
@@ -2004,6 +2124,7 @@ export class TuiController {
     if (this.matchesAction(key, 'drawer.later')) {
       this.ui.showLater = true;
       this.ui.searchQuery = '';
+      this.ui.selectedTaskIds = [];
       this.ui.arrangeMode = false;
       this.setStatus('Opened Later list.');
       return 'continue';
@@ -2018,7 +2139,7 @@ export class TuiController {
     const selected = slots[this.ui.selectedIndex];
 
     if (this.matchesAction(key, 'nav.down')) {
-      if (this.ui.arrangeMode && selected?.kind === 'task') {
+      if (this.ui.arrangeMode && this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
         if (selected.anchored) {
           this.setStatus('Stones are anchored to due time (unanchor to move).');
         } else if (selected.task.status === 'done' && Boolean(selected.task.completedAt)) {
@@ -2034,7 +2155,7 @@ export class TuiController {
       return 'continue';
     }
     if (this.matchesAction(key, 'nav.up')) {
-      if (this.ui.arrangeMode && selected?.kind === 'task') {
+      if (this.ui.arrangeMode && this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
         if (selected.anchored) {
           this.setStatus('Stones are anchored to due time (unanchor to move).');
         } else if (selected.task.status === 'done' && Boolean(selected.task.completedAt)) {
@@ -2048,6 +2169,84 @@ export class TuiController {
         this.ui.selectedIndex = Math.max(0, this.ui.selectedIndex - 1);
       }
       return 'continue';
+    }
+    if (this.ui.arrangeMode && !key.ctrl && !key.meta) {
+      const seq = key.sequence ?? '';
+      const isRight = key.name === 'right' || seq === 'l';
+      const isLeft = key.name === 'left' || seq === 'h';
+      const isEnter = key.name === 'return' || key.name === 'enter';
+
+      if (
+        (isRight || isEnter) &&
+        this.ui.selectedTaskIds.length > 0 &&
+        selected?.kind === 'task' &&
+        !this.ui.selectedTaskIds.includes(selected.task.id)
+      ) {
+        try {
+          const sourceParentId = this.getActiveSubAgendaParentId();
+          const result = await this.engine.groupTasksIntoParent(
+            this.ui.selectedTaskIds,
+            selected.task.id,
+            { sourceParentId },
+          );
+          this.ui.selectedTaskIds = [];
+          this.followTaskInTimeline(result.parentTaskId);
+          this.setStatus(
+            `Grouped ${result.groupedTaskIds.length} task(s) into "${selected.task.title}".`,
+          );
+        } catch (err) {
+          this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+        }
+        return 'continue';
+      }
+
+      if (isRight && this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
+        let prevTaskSlot: TaskSlot | null = null;
+        for (let i = this.ui.selectedIndex - 1; i >= 0; i--) {
+          const candidate = slots[i];
+          if (candidate?.kind === 'task') {
+            prevTaskSlot = candidate;
+            break;
+          }
+        }
+        if (!prevTaskSlot) {
+          this.setStatus('No task above to nest into (press p to choose or create a group).');
+          return 'continue';
+        }
+        try {
+          const sourceParentId = this.getActiveSubAgendaParentId();
+          const result = await this.engine.groupTasksIntoParent(
+            [selected.task.id],
+            prevTaskSlot.task.id,
+            { sourceParentId },
+          );
+          if (result.groupedTaskIds.length > 0) {
+            this.followTaskInTimeline(prevTaskSlot.task.id);
+            this.setStatus(`Nested "${selected.task.title}" into "${prevTaskSlot.task.title}".`);
+          }
+        } catch (err) {
+          this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+        }
+        return 'continue';
+      }
+
+      if (isLeft) {
+        const subParentId = this.getActiveSubAgendaParentId();
+        if (!subParentId) {
+          this.setStatus('Already at root Agenda.');
+          return 'continue';
+        }
+        const batch =
+          this.ui.selectedTaskIds.length > 0
+            ? [...this.ui.selectedTaskIds]
+            : selected?.kind === 'task'
+              ? [selected.task.id]
+              : [];
+        if (batch.length > 0) {
+          await this.elevateBatchUpOneLevel(batch, subParentId);
+        }
+        return 'continue';
+      }
     }
     if (this.matchesAction(key, 'nav.halfPageDown')) {
       if (slots.length > 0) {
@@ -2067,6 +2266,123 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'nav.bottom')) {
       this.ui.selectedIndex = Math.max(0, slots.length - 1);
+      return 'continue';
+    }
+
+    if (this.matchesAction(key, 'agenda.toggleSelect')) {
+      if (selected?.kind === 'task') {
+        const existingIdx = this.ui.selectedTaskIds.indexOf(selected.task.id);
+        if (existingIdx !== -1) {
+          this.ui.selectedTaskIds.splice(existingIdx, 1);
+        } else {
+          this.ui.selectedTaskIds.push(selected.task.id);
+          if (this.ui.selectedIndex < slots.length - 1) {
+            this.ui.selectedIndex++;
+          }
+        }
+        const count = this.ui.selectedTaskIds.length;
+        if (count === 0) {
+          this.setStatus('Marked selection cleared.');
+        } else {
+          const groupKey = formatActionKeyLabel(this.keybindings, 'task.group', 1);
+          const elevateHint =
+            this.ui.subAgendaStack.length > 0
+              ? ` · ${formatActionKeyLabel(this.keybindings, 'task.elevate', 1)}: elevate · ${formatActionKeyLabel(this.keybindings, 'task.elevateToRoot', 1)}: root top`
+              : '';
+          this.setStatus(`${count} task(s) marked (${groupKey}: group${elevateHint} · Esc: clear).`);
+        }
+      }
+      return 'continue';
+    }
+
+    if (this.matchesAction(key, 'task.group')) {
+      const batch =
+        this.ui.selectedTaskIds.length > 0
+          ? [...this.ui.selectedTaskIds]
+          : selected?.kind === 'task'
+            ? [selected.task.id]
+            : [];
+      if (batch.length === 0) {
+        this.setStatus('Highlight or mark a task to group into a sub-agenda.');
+        return 'continue';
+      }
+      this.ui.inputMode = {
+        kind: 'group-tasks',
+        childTaskIds: batch,
+        sourceParentId: this.getActiveSubAgendaParentId(),
+        buffer: '',
+        cursor: 0,
+        selectedMatchIndex: 0,
+      };
+      return 'continue';
+    }
+
+    if (this.matchesAction(key, 'task.elevate')) {
+      const subParentId = this.getActiveSubAgendaParentId();
+      if (subParentId) {
+        const batch =
+          this.ui.selectedTaskIds.length > 0
+            ? [...this.ui.selectedTaskIds]
+            : selected?.kind === 'task'
+              ? [selected.task.id]
+              : [];
+        if (batch.length === 0) {
+          this.setStatus('Highlight or mark a subtask to elevate.');
+          return 'continue';
+        }
+        await this.elevateBatchUpOneLevel(batch, subParentId);
+        return 'continue';
+      }
+      if (this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
+        try {
+          const result = await this.engine.ungroupParentTask(selected.task.id, null);
+          if (result.ungroupedTaskIds.length > 0) {
+            this.followTaskInTimeline(selected.task.id);
+            this.setStatus(
+              `Ungrouped ${result.ungroupedTaskIds.length} subtask(s) out of "${selected.task.title}".`,
+            );
+          } else {
+            this.setStatus(`"${selected.task.title}" has no direct subtasks to ungroup.`);
+          }
+        } catch (err) {
+          this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+        }
+        return 'continue';
+      }
+      this.setStatus('Open a sub-agenda to elevate tasks, or highlight a parent task to ungroup.');
+      return 'continue';
+    }
+
+    if (this.matchesAction(key, 'task.elevateToRoot')) {
+      const subParentId = this.getActiveSubAgendaParentId();
+      if (!subParentId) {
+        this.setStatus('Already at root Agenda.');
+        return 'continue';
+      }
+      const batch =
+        this.ui.selectedTaskIds.length > 0
+          ? [...this.ui.selectedTaskIds]
+          : selected?.kind === 'task'
+            ? [selected.task.id]
+            : [];
+      if (batch.length === 0) {
+        this.setStatus('Highlight or mark a subtask to elevate to root Agenda.');
+        return 'continue';
+      }
+      try {
+        const result = await this.engine.elevateTasksFromSubAgenda(batch, subParentId, {
+          target: 'root',
+          placement: 'top',
+        });
+        this.ui.selectedTaskIds = [];
+        this.setStatus(
+          result.elevatedTaskIds.length > 0
+            ? `Elevated ${result.elevatedTaskIds.length} task(s) to top of root Agenda.`
+            : 'No subtasks elevated.',
+        );
+      } catch (err) {
+        this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+      }
       return 'continue';
     }
 
@@ -2100,6 +2416,31 @@ export class TuiController {
 
     // Concrete TaskSlot actions
     return this.handleTaskSlotKey(key, selected);
+  }
+
+  private async elevateBatchUpOneLevel(
+    batch: readonly string[],
+    subParentId: string,
+  ): Promise<void> {
+    try {
+      const stack = this.ui.subAgendaStack;
+      const grandParentId = stack.length >= 2 ? stack[stack.length - 2]! : null;
+      const destination = grandParentId
+        ? ({ target: 'parent', targetParentId: grandParentId, afterTaskId: subParentId } as const)
+        : ({ target: 'root', placement: 'after-parent', anchorTaskId: subParentId } as const);
+      const result = await this.engine.elevateTasksFromSubAgenda(batch, subParentId, destination);
+      this.ui.selectedTaskIds = [];
+      if (result.elevatedTaskIds.length === 0) {
+        this.setStatus('No subtasks elevated.');
+        return;
+      }
+      const targetName = grandParentId
+        ? `"${this.engine.state.tasks[grandParentId]?.title ?? grandParentId}"`
+        : 'root Agenda';
+      this.setStatus(`Elevated ${result.elevatedTaskIds.length} task(s) to ${targetName}.`);
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+    }
   }
 
   private followTaskInTimeline(taskId: string): void {

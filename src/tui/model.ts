@@ -1,5 +1,6 @@
 import {
   buildVisibleFileTreeRows,
+  findGroupParentCandidates,
   fuzzySearchDirectoryEntries,
   fuzzySearchMarkdownFiles,
   splitPathPrefixQuery,
@@ -9,6 +10,7 @@ import {
   type FuzzyDirectoryEntryMatch,
   type FuzzyMarkdownFileMatch,
   type GhostSlot,
+  type GroupParentCandidate,
   type PathPrefixQuery,
   type QuickAddPlacement,
   type TimelineSlot,
@@ -135,6 +137,57 @@ export function resolveLoadFilePickerView(mode: LoadFileInputMode): LoadFilePick
   };
 }
 
+export type GroupTasksInputMode = {
+  readonly kind: 'group-tasks';
+  readonly childTaskIds: readonly string[];
+  readonly sourceParentId: string | null;
+  readonly buffer: string;
+  readonly cursor: number;
+  readonly selectedMatchIndex?: number;
+};
+
+export type GroupTasksPickerRow =
+  | { readonly kind: 'create'; readonly title: string }
+  | { readonly kind: 'existing'; readonly candidate: GroupParentCandidate };
+
+export interface GroupTasksPickerView {
+  readonly rows: readonly GroupTasksPickerRow[];
+  readonly totalCount: number;
+  readonly selectedIndex: number;
+}
+
+/**
+ * Single source of truth computing the visible rows and clamped selection for the TUI
+ * Group-Tasks overlay (shared by TuiController key handling and renderTui overlay rendering).
+ */
+export function resolveGroupTasksPickerView(
+  state: EngineState,
+  mode: GroupTasksInputMode,
+): GroupTasksPickerView {
+  const q = mode.buffer.trim();
+  const candidates = findGroupParentCandidates(state, mode.childTaskIds, q, {
+    sourceParentId: mode.sourceParentId,
+    limit: 100,
+  });
+  const rows: GroupTasksPickerRow[] = [];
+  if (q.length > 0) {
+    rows.push({ kind: 'create', title: q });
+  }
+  for (const candidate of candidates) {
+    rows.push({ kind: 'existing', candidate });
+  }
+  const totalCount = rows.length;
+  const selectedIndex =
+    totalCount === 0
+      ? 0
+      : Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, totalCount - 1));
+  return {
+    rows,
+    totalCount,
+    selectedIndex,
+  };
+}
+
 export type InputMode =
   | { readonly kind: 'none' }
   | {
@@ -168,6 +221,7 @@ export type InputMode =
   | { readonly kind: 'search'; readonly buffer: string; readonly cursor: number }
   | { readonly kind: 'export-agenda'; readonly buffer: string; readonly cursor: number }
   | LoadFileInputMode
+  | GroupTasksInputMode
   | {
       readonly kind: 'triage-finish';
       readonly baselineNowIds: readonly string[];
@@ -190,6 +244,8 @@ export interface TuiUiState {
   showInspector: boolean;
   hideDone: boolean;
   arrangeMode: boolean;
+  /** Marked task IDs for batch grouping or elevating out of sub-agendas. */
+  selectedTaskIds: string[];
   inputMode: InputMode;
   searchQuery: string;
   statusMessage: string | null;
@@ -213,6 +269,7 @@ export function createInitialUiState(workspaceDir: string): TuiUiState {
     showInspector: false,
     hideDone: false,
     arrangeMode: false,
+    selectedTaskIds: [],
     inputMode: { kind: 'none' },
     searchQuery: '',
     statusMessage: null,
@@ -231,6 +288,19 @@ export function clampUiSelection(
     ui.selectedIndex = 0;
   } else {
     ui.selectedIndex = Math.max(0, Math.min(ui.selectedIndex, slots.length - 1));
+  }
+
+  if (ui.selectedTaskIds.length > 0) {
+    const visibleTaskIds = new Set<string>();
+    for (const slot of slots) {
+      if (slot.kind === 'task') {
+        visibleTaskIds.add(slot.task.id);
+      }
+    }
+    const filtered = ui.selectedTaskIds.filter((id) => visibleTaskIds.has(id));
+    if (filtered.length !== ui.selectedTaskIds.length) {
+      ui.selectedTaskIds = filtered;
+    }
   }
 
   const activeLaterCount = getActiveLaterTaskIds(state).length;

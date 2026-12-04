@@ -1,11 +1,15 @@
 import {
   canReorderLiquidTask,
   canReorderSubAgendaLiquidTask,
+  computeArrangeCardDropZone,
   formatActionKeyLabel,
   formatDuration,
   formatDurationBadge,
+  isExternalTask,
   stepDurationDown,
   stepDurationUp,
+  toTaskMap,
+  wouldCreateTaskCycle,
   type ControlActionId,
   type MobileAgendaLongPressAction,
   type MobileAgendaSwipeAction,
@@ -173,29 +177,32 @@ export function renderAgendaPhase(
 
   if (snapshot.subAgendaTrail.length > 0) {
     const bar = host.el('div', 'sns-sub-agenda-bar', undefined, { 'data-role': 'sub-agenda-bar' });
-    bar.appendChild(
-      host.button(
-        '← Back',
-        'sns-ghost-btn sns-btn-compact',
-        'sub-agenda-back',
-        () => {
-          host.closeSubAgenda();
-        },
-        { title: `Return to parent agenda (${k('subAgenda.back', 2)})` },
-      ),
+    const backBtn = host.button(
+      '← Back',
+      'sns-ghost-btn sns-btn-compact',
+      'sub-agenda-back',
+      () => {
+        host.closeSubAgenda();
+      },
+      { title: `Return to parent agenda (${k('subAgenda.back', 2)})` },
     );
+    host.dom.subAgendaDropTargets.push({
+      el: backBtn,
+      targetDepth: snapshot.subAgendaTrail.length - 1,
+    });
+    bar.appendChild(backBtn);
     const trail = host.el('div', 'sns-sub-agenda-trail');
-    trail.appendChild(
-      host.button(
-        'Agenda',
-        'sns-breadcrumb-btn',
-        'sub-agenda-root',
-        () => {
-          host.jumpToSubAgendaDepth(0);
-        },
-        { title: 'Return to root Agenda' },
-      ),
+    const rootCrumb = host.button(
+      'Agenda',
+      'sns-breadcrumb-btn',
+      'sub-agenda-root',
+      () => {
+        host.jumpToSubAgendaDepth(0);
+      },
+      { title: 'Return to root Agenda (or drop task here in Arrange mode to elevate to root)' },
     );
+    host.dom.subAgendaDropTargets.push({ el: rootCrumb, targetDepth: 0 });
+    trail.appendChild(rootCrumb);
     for (let i = 0; i < snapshot.subAgendaTrail.length; i++) {
       const crumb = snapshot.subAgendaTrail[i]!;
       trail.appendChild(host.el('span', 'sns-breadcrumb-sep', '›'));
@@ -203,17 +210,20 @@ export function renderAgendaPhase(
         trail.appendChild(host.el('span', 'sns-breadcrumb-current', crumb.title));
       } else {
         const depth = i + 1;
-        trail.appendChild(
-          host.button(
-            crumb.title,
-            'sns-breadcrumb-btn',
-            'sub-agenda-jump',
-            () => {
-              host.jumpToSubAgendaDepth(depth);
-            },
-            { extraAttrs: { 'data-depth': String(depth) } },
-          ),
+        const crumbBtn = host.button(
+          crumb.title,
+          'sns-breadcrumb-btn',
+          'sub-agenda-jump',
+          () => {
+            host.jumpToSubAgendaDepth(depth);
+          },
+          {
+            title: `Jump to ${crumb.title} (or drop task here in Arrange mode to elevate)`,
+            extraAttrs: { 'data-depth': String(depth) },
+          },
         );
+        host.dom.subAgendaDropTargets.push({ el: crumbBtn, targetDepth: depth });
+        trail.appendChild(crumbBtn);
       }
     }
     bar.appendChild(trail);
@@ -311,18 +321,91 @@ export function renderAgendaPhase(
         host.pendingFocusTarget = 'root';
         host.viewModel.toggleArrangeMode();
       },
-      { title: `Toggle Arrange mode (${k('agenda.toggleArrangeMode')})` },
+      { title: `Toggle Arrange & Group mode (${k('agenda.toggleArrangeMode')})` },
     ),
   );
-  if (snapshot.arrangeMode) {
+  const markedCount = snapshot.selectedTaskIds.length;
+  if (markedCount > 0) {
+    const selActions = host.el('div', 'sns-selection-actions', undefined, {
+      'data-role': 'selection-actions',
+    });
+    selActions.appendChild(
+      host.button(
+        `Group (${markedCount})…`,
+        'sns-ghost-btn sns-btn-compact is-accent',
+        'group-selected',
+        () => {
+          const fresh = host.viewModel.getSnapshot();
+          if (fresh.selectedTaskIds.length > 0) {
+            host.openGroupEditor(fresh.selectedTaskIds, fresh);
+          }
+        },
+        { title: `Group marked task(s) into a sub-agenda (${k('task.group')})` },
+      ),
+    );
+    if (snapshot.activeSubAgendaParentId) {
+      selActions.appendChild(
+        host.button(
+          '↑ Up',
+          'sns-ghost-btn sns-btn-compact',
+          'elevate-selected',
+          () => {
+            host.clearInlineEditors();
+            host.pendingFocusTarget = 'root';
+            const ids = host.viewModel.getSnapshot().selectedTaskIds;
+            if (ids.length > 0) {
+              host.runAsync(() => host.viewModel.elevateTasksUpOneLevel(ids));
+            }
+          },
+          { title: `Elevate marked task(s) up one level (${k('task.elevate')})` },
+        ),
+      );
+      selActions.appendChild(
+        host.button(
+          '⤒ Root',
+          'sns-ghost-btn sns-btn-compact',
+          'elevate-root-selected',
+          () => {
+            host.clearInlineEditors();
+            host.pendingFocusTarget = 'root';
+            const ids = host.viewModel.getSnapshot().selectedTaskIds;
+            if (ids.length > 0) {
+              host.runAsync(() => host.viewModel.elevateTasksToRootTop(ids));
+            }
+          },
+          { title: `Elevate marked task(s) to top of root Agenda (${k('task.elevateToRoot')})` },
+        ),
+      );
+    }
+    selActions.appendChild(
+      host.button(
+        'Clear',
+        'sns-ghost-btn sns-btn-compact',
+        'clear-selection',
+        () => {
+          host.pendingFocusTarget = 'root';
+          host.viewModel.clearTaskSelection();
+        },
+        { title: 'Clear marked selection (Esc)' },
+      ),
+    );
+    modeBar.appendChild(selActions);
+  } else if (snapshot.arrangeMode) {
     modeBar.appendChild(
-      host.el('span', 'sns-agenda-mode-hint', 'Drag ≡ on left · Scroll on right'),
+      host.el(
+        'span',
+        'sns-agenda-mode-hint',
+        snapshot.activeSubAgendaParentId
+          ? 'Drag ≡ to reorder, onto card to group, or breadcrumb to elevate'
+          : 'Drag ≡ to reorder or onto card to group · Scroll on right',
+      ),
     );
   }
   section.appendChild(modeBar);
 
   const list = host.el('div', 'sns-timeline-list', undefined, { 'data-role': 'timeline-list' });
   const nowOrderSet = new Set(host.viewModel.engine.state.nowOrder);
+  const markedSet = new Set(snapshot.selectedTaskIds);
   const isSubAgenda = Boolean(snapshot.activeSubAgendaParentId);
   const subParentId = snapshot.activeSubAgendaParentId;
   const engineState = host.viewModel.engine.state;
@@ -355,6 +438,8 @@ export function renderAgendaPhase(
           inRootNowOrder: nowOrderSet.has(slot.task.id),
           isSubAgenda,
           arrangeMode: snapshot.arrangeMode,
+          isMarked: markedSet.has(slot.task.id),
+          hasAnyMarked: markedSet.size > 0,
         },
         focusTargets,
       );
@@ -453,6 +538,28 @@ function executeAgendaGestureAction(
       host.openSubAgenda(slot.task.id);
       break;
     }
+    case 'group': {
+      const fresh = host.viewModel.getSnapshot();
+      const batch = fresh.selectedTaskIds.includes(slot.task.id)
+        ? fresh.selectedTaskIds
+        : [slot.task.id];
+      host.openGroupEditor(batch, fresh);
+      break;
+    }
+    case 'elevate': {
+      const fresh = host.viewModel.getSnapshot();
+      host.clearInlineEditors();
+      host.pendingFocusTarget = 'root';
+      if (fresh.activeSubAgendaParentId) {
+        const batch = fresh.selectedTaskIds.includes(slot.task.id)
+          ? fresh.selectedTaskIds
+          : [slot.task.id];
+        host.runAsync(() => host.viewModel.elevateTasksUpOneLevel(batch));
+      } else {
+        host.runAsync(() => host.viewModel.ungroupParentTask(slot.task.id));
+      }
+      break;
+    }
     case 'quick-add': {
       host.laterDrawerOpen = false;
       host.clearInlineEditors();
@@ -488,6 +595,8 @@ export function renderTaskCard(
     inRootNowOrder?: boolean;
     isSubAgenda?: boolean;
     arrangeMode?: boolean;
+    isMarked?: boolean;
+    hasAnyMarked?: boolean;
   },
   focusTargets: Map<string, DomElement>,
 ): DomElement {
@@ -495,6 +604,8 @@ export function renderTaskCard(
     formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
   const isDone = slot.task.status === 'done';
   const isArrangeMode = Boolean(reorder.arrangeMode);
+  const isMarked = Boolean(reorder.isMarked);
+  const showMarkToggle = isArrangeMode || Boolean(reorder.hasAnyMarked);
   const isDragLocked = slot.anchored || (isDone && Boolean(slot.task.completedAt));
   const isEditing =
     !host.laterDrawerOpen &&
@@ -510,6 +621,7 @@ export function renderTaskCard(
     isEditing ? 'is-editing' : '',
     isSearchMatch ? 'is-search-match' : '',
     isArrangeMode ? 'is-arrange-mode' : '',
+    isMarked ? 'is-marked' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -520,8 +632,14 @@ export function renderTaskCard(
     'data-status': slot.task.status,
     'data-anchored': String(slot.anchored),
     'data-selected': String(isSelected),
+    'data-marked': String(isMarked),
     'data-ignore-swipe': 'true',
   });
+
+  type ArrangeDropTarget =
+    | { readonly kind: 'reorder'; readonly beforeSlotIndex: number }
+    | { readonly kind: 'group'; readonly targetTaskId: string }
+    | { readonly kind: 'elevate'; readonly targetDepth: number };
 
   let activePointerId: number | null = null;
   let longPressPointerId: number | null = null;
@@ -539,7 +657,7 @@ export function renderTaskCard(
   let autoScrollRafId: number | null = null;
   let arrangeScrollEl: DomElement | null = null;
   let initialScrollTop = 0;
-  let dropBeforeSlotIndex: number | null = null;
+  let arrangeDropTarget: ArrangeDropTarget | null = null;
 
   const cancelAutoScrollRaf = (): void => {
     if (autoScrollRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
@@ -550,7 +668,10 @@ export function renderTaskCard(
 
   const clearDropIndicators = (): void => {
     for (const el of host.dom.slotCardEls) {
-      el.classList.remove('is-drop-before', 'is-drop-after');
+      el.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-into');
+    }
+    for (const target of host.dom.subAgendaDropTargets) {
+      target.el.classList.remove('is-drop-elevate');
     }
   };
 
@@ -564,12 +685,46 @@ export function renderTaskCard(
     return host.dom.bodyEl ?? host.dom.rootEl;
   };
 
-  const updateDropTarget = (clientY: number): void => {
+  const getDraggedBatchIds = (): readonly string[] => {
+    const selected = host.viewModel.getSnapshot().selectedTaskIds;
+    return selected.includes(slot.task.id) ? selected : [slot.task.id];
+  };
+
+  const updateDropTarget = (clientX: number, clientY: number): void => {
     const cards = host.dom.slotCardEls;
+    clearDropIndicators();
+
+    // 1. Sub-agenda breadcrumb drop zones (elevate out of sub-agenda)
+    if (reorder.isSubAgenda && host.dom.subAgendaDropTargets.length > 0) {
+      for (const target of host.dom.subAgendaDropTargets) {
+        const rect = target.el.getBoundingClientRect?.();
+        if (!rect || rect.height <= 0) {
+          continue;
+        }
+        const inY = clientY >= rect.top && clientY <= rect.bottom;
+        const hasXBounds =
+          typeof rect.left === 'number' &&
+          typeof rect.right === 'number' &&
+          rect.right > rect.left;
+        const inX = !hasXBounds || (clientX >= rect.left! && clientX <= rect.right!);
+        if (inY && inX) {
+          arrangeDropTarget = { kind: 'elevate', targetDepth: target.targetDepth };
+          target.el.classList.add('is-drop-elevate');
+          return;
+        }
+      }
+    }
+
     if (cards.length === 0) {
-      dropBeforeSlotIndex = null;
+      arrangeDropTarget = null;
       return;
     }
+
+    const snap = host.viewModel.getSnapshot();
+    const draggedBatch = getDraggedBatchIds();
+    const draggedSet = new Set(draggedBatch);
+    const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+
     let nextDropIdx = cards.length;
     for (let i = 0; i < cards.length; i++) {
       // Skip the dragged card itself: its CSS transform moves its bounding rect with the pointer.
@@ -577,13 +732,37 @@ export function renderTaskCard(
         continue;
       }
       const rect = cards[i]?.getBoundingClientRect?.();
-      if (rect && clientY < rect.top + rect.height / 2) {
+      if (!rect) {
+        continue;
+      }
+      if (clientY < rect.top) {
         nextDropIdx = i;
         break;
       }
+      if (clientY <= rect.bottom) {
+        const targetSlot = snap.timeline[i];
+        let canGroupInto = false;
+        if (
+          targetSlot?.kind === 'task' &&
+          !isExternalTask(targetSlot.task) &&
+          !draggedSet.has(targetSlot.task.id)
+        ) {
+          canGroupInto = !draggedBatch.some((childId) =>
+            wouldCreateTaskCycle(targetSlot.task.id, childId, taskMap),
+          );
+        }
+        const zone = computeArrangeCardDropZone(clientY, rect.top, rect.height, canGroupInto);
+        if (zone === 'into' && targetSlot?.kind === 'task') {
+          arrangeDropTarget = { kind: 'group', targetTaskId: targetSlot.task.id };
+          cards[i]?.classList.add('is-drop-into');
+          return;
+        }
+        nextDropIdx = zone === 'before' ? i : i + 1;
+        break;
+      }
     }
-    dropBeforeSlotIndex = nextDropIdx;
-    clearDropIndicators();
+
+    arrangeDropTarget = { kind: 'reorder', beforeSlotIndex: nextDropIdx };
     if (nextDropIdx === index || nextDropIdx === index + 1) {
       return;
     }
@@ -625,7 +804,7 @@ export function renderTaskCard(
       arrangeScrollEl.scrollTop = nextScroll;
       const dy = lastClientY - startY + (nextScroll - initialScrollTop);
       card.style.transform = `translate3d(0, ${dy}px, 0)`;
-      updateDropTarget(lastClientY);
+      updateDropTarget(lastClientX, lastClientY);
     }
     if (typeof globalThis.requestAnimationFrame === 'function') {
       autoScrollRafId = globalThis.requestAnimationFrame(stepAutoScroll);
@@ -707,6 +886,31 @@ export function renderTaskCard(
       );
       card.appendChild(lockedHandle);
     }
+  }
+
+  if (showMarkToggle) {
+    card.appendChild(
+      host.button(
+        isMarked ? '●' : '○',
+        `sns-mark-btn${isMarked ? ' is-marked' : ''}`,
+        'toggle-mark',
+        () => {
+          host.pendingFocusTarget = 'root';
+          host.viewModel.toggleTaskSelection(slot.task.id);
+        },
+        {
+          title: isMarked
+            ? `Unmark task (${k('agenda.toggleSelect')})`
+            : `Mark task for grouping/elevating (${k('agenda.toggleSelect')})`,
+          extraAttrs: {
+            'data-role': 'mark-toggle',
+            'data-task-id': slot.task.id,
+            'data-ignore-swipe': 'true',
+            'aria-pressed': String(isMarked),
+          },
+        },
+      ),
+    );
   }
 
   const main = host.el('div', 'sns-slot-main', undefined, { 'data-ignore-swipe': 'true' });
@@ -1223,7 +1427,10 @@ export function renderTaskCard(
     if (
       target &&
       typeof target.closest === 'function' &&
-      (target.closest('.sns-slot-actions') || target.closest('input') || target.closest('form'))
+      (target.closest('.sns-slot-actions') ||
+        target.closest('.sns-mark-btn') ||
+        target.closest('input') ||
+        target.closest('form'))
     ) {
       return;
     }
@@ -1249,11 +1456,11 @@ export function renderTaskCard(
       horizontalDragCommitted = false;
       arrangeScrollEl = findScrollContainer();
       initialScrollTop = arrangeScrollEl?.scrollTop ?? 0;
-      dropBeforeSlotIndex = index;
+      arrangeDropTarget = { kind: 'reorder', beforeSlotIndex: index };
       host.isDraggingCard = true;
       card.classList.add('is-arranging');
       safeSetPointerCapture(card, ev.pointerId);
-      updateDropTarget(lastClientY);
+      updateDropTarget(lastClientX, lastClientY);
       return;
     }
 
@@ -1318,7 +1525,7 @@ export function renderTaskCard(
       const scrollOffset = (arrangeScrollEl?.scrollTop ?? 0) - initialScrollTop;
       const dy = lastClientY - startY + scrollOffset;
       card.style.transform = `translate3d(0, ${dy}px, 0)`;
-      updateDropTarget(lastClientY);
+      updateDropTarget(lastClientX, lastClientY);
       if (autoScrollRafId === null && arrangeScrollEl && typeof globalThis.requestAnimationFrame === 'function') {
         const rect = arrangeScrollEl.getBoundingClientRect?.();
         if (rect && (lastClientY < rect.top + 48 || lastClientY > rect.bottom - 48)) {
@@ -1381,11 +1588,11 @@ export function renderTaskCard(
     const wasArrange = dragLock === 'arrange';
     const wasHorizontal = dragLock === 'horizontal';
     const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
-    const finalDropIndex = dropBeforeSlotIndex;
+    const finalDropTarget = arrangeDropTarget;
     const pointerId = activePointerId;
     activePointerId = null;
     dragLock = 'pending';
-    dropBeforeSlotIndex = null;
+    arrangeDropTarget = null;
 
     if (wasArrange) {
       cancelAutoScrollRaf();
@@ -1401,13 +1608,43 @@ export function renderTaskCard(
       const pending = host.deferredSnapshot;
       host.deferredSnapshot = null;
 
-      if (!cancelled && finalDropIndex !== null) {
-        host.runAsync(async () => {
-          const moved = await host.viewModel.reorderLiquidToSlot(slot.task.id, finalDropIndex);
-          if (!moved && pending && !host.disposed) {
-            host.renderSnapshot(pending);
-          }
-        });
+      if (!cancelled && finalDropTarget !== null) {
+        if (finalDropTarget.kind === 'group') {
+          const dragBatch = getDraggedBatchIds();
+          host.selectedSlotKey = `task:${finalDropTarget.targetTaskId}`;
+          host.pendingFocusTarget = 'root';
+          host.runAsync(async () => {
+            const res = await host.viewModel.groupTasksIntoParent(
+              dragBatch,
+              finalDropTarget.targetTaskId,
+            );
+            if ((!res || res.groupedTaskIds.length === 0) && pending && !host.disposed) {
+              host.renderSnapshot(pending);
+            }
+          });
+        } else if (finalDropTarget.kind === 'elevate') {
+          const dragBatch = getDraggedBatchIds();
+          host.pendingFocusTarget = 'root';
+          host.runAsync(async () => {
+            const res = await host.viewModel.elevateTasksToSubAgendaDepth(
+              dragBatch,
+              finalDropTarget.targetDepth,
+            );
+            if ((!res || res.elevatedTaskIds.length === 0) && pending && !host.disposed) {
+              host.renderSnapshot(pending);
+            }
+          });
+        } else {
+          host.runAsync(async () => {
+            const moved = await host.viewModel.reorderLiquidToSlot(
+              slot.task.id,
+              finalDropTarget.beforeSlotIndex,
+            );
+            if (!moved && pending && !host.disposed) {
+              host.renderSnapshot(pending);
+            }
+          });
+        }
       } else if (pending && !host.disposed) {
         host.renderSnapshot(pending);
       }

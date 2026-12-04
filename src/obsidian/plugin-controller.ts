@@ -398,6 +398,15 @@ export class StreamAndStonesPluginController {
     return null;
   }
 
+  openGroupEditorForSelection(): boolean {
+    for (const view of this.mountedViews) {
+      if (view.openGroupEditorForSelection()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   getTaskFilePath(taskId: string): string {
     const extPath = this.engine?.state.tasks[taskId]?.externalPath;
     if (extPath) {

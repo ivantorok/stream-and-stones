@@ -715,8 +715,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+.sns-selection-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .sns-agenda-mode-hint {
@@ -726,6 +734,58 @@
 
 .sns-slot-card.is-arrange-mode {
   padding-left: 4px;
+}
+
+.sns-slot-card.is-marked {
+  border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 10%, var(--background-primary));
+}
+
+.sns-root button.sns-mark-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  margin-right: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sns-root button.sns-mark-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+  background-color: var(--background-modifier-hover);
+}
+
+.sns-root button.sns-mark-btn.is-marked {
+  color: var(--interactive-accent);
+}
+
+body.is-mobile .sns-root button.sns-mark-btn {
+  width: 38px;
+  min-width: 38px;
+  height: 38px;
+  font-size: 17px;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .sns-root button.sns-mark-btn {
+    width: 38px;
+    min-width: 38px;
+    height: 38px;
+    font-size: 17px;
+  }
 }
 
 .sns-root .sns-drag-handle,
@@ -804,6 +864,18 @@ body.is-mobile .sns-root button.sns-drag-handle {
 
 .sns-slot-card.is-drop-after {
   box-shadow: inset 0 -3px 0 0 var(--interactive-accent);
+}
+
+.sns-slot-card.is-drop-into {
+  border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 16%, var(--background-primary));
+  box-shadow: inset 0 0 0 2px var(--interactive-accent);
+}
+
+.sns-sub-agenda-bar button.is-drop-elevate {
+  color: var(--text-normal);
+  background: color-mix(in srgb, var(--interactive-accent) 22%, var(--background-secondary));
+  box-shadow: inset 0 0 0 1.5px var(--interactive-accent);
 }
 
 .sns-slot-card.swipe-right-active {

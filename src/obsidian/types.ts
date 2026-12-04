@@ -191,7 +191,14 @@ export interface DomElement {
   blur?(): void;
   setSelectionRange?(start: number, end: number): void;
   contains?(other: DomElement | null): boolean;
-  getBoundingClientRect?(): { readonly top: number; readonly bottom: number; readonly height: number };
+  getBoundingClientRect?(): {
+    readonly top: number;
+    readonly bottom: number;
+    readonly height: number;
+    readonly left?: number;
+    readonly right?: number;
+    readonly width?: number;
+  };
   scrollIntoView?(options?: { block?: 'nearest' | 'center' | 'start' | 'end' }): void;
   setPointerCapture?(pointerId: number): void;
   releasePointerCapture?(pointerId: number): void;

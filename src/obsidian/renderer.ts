@@ -7,6 +7,7 @@ import {
   findLaterSearchMatches,
   findTimelineSearchMatches,
   formatDuration,
+  getDirectLinkedTaskIds,
   mergeKeybindings,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
@@ -51,6 +52,7 @@ import { handleRendererKeyDown } from './views/keyboard.js';
 import {
   refreshKeyhintsInPlace,
   renderFooter,
+  renderGroupTasksBar,
   renderHeader,
   renderHelpOverlay,
   renderLaterDrawer,
@@ -117,12 +119,15 @@ export class StreamAndStonesViewRenderer {
   private laterSelectedIndex = 0;
   private helpOpen = false;
   private appendOpen = false;
+  private groupOpen = false;
   private searchOpen = false;
   private dumpDraft = '';
   private dumpNormalMode = false;
   private appendDraft = '';
   private appendPlacement: QuickAddPlacement = { target: 'triage-next' };
   private appendPlaceholder = 'Add next in Triage…';
+  private groupDraft = '';
+  private groupChildTaskIds: readonly string[] = [];
   private searchDraft = '';
   private searchQuery = '';
   private anchoringTaskId: string | null = null;
@@ -253,6 +258,12 @@ export class StreamAndStonesViewRenderer {
       set appendOpen(v) {
         self.appendOpen = v;
       },
+      get groupOpen() {
+        return self.groupOpen;
+      },
+      set groupOpen(v) {
+        self.groupOpen = v;
+      },
       get searchOpen() {
         return self.searchOpen;
       },
@@ -288,6 +299,18 @@ export class StreamAndStonesViewRenderer {
       },
       set appendPlaceholder(v) {
         self.appendPlaceholder = v;
+      },
+      get groupDraft() {
+        return self.groupDraft;
+      },
+      set groupDraft(v) {
+        self.groupDraft = v;
+      },
+      get groupChildTaskIds() {
+        return self.groupChildTaskIds;
+      },
+      set groupChildTaskIds(v) {
+        self.groupChildTaskIds = v;
       },
       get searchDraft() {
         return self.searchDraft;
@@ -389,6 +412,7 @@ export class StreamAndStonesViewRenderer {
       openGhostEditor: (slot) => self.openGhostEditor(slot),
       openSearchEditor: () => self.openSearchEditor(),
       openAppendEditor: (snap) => self.openAppendEditor(snap),
+      openGroupEditor: (childIds, snap) => self.openGroupEditor(childIds, snap),
       openSubAgenda: (taskId) => self.openSubAgenda(taskId),
       closeSubAgenda: () => self.closeSubAgenda(),
       jumpToSubAgendaDepth: (depth) => self.jumpToSubAgendaDepth(depth),
@@ -507,6 +531,25 @@ export class StreamAndStonesViewRenderer {
     return slot && slot.kind === 'task' ? slot.task.id : null;
   }
 
+  openGroupEditorForSelection(): boolean {
+    const snapshot = this.viewModel.getSnapshot();
+    if (snapshot.phase !== 'agenda') {
+      return false;
+    }
+    const selectedId = this.getSelectedTaskId();
+    const batch =
+      snapshot.selectedTaskIds.length > 0
+        ? snapshot.selectedTaskIds
+        : selectedId
+          ? [selectedId]
+          : [];
+    if (batch.length === 0) {
+      return false;
+    }
+    this.openGroupEditor(batch, snapshot);
+    return true;
+  }
+
   private switchToPhase(phase: WorkflowPhase): void {
     this.laterDrawerOpen = false;
     this.searchQuery = '';
@@ -556,6 +599,7 @@ export class StreamAndStonesViewRenderer {
   private hasOpenInlineEditor(): boolean {
     return Boolean(
       this.appendOpen ||
+        this.groupOpen ||
         this.searchOpen ||
         this.anchoringTaskId ||
         this.renamingTaskId ||
@@ -626,6 +670,9 @@ export class StreamAndStonesViewRenderer {
     this.ghostDraft = '';
     this.appendOpen = false;
     this.appendDraft = '';
+    this.groupOpen = false;
+    this.groupDraft = '';
+    this.groupChildTaskIds = [];
     this.searchOpen = false;
     this.searchDraft = '';
     this.dom.activeInlineInputEl = null;
@@ -839,7 +886,17 @@ export class StreamAndStonesViewRenderer {
     };
     const liveSlot = resolveFreshSlot();
     const isDone = liveSlot.task.status === 'done';
+    const liveSnap = this.viewModel.getSnapshot();
     const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(liveSlot.task.id);
+    const inSubAgenda = Boolean(liveSnap.activeSubAgendaParentId);
+    const directSubtasks = getDirectLinkedTaskIds(
+      liveSlot.task,
+      Object.values(this.viewModel.engine.state.tasks),
+      { includeDone: true },
+    );
+    const groupBatch = liveSnap.selectedTaskIds.includes(liveSlot.task.id)
+      ? liveSnap.selectedTaskIds
+      : [liveSlot.task.id];
     const actions: TaskMenuAction[] = [
       {
         id: 'toggle-done',
@@ -885,6 +942,62 @@ export class StreamAndStonesViewRenderer {
           this.openSubAgenda(liveSlot.task.id);
         },
       },
+      {
+        id: 'group-into-sub-agenda',
+        label:
+          groupBatch.length > 1
+            ? `Group ${groupBatch.length} marked tasks into sub-agenda…`
+            : 'Group into sub-agenda…',
+        icon: 'folder-plus',
+        action: () => {
+          this.openGroupEditor(groupBatch, this.viewModel.getSnapshot());
+        },
+      },
+      ...(inSubAgenda
+        ? [
+            {
+              id: 'elevate-up',
+              label:
+                groupBatch.length > 1
+                  ? `Elevate ${groupBatch.length} marked tasks up one level`
+                  : 'Elevate up one level',
+              icon: 'arrow-up-left',
+              action: () => {
+                this.clearInlineEditors();
+                this.pendingFocusTarget = 'root';
+                this.runAsync(() => this.viewModel.elevateTasksUpOneLevel(groupBatch));
+              },
+            },
+            {
+              id: 'elevate-root-top',
+              label:
+                groupBatch.length > 1
+                  ? `Elevate ${groupBatch.length} marked tasks to top of root Agenda`
+                  : 'Elevate to top of root Agenda',
+              icon: 'arrow-up-to-line',
+              action: () => {
+                this.clearInlineEditors();
+                this.pendingFocusTarget = 'root';
+                this.runAsync(() => this.viewModel.elevateTasksToRootTop(groupBatch));
+              },
+            },
+          ]
+        : []),
+      ...(directSubtasks.length > 0
+        ? [
+            {
+              id: 'ungroup-subtasks',
+              label: `Ungroup ${directSubtasks.length} subtask${directSubtasks.length === 1 ? '' : 's'} out`,
+              icon: 'folder-open',
+              action: () => {
+                this.clearInlineEditors();
+                this.selectedSlotKey = `task:${liveSlot.task.id}`;
+                this.pendingFocusTarget = 'root';
+                this.runAsync(() => this.viewModel.ungroupParentTask(liveSlot.task.id));
+              },
+            },
+          ]
+        : []),
       {
         id: 'quick-add',
         label: 'Add task below…',
@@ -1071,6 +1184,23 @@ export class StreamAndStonesViewRenderer {
     this.render(snapshot);
   }
 
+  private openGroupEditor(
+    childTaskIds: readonly string[],
+    snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot(),
+  ): void {
+    const valid = childTaskIds.filter((id) => Boolean(this.viewModel.engine.state.tasks[id]));
+    if (valid.length === 0) {
+      return;
+    }
+    this.clearInlineEditors();
+    this.laterDrawerOpen = false;
+    this.groupChildTaskIds = valid;
+    this.groupDraft = '';
+    this.groupOpen = true;
+    this.pendingFocusTarget = 'group';
+    this.render(snapshot);
+  }
+
   private render(snapshot: ObsidianViewSnapshot, forceRebuild = false): void {
     if (this.disposed) {
       return;
@@ -1092,12 +1222,14 @@ export class StreamAndStonesViewRenderer {
       snapshot.phase === this.dom.lastRenderedPhase &&
       snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId &&
       this.laterDrawerOpen === this.dom.lastRenderedLaterOpen;
+    const selectedTaskIdsKey = snapshot.selectedTaskIds.join('\0');
     const sameChrome =
       !forceRebuild &&
       sameScrollContext &&
       this.helpOpen === this.dom.lastRenderedHelpOpen &&
       snapshot.arrangeMode === this.dom.lastRenderedArrangeMode &&
       snapshot.hideDone === this.dom.lastRenderedHideDone &&
+      selectedTaskIdsKey === this.dom.lastRenderedSelectedTaskIdsKey &&
       arePendingTriagePromptsEqual(
         this.dom.lastRenderedPendingTriagePrompt,
         snapshot.pendingTriagePrompt,
@@ -1263,10 +1395,13 @@ export class StreamAndStonesViewRenderer {
     if (
       this.dom.lastRenderedPhase !== null &&
       this.dom.lastRenderedPhase !== snapshot.phase &&
-      this.appendOpen
+      (this.appendOpen || this.groupOpen)
     ) {
       this.appendOpen = false;
       this.appendDraft = '';
+      this.groupOpen = false;
+      this.groupDraft = '';
+      this.groupChildTaskIds = [];
     }
     if (this.anchoringTaskId) {
       const exists =
@@ -1344,6 +1479,13 @@ export class StreamAndStonesViewRenderer {
       shell.appendChild(bar);
     }
 
+    if (this.groupOpen && snapshot.phase === 'agenda' && !this.laterDrawerOpen) {
+      const { bar, input } = renderGroupTasksBar(this.host);
+      this.dom.activeInlineInputEl = input;
+      focusTargets.set('group', input);
+      shell.appendChild(bar);
+    }
+
     if (this.searchOpen && (snapshot.phase !== 'dump' || this.laterDrawerOpen)) {
       const { bar, input } = renderSearchBar(this.host);
       this.dom.activeInlineInputEl = input;
@@ -1392,6 +1534,7 @@ export class StreamAndStonesViewRenderer {
     this.dom.lastRenderedHelpOpen = this.helpOpen;
     this.dom.lastRenderedArrangeMode = snapshot.arrangeMode;
     this.dom.lastRenderedHideDone = snapshot.hideDone;
+    this.dom.lastRenderedSelectedTaskIdsKey = selectedTaskIdsKey;
     this.dom.lastRenderedPendingTriagePrompt = snapshot.pendingTriagePrompt;
     this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
     this.dom.lastRenderedStatusTone = snapshot.statusTone;

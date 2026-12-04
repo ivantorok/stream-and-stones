@@ -22,6 +22,7 @@ export type ControlActionId =
   | 'agenda.clearDone'
   | 'agenda.toggleHideDone'
   | 'agenda.toggleArrangeMode'
+  | 'agenda.toggleSelect'
   | 'agenda.remove'
   | 'agenda.loadFile'
   | 'triage.loadFile'
@@ -47,6 +48,9 @@ export type ControlActionId =
   | 'task.openEdit'
   | 'task.openSubAgenda'
   | 'subAgenda.back'
+  | 'task.group'
+  | 'task.elevate'
+  | 'task.elevateToRoot'
   | 'task.inspect'
   | 'ghost.materialize';
 
@@ -73,6 +77,7 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
   'agenda.clearDone': ['X'],
   'agenda.toggleHideDone': ['H'],
   'agenda.toggleArrangeMode': ['M'],
+  'agenda.toggleSelect': ['v'],
   'agenda.remove': ['D', 'Delete'],
   'agenda.loadFile': ['f'],
   'triage.loadFile': ['F'],
@@ -98,6 +103,9 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
   'task.openEdit': ['o', 'Enter'],
   'task.openSubAgenda': ['O', '>'],
   'subAgenda.back': ['<', 'Backspace'],
+  'task.group': ['p'],
+  'task.elevate': ['U'],
+  'task.elevateToRoot': ['T'],
   'task.inspect': ['i'],
   'ghost.materialize': ['m', 'Enter'],
 };
@@ -136,6 +144,8 @@ export type MobileAgendaSwipeAction =
   | 'defer'
   | 'toggle-stone'
   | 'open-sub-agenda'
+  | 'group'
+  | 'elevate'
   | 'menu'
   | 'quick-add'
   | 'none';
@@ -146,6 +156,8 @@ export type MobileAgendaLongPressAction =
   | 'toggle-stone'
   | 'rename'
   | 'open-sub-agenda'
+  | 'group'
+  | 'elevate'
   | 'quick-add'
   | 'none';
 
@@ -615,6 +627,8 @@ export function sanitizeMobileGestures(
       'defer',
       'toggle-stone',
       'open-sub-agenda',
+      'group',
+      'elevate',
       'menu',
       'quick-add',
       'none',
@@ -627,6 +641,8 @@ export function sanitizeMobileGestures(
       'defer',
       'toggle-stone',
       'open-sub-agenda',
+      'group',
+      'elevate',
       'menu',
       'quick-add',
       'none',
@@ -639,6 +655,8 @@ export function sanitizeMobileGestures(
       'toggle-stone',
       'rename',
       'open-sub-agenda',
+      'group',
+      'elevate',
       'quick-add',
       'none',
     ])

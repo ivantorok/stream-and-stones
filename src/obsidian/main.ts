@@ -588,6 +588,8 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .addOption('defer', 'Defer to Later')
           .addOption('toggle-stone', 'Anchor / Unanchor Stone')
           .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('group', 'Group into sub-agenda…')
+          .addOption('elevate', 'Elevate up / Ungroup subtasks')
           .addOption('quick-add', 'Quick-add task below')
           .addOption('menu', 'Open Local Menu')
           .addOption('none', 'Disabled')
@@ -612,6 +614,8 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .addOption('defer', 'Defer to Later')
           .addOption('toggle-stone', 'Anchor / Unanchor Stone')
           .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('group', 'Group into sub-agenda…')
+          .addOption('elevate', 'Elevate up / Ungroup subtasks')
           .addOption('quick-add', 'Quick-add task below')
           .addOption('menu', 'Open Local Menu')
           .addOption('none', 'Disabled')
@@ -636,6 +640,8 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .addOption('toggle-stone', 'Anchor / Unanchor Stone')
           .addOption('rename', 'Rename task')
           .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('group', 'Group into sub-agenda…')
+          .addOption('elevate', 'Elevate up / Ungroup subtasks')
           .addOption('quick-add', 'Quick-add task below')
           .addOption('none', 'Disabled')
           .setValue(this.controller.settings.mobile.agendaLongPressAction)
@@ -671,7 +677,11 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       ['task.done', 'Mark task done / Reopen'],
       ['agenda.clearDone', 'Clear completed tasks from Agenda'],
       ['agenda.toggleHideDone', 'Hide / show completed tasks in Agenda'],
-      ['agenda.toggleArrangeMode', 'Toggle Arrange (drag-and-drop) mode in Agenda'],
+      ['agenda.toggleArrangeMode', 'Toggle Arrange (drag-and-drop & grouping) mode in Agenda'],
+      ['agenda.toggleSelect', 'Mark / unmark task for batch grouping or elevating'],
+      ['task.group', 'Group selected task(s) into sub-agenda'],
+      ['task.elevate', 'Elevate selected task(s) up one level (or ungroup subtasks at root)'],
+      ['task.elevateToRoot', 'Elevate selected task(s) to top of root Agenda'],
       ['agenda.remove', 'Remove task from Agenda'],
       ['task.toggleStone', 'Toggle Stone at current position'],
       ['task.setStoneTime', 'Set / reschedule Stone time'],
@@ -905,6 +915,69 @@ export default class StreamAndStonesPlugin extends Plugin {
             ? `Cleared ${cleared} completed task(s) from Agenda.`
             : 'No completed tasks in Agenda to clear.',
         );
+      },
+    });
+
+    this.addCommand({
+      id: 'group-selected-into-sub-agenda',
+      name: 'Group selected task(s) into sub-agenda…',
+      callback: async () => {
+        await this.activateView();
+        if (!this.controller.openGroupEditorForSelection()) {
+          new Notice('Select or mark a task in Agenda first to group it.');
+        }
+      },
+    });
+
+    this.addCommand({
+      id: 'elevate-selected-up',
+      name: 'Elevate selected task(s) up one level from sub-agenda (or ungroup at root)',
+      callback: async () => {
+        const snap = this.controller.viewModel.getSnapshot();
+        const selectedId = this.controller.getSelectedTaskId();
+        if (snap.activeSubAgendaParentId) {
+          const batch =
+            snap.selectedTaskIds.length > 0
+              ? snap.selectedTaskIds
+              : selectedId
+                ? [selectedId]
+                : [];
+          if (batch.length === 0) {
+            new Notice('Select or mark a subtask first.');
+            return;
+          }
+          await this.controller.viewModel.elevateTasksUpOneLevel(batch);
+          return;
+        }
+        if (!selectedId) {
+          new Notice('Select a parent task in Agenda to ungroup its subtasks.');
+          return;
+        }
+        await this.controller.viewModel.ungroupParentTask(selectedId);
+      },
+    });
+
+    this.addCommand({
+      id: 'elevate-selected-to-root-top',
+      name: 'Elevate selected task(s) to top of root Agenda',
+      callback: async () => {
+        const snap = this.controller.viewModel.getSnapshot();
+        if (!snap.activeSubAgendaParentId) {
+          new Notice('Already at root Agenda.');
+          return;
+        }
+        const selectedId = this.controller.getSelectedTaskId();
+        const batch =
+          snap.selectedTaskIds.length > 0
+            ? snap.selectedTaskIds
+            : selectedId
+              ? [selectedId]
+              : [];
+        if (batch.length === 0) {
+          new Notice('Select or mark a subtask first.');
+          return;
+        }
+        await this.controller.viewModel.elevateTasksToRootTop(batch);
       },
     });
 

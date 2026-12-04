@@ -74,14 +74,18 @@ describe('Custom UI/UX control & workspace settings (Core, TUI, Obsidian Desktop
     });
   });
 
-  it('registers exactly 46 control action IDs with 100% keybinding map parity', () => {
-    expect(ALL_CONTROL_ACTION_IDS).toHaveLength(46);
-    expect(Object.keys(DEFAULT_KEYBINDINGS)).toHaveLength(46);
+  it('registers exactly 50 control action IDs with 100% keybinding map parity', () => {
+    expect(ALL_CONTROL_ACTION_IDS).toHaveLength(50);
+    expect(Object.keys(DEFAULT_KEYBINDINGS)).toHaveLength(50);
     expect(ALL_CONTROL_ACTION_IDS).toEqual(Object.keys(DEFAULT_KEYBINDINGS));
     expect(ALL_CONTROL_ACTION_IDS).toContain('agenda.loadFile');
     expect(ALL_CONTROL_ACTION_IDS).toContain('triage.loadFile');
     expect(ALL_CONTROL_ACTION_IDS).toContain('agenda.clearDone');
     expect(ALL_CONTROL_ACTION_IDS).toContain('agenda.remove');
+    expect(ALL_CONTROL_ACTION_IDS).toContain('agenda.toggleSelect');
+    expect(ALL_CONTROL_ACTION_IDS).toContain('task.group');
+    expect(ALL_CONTROL_ACTION_IDS).toContain('task.elevate');
+    expect(ALL_CONTROL_ACTION_IDS).toContain('task.elevateToRoot');
   });
 
   it('sanitizes folders, locale/timezone placeholders, mouse controls, and mobile gestures with bounds clamping', () => {

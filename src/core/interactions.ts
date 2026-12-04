@@ -1,6 +1,9 @@
+import { fuzzyScore } from './fuzzy.js';
+import { buildTaskLinkIndex, toTaskMap, wouldCreateTaskCycle } from './graph.js';
 import { t, type Translator } from './i18n.js';
 import { getDirectLinkedTaskIds } from './list-file.js';
 import type { EngineState, QuickAddPlacement, WorkflowPhase } from './state.js';
+import { isExternalTask, type TaskNode } from './types.js';
 
 /**
  * Canonical phase order for Tab / Shift+Tab cycling across TUI and Obsidian.
@@ -735,6 +738,166 @@ export function computeSubAgendaLiquidDropSteps(
     return 0;
   }
   return targetIdx - currentIdx;
+}
+
+export type ArrangeCardDropZone = 'before' | 'into' | 'after';
+
+/**
+ * Classifies a pointer `clientY` over a card bounding box in Arrange mode:
+ * - When `allowGroupInto` is true, the top/bottom 25% edges (capped at 16px) reorder before/after,
+ *   while the middle zone targets grouping the dragged task(s) into that card's sub-agenda.
+ * - When `allowGroupInto` is false (e.g. Ghost slot, external note, or cycle), falls back to 50/50 reorder.
+ */
+export function computeArrangeCardDropZone(
+  clientY: number,
+  rectTop: number,
+  rectHeight: number,
+  allowGroupInto: boolean,
+): ArrangeCardDropZone {
+  if (!Number.isFinite(rectHeight) || rectHeight <= 0) {
+    return 'before';
+  }
+  if (!allowGroupInto) {
+    return clientY < rectTop + rectHeight / 2 ? 'before' : 'after';
+  }
+  const edgeZone = Math.min(16, rectHeight * 0.25);
+  if (clientY < rectTop + edgeZone) {
+    return 'before';
+  }
+  if (clientY > rectTop + rectHeight - edgeZone) {
+    return 'after';
+  }
+  return 'into';
+}
+
+export interface GroupParentCandidate {
+  readonly task: TaskNode;
+  readonly score: number;
+  readonly inCurrentAgenda: boolean;
+  readonly inAgenda: boolean;
+  readonly inTriage: boolean;
+  readonly inLater: boolean;
+}
+
+/**
+ * Returns valid existing parent task candidates for grouping `childTaskIds` into a sub-agenda:
+ * - Excludes all `childTaskIds`, `sourceParentId`, read-only external notes, and any candidate
+ *   that would introduce a cycle.
+ * - Prioritizes sibling tasks in the current visible Agenda/sub-agenda first, then workspace tasks.
+ */
+export function findGroupParentCandidates(
+  state: EngineState,
+  childTaskIds: readonly string[],
+  query: string,
+  options?: { readonly sourceParentId?: string | null; readonly limit?: number },
+): GroupParentCandidate[] {
+  const q = query.trim().toLowerCase();
+  const limit = options?.limit ?? 20;
+  const sourceParentId = options?.sourceParentId ?? null;
+  const allTasks = Object.values(state.tasks);
+  const taskMap = toTaskMap(allTasks);
+  const linkIndex = buildTaskLinkIndex(taskMap);
+
+  const validChildIds = childTaskIds.filter((id) => taskMap.has(id));
+  const excluded = new Set<string>(validChildIds);
+  if (sourceParentId) {
+    excluded.add(sourceParentId);
+  }
+
+  const nowSet = new Set(state.nowOrder);
+  const triageSet = new Set(state.triageQueue);
+  const laterSet = new Set(state.laterOrder);
+
+  let currentOrder: readonly string[];
+  if (sourceParentId) {
+    const sourceParent = state.tasks[sourceParentId];
+    currentOrder = sourceParent
+      ? getDirectLinkedTaskIds(sourceParent, allTasks, { includeDone: true })
+      : [];
+  } else {
+    currentOrder = state.nowOrder;
+  }
+  const currentPosMap = new Map<string, number>();
+  for (let i = 0; i < currentOrder.length; i++) {
+    currentPosMap.set(currentOrder[i]!, i);
+  }
+
+  const results: Array<GroupParentCandidate & { readonly currentPos: number }> = [];
+
+  for (const task of allTasks) {
+    if (excluded.has(task.id) || isExternalTask(task)) {
+      continue;
+    }
+    let createsCycle = false;
+    for (const childId of validChildIds) {
+      if (wouldCreateTaskCycle(task.id, childId, taskMap, linkIndex)) {
+        createsCycle = true;
+        break;
+      }
+    }
+    if (createsCycle) {
+      continue;
+    }
+
+    const currentPos = currentPosMap.get(task.id) ?? Number.MAX_SAFE_INTEGER;
+    const inCurrentAgenda = currentPos !== Number.MAX_SAFE_INTEGER;
+
+    if (!q) {
+      results.push({
+        task,
+        score: inCurrentAgenda ? 100 : 0,
+        inCurrentAgenda,
+        inAgenda: nowSet.has(task.id),
+        inTriage: triageSet.has(task.id),
+        inLater: laterSet.has(task.id),
+        currentPos,
+      });
+      continue;
+    }
+
+    const titleScore = fuzzyScore(task.title, q);
+    const idScore = fuzzyScore(task.id, q);
+    if (titleScore.matches || idScore.matches) {
+      const base = Math.max(titleScore.score * 1.2, idScore.score);
+      const localBoost = inCurrentAgenda ? 120 : 0;
+      results.push({
+        task,
+        score: Math.round(base + localBoost),
+        inCurrentAgenda,
+        inAgenda: nowSet.has(task.id),
+        inTriage: triageSet.has(task.id),
+        inLater: laterSet.has(task.id),
+        currentPos,
+      });
+    }
+  }
+
+  results.sort((a, b) => {
+    if (!q) {
+      if (a.inCurrentAgenda !== b.inCurrentAgenda) {
+        return a.inCurrentAgenda ? -1 : 1;
+      }
+      if (a.task.status !== b.task.status) {
+        return a.task.status === 'todo' ? -1 : 1;
+      }
+      if (a.inCurrentAgenda && b.inCurrentAgenda && a.currentPos !== b.currentPos) {
+        return a.currentPos - b.currentPos;
+      }
+      return a.task.title.localeCompare(b.task.title);
+    }
+    if (b.score !== a.score) {
+      return b.score - a.score;
+    }
+    if (a.inCurrentAgenda !== b.inCurrentAgenda) {
+      return a.inCurrentAgenda ? -1 : 1;
+    }
+    if (a.task.status !== b.task.status) {
+      return a.task.status === 'todo' ? -1 : 1;
+    }
+    return a.task.title.localeCompare(b.task.title);
+  });
+
+  return results.slice(0, limit).map(({ currentPos: _pos, ...rest }) => rest);
 }
 
 /**

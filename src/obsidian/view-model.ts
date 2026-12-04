@@ -13,14 +13,17 @@ import {
   parseDueInput,
   parseTimestampInTimeZone,
   t,
+  type ElevateTasksResult,
   type EngineState,
   type GhostSlot,
+  type GroupTasksResult,
   type QuickAddPlacement,
   type SingleLayerLinkResult,
   type TaskNode,
   type TaskStatus,
   type TimeFormatOptions,
   type TimeZoneId,
+  type UngroupParentResult,
   type WorkflowPhase,
 } from '../core/index.js';
 import type { PersistentEngine } from '../adapters/persistent-engine.js';
@@ -85,6 +88,7 @@ export interface ObsidianViewSnapshot {
   readonly hideDone: boolean;
   readonly hiddenDoneCount: number;
   readonly arrangeMode: boolean;
+  readonly selectedTaskIds: readonly string[];
 }
 
 export type ObsidianSnapshotListener = (snapshot: ObsidianViewSnapshot) => void;
@@ -123,6 +127,7 @@ export class ObsidianViewModel {
   private pendingTriagePrompt: PendingTriagePrompt | null = null;
   private hideDone = false;
   private arrangeMode = false;
+  private selectedTaskIds: string[] = [];
   private lastEmittedMinuteMs: number | null = null;
   private lastEmittedState: EngineState | null = null;
   private lastEmittedTimeZone: TimeZoneId | null = null;
@@ -154,6 +159,7 @@ export class ObsidianViewModel {
     readonly pendingTriagePrompt: PendingTriagePrompt | null;
     readonly hideDone: boolean;
     readonly arrangeMode: boolean;
+    readonly selectedTaskIdsKey: string;
     readonly snapshot: ObsidianViewSnapshot;
   } | null = null;
 
@@ -257,6 +263,7 @@ export class ObsidianViewModel {
     }
     this.pendingTriagePrompt = null;
     this.triageBaselineNowIds = null;
+    this.selectedTaskIds = [];
     if (this.engine.state.phase !== 'agenda') {
       await this.engine.setPhase('agenda');
     }
@@ -270,6 +277,7 @@ export class ObsidianViewModel {
       return false;
     }
     this.subAgendaStack = this.subAgendaStack.slice(0, -1);
+    this.selectedTaskIds = [];
     const parentId = this.activeSubAgendaParentId;
     const target = parentId
       ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
@@ -286,6 +294,7 @@ export class ObsidianViewModel {
       return;
     }
     this.subAgendaStack = this.subAgendaStack.slice(0, clamped);
+    this.selectedTaskIds = [];
     const parentId = this.activeSubAgendaParentId;
     const target = parentId
       ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
@@ -313,6 +322,7 @@ export class ObsidianViewModel {
     const minuteMs = now.getTime();
     const canUndo = this.engine.canUndo;
     const canRedo = this.engine.canRedo;
+    const selectedTaskIdsKey = this.selectedTaskIds.join('\0');
 
     const cached = this.cachedSnapshot;
     if (
@@ -328,7 +338,8 @@ export class ObsidianViewModel {
       cached.statusTone === this.statusTone &&
       cached.pendingTriagePrompt === this.pendingTriagePrompt &&
       cached.hideDone === this.hideDone &&
-      cached.arrangeMode === this.arrangeMode
+      cached.arrangeMode === this.arrangeMode &&
+      cached.selectedTaskIdsKey === selectedTaskIdsKey
     ) {
       return cached.snapshot;
     }
@@ -420,6 +431,21 @@ export class ObsidianViewModel {
       ? derived.timeline.filter((s) => !(s.kind === 'task' && s.task.status === 'done'))
       : derived.timeline;
 
+    if (this.selectedTaskIds.length > 0) {
+      const visibleIds = new Set<string>();
+      for (const s of visibleTimeline) {
+        if (s.kind === 'task') {
+          visibleIds.add(s.task.id);
+        }
+      }
+      const pruned = this.selectedTaskIds.filter((id) => visibleIds.has(id));
+      if (pruned.length !== this.selectedTaskIds.length) {
+        this.selectedTaskIds = pruned;
+      }
+    }
+    const effectiveSelectedIds = [...this.selectedTaskIds];
+    const effectiveSelectedKey = effectiveSelectedIds.join('\0');
+
     const snapshot: ObsidianViewSnapshot = {
       phase: state.phase,
       now: derived.now,
@@ -440,6 +466,7 @@ export class ObsidianViewModel {
       hideDone: this.hideDone,
       hiddenDoneCount,
       arrangeMode: this.arrangeMode,
+      selectedTaskIds: effectiveSelectedIds,
     };
 
     this.cachedSnapshot = {
@@ -455,6 +482,7 @@ export class ObsidianViewModel {
       pendingTriagePrompt: this.pendingTriagePrompt,
       hideDone: this.hideDone,
       arrangeMode: this.arrangeMode,
+      selectedTaskIdsKey: effectiveSelectedKey,
       snapshot,
     };
 
@@ -559,6 +587,7 @@ export class ObsidianViewModel {
     if (phase !== 'agenda') {
       this.subAgendaStack = [];
       this.arrangeMode = false;
+      this.selectedTaskIds = [];
     }
     if (phase === 'triage') {
       this.initTriageTracking();
@@ -1066,7 +1095,7 @@ export class ObsidianViewModel {
     this.arrangeMode = !this.arrangeMode;
     this.setTransientStatus(
       this.arrangeMode
-        ? 'Arrange mode: drag ≡ on left to reorder, scroll on right.'
+        ? 'Arrange mode: drag ≡ to reorder or onto a card to group · tap ○ to mark · scroll on right.'
         : 'Scroll mode restored.',
     );
     this.emit();
@@ -1079,6 +1108,258 @@ export class ObsidianViewModel {
     }
     this.arrangeMode = enabled;
     this.emit();
+  }
+
+  toggleTaskSelection(taskId: string): boolean {
+    if (!this.engine.state.tasks[taskId]) {
+      return false;
+    }
+    const idx = this.selectedTaskIds.indexOf(taskId);
+    let nowSelected: boolean;
+    if (idx !== -1) {
+      this.selectedTaskIds = this.selectedTaskIds.filter((id) => id !== taskId);
+      nowSelected = false;
+    } else {
+      this.selectedTaskIds = [...this.selectedTaskIds, taskId];
+      nowSelected = true;
+    }
+    const count = this.selectedTaskIds.length;
+    this.setStatus(
+      count === 0
+        ? 'Marked selection cleared.'
+        : `${count} task(s) marked (press p to group${this.activeSubAgendaParentId ? ', U to elevate, T for root top' : ''}).`,
+    );
+    this.emit();
+    return nowSelected;
+  }
+
+  clearTaskSelection(): void {
+    if (this.selectedTaskIds.length === 0) {
+      return;
+    }
+    const cleared = this.selectedTaskIds.length;
+    this.selectedTaskIds = [];
+    this.setStatus(`Cleared ${cleared} marked task(s).`);
+    this.emit();
+  }
+
+  async groupTasksIntoParent(
+    childTaskIds: readonly string[],
+    targetParentId: string,
+  ): Promise<GroupTasksResult | null> {
+    try {
+      const targetTitle = this.engine.state.tasks[targetParentId]?.title ?? targetParentId;
+      let emitted = false;
+      const result = await this.engine.groupTasksIntoParent(
+        childTaskIds,
+        targetParentId,
+        { sourceParentId: this.activeSubAgendaParentId },
+        (res) => {
+          emitted = true;
+          this.selectedTaskIds = [];
+          this.setStatus(
+            res.groupedTaskIds.length > 0
+              ? `Grouped ${res.groupedTaskIds.length} task(s) into "${targetTitle}".`
+              : `No tasks grouped into "${targetTitle}".`,
+          );
+          this.emit();
+        },
+      );
+      if (!emitted) {
+        this.selectedTaskIds = [];
+        this.setStatus(
+          result.groupedTaskIds.length > 0
+            ? `Grouped ${result.groupedTaskIds.length} task(s) into "${targetTitle}".`
+            : `No tasks grouped into "${targetTitle}".`,
+        );
+        this.emit();
+      }
+      return result;
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+      this.emit();
+      return null;
+    }
+  }
+
+  async groupTasksIntoNewParent(
+    childTaskIds: readonly string[],
+    rawParentTitle: string,
+  ): Promise<GroupTasksResult | null> {
+    try {
+      const title = rawParentTitle.trim();
+      let emitted = false;
+      const result = await this.engine.groupTasksIntoNewParent(
+        childTaskIds,
+        title,
+        {
+          sourceParentId: this.activeSubAgendaParentId,
+          timestamp: this.nowFn(),
+        },
+        (res) => {
+          emitted = true;
+          this.selectedTaskIds = [];
+          this.setStatus(
+            `Grouped ${res.groupedTaskIds.length} task(s) into new sub-agenda "${title}".`,
+          );
+          this.emit();
+        },
+      );
+      if (!emitted) {
+        this.selectedTaskIds = [];
+        this.setStatus(
+          `Grouped ${result.groupedTaskIds.length} task(s) into new sub-agenda "${title}".`,
+        );
+        this.emit();
+      }
+      return result;
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+      this.emit();
+      return null;
+    }
+  }
+
+  async elevateTasksUpOneLevel(
+    taskIds: readonly string[],
+  ): Promise<ElevateTasksResult | null> {
+    const subParentId = this.activeSubAgendaParentId;
+    if (!subParentId) {
+      this.setTransientStatus('Already at root Agenda.');
+      return null;
+    }
+    return this.elevateTasksToSubAgendaDepth(taskIds, this.subAgendaStack.length - 1);
+  }
+
+  async elevateTasksToSubAgendaDepth(
+    taskIds: readonly string[],
+    targetDepth: number,
+  ): Promise<ElevateTasksResult | null> {
+    this.pruneSubAgendaStack();
+    const subParentId = this.activeSubAgendaParentId;
+    if (!subParentId) {
+      this.setTransientStatus('Already at root Agenda.');
+      return null;
+    }
+    const clampedDepth = Math.max(0, Math.min(this.subAgendaStack.length - 1, Math.floor(targetDepth)));
+    const targetParentId = clampedDepth > 0 ? this.subAgendaStack[clampedDepth - 1]! : null;
+    const anchorInTarget = this.subAgendaStack[clampedDepth] ?? subParentId;
+    const destination = targetParentId
+      ? ({ target: 'parent', targetParentId, afterTaskId: anchorInTarget } as const)
+      : ({ target: 'root', placement: 'after-parent', anchorTaskId: anchorInTarget } as const);
+    const targetLabel = targetParentId
+      ? `"${this.engine.state.tasks[targetParentId]?.title ?? targetParentId}"`
+      : 'root Agenda';
+
+    try {
+      let emitted = false;
+      const result = await this.engine.elevateTasksFromSubAgenda(
+        taskIds,
+        subParentId,
+        destination,
+        (res) => {
+          emitted = true;
+          this.selectedTaskIds = [];
+          this.setStatus(
+            res.elevatedTaskIds.length > 0
+              ? `Elevated ${res.elevatedTaskIds.length} task(s) to ${targetLabel}.`
+              : 'No subtasks elevated.',
+          );
+          this.emit();
+        },
+      );
+      if (!emitted) {
+        this.selectedTaskIds = [];
+        this.setStatus(
+          result.elevatedTaskIds.length > 0
+            ? `Elevated ${result.elevatedTaskIds.length} task(s) to ${targetLabel}.`
+            : 'No subtasks elevated.',
+        );
+        this.emit();
+      }
+      return result;
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+      this.emit();
+      return null;
+    }
+  }
+
+  async elevateTasksToRootTop(
+    taskIds: readonly string[],
+  ): Promise<ElevateTasksResult | null> {
+    const subParentId = this.activeSubAgendaParentId;
+    if (!subParentId) {
+      this.setTransientStatus('Already at root Agenda.');
+      return null;
+    }
+    try {
+      let emitted = false;
+      const result = await this.engine.elevateTasksFromSubAgenda(
+        taskIds,
+        subParentId,
+        { target: 'root', placement: 'top' },
+        (res) => {
+          emitted = true;
+          this.selectedTaskIds = [];
+          this.setStatus(
+            res.elevatedTaskIds.length > 0
+              ? `Elevated ${res.elevatedTaskIds.length} task(s) to top of root Agenda.`
+              : 'No subtasks elevated.',
+          );
+          this.emit();
+        },
+      );
+      if (!emitted) {
+        this.selectedTaskIds = [];
+        this.setStatus(
+          result.elevatedTaskIds.length > 0
+            ? `Elevated ${result.elevatedTaskIds.length} task(s) to top of root Agenda.`
+            : 'No subtasks elevated.',
+        );
+        this.emit();
+      }
+      return result;
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+      this.emit();
+      return null;
+    }
+  }
+
+  async ungroupParentTask(parentTaskId: string): Promise<UngroupParentResult | null> {
+    const parentTitle = this.engine.state.tasks[parentTaskId]?.title ?? parentTaskId;
+    try {
+      let emitted = false;
+      const result = await this.engine.ungroupParentTask(
+        parentTaskId,
+        this.activeSubAgendaParentId,
+        (res) => {
+          emitted = true;
+          this.selectedTaskIds = [];
+          this.setStatus(
+            res.ungroupedTaskIds.length > 0
+              ? `Ungrouped ${res.ungroupedTaskIds.length} subtask(s) out of "${parentTitle}".`
+              : `"${parentTitle}" has no direct subtasks to ungroup.`,
+          );
+          this.emit();
+        },
+      );
+      if (!emitted) {
+        this.selectedTaskIds = [];
+        this.setStatus(
+          result.ungroupedTaskIds.length > 0
+            ? `Ungrouped ${result.ungroupedTaskIds.length} subtask(s) out of "${parentTitle}".`
+            : `"${parentTitle}" has no direct subtasks to ungroup.`,
+        );
+        this.emit();
+      }
+      return result;
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+      this.emit();
+      return null;
+    }
   }
 
   async reorderLiquidToSlot(taskId: string, dropBeforeSlotIndex: number): Promise<boolean> {
@@ -1335,6 +1616,7 @@ export class ObsidianViewModel {
     );
     if (result.applied !== false) {
       this.subAgendaStack = [];
+      this.selectedTaskIds = [];
       this.triageBaselineNowIds = null;
       const appliedIds = result.appliedTaskIds ?? [];
       if (shouldPromptReplaceOrAppend && appliedIds.length > 0) {

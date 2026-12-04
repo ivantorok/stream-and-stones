@@ -13,6 +13,7 @@ import {
   getAltPhaseShortcut,
   isEditableTarget,
   normalizeDomKeyEvent,
+  slotKey,
   type RendererHost,
 } from './dom-utils.js';
 
@@ -605,6 +606,12 @@ function handleAgendaKeyDown(
       host.renderSnapshot(snapshot);
       return;
     }
+    if (snapshot.selectedTaskIds.length > 0) {
+      ev.preventDefault();
+      host.pendingFocusTarget = 'root';
+      host.viewModel.clearTaskSelection();
+      return;
+    }
     if (snapshot.arrangeMode) {
       ev.preventDefault();
       host.pendingFocusTarget = 'root';
@@ -667,6 +674,151 @@ function handleAgendaKeyDown(
   }
 
   const selected = timeline[host.selectedIndex];
+
+  if (snapshot.arrangeMode && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    const isRight = key === 'ArrowRight' || key === 'l';
+    const isLeft = key === 'ArrowLeft' || key === 'h';
+    const isEnter = key === 'Enter';
+
+    if (
+      (isRight || isEnter) &&
+      snapshot.selectedTaskIds.length > 0 &&
+      selected?.kind === 'task' &&
+      !snapshot.selectedTaskIds.includes(selected.task.id)
+    ) {
+      ev.preventDefault();
+      host.selectedSlotKey = `task:${selected.task.id}`;
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() =>
+        host.viewModel.groupTasksIntoParent(snapshot.selectedTaskIds, selected.task.id),
+      );
+      return;
+    }
+
+    if (isRight && snapshot.selectedTaskIds.length === 0 && selected?.kind === 'task') {
+      ev.preventDefault();
+      let prevTaskId: string | null = null;
+      for (let i = host.selectedIndex - 1; i >= 0; i--) {
+        const candidate = timeline[i];
+        if (candidate?.kind === 'task') {
+          prevTaskId = candidate.task.id;
+          break;
+        }
+      }
+      if (!prevTaskId) {
+        const groupKey = formatActionKeyLabel(host.keybindings, 'task.group', 1);
+        host.viewModel.setTransientStatus(
+          `No task above to nest into (press ${groupKey} to choose or create a group).`,
+        );
+        return;
+      }
+      host.selectedSlotKey = `task:${prevTaskId}`;
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.groupTasksIntoParent([selected.task.id], prevTaskId!));
+      return;
+    }
+
+    if (isLeft) {
+      ev.preventDefault();
+      if (!snapshot.activeSubAgendaParentId) {
+        host.viewModel.setTransientStatus('Already at root Agenda.');
+        return;
+      }
+      const batch =
+        snapshot.selectedTaskIds.length > 0
+          ? snapshot.selectedTaskIds
+          : selected?.kind === 'task'
+            ? [selected.task.id]
+            : [];
+      if (batch.length > 0) {
+        host.pendingFocusTarget = 'root';
+        host.runAsync(() => host.viewModel.elevateTasksUpOneLevel(batch));
+      }
+      return;
+    }
+  }
+
+  if (matchesDomAction(host, ev, 'agenda.toggleSelect')) {
+    ev.preventDefault();
+    if (selected?.kind === 'task') {
+      const wasMarked = snapshot.selectedTaskIds.includes(selected.task.id);
+      if (!wasMarked && host.selectedIndex < timeline.length - 1) {
+        host.selectedIndex++;
+        const nextSlot = timeline[host.selectedIndex];
+        host.selectedSlotKey = nextSlot ? slotKey(nextSlot) : null;
+      }
+      host.pendingFocusTarget = 'root';
+      host.viewModel.toggleTaskSelection(selected.task.id);
+    }
+    return;
+  }
+
+  if (matchesDomAction(host, ev, 'task.group')) {
+    ev.preventDefault();
+    const batch =
+      snapshot.selectedTaskIds.length > 0
+        ? snapshot.selectedTaskIds
+        : selected?.kind === 'task'
+          ? [selected.task.id]
+          : [];
+    if (batch.length === 0) {
+      host.viewModel.setTransientStatus('Select or mark a task to group into a sub-agenda.');
+      return;
+    }
+    host.openGroupEditor(batch, snapshot);
+    return;
+  }
+
+  if (matchesDomAction(host, ev, 'task.elevate')) {
+    ev.preventDefault();
+    if (snapshot.activeSubAgendaParentId) {
+      const batch =
+        snapshot.selectedTaskIds.length > 0
+          ? snapshot.selectedTaskIds
+          : selected?.kind === 'task'
+            ? [selected.task.id]
+            : [];
+      if (batch.length === 0) {
+        host.viewModel.setTransientStatus('Select or mark a subtask to elevate.');
+        return;
+      }
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.elevateTasksUpOneLevel(batch));
+      return;
+    }
+    if (snapshot.selectedTaskIds.length === 0 && selected?.kind === 'task') {
+      host.selectedSlotKey = `task:${selected.task.id}`;
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.ungroupParentTask(selected.task.id));
+      return;
+    }
+    host.viewModel.setTransientStatus(
+      'Open a sub-agenda to elevate tasks, or highlight a parent task to ungroup.',
+    );
+    return;
+  }
+
+  if (matchesDomAction(host, ev, 'task.elevateToRoot')) {
+    ev.preventDefault();
+    if (!snapshot.activeSubAgendaParentId) {
+      host.viewModel.setTransientStatus('Already at root Agenda.');
+      return;
+    }
+    const batch =
+      snapshot.selectedTaskIds.length > 0
+        ? snapshot.selectedTaskIds
+        : selected?.kind === 'task'
+          ? [selected.task.id]
+          : [];
+    if (batch.length === 0) {
+      host.viewModel.setTransientStatus('Select or mark a subtask to elevate to root Agenda.');
+      return;
+    }
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.elevateTasksToRootTop(batch));
+    return;
+  }
+
   if (!selected) {
     return;
   }

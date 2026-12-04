@@ -1,6 +1,7 @@
 import {
   calculateRollupSummary,
   fastSearchVaultIndex,
+  findGroupParentCandidates,
   formatActionKeyLabel,
   formatDuration,
   formatDurationBadge,
@@ -8,6 +9,7 @@ import {
   toTaskMap,
   type ControlActionId,
   type FuzzyTaskMatch,
+  type GroupParentCandidate,
   type TaskNode,
   type VaultPathSearchMatch,
 } from '../../core/index.js';
@@ -496,6 +498,251 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
   return { bar, input };
 }
 
+export function renderGroupTasksBar(host: RendererHost): { bar: DomElement; input: DomElement } {
+  const count = host.groupChildTaskIds.length;
+  const bar = host.el('div', 'sns-quick-append sns-group-bar', undefined, {
+    'data-role': 'group-bar',
+  });
+  bar.appendChild(host.el('span', 'sns-prompt-glyph', '↳'));
+
+  const input = host.el('input', 'sns-inline-input sns-append-input', undefined, {
+    'data-role': 'group-input',
+    'data-focus-key': 'group',
+  });
+  input.type = 'text';
+  const placeholder = `Group ${count} task${count === 1 ? '' : 's'} into existing or new sub-agenda…`;
+  input.placeholder = placeholder;
+  input.setAttribute('placeholder', placeholder);
+  input.value = host.groupDraft;
+
+  const suggester = host.el('div', 'sns-fuzzy-suggester', undefined, {
+    'data-role': 'group-suggester',
+  });
+
+  type GroupOption =
+    | { readonly kind: 'create'; readonly title: string }
+    | { readonly kind: 'existing'; readonly candidate: GroupParentCandidate };
+
+  let options: GroupOption[] = [];
+  let itemEls: DomElement[] = [];
+  let selectedIdx = 0;
+
+  const updateSelection = (newIdx: number): void => {
+    if (options.length === 0) {
+      selectedIdx = 0;
+      return;
+    }
+    selectedIdx = Math.max(0, Math.min(options.length - 1, newIdx));
+    for (let i = 0; i < itemEls.length; i++) {
+      const it = itemEls[i]!;
+      if (i === selectedIdx) {
+        it.classList?.add('is-selected');
+      } else {
+        it.classList?.remove('is-selected');
+      }
+    }
+  };
+
+  const renderSuggester = (): void => {
+    clearElement(suggester);
+    itemEls = [];
+    const q = (input.value ?? '').trim();
+    const candidates = findGroupParentCandidates(
+      host.viewModel.engine.state,
+      host.groupChildTaskIds,
+      q,
+      {
+        sourceParentId: host.viewModel.activeSubAgendaParentId,
+        limit: 8,
+      },
+    );
+    options = [];
+    if (q.length > 0) {
+      options.push({ kind: 'create', title: q });
+    }
+    for (const candidate of candidates) {
+      options.push({ kind: 'existing', candidate });
+    }
+
+    if (options.length === 0) {
+      suggester.style.display = 'none';
+      return;
+    }
+
+    selectedIdx = Math.max(0, Math.min(selectedIdx, options.length - 1));
+    suggester.style.display = 'flex';
+
+    for (let i = 0; i < options.length; i++) {
+      const opt = options[i]!;
+      const isSelected = i === selectedIdx;
+      if (opt.kind === 'create') {
+        const createItem = host.el(
+          'div',
+          `sns-fuzzy-item${isSelected ? ' is-selected' : ''}`,
+          undefined,
+          { 'data-index': String(i), 'data-action': 'group-create-new' },
+        );
+        createItem.appendChild(host.el('span', 'sns-fuzzy-status', '+'));
+        createItem.appendChild(
+          host.el('span', 'sns-fuzzy-title', `Create new sub-agenda: "${opt.title}"`),
+        );
+        createItem.appendChild(host.el('span', 'sns-fuzzy-badge', 'New'));
+        createItem.addEventListener('click', (ev: DomEvent) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          selectedIdx = i;
+          commit();
+        });
+        itemEls.push(createItem);
+        suggester.appendChild(createItem);
+        continue;
+      }
+
+      const c = opt.candidate;
+      const item = host.el(
+        'div',
+        `sns-fuzzy-item${isSelected ? ' is-selected' : ''}`,
+        undefined,
+        {
+          'data-index': String(i),
+          'data-action': 'group-into-existing',
+          'data-task-id': c.task.id,
+        },
+      );
+      const statusIcon = c.task.status === 'done' ? '✓' : '○';
+      const statusClass = `sns-fuzzy-status${c.task.status === 'done' ? ' is-done' : ''}`;
+      item.appendChild(host.el('span', statusClass, `[${statusIcon}]`));
+      const titleClass = `sns-fuzzy-title${c.task.status === 'done' ? ' is-done' : ''}`;
+      item.appendChild(host.el('span', titleClass, c.task.title));
+
+      let badgeLabel = 'Vault';
+      let badgeClass = 'sns-fuzzy-badge';
+      if (c.inCurrentAgenda) {
+        badgeLabel = 'Here';
+        badgeClass += ' is-agenda';
+      } else if (c.inAgenda) {
+        badgeLabel = 'Agenda';
+        badgeClass += ' is-agenda';
+      } else if (c.inLater) {
+        badgeLabel = 'Later';
+      } else if (c.inTriage) {
+        badgeLabel = 'Triage';
+      }
+      item.appendChild(host.el('span', badgeClass, badgeLabel));
+      item.addEventListener('click', (ev: DomEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        selectedIdx = i;
+        commit();
+      });
+      itemEls.push(item);
+      suggester.appendChild(item);
+    }
+  };
+
+  const commit = (): void => {
+    const value = (input.value ?? '').trim();
+    const childIds = [...host.groupChildTaskIds];
+    const chosen = options[selectedIdx];
+    host.groupDraft = '';
+    input.value = '';
+    host.groupOpen = false;
+    host.groupChildTaskIds = [];
+    host.pendingFocusTarget = 'root';
+
+    if (!chosen && value.length === 0) {
+      host.renderSnapshot(host.viewModel.getSnapshot());
+      return;
+    }
+
+    host.runAsync(async () => {
+      const res =
+        chosen?.kind === 'existing'
+          ? await host.viewModel.groupTasksIntoParent(childIds, chosen.candidate.task.id)
+          : await host.viewModel.groupTasksIntoNewParent(
+              childIds,
+              chosen?.kind === 'create' ? chosen.title : value,
+            );
+      if (host.disposed) {
+        return;
+      }
+      if (!res) {
+        host.renderSnapshot(host.viewModel.getSnapshot());
+        return;
+      }
+      const fresh = host.viewModel.getSnapshot();
+      const parentIdx = fresh.timeline.findIndex(
+        (s) => s.kind === 'task' && s.task.id === res.parentTaskId,
+      );
+      if (parentIdx !== -1) {
+        host.selectSlotAt(parentIdx, fresh);
+      }
+    });
+  };
+
+  const cancel = (): void => {
+    host.groupOpen = false;
+    host.groupDraft = '';
+    host.groupChildTaskIds = [];
+    host.pendingFocusTarget = 'root';
+    host.renderSnapshot(host.viewModel.getSnapshot());
+  };
+
+  input.addEventListener('input', () => {
+    host.groupDraft = input.value ?? '';
+    selectedIdx = 0;
+    renderSuggester();
+  });
+
+  input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+    const altPhase = getAltPhaseShortcut(ev);
+    if (altPhase) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      host.switchToPhase(altPhase);
+      return;
+    }
+    if (ev.key === 'ArrowDown' || (ev.ctrlKey && ev.key === 'n')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      updateSelection(selectedIdx + 1);
+      return;
+    }
+    if (ev.key === 'ArrowUp' || (ev.ctrlKey && ev.key === 'p')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      updateSelection(selectedIdx - 1);
+      return;
+    }
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      commit();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancel();
+    } else {
+      handleInlineInputEditShortcuts(ev, input, (value) => {
+        host.groupDraft = value;
+        selectedIdx = 0;
+        renderSuggester();
+      });
+    }
+  });
+
+  bar.appendChild(input);
+  bar.appendChild(
+    host.button('Group', 'sns-btn-primary sns-btn-compact', 'group-confirm', commit),
+  );
+  bar.appendChild(host.button('×', 'sns-ghost-icon', 'group-cancel', cancel));
+  bar.appendChild(suggester);
+
+  renderSuggester();
+
+  return { bar, input };
+}
+
 export function renderSearchBar(host: RendererHost): { bar: DomElement; input: DomElement } {
   const bar = host.el('div', 'sns-search-bar', undefined, { 'data-role': 'search-bar' });
   bar.appendChild(host.el('span', 'sns-prompt-glyph', '/'));
@@ -809,6 +1056,40 @@ export function getContextualHints(
       { key: k('history.undo'), label: 'undo' },
     ];
   }
+  if (snapshot.selectedTaskIds.length > 0) {
+    return snapshot.activeSubAgendaParentId
+      ? [
+          { key: k('task.group'), label: 'group' },
+          { key: k('task.elevate'), label: 'elevate' },
+          { key: k('task.elevateToRoot'), label: 'root top' },
+          { key: k('agenda.toggleSelect'), label: 'mark' },
+          { key: 'Esc', label: 'clear' },
+        ]
+      : [
+          { key: k('task.group'), label: 'group' },
+          { key: k('agenda.toggleSelect'), label: 'mark' },
+          { key: 'Esc', label: 'clear' },
+        ];
+  }
+  if (snapshot.arrangeMode) {
+    return snapshot.activeSubAgendaParentId
+      ? [
+          { key: navPair, label: 'nav' },
+          { key: '→', label: 'nest above' },
+          { key: '←', label: 'elevate' },
+          { key: k('agenda.toggleSelect'), label: 'mark' },
+          { key: k('task.group'), label: 'group' },
+          { key: 'Esc', label: 'done' },
+        ]
+      : [
+          { key: navPair, label: 'nav' },
+          { key: '→', label: 'nest above' },
+          { key: k('agenda.toggleSelect'), label: 'mark' },
+          { key: k('task.group'), label: 'group' },
+          { key: k('task.elevate'), label: 'ungroup' },
+          { key: 'Esc', label: 'done' },
+        ];
+  }
   const selected = snapshot.timeline[host.selectedIndex];
   if (host.searchQuery) {
     return [
@@ -1091,6 +1372,8 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
           'Open note / Materialize ghost',
         ],
         [`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`, 'Open task as sub-agenda / Back'],
+        [`${k('agenda.toggleSelect')} / ${k('task.group')}`, 'Mark tasks / Group into sub-agenda'],
+        [`${k('task.elevate')} / ${k('task.elevateToRoot')}`, 'Elevate up (or ungroup) / Elevate to top of root'],
         [k('agenda.export'), 'Export Agenda to standalone .md'],
         [`${k('agenda.loadFile')} / ${k('triage.loadFile')}`, 'Load .md file → Agenda / Triage'],
       ],

@@ -20,9 +20,12 @@ import {
   type AgendaHistoryEvent,
   type CoreStateMachineOptions,
   type DigestSubAgendaResult,
+  type ElevateDestination,
+  type ElevateTasksResult,
   type EngineState,
   type ExportAgendaOptions,
   type GhostSlot,
+  type GroupTasksResult,
   type LoadFromLinkFileOptions,
   type QuickAddPlacement,
   type SemiPreparedFileInput,
@@ -32,6 +35,7 @@ import {
   type TimeFormatOptions,
   type TimelineSlot,
   type TimeZoneId,
+  type UngroupParentResult,
   type WorkflowPhase,
   type WorkspaceMeta,
 } from '../core/index.js';
@@ -652,6 +656,60 @@ export class PersistentEngine {
   ): Promise<EngineState> {
     return this.run(
       () => this.machine.reorderSubtaskInParent(parentTaskId, taskId, delta),
+      onMutated,
+    );
+  }
+
+  async groupTasksIntoParent(
+    childTaskIds: readonly string[],
+    targetParentId: string,
+    options?: {
+      readonly sourceParentId?: string | null;
+      readonly removeFromSource?: boolean;
+    },
+    onMutated?: (result: GroupTasksResult) => void,
+  ): Promise<GroupTasksResult> {
+    return this.run(
+      () => this.machine.groupTasksIntoParent(childTaskIds, targetParentId, options),
+      onMutated,
+    );
+  }
+
+  async groupTasksIntoNewParent(
+    childTaskIds: readonly string[],
+    rawParentTitle: string,
+    options?: {
+      readonly sourceParentId?: string | null;
+      readonly duration?: number;
+      readonly timestamp?: Date;
+    },
+    onMutated?: (result: GroupTasksResult) => void,
+  ): Promise<GroupTasksResult> {
+    return this.run(
+      () => this.machine.groupTasksIntoNewParent(childTaskIds, rawParentTitle, options),
+      onMutated,
+    );
+  }
+
+  async elevateTasksFromSubAgenda(
+    taskIds: readonly string[],
+    sourceParentId: string,
+    destination: ElevateDestination,
+    onMutated?: (result: ElevateTasksResult) => void,
+  ): Promise<ElevateTasksResult> {
+    return this.run(
+      () => this.machine.elevateTasksFromSubAgenda(taskIds, sourceParentId, destination),
+      onMutated,
+    );
+  }
+
+  async ungroupParentTask(
+    parentTaskId: string,
+    containerParentId?: string | null,
+    onMutated?: (result: UngroupParentResult) => void,
+  ): Promise<UngroupParentResult> {
+    return this.run(
+      () => this.machine.ungroupParentTask(parentTaskId, containerParentId),
       onMutated,
     );
   }

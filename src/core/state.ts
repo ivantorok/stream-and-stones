@@ -6,7 +6,7 @@ import {
   syncReferencingBodyCheckboxes,
   syncReferencingBodyWikilinks,
 } from './body-sync.js';
-import { resolveLinkedTask, toTaskMap } from './graph.js';
+import { buildTaskLinkIndex, resolveLinkedTask, toTaskMap, wouldCreateTaskCycle } from './graph.js';
 import {
   digestMarkdownForTasks,
   exportAgendaMarkdown as buildAgendaExportMarkdown,
@@ -125,6 +125,34 @@ export interface DigestSubAgendaResult {
    * digestion mutations (reconciled via `syncExternalState` without rewriting disk).
    */
   readonly externalSyncOnly?: boolean;
+}
+
+export interface GroupTasksResult {
+  readonly parentTaskId: string;
+  readonly groupedTaskIds: readonly string[];
+  readonly createdParent: boolean;
+}
+
+export type ElevateDestination =
+  | {
+      readonly target: 'parent';
+      readonly targetParentId: string;
+      readonly afterTaskId?: string | null;
+    }
+  | {
+      readonly target: 'root';
+      readonly placement?: 'after-parent' | 'top' | 'end';
+      readonly anchorTaskId?: string | null;
+    };
+
+export interface ElevateTasksResult {
+  readonly elevatedTaskIds: readonly string[];
+  readonly destination: ElevateDestination;
+}
+
+export interface UngroupParentResult {
+  readonly parentTaskId: string;
+  readonly ungroupedTaskIds: readonly string[];
 }
 
 interface MutableEngineState {
@@ -2078,6 +2106,493 @@ export class CoreStateMachine {
       slots,
       exportedAt: currentTime,
     });
+  }
+
+  /**
+   * Returns a cloned parent task with all links/body lines referencing `removeIds` stripped cleanly.
+   */
+  private unlinkTasksFromParentNode(
+    parent: TaskNode,
+    removeIds: ReadonlySet<string>,
+    allTasksMap: ReadonlyMap<string, TaskNode>,
+  ): TaskNode {
+    const updatedParent = cloneTaskNode(parent);
+    const filteredLinks = updatedParent.links.filter((rawLink) => {
+      const resolved = resolveLinkedTask(rawLink, allTasksMap);
+      return !resolved || !removeIds.has(resolved.id);
+    });
+    if (updatedParent.body !== undefined) {
+      updatedParent.body = filterBodyLinesOutsideCodeFences(updatedParent.body, (line) => {
+        const lineLinks = extractWikilinks(line);
+        if (lineLinks.length === 0) {
+          return true;
+        }
+        return !lineLinks.some((l) => {
+          const resolved = resolveLinkedTask(l, allTasksMap);
+          return Boolean(resolved && removeIds.has(resolved.id));
+        });
+      });
+      const bodyLinks = extractWikilinks(updatedParent.body);
+      updatedParent.links = mergeParentBodyAndHeadLinks(
+        bodyLinks,
+        filteredLinks,
+        allTasksMap,
+        removeIds,
+      );
+    } else {
+      updatedParent.links = filteredLinks;
+    }
+    return updatedParent;
+  }
+
+  /**
+   * Deduplicates `taskIds` against existing tasks and sorts IDs appearing in the active source
+   * list (`nowOrder` or `sourceParentId`'s direct subtasks) in their visible source order.
+   */
+  private orderBatchInSource(
+    taskIds: readonly string[],
+    sourceParentId?: string | null,
+  ): string[] {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const id of taskIds) {
+      if (!seen.has(id) && Boolean(this.current.tasks[id])) {
+        seen.add(id);
+        unique.push(id);
+      }
+    }
+    if (unique.length <= 1) {
+      return unique;
+    }
+    let sourceOrder: readonly string[];
+    if (sourceParentId) {
+      const parent = this.current.tasks[sourceParentId];
+      sourceOrder = parent
+        ? getDirectLinkedTaskIds(parent, Object.values(this.current.tasks), { includeDone: true })
+        : [];
+    } else {
+      sourceOrder = this.current.nowOrder;
+    }
+    if (sourceOrder.length === 0) {
+      return unique;
+    }
+    const ordered: string[] = [];
+    const placed = new Set<string>();
+    for (const id of sourceOrder) {
+      if (seen.has(id) && !placed.has(id)) {
+        ordered.push(id);
+        placed.add(id);
+      }
+    }
+    for (const id of unique) {
+      if (!placed.has(id)) {
+        ordered.push(id);
+      }
+    }
+    return ordered;
+  }
+
+  /**
+   * Groups one or more existing tasks into an existing target parent task's sub-agenda
+   * in a single atomic Undo commit, removing them from the active source (`nowOrder` or
+   * `sourceParentId`) when `removeFromSource !== false`.
+   */
+  groupTasksIntoParent(
+    childTaskIds: readonly string[],
+    targetParentId: string,
+    options?: {
+      readonly sourceParentId?: string | null;
+      readonly removeFromSource?: boolean;
+    },
+  ): GroupTasksResult {
+    const targetParent = this.current.tasks[targetParentId];
+    if (!targetParent) {
+      throw new Error(`Target parent task "${targetParentId}" not found.`);
+    }
+    if (isExternalTask(targetParent)) {
+      throw new Error(
+        `Read-only external note "${targetParent.title}" cannot be used as a Sub-Agenda group.`,
+      );
+    }
+
+    const sourceParentId = options?.sourceParentId ?? null;
+    if (sourceParentId) {
+      const sourceParent = this.current.tasks[sourceParentId];
+      if (!sourceParent) {
+        throw new Error(`Source parent task "${sourceParentId}" not found.`);
+      }
+      if (isExternalTask(sourceParent)) {
+        throw new Error(
+          `Read-only external note "${sourceParent.title}" cannot be modified as a Sub-Agenda.`,
+        );
+      }
+    }
+
+    const ordered = this.orderBatchInSource(childTaskIds, sourceParentId).filter(
+      (id) => id !== targetParentId,
+    );
+    if (ordered.length === 0) {
+      return { parentTaskId: targetParentId, groupedTaskIds: [], createdParent: false };
+    }
+
+    const allCurrentTasks = Object.values(this.current.tasks);
+    const allTasksMap = toTaskMap(allCurrentTasks);
+    const linkIndex = buildTaskLinkIndex(allTasksMap);
+
+    for (const childId of ordered) {
+      if (wouldCreateTaskCycle(targetParentId, childId, allTasksMap, linkIndex)) {
+        const child = this.current.tasks[childId];
+        throw new Error(
+          `Cannot group "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`,
+        );
+      }
+    }
+
+    const next = cloneState(this.current);
+    const updatedTarget = cloneTaskNode(targetParent);
+    const existingTargetChildren = new Set(
+      getDirectLinkedTaskIds(targetParent, allCurrentTasks, { includeDone: true }),
+    );
+    let targetChanged = false;
+
+    for (const childId of ordered) {
+      const child = next.tasks[childId];
+      if (!child || existingTargetChildren.has(childId)) {
+        continue;
+      }
+      updatedTarget.body = insertWikilinkLineIntoBody(
+        updatedTarget.body,
+        updatedTarget.title,
+        child.id,
+        child.title,
+        allTasksMap,
+        {},
+        child.status,
+      );
+      updatedTarget.links = mergeParentBodyAndHeadLinks(
+        extractWikilinks(updatedTarget.body),
+        [...updatedTarget.links, child.id],
+        allTasksMap,
+        new Set([targetParentId]),
+      );
+      existingTargetChildren.add(childId);
+      targetChanged = true;
+    }
+
+    if (targetChanged) {
+      next.tasks[targetParentId] = updatedTarget;
+    }
+
+    const removeFromSource = options?.removeFromSource ?? true;
+    if (removeFromSource) {
+      const removeSet = new Set(ordered);
+      if (sourceParentId && sourceParentId !== targetParentId) {
+        const sourceParent = next.tasks[sourceParentId];
+        if (sourceParent) {
+          next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
+            sourceParent,
+            removeSet,
+            toTaskMap(Object.values(next.tasks)),
+          );
+        }
+      } else if (!sourceParentId) {
+        next.nowOrder = next.nowOrder.filter((id) => !removeSet.has(id));
+      }
+    }
+
+    if (areStatesEqual(this.current, next)) {
+      return { parentTaskId: targetParentId, groupedTaskIds: [], createdParent: false };
+    }
+
+    this.commit(next);
+    return { parentTaskId: targetParentId, groupedTaskIds: ordered, createdParent: false };
+  }
+
+  /**
+   * Creates a new common parent task (default own duration 0m so timeline rollup equals the
+   * exact sum of its children), links all selected tasks into it, places it at the first
+   * grouped task's slot, and removes the grouped tasks from the active source in one atomic Undo commit.
+   */
+  groupTasksIntoNewParent(
+    childTaskIds: readonly string[],
+    rawParentTitle: string,
+    options?: {
+      readonly sourceParentId?: string | null;
+      readonly duration?: number;
+      readonly timestamp?: Date;
+    },
+  ): GroupTasksResult {
+    const title = rawParentTitle.trim();
+    if (title.length === 0) {
+      throw new Error('Group title cannot be empty.');
+    }
+    const sourceParentId = options?.sourceParentId ?? null;
+    if (sourceParentId) {
+      const sourceParent = this.current.tasks[sourceParentId];
+      if (!sourceParent) {
+        throw new Error(`Source parent task "${sourceParentId}" not found.`);
+      }
+      if (isExternalTask(sourceParent)) {
+        throw new Error(
+          `Read-only external note "${sourceParent.title}" cannot be modified as a Sub-Agenda.`,
+        );
+      }
+    }
+
+    const ordered = this.orderBatchInSource(childTaskIds, sourceParentId);
+    if (ordered.length === 0) {
+      throw new Error('Select at least one task to group.');
+    }
+
+    const timestamp = options?.timestamp ?? new Date();
+    const parentId = this.allocateUniqueId(title, timestamp);
+    const duration =
+      options?.duration !== undefined && Number.isFinite(options.duration) && options.duration >= 0
+        ? Math.round(options.duration)
+        : 0;
+
+    const next = cloneState(this.current);
+    const newParent: TaskNode = {
+      id: parentId,
+      title,
+      status: 'todo',
+      anchored: false,
+      duration,
+      links: [],
+      body: `# ${title}\n`,
+    };
+    next.tasks[parentId] = newParent;
+
+    const allTasksMap = toTaskMap(Object.values(next.tasks));
+    for (const childId of ordered) {
+      const child = next.tasks[childId]!;
+      newParent.body = insertWikilinkLineIntoBody(
+        newParent.body,
+        newParent.title,
+        child.id,
+        child.title,
+        allTasksMap,
+        {},
+        child.status,
+      );
+      newParent.links = mergeParentBodyAndHeadLinks(
+        extractWikilinks(newParent.body),
+        [...newParent.links, child.id],
+        allTasksMap,
+        new Set([parentId]),
+      );
+    }
+    next.tasks[parentId] = newParent;
+
+    const removeSet = new Set(ordered);
+    if (sourceParentId) {
+      const sourceParent = next.tasks[sourceParentId];
+      if (sourceParent) {
+        const updatedSource = cloneTaskNode(sourceParent);
+        const firstChildId = ordered[0]!;
+        updatedSource.body = insertWikilinkLineIntoBody(
+          updatedSource.body,
+          updatedSource.title,
+          newParent.id,
+          newParent.title,
+          allTasksMap,
+          { beforeTaskId: firstChildId },
+          newParent.status,
+        );
+        updatedSource.links = mergeParentBodyAndHeadLinks(
+          extractWikilinks(updatedSource.body),
+          [...updatedSource.links, newParent.id],
+          allTasksMap,
+          new Set([sourceParentId]),
+        );
+        next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
+          updatedSource,
+          removeSet,
+          toTaskMap(Object.values(next.tasks)),
+        );
+      }
+    } else {
+      let insertIndex = next.nowOrder.length;
+      for (let i = 0; i < next.nowOrder.length; i++) {
+        if (removeSet.has(next.nowOrder[i]!)) {
+          insertIndex = i;
+          break;
+        }
+      }
+      const filteredNow = next.nowOrder.filter((id) => !removeSet.has(id));
+      const clampedIdx = Math.max(0, Math.min(insertIndex, filteredNow.length));
+      filteredNow.splice(clampedIdx, 0, parentId);
+      next.nowOrder = filteredNow;
+    }
+
+    this.commit(next);
+    return { parentTaskId: parentId, groupedTaskIds: ordered, createdParent: true };
+  }
+
+  /**
+   * Elevates one or more tasks out of `sourceParentId`'s sub-agenda to either an ancestor
+   * sub-agenda (`target: 'parent'`) or the root Agenda (`target: 'root'`, either directly
+   * after the parent task or straight to index 0 when `placement: 'top'`), in one atomic Undo commit.
+   */
+  elevateTasksFromSubAgenda(
+    taskIds: readonly string[],
+    sourceParentId: string,
+    destination: ElevateDestination,
+  ): ElevateTasksResult {
+    const sourceParent = this.current.tasks[sourceParentId];
+    if (!sourceParent) {
+      throw new Error(`Source parent task "${sourceParentId}" not found.`);
+    }
+    if (isExternalTask(sourceParent)) {
+      throw new Error(
+        `Read-only external note "${sourceParent.title}" cannot be modified as a Sub-Agenda.`,
+      );
+    }
+
+    const allCurrentTasks = Object.values(this.current.tasks);
+    const directSet = new Set(
+      getDirectLinkedTaskIds(sourceParent, allCurrentTasks, { includeDone: true }),
+    );
+    const ordered = this.orderBatchInSource(taskIds, sourceParentId).filter((id) =>
+      directSet.has(id),
+    );
+    if (ordered.length === 0) {
+      return { elevatedTaskIds: [], destination };
+    }
+
+    const allTasksMap = toTaskMap(allCurrentTasks);
+    const linkIndex = buildTaskLinkIndex(allTasksMap);
+
+    if (destination.target === 'parent') {
+      const targetParent = this.current.tasks[destination.targetParentId];
+      if (!targetParent) {
+        throw new Error(`Destination parent task "${destination.targetParentId}" not found.`);
+      }
+      if (isExternalTask(targetParent)) {
+        throw new Error(
+          `Read-only external note "${targetParent.title}" cannot be modified as a Sub-Agenda.`,
+        );
+      }
+      if (destination.targetParentId === sourceParentId) {
+        return { elevatedTaskIds: [], destination };
+      }
+      for (const childId of ordered) {
+        if (wouldCreateTaskCycle(destination.targetParentId, childId, allTasksMap, linkIndex)) {
+          const child = this.current.tasks[childId];
+          throw new Error(
+            `Cannot elevate "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`,
+          );
+        }
+      }
+    }
+
+    const next = cloneState(this.current);
+    const removeSet = new Set(ordered);
+    next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
+      sourceParent,
+      removeSet,
+      allTasksMap,
+    );
+
+    if (destination.target === 'parent') {
+      const targetParent = next.tasks[destination.targetParentId]!;
+      const updatedTarget = cloneTaskNode(targetParent);
+      const nextMap = toTaskMap(Object.values(next.tasks));
+      const existingTargetDirect = new Set(
+        getDirectLinkedTaskIds(updatedTarget, Object.values(next.tasks), { includeDone: true }),
+      );
+      let afterId: string | null = destination.afterTaskId ?? sourceParentId;
+      for (const childId of ordered) {
+        const child = next.tasks[childId];
+        if (!child) {
+          continue;
+        }
+        if (!existingTargetDirect.has(childId)) {
+          updatedTarget.body = insertWikilinkLineIntoBody(
+            updatedTarget.body,
+            updatedTarget.title,
+            child.id,
+            child.title,
+            nextMap,
+            afterId ? { afterTaskId: afterId } : {},
+            child.status,
+          );
+          updatedTarget.links = mergeParentBodyAndHeadLinks(
+            extractWikilinks(updatedTarget.body),
+            [...updatedTarget.links, child.id],
+            nextMap,
+            new Set([destination.targetParentId]),
+          );
+          existingTargetDirect.add(childId);
+        }
+        afterId = childId;
+      }
+      next.tasks[destination.targetParentId] = updatedTarget;
+    } else {
+      const placement = destination.placement ?? 'after-parent';
+      next.triageQueue = next.triageQueue.filter((id) => !removeSet.has(id));
+      next.laterOrder = next.laterOrder.filter((id) => !removeSet.has(id));
+
+      if (placement === 'top') {
+        const remainingNow = next.nowOrder.filter((id) => !removeSet.has(id));
+        next.nowOrder = [...ordered, ...remainingNow];
+      } else if (placement === 'end') {
+        const existingNow = new Set(next.nowOrder);
+        next.nowOrder = [...next.nowOrder, ...ordered.filter((id) => !existingNow.has(id))];
+      } else {
+        const existingNow = new Set(next.nowOrder);
+        const toInsert = ordered.filter((id) => !existingNow.has(id));
+        const anchorId = destination.anchorTaskId ?? sourceParentId;
+        const anchorIdx = anchorId ? next.nowOrder.indexOf(anchorId) : -1;
+        if (anchorIdx !== -1) {
+          next.nowOrder.splice(anchorIdx + 1, 0, ...toInsert);
+        } else {
+          next.nowOrder.push(...toInsert);
+        }
+      }
+    }
+
+    if (areStatesEqual(this.current, next)) {
+      return { elevatedTaskIds: [], destination };
+    }
+    this.commit(next);
+    return { elevatedTaskIds: ordered, destination };
+  }
+
+  /**
+   * Ungroups (unpacks) all direct subtasks of `parentTaskId` into the surrounding container
+   * (`containerParentId` sub-agenda or root Agenda) directly after `parentTaskId` in one atomic
+   * Undo commit, leaving `parentTaskId` itself intact.
+   */
+  ungroupParentTask(
+    parentTaskId: string,
+    containerParentId?: string | null,
+  ): UngroupParentResult {
+    const parent = this.current.tasks[parentTaskId];
+    if (!parent) {
+      throw new Error(`Parent task "${parentTaskId}" not found.`);
+    }
+    if (isExternalTask(parent)) {
+      throw new Error(
+        `Read-only external note "${parent.title}" cannot be ungrouped.`,
+      );
+    }
+    const directIds = getDirectLinkedTaskIds(parent, Object.values(this.current.tasks), {
+      includeDone: true,
+    });
+    if (directIds.length === 0) {
+      return { parentTaskId, ungroupedTaskIds: [] };
+    }
+
+    const destination: ElevateDestination = containerParentId
+      ? { target: 'parent', targetParentId: containerParentId, afterTaskId: parentTaskId }
+      : { target: 'root', placement: 'after-parent', anchorTaskId: parentTaskId };
+
+    const result = this.elevateTasksFromSubAgenda(directIds, parentTaskId, destination);
+    return {
+      parentTaskId,
+      ungroupedTaskIds: result.elevatedTaskIds,
+    };
   }
 
   /**

@@ -229,3 +229,53 @@ export function getReachableTodoDescendants(
 ): string[] {
   return [...calculateRollupSummary(rootId, tasks).descendants];
 }
+
+/**
+ * Returns `true` if linking `childId` as a direct subtask of `parentId` would introduce
+ * a cycle (including self-links `parentId === childId` or indirect chains `child -> ... -> parent`).
+ * Traverses all resolved links regardless of task status (`todo` or `done`) because link
+ * structure is independent of completion state.
+ */
+export function wouldCreateTaskCycle(
+  parentId: string,
+  childId: string,
+  tasks: TaskCollection,
+  linkIndex?: TaskLinkIndex,
+): boolean {
+  if (parentId === childId) {
+    return true;
+  }
+  const taskMap = toTaskMap(tasks);
+  const child = taskMap.get(childId);
+  if (!child || child.links.length === 0) {
+    return false;
+  }
+
+  const visited = new Set<string>([child.id]);
+  const queue: string[] = [...child.links];
+  let activeIndex = linkIndex;
+  let head = 0;
+
+  while (head < queue.length) {
+    const rawLink = queue[head++]!;
+    if (!activeIndex && !taskMap.has(rawLink)) {
+      activeIndex = buildTaskLinkIndex(taskMap);
+    }
+    const node = resolveLinkedTask(rawLink, taskMap, activeIndex);
+    if (!node) {
+      continue;
+    }
+    if (node.id === parentId) {
+      return true;
+    }
+    if (visited.has(node.id)) {
+      continue;
+    }
+    visited.add(node.id);
+    for (const nextLink of node.links) {
+      queue.push(nextLink);
+    }
+  }
+
+  return false;
+}
