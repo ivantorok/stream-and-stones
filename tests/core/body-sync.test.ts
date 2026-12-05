@@ -132,6 +132,52 @@ describe('syncReferencingBodyWikilinks', () => {
     expect(tasks['parent-1']!.links).toEqual(['task-delim-1']);
     expect(coreBarrel.extractWikilinks(tasks['parent-1']!.body!)).toEqual(['task-delim-1']);
   });
+
+  it('upgrades title-based wikilinks on bracketed/sanitized titles and title collisions, and keeps sanitized ID aliases synced on chained renames (149)', () => {
+    const child = makeTask({ id: 'child-1', title: 'Alpha' });
+    const other = makeTask({ id: 'other-1', title: 'Shared Name' });
+    const parent = makeTask({
+      id: 'parent-1',
+      title: 'Parent',
+      links: ['Alpha'],
+      body: '- [ ] [[Alpha]]\n- [ ] [[Alpha#Notes|Keep Alias]]\n',
+    });
+
+    // 1. Rename to a title containing nested wikilink brackets: must upgrade to explicit ID, no dangling link.
+    const pre1 = toTaskMap([child, other, parent]);
+    const tasks: Record<string, TaskNode> = {
+      'child-1': { ...child, title: 'Review [[PR]]' },
+      'other-1': other,
+      'parent-1': parent,
+    };
+    syncReferencingBodyWikilinks(tasks, 'child-1', 'Alpha', 'Review [[PR]]', pre1);
+    expect(tasks['parent-1']!.body).toBe(
+      '- [ ] [[child-1|Review [PR]]]\n- [ ] [[child-1#Notes|Keep Alias]]\n',
+    );
+    expect(tasks['parent-1']!.links).toEqual(['child-1']);
+
+    // 2. Chained rename away from the sanitized title: [[child-1|Review [PR]]] must update instead of staying stale.
+    const pre2 = toTaskMap(Object.values(tasks));
+    tasks['child-1'] = { ...tasks['child-1']!, title: 'Ship Release' };
+    syncReferencingBodyWikilinks(tasks, 'child-1', 'Review [[PR]]', 'Ship Release', pre2);
+    expect(tasks['parent-1']!.body).toBe(
+      '- [ ] [[child-1|Ship Release]]\n- [ ] [[child-1#Notes|Keep Alias]]\n',
+    );
+
+    // 3. Rename a bare title link to collide with another existing task's title: must upgrade to explicit ID, not hijack.
+    const parent2 = makeTask({
+      id: 'parent-2',
+      title: 'Parent 2',
+      links: ['Ship Release'],
+      body: '- [ ] [[Ship Release]]\n',
+    });
+    tasks['parent-2'] = parent2;
+    const pre3 = toTaskMap(Object.values(tasks));
+    tasks['child-1'] = { ...tasks['child-1']!, title: 'Shared Name' };
+    syncReferencingBodyWikilinks(tasks, 'child-1', 'Ship Release', 'Shared Name', pre3);
+    expect(tasks['parent-2']!.body).toBe('- [ ] [[child-1|Shared Name]]\n');
+    expect(tasks['parent-2']!.links).toEqual(['child-1']);
+  });
 });
 
 describe('insertWikilinkLineIntoBody', () => {

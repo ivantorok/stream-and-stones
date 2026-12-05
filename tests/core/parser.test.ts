@@ -627,6 +627,18 @@ describe('src/core/parser.ts direct pure unit tests', () => {
     it('preserves valid single bracket annotations', () => {
       expect(sanitizeWikilinkAlias('[WIP] Refactor')).toBe('[WIP] Refactor');
       expect(sanitizeWikilinkAlias('Fix [BUG-101] in parser')).toBe('Fix [BUG-101] in parser');
+      expect(sanitizeWikilinkAlias('Fix [WIP]')).toBe('Fix [WIP]');
+    });
+
+    it('neutralizes unbalanced trailing ] so [[id|alias]] never closes early or leaks a stray ] (149)', () => {
+      expect(sanitizeWikilinkAlias('Beta ]]')).toBe('Beta )');
+      expect(sanitizeWikilinkAlias('End]')).toBe('End)');
+      expect(sanitizeWikilinkAlias('[WIP] ]')).toBe('[WIP] )');
+      expect(sanitizeWikilinkAlias(']')).toBe(')');
+      const link = `[[task-1|${sanitizeWikilinkAlias('Beta ]]')}]]`;
+      expect(findWikilinks(link)).toEqual([
+        { start: 0, end: link.length, full: link, inner: 'task-1|Beta )' },
+      ]);
     });
   });
 

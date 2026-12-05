@@ -115,6 +115,20 @@ export function sanitizeWikilinkAlias(alias: string): string {
   while (clean.includes(']]')) {
     clean = clean.replace(/\]\]/g, ']');
   }
+  if (clean.endsWith(']')) {
+    let depth = 0;
+    for (let i = 0; i < clean.length - 1; i++) {
+      const ch = clean[i]!;
+      if (ch === '[') {
+        depth++;
+      } else if (ch === ']' && depth > 0) {
+        depth--;
+      }
+    }
+    if (depth === 0) {
+      clean = `${clean.slice(0, -1)})`;
+    }
+  }
   return clean;
 }
 

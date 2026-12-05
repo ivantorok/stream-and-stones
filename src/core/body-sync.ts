@@ -128,8 +128,33 @@ export function syncReferencingBodyWikilinks(
   const cleanNewTitle = newTitle.trim();
   const safeNewAlias = sanitizeWikilinkAlias(cleanNewTitle);
   const lowerOldTitle = cleanOldTitle.toLowerCase();
+  const lowerSanitizedOldTitle = sanitizeWikilinkAlias(cleanOldTitle).toLowerCase();
+  const lowerNewTitle = cleanNewTitle.toLowerCase();
   const preRenameLinkIndex = buildTaskLinkIndex(preRenameTasksMap);
   const postRenameTasksMap = toTaskMap(Object.values(tasks));
+  const postRenameLinkIndex = buildTaskLinkIndex(postRenameTasksMap);
+
+  const matchesOldAlias = (raw: string): boolean => {
+    const lower = raw.trim().toLowerCase();
+    return (
+      lower === lowerOldTitle ||
+      (lowerSanitizedOldTitle.length > 0 && lower === lowerSanitizedOldTitle)
+    );
+  };
+
+  let hasTitleCollision = false;
+  for (const task of postRenameTasksMap.values()) {
+    if (task.id !== targetTaskId && task.title.trim().toLowerCase() === lowerNewTitle) {
+      hasTitleCollision = true;
+      break;
+    }
+  }
+  const canUseTitleTarget =
+    safeNewAlias.length > 0 &&
+    safeNewAlias === cleanNewTitle &&
+    !/[|#[\]]/.test(safeNewAlias) &&
+    !hasTitleCollision &&
+    resolveLinkedTask(safeNewAlias, postRenameTasksMap, postRenameLinkIndex)?.id === targetTaskId;
 
   for (const candidate of Object.values(tasks)) {
     if (candidate.id === targetTaskId) {
@@ -143,9 +168,12 @@ export function syncReferencingBodyWikilinks(
       }
       return resolveLinkedTask(l, preRenameTasksMap, preRenameLinkIndex)?.id === targetTaskId;
     });
+    const lowerBody = hasBodyWikilinks ? candidate.body!.toLowerCase() : '';
     const mayReference =
       hasMatchingHeadLink ||
-      (hasBodyWikilinks && candidate.body!.toLowerCase().includes(lowerOldTitle));
+      (hasBodyWikilinks &&
+        (lowerBody.includes(lowerOldTitle) ||
+          (lowerSanitizedOldTitle.length > 0 && lowerBody.includes(lowerSanitizedOldTitle))));
 
     if (!mayReference) {
       continue;
@@ -187,11 +215,11 @@ export function syncReferencingBodyWikilinks(
           // Direct ID links (including in-place adopted notes whose `id === oldTitle`) must
           // preserve the file target so Obsidian wikilinks never dangle; update or attach alias.
           if (isDirectIdMatch) {
-            if (aliasPart !== null && aliasPart.trim().toLowerCase() === lowerOldTitle) {
+            if (aliasPart !== null && matchesOldAlias(aliasPart)) {
               bodyChanged = true;
               return `[[${targetPart}|${safeNewAlias}]]`;
             }
-            if (aliasPart === null && withoutHeading.toLowerCase() === lowerOldTitle) {
+            if (aliasPart === null && matchesOldAlias(withoutHeading)) {
               bodyChanged = true;
               return `[[${targetPart}|${safeNewAlias}]]`;
             }
@@ -199,20 +227,20 @@ export function syncReferencingBodyWikilinks(
           }
 
           // Pure title-based wikilink (e.g. `[[Old Title]]`, `[[Old Title.md]]`) resolved to targetTaskId.
-          // If the new title contains wikilink syntax delimiters (`#` or `|`), upgrade to an
-          // explicit `[[targetTaskId|alias]]` link so `extractWikilinks` never truncates the target.
+          // If the new title contains wikilink syntax characters (`|`, `#`, `[`, `]`), was altered
+          // during alias sanitization (e.g. `[[`/`]]`/newline), collides with another task title,
+          // or fails to resolve back to targetTaskId, upgrade to an explicit `[[targetTaskId|alias]]`.
           bodyChanged = true;
-          const titleHasLinkDelimiter = /[|#]/.test(safeNewAlias);
-          if (titleHasLinkDelimiter) {
+          if (!canUseTitleTarget) {
             const effectiveAlias =
-              aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle
+              aliasPart !== null && !matchesOldAlias(aliasPart)
                 ? aliasPart
                 : safeNewAlias;
             return `[[${targetTaskId}${headingPart}|${effectiveAlias}]]`;
           }
           const nextTarget = `${safeNewAlias}${headingPart}`;
           const nextAlias =
-            aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle
+            aliasPart !== null && !matchesOldAlias(aliasPart)
               ? `|${aliasPart}`
               : '';
           return `[[${nextTarget}${nextAlias}]]`;
@@ -225,7 +253,6 @@ export function syncReferencingBodyWikilinks(
     }
 
     let headChanged = false;
-    const headLinkHasDelimiter = /[|#]/.test(cleanNewTitle);
     const remappedHeadLinks = candidate.links.map((l) => {
       const trimmed = l.trim();
       const stripped = stripPathAndMdSuffix(trimmed);
@@ -234,7 +261,7 @@ export function syncReferencingBodyWikilinks(
       }
       if (resolveLinkedTask(trimmed, preRenameTasksMap, preRenameLinkIndex)?.id === targetTaskId) {
         headChanged = true;
-        return headLinkHasDelimiter ? targetTaskId : cleanNewTitle;
+        return canUseTitleTarget ? cleanNewTitle : targetTaskId;
       }
       return l;
     });
