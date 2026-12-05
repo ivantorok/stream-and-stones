@@ -1318,7 +1318,8 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
     serializeYamlLinksInline(exportedLinkIds),
     '---',
     '',
-    `# ${title}`,
+    // Heading is body text: neutralize `[[`/`]]` and newlines so a title can never inject a link.
+    `# ${sanitizeWikilinkAlias(title)}`,
     '',
   ];
 
