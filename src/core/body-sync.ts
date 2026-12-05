@@ -41,15 +41,17 @@ export function syncReferencingBodyCheckboxes(
   targetTaskId: string,
 ): void {
   let allTasksMap: ReadonlyMap<string, TaskNode> | null = null;
+  let linkIndex: ReturnType<typeof buildTaskLinkIndex> | null = null;
   for (const candidate of Object.values(tasks)) {
     if (!candidate.body || candidate.links.length === 0 || !candidate.body.includes('[')) {
       continue;
     }
     if (!allTasksMap) {
       allTasksMap = toTaskMap(Object.values(tasks));
+      linkIndex = buildTaskLinkIndex(allTasksMap);
     }
     const referencesTarget = candidate.links.some(
-      (rawLink) => resolveLinkedTask(rawLink, allTasksMap!)?.id === targetTaskId,
+      (rawLink) => resolveLinkedTask(rawLink, allTasksMap!, linkIndex!)?.id === targetTaskId,
     );
     if (!referencesTarget) {
       continue;
@@ -73,7 +75,7 @@ export function syncReferencingBodyCheckboxes(
       const resolvedNodes: TaskNode[] = [];
       let hasTarget = false;
       for (const rawLink of lineLinks) {
-        const resolved = resolveLinkedTask(rawLink, allTasksMap);
+        const resolved = resolveLinkedTask(rawLink, allTasksMap, linkIndex!);
         if (resolved) {
           resolvedNodes.push(resolved);
           if (resolved.id === targetTaskId) {
@@ -196,8 +198,18 @@ export function syncReferencingBodyWikilinks(
             return fullMatch;
           }
 
-          // Pure title-based wikilink (e.g. `[[Old Title]]`, `[[Old Title.md]]`) resolved to targetTaskId
+          // Pure title-based wikilink (e.g. `[[Old Title]]`, `[[Old Title.md]]`) resolved to targetTaskId.
+          // If the new title contains wikilink syntax delimiters (`#` or `|`), upgrade to an
+          // explicit `[[targetTaskId|alias]]` link so `extractWikilinks` never truncates the target.
           bodyChanged = true;
+          const titleHasLinkDelimiter = /[|#]/.test(safeNewAlias);
+          if (titleHasLinkDelimiter) {
+            const effectiveAlias =
+              aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle
+                ? aliasPart
+                : safeNewAlias;
+            return `[[${targetTaskId}${headingPart}|${effectiveAlias}]]`;
+          }
           const nextTarget = `${safeNewAlias}${headingPart}`;
           const nextAlias =
             aliasPart !== null && aliasPart.trim().toLowerCase() !== lowerOldTitle
@@ -213,6 +225,7 @@ export function syncReferencingBodyWikilinks(
     }
 
     let headChanged = false;
+    const headLinkHasDelimiter = /[|#]/.test(cleanNewTitle);
     const remappedHeadLinks = candidate.links.map((l) => {
       const trimmed = l.trim();
       const stripped = stripPathAndMdSuffix(trimmed);
@@ -221,7 +234,7 @@ export function syncReferencingBodyWikilinks(
       }
       if (resolveLinkedTask(trimmed, preRenameTasksMap, preRenameLinkIndex)?.id === targetTaskId) {
         headChanged = true;
-        return cleanNewTitle;
+        return headLinkHasDelimiter ? targetTaskId : cleanNewTitle;
       }
       return l;
     });

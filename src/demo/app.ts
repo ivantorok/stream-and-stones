@@ -114,8 +114,13 @@ async function bootstrap(): Promise<void> {
   let lastLoadedEditorPath: string | null = null;
   let lastLoadedEditorContent = '';
   let activeDemoMenuEl: HTMLDivElement | null = null;
+  let activeDemoMenuCleanup: (() => void) | null = null;
 
   const dismissDemoMenu = (): void => {
+    if (activeDemoMenuCleanup) {
+      activeDemoMenuCleanup();
+      activeDemoMenuCleanup = null;
+    }
     if (activeDemoMenuEl) {
       activeDemoMenuEl.remove();
       activeDemoMenuEl = null;
@@ -173,16 +178,14 @@ async function bootstrap(): Promise<void> {
     const onOutsideClick = (ev: Event): void => {
       if (activeDemoMenuEl && !activeDemoMenuEl.contains(ev.target as Node | null)) {
         dismissDemoMenu();
-        cleanupListeners();
       }
     };
     const onEscape = (ev: KeyboardEvent): void => {
       if (ev.key === 'Escape') {
         dismissDemoMenu();
-        cleanupListeners();
       }
     };
-    const cleanupListeners = (): void => {
+    activeDemoMenuCleanup = (): void => {
       document.removeEventListener('pointerdown', onOutsideClick, true);
       document.removeEventListener('keydown', onEscape, true);
     };

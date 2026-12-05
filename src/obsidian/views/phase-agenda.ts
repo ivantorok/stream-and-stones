@@ -7,6 +7,7 @@ import {
   formatActionKeyLabel,
   formatDuration,
   formatDurationBadge,
+  getDirectLinkedTaskIds,
   isExternalTask,
   isPinnedDoneTask,
   stepDurationDown,
@@ -435,6 +436,12 @@ export function renderAgendaPhase(
   const isSubAgenda = Boolean(snapshot.activeSubAgendaParentId);
   const subParentId = snapshot.activeSubAgendaParentId;
   const engineState = host.viewModel.engine.state;
+  const subParentNode = isSubAgenda && subParentId ? engineState.tasks[subParentId] : undefined;
+  const subDirectIds = subParentNode
+    ? getDirectLinkedTaskIds(subParentNode, Object.values(engineState.tasks), {
+        includeDone: true,
+      })
+    : undefined;
 
   for (let i = 0; i < snapshot.timeline.length; i++) {
     const slot = snapshot.timeline[i]!;
@@ -446,12 +453,12 @@ export function renderAgendaPhase(
       const canMoveUp =
         !slot.anchored &&
         (isSubAgenda && subParentId
-          ? canReorderSubAgendaLiquidTask(engineState, subParentId, slot.task.id, -1)
+          ? canReorderSubAgendaLiquidTask(engineState, subParentId, slot.task.id, -1, subDirectIds)
           : canReorderLiquidTask(engineState, slot.task.id, -1));
       const canMoveDown =
         !slot.anchored &&
         (isSubAgenda && subParentId
-          ? canReorderSubAgendaLiquidTask(engineState, subParentId, slot.task.id, 1)
+          ? canReorderSubAgendaLiquidTask(engineState, subParentId, slot.task.id, 1, subDirectIds)
           : canReorderLiquidTask(engineState, slot.task.id, 1));
       cardEl = renderTaskCard(
         host,
@@ -1324,18 +1331,20 @@ export function renderTaskCard(
         },
       ),
     );
-    actions.appendChild(
-      host.button(
-        '↳',
-        'sns-icon-btn',
-        'open-sub-agenda',
-        () => host.openSubAgenda(slot.task.id),
-        {
-          title: `Open as sub-agenda (${k('task.openSubAgenda', 2)})`,
-          extraAttrs: { 'data-task-id': slot.task.id },
-        },
-      ),
-    );
+    if (!isExternalTask(slot.task)) {
+      actions.appendChild(
+        host.button(
+          '↳',
+          'sns-icon-btn',
+          'open-sub-agenda',
+          () => host.openSubAgenda(slot.task.id),
+          {
+            title: `Open as sub-agenda (${k('task.openSubAgenda', 2)})`,
+            extraAttrs: { 'data-task-id': slot.task.id },
+          },
+        ),
+      );
+    }
     actions.appendChild(
       host.button(
         '✎',

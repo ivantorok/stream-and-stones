@@ -875,5 +875,13 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
     expect(machine.undoDepth).toBe(undoBeforeDigest);
     expect(machine.state.tasks[proseParent.id]?.links).toEqual([]);
     expect(serializeTaskMarkdown(machine.state.tasks[proseParent.id]!)).toContain('links: []');
+
+    // 8. addExistingSubtaskToParent rejects circular ancestor links (A -> B -> A) (141)
+    const ancestor = machine.captureThought('Ancestor A', at(9, 40));
+    const descendant = machine.addSubtaskToParent(ancestor.id, 'Descendant B', {}, at(9, 41));
+    expect(() => machine.addExistingSubtaskToParent(descendant.id, ancestor.id)).toThrow(
+      /circular sub-agenda link/i,
+    );
+    expect(machine.state.tasks[descendant.id]?.links).not.toContain(ancestor.id);
   });
 });

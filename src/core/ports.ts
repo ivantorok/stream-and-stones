@@ -1,3 +1,4 @@
+import { buildTaskLinkIndex, resolveLinkedTask, toTaskMap } from './graph.js';
 import type { EngineState, WorkflowPhase } from './state.js';
 import { cloneTaskNode, isExternalTask, type TaskNode, type TaskStatus } from './types.js';
 
@@ -144,6 +145,37 @@ export function extractWorkspaceMeta(state: EngineState): WorkspaceMeta {
     ...state.nowOrder,
     ...state.laterOrder,
   ]);
+  const allExternalIds = new Set<string>();
+  for (const task of Object.values(state.tasks)) {
+    if (isExternalTask(task) && task.externalPath) {
+      allExternalIds.add(task.id);
+    }
+  }
+  // Preserve read-only external tasks linked inside managed Sub-Agendas even when they
+  // are not in root `nowOrder` / `laterOrder` / `triageQueue`.
+  if (allExternalIds.size > 0) {
+    let taskMap: ReadonlyMap<string, TaskNode> | null = null;
+    let linkIndex: ReturnType<typeof buildTaskLinkIndex> | null = null;
+    for (const task of Object.values(state.tasks)) {
+      if (isExternalTask(task) || task.links.length === 0) {
+        continue;
+      }
+      for (const rawLink of task.links) {
+        if (allExternalIds.has(rawLink)) {
+          activeIds.add(rawLink);
+          continue;
+        }
+        if (!taskMap) {
+          taskMap = toTaskMap(Object.values(state.tasks));
+          linkIndex = buildTaskLinkIndex(taskMap);
+        }
+        const resolved = resolveLinkedTask(rawLink, taskMap, linkIndex!);
+        if (resolved && allExternalIds.has(resolved.id)) {
+          activeIds.add(resolved.id);
+        }
+      }
+    }
+  }
   const externalTasks: ExternalTaskMeta[] = [];
   for (const id of activeIds) {
     const task = state.tasks[id];
@@ -155,7 +187,9 @@ export function extractWorkspaceMeta(state: EngineState): WorkspaceMeta {
         status: task.status,
         anchored: task.anchored,
         ...(task.due !== undefined ? { due: task.due } : {}),
-        ...(task.completedAt !== undefined ? { completedAt: task.completedAt } : {}),
+        ...(task.status === 'done' && task.completedAt !== undefined
+          ? { completedAt: task.completedAt }
+          : {}),
         duration: task.duration,
       });
     }

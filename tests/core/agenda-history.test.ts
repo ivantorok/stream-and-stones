@@ -302,4 +302,61 @@ describe('agenda-history core & persistence', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('rejects agenda-history.md in loadFromLinkFile/previewLinkFile, tolerates trailing delimiter spaces, links externalPath, uses operation timestamps, and caches ObsidianVaultRepository history reads (141)', async () => {
+    // 1. Trailing whitespace on YAML frontmatter delimiters is tolerated
+    expect(
+      isAgendaHistoryMarkdown('---  \nstream-and-stones-history: true\n--- \t\n\n# Agenda History\n'),
+    ).toBe(true);
+
+    // 2. CoreStateMachine & PersistentEngine never ingest agenda-history.md into Agenda/Triage
+    const vault = new BrowserMemoryVault();
+    const repo = new ObsidianVaultRepository(vault, 'Tasks');
+    const { engine } = await PersistentEngine.open(repo, {
+      recordAgendaHistory: true,
+      timeZone: 'UTC',
+    });
+    const opTime = new Date('2026-12-05T08:15:00.000Z');
+    const t1 = await engine.captureThought('Active Focus', opTime);
+    const t2 = await engine.captureThought('Historical Only', opTime);
+    await engine.finishDump();
+    await engine.triageNext('now');
+    await engine.triageNext('later');
+    await engine.flush();
+
+    const historyMd = await repo.loadAgendaHistory();
+    expect(historyMd).toBeTruthy();
+    expect(historyMd).toContain(`[[${t1.id}|Active Focus]]`);
+    expect(historyMd).toContain(`[[${t2.id}|Historical Only]]`);
+    // Operation timestamp (08:15 UTC) is recorded instead of wall-clock time
+    expect(historyMd).toContain('## 2026-12-05');
+    expect(historyMd).toContain('- `08:15` **added**');
+
+    // ObsidianVaultRepository.loadAgendaHistory() populates parsedCache so echo check passes
+    expect(await repo.hasUnchangedCachedFiles([repo.getHistoryPath()])).toBe(true);
+
+    // previewLinkFile and loadFromLinkFile refuse to digest agenda-history.md
+    const preview = engine.machine.previewLinkFile(historyMd!, 'agenda');
+    expect(preview.taskIds).toEqual([]);
+    const coreRes = engine.machine.loadFromLinkFile(historyMd!, 'agenda');
+    expect(coreRes.applied).toBe(false);
+    expect(coreRes.taskIds).toEqual([]);
+    const engRes = await engine.loadFromLinkFile(historyMd!, 'agenda');
+    expect(engRes.applied).toBe(false);
+    expect(engRes.taskIds).toEqual([]);
+    expect(engine.state.nowOrder).toEqual([t1.id]);
+
+    // 3. External read-only notes log clickable vault-relative externalPath wikilink targets
+    const ext = await engine.addExternalNote('Projects/Spec.md', {
+      title: 'Project Spec',
+      placement: { target: 'now-after' },
+    });
+    await engine.flush();
+    const updatedHistory = await repo.loadAgendaHistory();
+    expect(updatedHistory).toContain('[[Projects/Spec|Project Spec]]');
+    expect(updatedHistory).not.toContain(`[[${ext.id}|`);
+
+    // 4. ObsidianVaultRepository shortest-path fallback skips agenda-history.md (case-insensitive)
+    await expect(repo.readMarkdownFile('AGENDA-HISTORY')).rejects.toThrow();
+  });
 });

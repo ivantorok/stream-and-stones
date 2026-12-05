@@ -110,6 +110,28 @@ describe('syncReferencingBodyWikilinks', () => {
     expect(tasks.p!.body).toContain('New');
     expect(tasks.p!.body).not.toContain('[[Old]]');
   });
+
+  it('upgrades title-based wikilinks and head links to explicit taskId when the new title contains # or | (141)', () => {
+    const before = makeTask({ id: 'task-delim-1', title: 'Release Plan' });
+    const parent = makeTask({
+      id: 'parent-1',
+      title: 'Parent',
+      links: ['Release Plan'],
+      body: '- [ ] [[Release Plan]]\n- [ ] [[Release Plan#Milestones|Custom Alias]]\n',
+    });
+    const pre = toTaskMap([before, parent]);
+    const newTitle = 'Release #2 | Final';
+    const tasks: Record<string, TaskNode> = {
+      'task-delim-1': { ...before, title: newTitle },
+      'parent-1': parent,
+    };
+    syncReferencingBodyWikilinks(tasks, 'task-delim-1', 'Release Plan', newTitle, pre);
+
+    expect(tasks['parent-1']!.body).toContain('[[task-delim-1|Release #2 | Final]]');
+    expect(tasks['parent-1']!.body).toContain('[[task-delim-1#Milestones|Custom Alias]]');
+    expect(tasks['parent-1']!.links).toEqual(['task-delim-1']);
+    expect(coreBarrel.extractWikilinks(tasks['parent-1']!.body!)).toEqual(['task-delim-1']);
+  });
 });
 
 describe('insertWikilinkLineIntoBody', () => {

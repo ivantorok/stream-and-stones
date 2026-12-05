@@ -8,6 +8,7 @@ import {
   formatDuration,
   formatDurationBadge,
   fuzzySearchTasks,
+  isExternalTask,
   toTaskMap,
   type ControlActionId,
   type FuzzyTaskMatch,
@@ -248,10 +249,13 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     }
     const subParentId =
       host.appendPlacement.target === 'now-after' ? host.viewModel.activeSubAgendaParentId : null;
+    const excludeIds = subParentId
+      ? host.viewModel.getSnapshot().subAgendaTrail.map((c) => c.id)
+      : undefined;
     const allTasks = Object.values(host.viewModel.engine.state.tasks);
     const taskMatches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
       limit: 5,
-      excludeIds: subParentId ? [subParentId] : undefined,
+      excludeIds,
     });
     const combined: QuickAddCandidate[] = taskMatches.map((m) => ({
       kind: 'task',
@@ -969,18 +973,20 @@ export function renderLaterDrawer(
     row.appendChild(host.el('span', 'sns-slot-duration', durLabel, { 'data-role': 'later-duration' }));
 
     const actions = host.el('div', 'sns-later-actions');
-    actions.appendChild(
-      host.button(
-        '↳',
-        'sns-icon-btn',
-        'open-sub-agenda',
-        () => host.openSubAgenda(task.id),
-        {
-          title: `Open as sub-agenda (${k('task.openSubAgenda', 2)})`,
-          extraAttrs: { 'data-task-id': task.id },
-        },
-      ),
-    );
+    if (!isExternalTask(task)) {
+      actions.appendChild(
+        host.button(
+          '↳',
+          'sns-icon-btn',
+          'open-sub-agenda',
+          () => host.openSubAgenda(task.id),
+          {
+            title: `Open as sub-agenda (${k('task.openSubAgenda', 2)})`,
+            extraAttrs: { 'data-task-id': task.id },
+          },
+        ),
+      );
+    }
     actions.appendChild(
       host.button(
         '→ Now',

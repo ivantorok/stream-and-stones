@@ -1033,9 +1033,11 @@ export default class StreamAndStonesPlugin extends Plugin {
       id: 're-add-task-agenda',
       name: 'Re-add existing task into Agenda',
       callback: () => {
-        const activeParentId = this.controller.viewModel.activeSubAgendaParentId;
+        const snap = this.controller.viewModel.getSnapshot();
+        const activeParentId = snap.activeSubAgendaParentId;
+        const excludedAncestors = new Set(snap.subAgendaTrail.map((c) => c.id));
         const tasks = Object.values(this.controller.viewModel.engine.state.tasks).filter(
-          (task) => task.id !== activeParentId,
+          (task) => !excludedAncestors.has(task.id),
         );
         const modalItems = this.buildTaskReaddModalItems(tasks);
         if (modalItems.length === 0) {

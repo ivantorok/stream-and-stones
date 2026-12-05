@@ -7,6 +7,7 @@ import {
   diffModifiedTasks,
   diffRemovedTaskIds,
   extractDigestCandidateTargets,
+  extractWorkspaceMeta,
   isAgendaExportMarkdown,
   isAgendaHistoryMarkdown,
   isExternalTask,
@@ -24,6 +25,7 @@ import {
   type ElevateTasksResult,
   type EngineState,
   type ExportAgendaOptions,
+  type ExternalTaskMeta,
   type GhostSlot,
   type GroupTasksResult,
   type LoadFromLinkFileOptions,
@@ -64,6 +66,37 @@ export interface ReloadPersistentEngineResult {
 
 function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, idx) => item === b[idx]);
+}
+
+function areExternalTaskListsEqual(
+  a?: readonly ExternalTaskMeta[],
+  b?: readonly ExternalTaskMeta[],
+): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) {
+    return false;
+  }
+  const byId = new Map<string, ExternalTaskMeta>();
+  for (const item of listA) {
+    byId.set(item.id, item);
+  }
+  for (const item of listB) {
+    const prev = byId.get(item.id);
+    if (
+      !prev ||
+      prev.externalPath !== item.externalPath ||
+      prev.title !== item.title ||
+      prev.status !== item.status ||
+      prev.anchored !== item.anchored ||
+      prev.due !== item.due ||
+      prev.completedAt !== item.completedAt ||
+      prev.duration !== item.duration
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function areEngineStatesEqual(a: EngineState, b: EngineState): boolean {
@@ -257,9 +290,37 @@ export class PersistentEngine {
       managedModified.length !== modified.length ||
       managedRemovedIds.length !== removedIds.length;
 
+    const externalSubAgendaLinksChanged = (() => {
+      if (externalChanged) {
+        return false;
+      }
+      const linksMutated =
+        managedRemovedIds.some((id) => (prev.tasks[id]?.links.length ?? 0) > 0) ||
+        managedModified.some((node) => {
+          const prevNode = prev.tasks[node.id];
+          return !prevNode
+            ? node.links.length > 0
+            : !areStringArraysEqual(prevNode.links, node.links);
+        });
+      if (!linksMutated) {
+        return false;
+      }
+      const hasAnyExternal =
+        Object.values(next.tasks).some(isExternalTask) ||
+        Object.values(prev.tasks).some(isExternalTask);
+      if (!hasAnyExternal) {
+        return false;
+      }
+      return !areExternalTaskListsEqual(
+        extractWorkspaceMeta(prev).externalTasks,
+        extractWorkspaceMeta(next).externalTasks,
+      );
+    })();
+
     const metaChanged =
       !this.hasPersistedMeta ||
       externalChanged ||
+      externalSubAgendaLinksChanged ||
       prev.phase !== next.phase ||
       !areStringArraysEqual(prev.triageQueue, next.triageQueue) ||
       !areStringArraysEqual(prev.nowOrder, next.nowOrder) ||
@@ -471,14 +532,18 @@ export class PersistentEngine {
     await this.writeQueue;
   }
 
-  private async run<T>(mutate: () => T, onMutated?: (result: T) => void): Promise<T> {
+  private async run<T>(
+    mutate: () => T,
+    onMutated?: (result: T) => void,
+    historyTimestamp: Date = new Date(),
+  ): Promise<T> {
     const prev = this.machine.state;
     const result = mutate();
     const next = this.machine.state;
     if (prev !== next) {
       this.mutationGeneration++;
       if (this.recordAgendaHistory && this.repository.saveAgendaHistory) {
-        const events = deriveAgendaHistoryEvents(prev, next, new Date());
+        const events = deriveAgendaHistoryEvents(prev, next, historyTimestamp);
         if (events.length > 0) {
           this.pendingHistoryEvents.push(...events);
         }
@@ -495,7 +560,7 @@ export class PersistentEngine {
     timestamp: Date = new Date(),
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
-    return this.run(() => this.machine.captureThought(rawTitle, timestamp), onMutated);
+    return this.run(() => this.machine.captureThought(rawTitle, timestamp), onMutated, timestamp);
   }
 
   async insertThought(
@@ -504,7 +569,11 @@ export class PersistentEngine {
     timestamp: Date = new Date(),
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
-    return this.run(() => this.machine.insertThought(rawTitle, placement, timestamp), onMutated);
+    return this.run(
+      () => this.machine.insertThought(rawTitle, placement, timestamp),
+      onMutated,
+      timestamp,
+    );
   }
 
   async appendThought(
@@ -513,7 +582,11 @@ export class PersistentEngine {
     placement: QuickAddPlacement = { target: 'triage-next' },
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
-    return this.run(() => this.machine.appendThought(rawTitle, timestamp, placement), onMutated);
+    return this.run(
+      () => this.machine.appendThought(rawTitle, timestamp, placement),
+      onMutated,
+      timestamp,
+    );
   }
 
   async readdExistingTask(
@@ -638,7 +711,11 @@ export class PersistentEngine {
     currentTime: Date,
     onMutated?: (state: EngineState) => void,
   ): Promise<EngineState> {
-    return this.run(() => this.machine.anchorAtCurrentPosition(taskId, currentTime), onMutated);
+    return this.run(
+      () => this.machine.anchorAtCurrentPosition(taskId, currentTime),
+      onMutated,
+      currentTime,
+    );
   }
 
   async anchorAtSubAgendaPosition(
@@ -650,6 +727,7 @@ export class PersistentEngine {
     return this.run(
       () => this.machine.anchorAtSubAgendaPosition(parentTaskId, taskId, currentTime),
       onMutated,
+      currentTime,
     );
   }
 
@@ -667,6 +745,7 @@ export class PersistentEngine {
     return this.run(
       () => this.machine.addSubtaskToParent(parentTaskId, rawTitle, options, timestamp),
       onMutated,
+      timestamp,
     );
   }
 
@@ -680,6 +759,7 @@ export class PersistentEngine {
     return this.run(
       () => this.machine.materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp),
       onMutated,
+      timestamp,
     );
   }
 
@@ -723,6 +803,7 @@ export class PersistentEngine {
     return this.run(
       () => this.machine.groupTasksIntoNewParent(childTaskIds, rawParentTitle, options),
       onMutated,
+      options?.timestamp,
     );
   }
 
@@ -763,7 +844,7 @@ export class PersistentEngine {
     onMutated?: (state: EngineState) => void,
     timestamp?: Date,
   ): Promise<EngineState> {
-    return this.run(() => this.machine.setStatus(taskId, status, timestamp), onMutated);
+    return this.run(() => this.machine.setStatus(taskId, status, timestamp), onMutated, timestamp);
   }
 
   async clearDoneFromAgenda(
@@ -853,7 +934,11 @@ export class PersistentEngine {
     timestamp: Date = new Date(),
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
-    return this.run(() => this.machine.materializeGhost(ghost, rawTitle, timestamp), onMutated);
+    return this.run(
+      () => this.machine.materializeGhost(ghost, rawTitle, timestamp),
+      onMutated,
+      timestamp,
+    );
   }
 
   private bindAdoptedTaskPaths(
@@ -977,7 +1062,7 @@ export class PersistentEngine {
 
       const gen = this.mutationGeneration;
       const existingParent = this.state.tasks[parentTaskId];
-      if (!existingParent) {
+      if (!existingParent || isExternalTask(existingParent)) {
         return {
           parentTaskId,
           taskIds: [],
@@ -1061,6 +1146,7 @@ export class PersistentEngine {
     return this.run(
       () => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase, options),
       onMutated,
+      currentTime,
     );
   }
 
@@ -1097,11 +1183,15 @@ export class PersistentEngine {
       await this.createAgendaSnapshot(currentTime).catch(() => null);
     }
 
-    const result = await this.run(() => {
-      const r = this.machine.loadFromLinkFile(markdown, targetPhase, effectiveOptions);
-      this.bindAdoptedTaskPaths(r.adoptedTaskPaths, effectiveOptions.semiPreparedFiles);
-      return r;
-    }, onMutated);
+    const result = await this.run(
+      () => {
+        const r = this.machine.loadFromLinkFile(markdown, targetPhase, effectiveOptions);
+        this.bindAdoptedTaskPaths(r.adoptedTaskPaths, effectiveOptions.semiPreparedFiles);
+        return r;
+      },
+      onMutated,
+      effectiveOptions.timestamp,
+    );
 
     const hasAppliedOrCreated =
       result.applied !== false || (result.createdTaskIds?.length ?? 0) > 0;
@@ -1119,9 +1209,11 @@ export class PersistentEngine {
         ): Promise<string>;
       };
       if (repoWithWrite.writeMarkdownFile) {
-        const cleanSource = options.sourcePath.trim().replace(/^\/+/, '');
+        const normalizeComparablePath = (p: string): string =>
+          p.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+        const cleanSource = normalizeComparablePath(options.sourcePath);
         const isManagedTaskAlreadySaved = Object.keys(this.state.tasks).some(
-          (id) => this.getRepositoryTaskPath(id).replace(/^\/+/, '') === cleanSource,
+          (id) => normalizeComparablePath(this.getRepositoryTaskPath(id)) === cleanSource,
         );
         if (!isManagedTaskAlreadySaved) {
           await repoWithWrite

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  AGENDA_HISTORY_FILENAME,
   DEFAULT_DURATION_MINUTES,
   DEFAULT_KEYBINDINGS,
   DEFAULT_LOCALE,
@@ -213,10 +214,11 @@ describe('Obsidian Units & Modular Primitives', () => {
       };
     }
 
-    it('filters out workspace meta file and places agenda-* exports before other notes', () => {
+    it('filters out workspace meta and agenda-history files and places agenda-* exports before other notes', () => {
       const files: ObsidianTFile[] = [
         makeFile('regular-task.md', 1000),
         makeFile(WORKSPACE_META_FILENAME, 9999),
+        makeFile(AGENDA_HISTORY_FILENAME, 10000),
         makeFile('agenda-2026-11-20.md', 2000),
         makeFile('older-note.md', 500),
         makeFile('Agenda-2026-11-21.md', 3000), // Case-insensitive agenda prefix
@@ -226,6 +228,7 @@ describe('Obsidian Units & Modular Primitives', () => {
       const paths = sorted.map((f) => f.path);
 
       expect(paths).not.toContain(WORKSPACE_META_FILENAME);
+      expect(paths).not.toContain(AGENDA_HISTORY_FILENAME);
       // Agenda files first, newest mtime first
       expect(paths[0]).toBe('Agenda-2026-11-21.md');
       expect(paths[1]).toBe('agenda-2026-11-20.md');

@@ -527,8 +527,8 @@ export function isPathInQuickAddScope(
       return false;
     }
   }
-  const base = segments[segments.length - 1] ?? '';
-  if (base.toLowerCase() === WORKSPACE_META_FILENAME) {
+  const baseLower = (segments[segments.length - 1] ?? '').toLowerCase();
+  if (baseLower === WORKSPACE_META_FILENAME || baseLower === AGENDA_HISTORY_FILENAME) {
     return false;
   }
   const normalizedTasksFolder = normalizeVaultFolder(options.tasksFolder);

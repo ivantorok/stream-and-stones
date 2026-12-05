@@ -149,14 +149,15 @@ export class BrowserMemoryVault implements ObsidianVault {
       .map(([path, content]) => {
         const slashIdx = path.lastIndexOf('/');
         const name = slashIdx === -1 ? path : path.slice(slashIdx + 1);
+        const lowerName = name.toLowerCase();
         return {
           path,
           name,
           content,
           isMeta:
             name.startsWith('.') ||
-            name === WORKSPACE_META_FILENAME ||
-            name === AGENDA_HISTORY_FILENAME,
+            lowerName === WORKSPACE_META_FILENAME ||
+            lowerName === AGENDA_HISTORY_FILENAME,
         };
       });
   }

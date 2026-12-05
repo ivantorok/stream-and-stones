@@ -24,6 +24,8 @@ export interface AgendaHistoryEvent {
   readonly action: AgendaHistoryAction;
   readonly taskId: string;
   readonly title: string;
+  /** Optional wikilink target overriding `taskId` (e.g. `externalPath` without `.md` for read-only notes). */
+  readonly linkTarget?: string;
   readonly detail?: string;
 }
 
@@ -41,12 +43,23 @@ const HISTORY_HEADER = [
  */
 export function isAgendaHistoryMarkdown(markdown: string): boolean {
   const normalized = markdown.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  const match = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  const match = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
   if (!match) {
     return false;
   }
   const frontmatter = match[1] ?? '';
   return /^\s*stream-and-stones-history\s*:\s*true\s*$/im.test(frontmatter);
+}
+
+function getHistoryLinkTarget(task: { readonly externalPath?: string }): string | undefined {
+  if (!task.externalPath) {
+    return undefined;
+  }
+  const clean = task.externalPath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean) {
+    return undefined;
+  }
+  return clean.toLowerCase().endsWith('.md') ? clean.slice(0, -3) : clean;
 }
 
 function sanitizeWikilinkAlias(title: string): string {
@@ -122,11 +135,13 @@ export function deriveAgendaHistoryEvents(
         : nextTriage.has(id)
           ? 'triage'
           : 'dump';
+    const linkTarget = getHistoryLinkTarget(task);
     events.push({
       timestamp,
       action: 'added',
       taskId: id,
       title: task.title,
+      ...(linkTarget ? { linkTarget } : {}),
       detail: `(${formatDuration(task.duration)}) → ${bucket}`,
     });
   }
@@ -143,11 +158,13 @@ export function deriveAgendaHistoryEvents(
         : prevTriage.has(id)
           ? 'from triage'
           : undefined;
+    const linkTarget = getHistoryLinkTarget(prevTask);
     events.push({
       timestamp,
       action: 'removed',
       taskId: id,
       title: prevTask.title,
+      ...(linkTarget ? { linkTarget } : {}),
       ...(detail ? { detail } : {}),
     });
   }
@@ -159,12 +176,16 @@ export function deriveAgendaHistoryEvents(
       continue;
     }
 
+    const linkTarget = getHistoryLinkTarget(nextTask);
+    const targetField = linkTarget ? { linkTarget } : {};
+
     if (prevTask.status !== nextTask.status) {
       events.push({
         timestamp,
         action: nextTask.status === 'done' ? 'done' : 'reopened',
         taskId: id,
         title: nextTask.title,
+        ...targetField,
       });
     }
 
@@ -174,6 +195,7 @@ export function deriveAgendaHistoryEvents(
         action: 'renamed',
         taskId: id,
         title: nextTask.title,
+        ...targetField,
         detail: `"${prevTask.title}" → "${nextTask.title}"`,
       });
     }
@@ -184,6 +206,7 @@ export function deriveAgendaHistoryEvents(
         action: 'resized',
         taskId: id,
         title: nextTask.title,
+        ...targetField,
         detail: `${formatDuration(prevTask.duration)} → ${formatDuration(nextTask.duration)}`,
       });
     }
@@ -194,6 +217,7 @@ export function deriveAgendaHistoryEvents(
         action: nextTask.anchored ? 'anchored' : 'unanchored',
         taskId: id,
         title: nextTask.title,
+        ...targetField,
         ...(nextTask.anchored && nextTask.due ? { detail: `at ${nextTask.due}` } : {}),
       });
     } else if (prevTask.anchored && nextTask.anchored && prevTask.due !== nextTask.due) {
@@ -202,6 +226,7 @@ export function deriveAgendaHistoryEvents(
         action: 'stone-time',
         taskId: id,
         title: nextTask.title,
+        ...targetField,
         detail: `${prevTask.due ?? '—'} → ${nextTask.due ?? '—'}`,
       });
     }
@@ -215,6 +240,7 @@ export function deriveAgendaHistoryEvents(
           action: 'deferred',
           taskId: id,
           title: nextTask.title,
+          ...targetField,
           detail: 'agenda → later',
         });
       } else {
@@ -223,6 +249,7 @@ export function deriveAgendaHistoryEvents(
           action: 'removed',
           taskId: id,
           title: nextTask.title,
+          ...targetField,
           detail: 'from agenda',
         });
       }
@@ -233,6 +260,7 @@ export function deriveAgendaHistoryEvents(
           action: 'promoted',
           taskId: id,
           title: nextTask.title,
+          ...targetField,
           detail: 'later → agenda',
         });
       } else if (prevTriage.has(id)) {
@@ -241,6 +269,7 @@ export function deriveAgendaHistoryEvents(
           action: 'added',
           taskId: id,
           title: nextTask.title,
+          ...targetField,
           detail: 'triage → agenda',
         });
       } else {
@@ -249,6 +278,7 @@ export function deriveAgendaHistoryEvents(
           action: 'added',
           taskId: id,
           title: nextTask.title,
+          ...targetField,
           detail: '→ agenda',
         });
       }
@@ -260,11 +290,13 @@ export function deriveAgendaHistoryEvents(
   if (moved) {
     const task = next.tasks[moved.id];
     if (task) {
+      const linkTarget = getHistoryLinkTarget(task);
       events.push({
         timestamp,
         action: 'moved',
         taskId: moved.id,
         title: task.title,
+        ...(linkTarget ? { linkTarget } : {}),
         detail: `pos ${moved.fromIndex + 1} → ${moved.toIndex + 1}`,
       });
     }
@@ -279,8 +311,9 @@ export function formatAgendaHistoryLine(
 ): string {
   const time = formatHHMM(event.timestamp, timeOptions);
   const alias = sanitizeWikilinkAlias(event.title);
+  const target = event.linkTarget ?? event.taskId;
   const detail = event.detail ? ` ${event.detail}` : '';
-  return `- \`${time}\` **${event.action}** [[${event.taskId}|${alias}]]${detail}`;
+  return `- \`${time}\` **${event.action}** [[${target}|${alias}]]${detail}`;
 }
 
 /**

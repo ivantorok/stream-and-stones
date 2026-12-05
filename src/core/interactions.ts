@@ -624,15 +624,18 @@ export function getSubAgendaLiquidReorderSteps(
   parentTaskId: string,
   taskId: string,
   delta: -1 | 1,
+  precomputedDirectIds?: readonly string[],
 ): number | null {
   const parent = state.tasks[parentTaskId];
   const target = state.tasks[taskId];
   if (!parent || !target || target.anchored || isPinnedDoneTask(target)) {
     return null;
   }
-  const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
-    includeDone: true,
-  });
+  const directIds =
+    precomputedDirectIds ??
+    getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+      includeDone: true,
+    });
   const currentPos = directIds.indexOf(taskId);
   if (currentPos === -1) {
     return null;
@@ -656,8 +659,12 @@ export function canReorderSubAgendaLiquidTask(
   parentTaskId: string,
   taskId: string,
   delta: -1 | 1,
+  precomputedDirectIds?: readonly string[],
 ): boolean {
-  return getSubAgendaLiquidReorderSteps(state, parentTaskId, taskId, delta) !== null;
+  return (
+    getSubAgendaLiquidReorderSteps(state, parentTaskId, taskId, delta, precomputedDirectIds) !==
+    null
+  );
 }
 
 export interface TimelineDropSlotDescriptor {
@@ -721,11 +728,19 @@ export function computeLiquidDropTargetIndex(
   }
 
   let nextAnchorId: string | null = null;
+  let minLaterLiquidIdx = remainingNow.length;
   for (let i = clampedDrop; i < timelineSlots.length; i++) {
     const slot = timelineSlots[i]!;
     if (isAnchorable(slot)) {
-      nextAnchorId = slot.taskId;
-      break;
+      if (nextAnchorId === null) {
+        nextAnchorId = slot.taskId;
+      }
+      if (!slot.anchored) {
+        const idx = remainingNow.indexOf(slot.taskId);
+        if (idx !== -1 && idx < minLaterLiquidIdx) {
+          minLaterLiquidIdx = idx;
+        }
+      }
     }
   }
 
@@ -740,7 +755,7 @@ export function computeLiquidDropTargetIndex(
 
   let targetIdx = currentIdx;
   if (nextAnchorId !== null) {
-    targetIdx = remainingNow.indexOf(nextAnchorId);
+    targetIdx = Math.min(remainingNow.indexOf(nextAnchorId), minLaterLiquidIdx);
   } else if (prevAnchorId !== null) {
     targetIdx = remainingNow.indexOf(prevAnchorId) + 1;
   }

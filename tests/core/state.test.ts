@@ -663,4 +663,25 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     expect(machine.state.tasks[a.id]?.status).toBe('todo');
     expect(machine.state.tasks[a.id]?.completedAt).toBeUndefined();
   });
+
+  it('guards readdExistingTask with { reopen: false } against placing done tasks into Later or Triage (141)', () => {
+    const machine = new CoreStateMachine();
+    const doneTask = machine.captureThought('Finished Item', at(9, 0));
+    machine.finishDump();
+    machine.acceptAllTriage();
+    machine.setStatus(doneTask.id, 'done', at(9, 15));
+    machine.clearDoneFromAgenda();
+
+    expect(() =>
+      machine.readdExistingTask(doneTask.id, { target: 'later-after' }, { reopen: false }),
+    ).toThrow(/without reopening/i);
+    expect(() =>
+      machine.readdExistingTask(doneTask.id, { target: 'triage-next' }, { reopen: false }),
+    ).toThrow(/without reopening/i);
+
+    // Re-adding to Agenda (`now-after`) with `{ reopen: false }` remains allowed (done tasks stay visible in Agenda)
+    machine.readdExistingTask(doneTask.id, { target: 'now-after' }, { reopen: false });
+    expect(machine.state.nowOrder).toContain(doneTask.id);
+    expect(machine.state.tasks[doneTask.id]?.status).toBe('done');
+  });
 });

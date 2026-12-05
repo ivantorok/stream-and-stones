@@ -234,4 +234,140 @@ describe('External Vault notes & Quick-Add scope (Card 117)', () => {
     expect(engine.state.tasks[extChild.id]).toBeUndefined();
     expect(engine.state.laterOrder).toEqual([]);
   });
+
+  it('enforces read-only external note guards across updateTaskBody, sub-agenda ops, digestSubAgenda, workspace meta, and Quick-Add scope (141)', async () => {
+    const repo = createSpyMemoryRepository();
+    let readCalls = 0;
+    const repoWithRead = Object.assign(repo, {
+      async readMarkdownFile() {
+        readCalls++;
+        return { content: '# Should not be read' };
+      },
+    });
+    const { engine } = await PersistentEngine.open(repoWithRead);
+    const ext = await engine.addExternalNote('Docs/Architecture.md', {
+      title: 'Architecture',
+      placement: { target: 'now-after' },
+    });
+
+    // updateTaskBody rejects read-only external notes
+    expect(() => engine.machine.updateTaskBody(ext.id, '# Hacked')).toThrow(/read-only/i);
+
+    // Sub-agenda maintenance operations safely no-op on external parent IDs
+    const before = engine.state;
+    expect(engine.machine.clearDoneFromAgenda(ext.id)).toBe(before);
+    expect(engine.machine.removeFromAgenda('other', ext.id)).toBe(before);
+    expect(engine.machine.reorderSubtaskInParent(ext.id, 'other', -1)).toBe(before);
+
+    // PersistentEngine.digestSubAgenda skips all disk/Vault reads for external notes
+    const digestRes = await engine.digestSubAgenda(ext.id);
+    expect(digestRes.changed).toBe(false);
+    expect(readCalls).toBe(0);
+
+    // workspace-meta-file strips stale completedAt when external task status is todo
+    const serialized = serializeWorkspaceMetaMarkdown({
+      version: 1,
+      phase: 'agenda',
+      triageQueue: [],
+      nowOrder: [ext.id],
+      laterOrder: [],
+      externalTasks: [
+        {
+          id: ext.id,
+          externalPath: 'Docs/Architecture.md',
+          title: 'Architecture',
+          status: 'todo',
+          duration: 30,
+          anchored: false,
+          completedAt: '2026-12-05T10:00:00.000Z',
+        },
+      ],
+    });
+    expect(serialized).not.toContain('completedAt');
+    const parsedStale = parseWorkspaceMetaMarkdown(
+      [
+        '---',
+        'type: "stream-and-stones-workspace"',
+        'version: 1',
+        'phase: "agenda"',
+        '---',
+        '',
+        '## Now',
+        `- [[${ext.id}]]`,
+        '',
+        '## External',
+        `- \`${ext.id}\`: {"externalPath":"Docs/Architecture.md","title":"Architecture","status":"todo","duration":30,"anchored":false,"completedAt":"2026-12-05T10:00:00.000Z"}`,
+      ].join('\n'),
+    );
+    expect(parsedStale?.externalTasks?.[0]?.completedAt).toBeUndefined();
+
+    // Quick-Add scope excludes agenda-history.md everywhere in the Vault
+    expect(
+      isPathInQuickAddScope('Archive/agenda-history.md', {
+        tasksFolder: 'Tasks',
+        scope: 'vault',
+      }),
+    ).toBe(false);
+    expect(
+      isPathInQuickAddScope('Archive/real-note.md', {
+        tasksFolder: 'Tasks',
+        scope: 'vault',
+      }),
+    ).toBe(true);
+  });
+
+  it('persists Sub-Agenda-only external notes across reloads (including re-linking/unlinking) and unanchors invalid persisted due timestamps (141)', async () => {
+    const repo = createSpyMemoryRepository();
+    const { engine } = await PersistentEngine.open(repo);
+
+    // Add external note to root Agenda, then remove it so it remains in memory but leaves root buckets
+    const ext = await engine.addExternalNote('Docs/Checklist.md', {
+      title: 'Checklist',
+      placement: { target: 'now-after' },
+    });
+    await engine.removeFromAgenda(ext.id);
+    expect(repo.lastMeta?.externalTasks).toBeUndefined();
+
+    // Create managed parent and link the already-in-memory external note ONLY inside parent's Sub-Agenda
+    const parent = await engine.captureThought('Release Parent');
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    await engine.addExistingSubtaskToParent(parent.id, ext.id);
+
+    // WorkspaceMeta must immediately record `ext` even though root buckets did not change
+    expect(repo.lastMeta?.externalTasks?.map((e) => e.id)).toEqual([ext.id]);
+
+    // Reopening from disk/Vault restores the Sub-Agenda-only external note
+    const reopened = await PersistentEngine.open(repo);
+    expect(reopened.engine.state.tasks[ext.id]?.externalPath).toBe('Docs/Checklist.md');
+    expect(reopened.engine.state.nowOrder).toEqual([parent.id]);
+    expect(
+      reopened.engine.getSubAgendaTimeline(parent.id, new Date('2026-12-05T10:00:00Z')).some(
+        (s) => s.kind === 'task' && s.task.id === ext.id,
+      ),
+    ).toBe(true);
+
+    // Unlinking the external subtask from parent's Sub-Agenda prunes it from persisted WorkspaceMeta
+    await reopened.engine.removeFromAgenda(ext.id, parent.id);
+    expect(repo.lastMeta?.externalTasks).toBeUndefined();
+
+    // Invalid calendar/non-ISO `due` on persisted external task is stripped and unanchored
+    const parsedInvalidDue = parseWorkspaceMetaMarkdown(
+      [
+        '---',
+        'type: "stream-and-stones-workspace"',
+        'version: 1',
+        'phase: "agenda"',
+        '---',
+        '',
+        '## Now',
+        `- [[${ext.id}]]`,
+        '',
+        '## External',
+        `- \`${ext.id}\`: {"externalPath":"Docs/Checklist.md","title":"Checklist","status":"todo","duration":30,"anchored":true,"due":"2026-02-30T10:00:00"}`,
+      ].join('\n'),
+    );
+    expect(parsedInvalidDue?.externalTasks?.[0]?.anchored).toBe(false);
+    expect(parsedInvalidDue?.externalTasks?.[0]?.due).toBeUndefined();
+  });
 });

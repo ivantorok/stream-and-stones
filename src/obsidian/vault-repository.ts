@@ -519,9 +519,19 @@ export class ObsidianVaultRepository implements TaskRepository {
     const historyPath = this.getHistoryPath();
     const exists = await this.vault.adapter.exists(historyPath);
     if (!exists) {
+      this.parsedCache.delete(historyPath);
       return null;
     }
-    return await this.vault.adapter.read(historyPath);
+    const raw = await this.vault.adapter.read(historyPath);
+    const file = this.vault.getAbstractFileByPath(historyPath);
+    const stat = isTFile(file) ? file.stat : undefined;
+    this.parsedCache.set(historyPath, {
+      raw,
+      task: null,
+      mtime: stat?.mtime,
+      size: stat?.size,
+    });
+    return raw;
   }
 
   async saveAgendaHistory(markdown: string): Promise<void> {
@@ -611,10 +621,17 @@ export class ObsidianVaultRepository implements TaskRepository {
         : trimmed;
       const lowerStem = targetStem.toLowerCase();
       const metaPath = this.getMetaPath();
+      const historyPath = this.getHistoryPath();
       let bestMatch: ObsidianTFile | null = null;
       let bestScore = 0;
       for (const file of this.vault.getMarkdownFiles()) {
-        if (file.path === metaPath) {
+        const lowerName = file.name.toLowerCase();
+        if (
+          file.path === metaPath ||
+          file.path === historyPath ||
+          lowerName === WORKSPACE_META_FILENAME ||
+          lowerName === AGENDA_HISTORY_FILENAME
+        ) {
           continue;
         }
         const exact = file.basename === targetStem;
@@ -669,7 +686,11 @@ export class ObsidianVaultRepository implements TaskRepository {
       }
     });
     if (this.isManagedMarkdownPath(vaultPath)) {
-      if (isAgendaExportMarkdown(content) || isLinkListMarkdown(content)) {
+      if (
+        isAgendaExportMarkdown(content) ||
+        isLinkListMarkdown(content) ||
+        isAgendaHistoryMarkdown(content)
+      ) {
         const saved = this.vault.getAbstractFileByPath(vaultPath);
         const stat = isTFile(saved) ? saved.stat : undefined;
         this.parsedCache.set(vaultPath, {

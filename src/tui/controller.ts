@@ -42,6 +42,7 @@ import {
   type DirectoryEntry,
   type EngineState,
   type KeybindingMap,
+  type LocaleCode,
   type MarkdownFileCandidate,
   type NormalizedKeyInput,
   type TaskSlot,
@@ -517,6 +518,7 @@ export class TuiController {
     readonly minuteMs: number;
     readonly subAgendaParentId: string | null;
     readonly timeZone: TimeZoneId;
+    readonly locale: LocaleCode;
     readonly slots: TimelineSlot[];
   } | null = null;
   private triageBaselineNowIds: string[] | null = null;
@@ -554,7 +556,7 @@ export class TuiController {
   }
 
   get timeOptions(): TimeFormatOptions {
-    return { timeZone: this.settings.timeZone, locale: this.settings.locale };
+    return this.engine.timeOptions;
   }
 
   private matchesAction(key: KeyEvent, action: ControlActionId): boolean {
@@ -666,20 +668,22 @@ export class TuiController {
     const minuteMs = now.getTime();
     const subAgendaParentId = this.getActiveSubAgendaParentId();
     const timeZone = this.engine.timeZone;
+    const locale = this.engine.locale;
     let slots: TimelineSlot[];
     if (
       this.cachedTimeline !== null &&
       this.cachedTimeline.state === state &&
       this.cachedTimeline.minuteMs === minuteMs &&
       this.cachedTimeline.subAgendaParentId === subAgendaParentId &&
-      this.cachedTimeline.timeZone === timeZone
+      this.cachedTimeline.timeZone === timeZone &&
+      this.cachedTimeline.locale === locale
     ) {
       slots = this.cachedTimeline.slots;
     } else {
       slots = subAgendaParentId
         ? this.engine.getSubAgendaTimeline(subAgendaParentId, now)
         : this.engine.getTimeline(now);
-      this.cachedTimeline = { state, minuteMs, subAgendaParentId, timeZone, slots };
+      this.cachedTimeline = { state, minuteMs, subAgendaParentId, timeZone, locale, slots };
     }
     return slots;
   }
@@ -1473,7 +1477,7 @@ export class TuiController {
           q.length > 0
             ? fuzzySearchTasks(allTasks, q, this.engine.state, {
                 limit: 5,
-                excludeIds: subParentId ? [subParentId] : undefined,
+                excludeIds: subParentId ? [...this.ui.subAgendaStack] : undefined,
               })
             : [];
         const maxIdx = matches.length;
@@ -1709,7 +1713,7 @@ export class TuiController {
             value.length > 0
               ? fuzzySearchTasks(allTasks, value, this.engine.state, {
                   limit: 5,
-                  excludeIds: subParentId ? [subParentId] : undefined,
+                  excludeIds: subParentId ? [...this.ui.subAgendaStack] : undefined,
                 })
               : [];
           const selectedIdx = Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, matches.length));
@@ -2819,7 +2823,7 @@ export class TuiController {
         q.length > 0
           ? fuzzySearchTasks(Object.values(this.engine.state.tasks), q, this.engine.state, {
               limit: 5,
-              excludeIds: subParentId ? [subParentId] : undefined,
+              excludeIds: subParentId ? [...this.ui.subAgendaStack] : undefined,
             })
           : [];
       const clampedIdx = Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, matches.length));

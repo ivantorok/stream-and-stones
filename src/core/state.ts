@@ -1,3 +1,4 @@
+import { isAgendaHistoryMarkdown } from './agenda-history.js';
 import {
   filterBodyLinesOutsideCodeFences,
   insertWikilinkLineIntoBody,
@@ -734,8 +735,15 @@ export class CoreStateMachine {
       throw new Error(`Task "${taskId}" not found.`);
     }
 
-    const next = cloneState(this.current);
     const reopen = options?.reopen ?? true;
+    if (!reopen && existing.status === 'done' && placement.target !== 'now-after') {
+      const bucket = placement.target === 'later-after' ? 'Later' : 'Triage';
+      throw new Error(
+        `Cannot add completed task "${existing.title}" to ${bucket} without reopening it.`,
+      );
+    }
+
+    const next = cloneState(this.current);
     if (reopen && existing.status === 'done') {
       const reopened = cloneTaskNode(existing);
       reopened.status = 'todo';
@@ -1048,8 +1056,16 @@ export class CoreStateMachine {
       throw new Error(`Cannot link task "${parentTaskId}" as a subtask of itself.`);
     }
 
-    const reopen = options?.reopen ?? true;
     const allCurrentTasks = Object.values(this.current.tasks);
+    const currentTaskMap = toTaskMap(allCurrentTasks);
+    const currentLinkIndex = buildTaskLinkIndex(currentTaskMap);
+    if (wouldCreateTaskCycle(parentTaskId, childTaskId, currentTaskMap, currentLinkIndex)) {
+      throw new Error(
+        `Cannot link "${child.title}" as a subtask of "${parent.title}" (would create a circular sub-agenda link).`,
+      );
+    }
+
+    const reopen = options?.reopen ?? true;
     const alreadyLinked = getDirectLinkedTaskIds(parent, allCurrentTasks, {
       includeDone: true,
     }).includes(childTaskId);
@@ -1272,6 +1288,11 @@ export class CoreStateMachine {
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
     }
+    if (isExternalTask(existing)) {
+      throw new Error(
+        `Read-only external note "${existing.title}" body cannot be modified; open the note directly instead.`,
+      );
+    }
     const links = extractWikilinks(body);
     if (
       existing.body === body &&
@@ -1392,7 +1413,7 @@ export class CoreStateMachine {
   clearDoneFromAgenda(parentTaskId?: string | null): EngineState {
     if (parentTaskId) {
       const parent = this.current.tasks[parentTaskId];
-      if (!parent) {
+      if (!parent || isExternalTask(parent)) {
         return this.current;
       }
       const allTasks = Object.values(this.current.tasks);
@@ -1454,7 +1475,7 @@ export class CoreStateMachine {
   removeFromAgenda(taskId: string, parentTaskId?: string | null): EngineState {
     if (parentTaskId) {
       const parent = this.current.tasks[parentTaskId];
-      if (!parent) {
+      if (!parent || isExternalTask(parent)) {
         return this.current;
       }
       const allTasks = Object.values(this.current.tasks);
@@ -1630,12 +1651,15 @@ export class CoreStateMachine {
     targetPhase: 'triage' | 'agenda',
     options?: LoadFromLinkFileOptions,
   ): SingleLayerLinkResult {
-    // Never digest or overwrite the internal workspace state file (stream-and-stones.md)
-    if (isWorkspaceMetaMarkdown(markdown)) {
+    // Never digest or overwrite internal workspace state (`stream-and-stones.md`)
+    // or audit history (`agenda-history.md`) files.
+    if (isWorkspaceMetaMarkdown(markdown) || isAgendaHistoryMarkdown(markdown)) {
       return {
         taskIds: [],
         unresolvedLinks: [],
-        sourceTitle: 'Stream & Stones Workspace',
+        sourceTitle: isAgendaHistoryMarkdown(markdown)
+          ? 'Agenda History'
+          : 'Stream & Stones Workspace',
         skippedDoneIds: [],
         createdTaskIds: [],
         adoptedTaskPaths: {},
@@ -1761,11 +1785,13 @@ export class CoreStateMachine {
     targetPhase: 'triage' | 'agenda',
     options?: LoadFromLinkFileOptions,
   ): SingleLayerLinkResult {
-    if (isWorkspaceMetaMarkdown(markdown)) {
+    if (isWorkspaceMetaMarkdown(markdown) || isAgendaHistoryMarkdown(markdown)) {
       return {
         taskIds: [],
         unresolvedLinks: [],
-        sourceTitle: 'Stream & Stones Workspace',
+        sourceTitle: isAgendaHistoryMarkdown(markdown)
+          ? 'Agenda History'
+          : 'Stream & Stones Workspace',
         skippedDoneIds: [],
         createdTaskIds: [],
         adoptedTaskPaths: {},
@@ -2127,6 +2153,9 @@ export class CoreStateMachine {
     const parent = this.current.tasks[parentTaskId];
     if (!parent) {
       throw new Error(`Parent task "${parentTaskId}" not found.`);
+    }
+    if (isExternalTask(parent)) {
+      return this.current;
     }
     const target = this.current.tasks[taskId];
     const totalSteps = Math.abs(Math.trunc(delta));
@@ -2491,9 +2520,25 @@ export class CoreStateMachine {
       }
     }
 
-    const ordered = this.orderBatchInSource(childTaskIds, sourceParentId);
+    const ordered = this.orderBatchInSource(childTaskIds, sourceParentId).filter(
+      (id) => !sourceParentId || id !== sourceParentId,
+    );
     if (ordered.length === 0) {
       throw new Error('Select at least one task to group.');
+    }
+
+    if (sourceParentId) {
+      const currentTasksMap = toTaskMap(Object.values(this.current.tasks));
+      const currentLinkIndex = buildTaskLinkIndex(currentTasksMap);
+      for (const childId of ordered) {
+        if (wouldCreateTaskCycle(sourceParentId, childId, currentTasksMap, currentLinkIndex)) {
+          const child = this.current.tasks[childId];
+          const sourceParent = this.current.tasks[sourceParentId];
+          throw new Error(
+            `Cannot group "${child?.title ?? childId}" inside "${sourceParent?.title ?? sourceParentId}" (would create a circular sub-agenda link).`,
+          );
+        }
+      }
     }
 
     const timestamp = options?.timestamp ?? new Date();

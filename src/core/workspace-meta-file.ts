@@ -1,5 +1,6 @@
 import type { WorkflowPhase } from './state.js';
 import type { ExternalTaskMeta, WorkspaceMeta } from './ports.js';
+import { isValidIsoTimestamp } from './time.js';
 
 export const WORKSPACE_META_FILENAME = 'stream-and-stones.md';
 export const LEGACY_WORKSPACE_META_FILENAME = '.stream-and-stones.json';
@@ -119,7 +120,7 @@ export function serializeWorkspaceMetaMarkdown(meta: WorkspaceMeta): string {
       if (ext.due !== undefined) {
         payload.due = ext.due;
       }
-      if (ext.completedAt !== undefined) {
+      if (ext.status === 'done' && ext.completedAt !== undefined) {
         payload.completedAt = ext.completedAt;
       }
       lines.push(`- \`${ext.id}\`: ${JSON.stringify(payload)}`);
@@ -200,7 +201,9 @@ function extractExternalTasksSection(sectionText: string): ExternalTaskMeta[] {
       const duration = typeof parsed.duration === 'number' && Number.isFinite(parsed.duration)
         ? Math.max(0, Math.round(parsed.duration))
         : 30;
-      const anchored = Boolean(parsed.anchored);
+      const rawDue = typeof parsed.due === 'string' ? parsed.due.trim() : '';
+      const validDue = rawDue && isValidIsoTimestamp(rawDue) ? rawDue : undefined;
+      const anchored = Boolean(parsed.anchored && validDue);
       if (!externalPath) continue;
       seen.add(id);
       result.push({
@@ -210,8 +213,8 @@ function extractExternalTasksSection(sectionText: string): ExternalTaskMeta[] {
         status,
         duration,
         anchored,
-        ...(typeof parsed.due === 'string' && parsed.due.trim() ? { due: parsed.due.trim() } : {}),
-        ...(typeof parsed.completedAt === 'string' && parsed.completedAt.trim()
+        ...(validDue ? { due: validDue } : {}),
+        ...(status === 'done' && typeof parsed.completedAt === 'string' && parsed.completedAt.trim()
           ? { completedAt: parsed.completedAt.trim() }
           : {}),
       });

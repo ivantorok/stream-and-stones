@@ -4061,4 +4061,86 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('invalidates ViewModel snapshot/derived caches on live locale switch, hides external open-sub-agenda buttons, and blocks ancestor cycles in nested Sub-Agenda Quick-Add (141)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', locale: 'en' }),
+      saveSettings: async () => {},
+      nowFn: () => at(10, 0),
+      idGenerator: () => `c141-${++seq}`,
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const grand = (await controller.viewModel.appendThought('Grandparent Goal', {
+      target: 'now-after',
+    }))!;
+    await controller.viewModel.setPhase('agenda');
+
+    // Create a Ghost gap by anchoring a Stone at 10:45 (leaving a 15m gap after 30m Grandparent)
+    const stone = (await controller.viewModel.appendThought('Stone Meeting', {
+      target: 'now-after',
+    }))!;
+    await controller.viewModel.anchorStone(stone.id, '10:45');
+
+    // 1. Live locale switch must invalidate cachedSnapshot & cachedDerived immediately
+    const snapEn = controller.viewModel.getSnapshot();
+    expect(snapEn.timeline.some((s) => s.kind === 'ghost')).toBe(true);
+
+    await controller.updateSettings({ locale: 'hu' });
+    const snapHu = controller.viewModel.getSnapshot();
+    expect(snapHu).not.toBe(snapEn);
+    expect(snapHu.timeline).not.toBe(snapEn.timeline);
+    expect(controller.viewModel.timeOptions.locale).toBe('hu');
+
+    // 2. Desktop Agenda card and Later drawer hide `open-sub-agenda` (↳) button on read-only external notes
+    const extAgenda = await controller.viewModel.addExternalNote('Notes/ReadOnlyAgenda.md', {
+      target: 'now-after',
+    });
+    const extCard = container.queryOne(
+      (el) => el.getAttribute('data-task-id') === extAgenda.id && el.classList.contains('sns-slot-card'),
+    );
+    expect(extCard.queryAll((el) => el.getAttribute('data-action') === 'open-sub-agenda')).toHaveLength(0);
+
+    const extLater = await controller.viewModel.addExternalNote('Notes/ReadOnlyLater.md', {
+      target: 'later-after',
+    });
+    container.dispatch('keydown', { key: 'L', target: container });
+    const extLaterRow = container.queryOne(
+      (el) => el.getAttribute('data-task-id') === extLater.id && el.classList.contains('sns-later-item'),
+    );
+    expect(extLaterRow.queryAll((el) => el.getAttribute('data-action') === 'open-sub-agenda')).toHaveLength(0);
+    container.dispatch('keydown', { key: 'Escape', target: container });
+
+    // 3. Nested Sub-Agenda Quick-Add excludes ancestor Grandparent from fuzzy matches & readdExistingTask guards cycles
+    const child = await controller.engine.addSubtaskToParent(grand.id, 'Nested Parent', {}, at(10, 5));
+    await controller.viewModel.openSubAgenda(grand.id);
+    await controller.viewModel.openSubAgenda(child.id);
+
+    container.dispatch('keydown', { key: 'a', target: container });
+    const appendInput = container.byRole('append-input');
+    appendInput.value = 'Grandparent';
+    appendInput.dispatch('input');
+    const suggestedIds = container
+      .queryAll((el) => Boolean(el.getAttribute('data-task-id')) && el.classList.contains('sns-fuzzy-item'))
+      .map((el) => el.getAttribute('data-task-id'));
+    expect(suggestedIds).not.toContain(grand.id);
+    expect(suggestedIds).not.toContain(child.id);
+
+    // Direct ViewModel call surfaces cycle error gracefully instead of rejecting
+    const blocked = await controller.viewModel.readdExistingTask(grand.id, { target: 'now-after' });
+    expect(blocked).toBeNull();
+    expect(controller.viewModel.getSnapshot().statusTone).toBe('error');
+    expect(controller.viewModel.getSnapshot().statusMessage).toMatch(/circular/i);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

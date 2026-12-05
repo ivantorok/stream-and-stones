@@ -4,6 +4,7 @@ import {
   canReorderLiquidTask,
   canReorderSubAgendaLiquidTask,
   clampCursor,
+  computeLiquidDropTargetIndex,
   CoreStateMachine,
   cycleWorkflowPhase,
   deleteAtCursor,
@@ -333,5 +334,35 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
       expect(formatDurationBadge(90, 240, 3)).toBe('4h (1h 30m + 3)');
       expect(formatDurationBadge(240, 240, 0)).toBe('4h');
     });
+  });
+
+  it('accepts precomputed directIds in getSubAgendaLiquidReorderSteps and canReorderSubAgendaLiquidTask (141)', () => {
+    const machine = new CoreStateMachine();
+    const parent = machine.captureThought('Parent');
+    const c1 = machine.addSubtaskToParent(parent.id, 'Child 1');
+    const c2 = machine.addSubtaskToParent(parent.id, 'Child 2');
+    const c3 = machine.addSubtaskToParent(parent.id, 'Child 3');
+    machine.setStatus(c2.id, 'done', new Date('2026-12-05T10:00:00.000Z'));
+
+    const directIds = [c1.id, c2.id, c3.id];
+    expect(getSubAgendaLiquidReorderSteps(machine.state, parent.id, c1.id, 1, directIds)).toBe(2);
+    expect(canReorderSubAgendaLiquidTask(machine.state, parent.id, c1.id, 1, directIds)).toBe(true);
+    expect(canReorderSubAgendaLiquidTask(machine.state, parent.id, c1.id, -1, directIds)).toBe(false);
+    expect(canReorderSubAgendaLiquidTask(machine.state, parent.id, c2.id, 1, directIds)).toBe(false);
+  });
+
+  it('places a liquid task dropped at the top ahead of a pushed liquid task even when a Stone renders earlier (141)', () => {
+    // nowOrder = ['pushed-liquid' (30m), 'stone' (at 10:15), 'short-drag' (10m)]
+    // At 10:00, 'pushed-liquid' (30m) cannot fit before 'stone' (10:15), so timeline renders:
+    //   [0] ghost (15m), [1] stone (anchored), [2] pushed-liquid, [3] short-drag
+    const nowOrder = ['pushed-liquid', 'stone', 'short-drag'];
+    const timelineSlots = [
+      { kind: 'ghost' as const },
+      { kind: 'task' as const, taskId: 'stone', anchored: true },
+      { kind: 'task' as const, taskId: 'pushed-liquid', anchored: false },
+      { kind: 'task' as const, taskId: 'short-drag', anchored: false },
+    ];
+    // Dropping 'short-drag' before slot 0 must target index 0 (ahead of 'pushed-liquid'), not index 1
+    expect(computeLiquidDropTargetIndex(timelineSlots, nowOrder, 'short-drag', 0)).toBe(0);
   });
 });

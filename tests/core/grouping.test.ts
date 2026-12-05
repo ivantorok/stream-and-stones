@@ -919,4 +919,35 @@ describe('Obsidian Desktop & Mobile grouping, drag-to-group, breadcrumb elevate 
     expect(findAll(root, (el) => el.getAttribute('data-role') === 'group-bar')).toHaveLength(0);
     renderer.dispose();
   });
+
+  it('prevents groupTasksIntoNewParent from creating a cycle when childTaskIds includes sourceParentId (141)', () => {
+    const machine = new CoreStateMachine();
+    const parent = machine.captureThought('Outer Parent', at(9, 0));
+    const child = machine.addSubtaskToParent(parent.id, 'Inner Child', {}, at(9, 1));
+
+    // Only sourceParentId passed -> rejected after filtering self
+    expect(() =>
+      machine.groupTasksIntoNewParent([parent.id], 'Loop Group', { sourceParentId: parent.id }),
+    ).toThrow(/select at least one task/i);
+
+    // Mixed [parent.id, child.id] -> filters out parent.id cleanly so no cycle is created
+    const res = machine.groupTasksIntoNewParent([parent.id, child.id], 'Clean SubGroup', {
+      sourceParentId: parent.id,
+      timestamp: at(9, 2),
+    });
+    expect(res.groupedTaskIds).toEqual([child.id]);
+    expect(machine.state.tasks[res.parentTaskId]?.links).not.toContain(parent.id);
+    expect(machine.state.tasks[res.parentTaskId]?.links).toContain(child.id);
+    expect(machine.state.tasks[parent.id]?.links).toContain(res.parentTaskId);
+
+    // Transitive ancestor passed with sourceParentId -> rejected via wouldCreateTaskCycle
+    const outerAncestor = machine.captureThought('Root Ancestor', at(9, 3));
+    machine.addExistingSubtaskToParent(outerAncestor.id, parent.id);
+    expect(() =>
+      machine.groupTasksIntoNewParent([outerAncestor.id], 'Cycle SubGroup', {
+        sourceParentId: parent.id,
+        timestamp: at(9, 4),
+      }),
+    ).toThrow(/circular sub-agenda link/i);
+  });
 });

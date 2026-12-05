@@ -1129,7 +1129,7 @@ function getAppendPromptFuzzyMatches(
   const allTasks = Object.values(state.tasks);
   return fuzzySearchTasks(allTasks, q, state, {
     limit: 5,
-    excludeIds: subParentId ? [subParentId] : undefined,
+    excludeIds: subParentId ? [...ui.subAgendaStack] : undefined,
   });
 }
 

@@ -140,6 +140,7 @@ export class ObsidianViewModel {
     readonly minuteMs: number;
     readonly subAgendaKey: string;
     readonly timeZone: TimeZoneId;
+    readonly locale: LocaleCode;
     readonly now: Date;
     readonly nowFormatted: string;
     readonly triageCard: TaskNode | null;
@@ -155,6 +156,7 @@ export class ObsidianViewModel {
     readonly minuteMs: number;
     readonly subAgendaKey: string;
     readonly timeZone: TimeZoneId;
+    readonly locale: LocaleCode;
     readonly canUndo: boolean;
     readonly canRedo: boolean;
     readonly warnings: readonly string[];
@@ -329,6 +331,7 @@ export class ObsidianViewModel {
     this.pruneSubAgendaStack(state);
     const subAgendaKey = this.subAgendaStack.join('\0');
     const timeZone = this.engine.timeZone;
+    const locale = this.engine.locale;
     const activeSubAgendaParentId =
       this.subAgendaStack.length > 0 ? this.subAgendaStack[this.subAgendaStack.length - 1]! : null;
     const now = this.getNow();
@@ -344,6 +347,7 @@ export class ObsidianViewModel {
       cached.minuteMs === minuteMs &&
       cached.subAgendaKey === subAgendaKey &&
       cached.timeZone === timeZone &&
+      cached.locale === locale &&
       cached.canUndo === canUndo &&
       cached.canRedo === canRedo &&
       cached.warnings === this.warnings &&
@@ -363,7 +367,8 @@ export class ObsidianViewModel {
       derived.state !== state ||
       derived.minuteMs !== minuteMs ||
       derived.subAgendaKey !== subAgendaKey ||
-      derived.timeZone !== timeZone
+      derived.timeZone !== timeZone ||
+      derived.locale !== locale
     ) {
       const rawSlots = activeSubAgendaParentId
         ? this.engine.getSubAgendaTimeline(activeSubAgendaParentId, now)
@@ -424,6 +429,7 @@ export class ObsidianViewModel {
         minuteMs,
         subAgendaKey,
         timeZone,
+        locale,
         now,
         nowFormatted: formatHHMM(now, timeOpts),
         triageCard,
@@ -487,6 +493,7 @@ export class ObsidianViewModel {
       minuteMs,
       subAgendaKey,
       timeZone,
+      locale,
       canUndo,
       canRedo,
       warnings: this.warnings,
@@ -767,26 +774,32 @@ export class ObsidianViewModel {
     }
     const subParentId = placement.target === 'now-after' ? this.activeSubAgendaParentId : null;
     if (subParentId && placement.target === 'now-after') {
-      let emitted = false;
-      await this.engine.addExistingSubtaskToParent(
-        subParentId,
-        taskId,
-        {
-          afterTaskId: placement.afterTaskId,
-          beforeTaskId: placement.beforeTaskId,
-          reopen: options?.reopen,
-        },
-        () => {
-          emitted = true;
+      try {
+        let emitted = false;
+        await this.engine.addExistingSubtaskToParent(
+          subParentId,
+          taskId,
+          {
+            afterTaskId: placement.afterTaskId,
+            beforeTaskId: placement.beforeTaskId,
+            reopen: options?.reopen,
+          },
+          () => {
+            emitted = true;
+            this.setStatus(`Re-added "${task.title}" to sub-agenda.`);
+            this.emit();
+          },
+        );
+        if (!emitted) {
           this.setStatus(`Re-added "${task.title}" to sub-agenda.`);
           this.emit();
-        },
-      );
-      if (!emitted) {
-        this.setStatus(`Re-added "${task.title}" to sub-agenda.`);
+        }
+        return this.engine.state.tasks[taskId] ?? task;
+      } catch (err) {
+        this.setStatus(err instanceof Error ? err.message : String(err), 'error');
         this.emit();
+        return null;
       }
-      return this.engine.state.tasks[taskId] ?? task;
     }
 
     let emitted = false;
