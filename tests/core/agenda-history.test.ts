@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,7 +11,12 @@ import {
   deriveAgendaHistoryEvents,
   isAgendaHistoryMarkdown,
 } from '../../src/core/index.js';
-import { ObsidianViewModel } from '../../src/obsidian/index.js';
+import { BrowserMemoryVault } from '../../src/demo/browser-vault.js';
+import {
+  ObsidianVaultRepository,
+  ObsidianViewModel,
+  VaultSyncController,
+} from '../../src/obsidian/index.js';
 
 describe('agenda-history core & persistence', () => {
   it('recognizes agenda-history frontmatter and rejects ordinary notes', () => {
@@ -159,6 +164,76 @@ describe('agenda-history core & persistence', () => {
     } finally {
       vi.useRealTimers();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('invalidates historyCache on PersistentEngine.reload() so external agenda-history.md edits are never clobbered', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sns-history-reload-'));
+    try {
+      const repo = new FsTaskRepository(dir);
+      const { engine } = await PersistentEngine.open(repo, { recordAgendaHistory: true });
+      await engine.appendThought('First device task');
+      await engine.flush();
+
+      // Simulate another synced device appending to agenda-history.md on disk
+      const historyPath = join(dir, AGENDA_HISTORY_FILENAME);
+      const before = readFileSync(historyPath, 'utf8');
+      const remoteLine = '- `08:00` **added** [[remote-id|Synced from phone]] (15m) → agenda\n';
+      writeFileSync(historyPath, `${before}${remoteLine}`, 'utf8');
+
+      await engine.reload();
+      await engine.appendThought('Second local task');
+      await engine.flush();
+
+      const after = readFileSync(historyPath, 'utf8');
+      expect(after).toContain('First device task');
+      expect(after).toContain('Synced from phone');
+      expect(after).toContain('Second local task');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips reading agenda-history.md during Obsidian loadTasks() and invalidates historyCache on external sync without triggering full reload', async () => {
+    const vault = new BrowserMemoryVault();
+    const repo = new ObsidianVaultRepository(vault, 'Tasks');
+    const { engine } = await PersistentEngine.open(repo, { recordAgendaHistory: true });
+    const vm = new ObsidianViewModel(engine);
+    const sync = new VaultSyncController(vault, repo, vm, { debounceMs: 20 });
+    sync.start();
+
+    try {
+      await vm.appendThought('Local Obsidian task', { target: 'now-after' });
+      await engine.flush();
+
+      const historyPath = repo.getHistoryPath();
+      expect(historyPath).toBe('Tasks/agenda-history.md');
+
+      // Cold loadTasks() should never read agenda-history.md
+      const readSpy = vi.spyOn(vault, 'read');
+      await repo.loadTasks();
+      expect(readSpy.mock.calls.some(([f]) => f.path === historyPath)).toBe(false);
+      readSpy.mockRestore();
+
+      // External sync edit to agenda-history.md invalidates cache without triggering reloadFromVault()
+      const reloadSpy = vi.spyOn(vm, 'reloadFromVault');
+      const before = vault.readRaw(historyPath) ?? '';
+      await vault.writeExternalFile(
+        historyPath,
+        `${before}- \`07:45\` **done** [[mobile-1|Done on mobile]]\n`,
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      // Subsequent local action preserves the externally synced line instead of overwriting with stale cache
+      await vm.appendThought('Follow-up local task', { target: 'now-after' });
+      await engine.flush();
+      const after = vault.readRaw(historyPath) ?? '';
+      expect(after).toContain('Done on mobile');
+      expect(after).toContain('Follow-up local task');
+      reloadSpy.mockRestore();
+    } finally {
+      sync.dispose();
     }
   });
 });

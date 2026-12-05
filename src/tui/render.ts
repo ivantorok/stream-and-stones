@@ -1,6 +1,7 @@
 import {
   calculateRollupSummary,
   codePointDisplayWidth,
+  createTranslator,
   DEFAULT_KEYBINDINGS,
   formatActionKeyLabel,
   formatDuration,
@@ -120,21 +121,28 @@ function renderHeader(
   const undoKey = k('history.undo');
   const redoKey = k('history.redo');
 
-  const dumpLabel = cols >= 92 ? 'Brain Dump' : 'Dump';
+  const tr = createTranslator(undefined, timeOptions?.locale);
+  const dumpFull = tr('phase.dump');
+  const dumpShort = tr('phase.dumpShort');
+  const triageLabel = tr('phase.triage');
+  const agendaLabel = tr('phase.agenda');
+  const laterLabel = tr('phase.later');
+
+  const dumpLabel = cols >= 92 ? dumpFull : dumpShort;
   const brand = cols >= 84 ? `${ANSI.bold}Stream & Stones${ANSI.reset}` : `${ANSI.bold}S&S${ANSI.reset}`;
 
   const tabs = [
     tab(dumpKey, dumpLabel, state.phase === 'dump' && !ui.showLater),
-    tab(triageKey, triageCount > 0 ? `Triage (${triageCount})` : 'Triage', state.phase === 'triage' && !ui.showLater),
-    tab(agendaKey, activeNowCount > 0 ? `Agenda (${activeNowCount})` : 'Agenda', state.phase === 'agenda' && !ui.showLater),
+    tab(triageKey, triageCount > 0 ? `${triageLabel} (${triageCount})` : triageLabel, state.phase === 'triage' && !ui.showLater),
+    tab(agendaKey, activeNowCount > 0 ? `${agendaLabel} (${activeNowCount})` : agendaLabel, state.phase === 'agenda' && !ui.showLater),
   ].join('  ');
 
   const left = `${brand}  ${tabs}`;
 
   const laterBadge = ui.showLater
-    ? `${ANSI.bold}${ANSI.magenta}[${laterKey}] Later (${activeLaterCount})${ANSI.reset}`
+    ? `${ANSI.bold}${ANSI.magenta}[${laterKey}] ${laterLabel} (${activeLaterCount})${ANSI.reset}`
     : activeLaterCount > 0
-      ? `${ANSI.gray}Later ${activeLaterCount}${ANSI.reset}`
+      ? `${ANSI.gray}${laterLabel} ${activeLaterCount}${ANSI.reset}`
       : '';
 
   const historyBadge =
@@ -152,10 +160,12 @@ function renderHeader(
     titleLine = `${left}${' '.repeat(gap)}${right}`;
   } else {
     // Tight terminal fallback: drop optional history/brand/later padding so header never wraps
+    const compactTriage = triageLabel.slice(0, 3);
+    const compactAgenda = agendaLabel.slice(0, 2);
     const compactTabs = [
-      tab(dumpKey, 'Dump', state.phase === 'dump' && !ui.showLater),
-      tab(triageKey, triageCount > 0 ? `Tri(${triageCount})` : 'Tri', state.phase === 'triage' && !ui.showLater),
-      tab(agendaKey, activeNowCount > 0 ? `Ag(${activeNowCount})` : 'Ag', state.phase === 'agenda' && !ui.showLater),
+      tab(dumpKey, dumpShort, state.phase === 'dump' && !ui.showLater),
+      tab(triageKey, triageCount > 0 ? `${compactTriage}(${triageCount})` : compactTriage, state.phase === 'triage' && !ui.showLater),
+      tab(agendaKey, activeNowCount > 0 ? `${compactAgenda}(${activeNowCount})` : compactAgenda, state.phase === 'agenda' && !ui.showLater),
     ].join(' ');
     const compactRightWithLater = laterBadge ? `${laterBadge}  ${clock}` : clock;
     const fullTabsFitWithLater = visibleLength(tabs) + 1 + visibleLength(compactRightWithLater) <= cols;

@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { watch, type FSWatcher } from 'node:fs';
 import readline from 'node:readline';
 import { FsTaskRepository, PersistentEngine } from '../adapters/index.js';
-import type { CoreSettings } from '../core/index.js';
+import { AGENDA_HISTORY_FILENAME, type CoreSettings } from '../core/index.js';
 import { canonicalizeTuiKeyEvent, TuiController, type KeyEvent } from './controller.js';
 import {
   getProcessShutdownSignals,
@@ -260,6 +260,12 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
         }
         const name = normalizeWatchFilename(filename);
         if (name !== null) {
+          if (name.toLowerCase() === AGENDA_HISTORY_FILENAME) {
+            if (!repository.isSelfWrite(name)) {
+              engine.invalidateHistoryCache();
+            }
+            return;
+          }
           if (shouldIgnoreWatchFilename(name)) {
             return;
           }

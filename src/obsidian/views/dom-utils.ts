@@ -6,6 +6,7 @@ import {
   type EngineState,
   type GhostSlot,
   type KeybindingMap,
+  type LocaleCode,
   type MobileGestureSettings,
   type MouseControlSettings,
   type NormalizedKeyInput,
@@ -83,6 +84,7 @@ export interface RendererDomRefs {
   lastRenderedPendingTriagePrompt: PendingTriagePrompt | null;
   lastRenderedStatusMessage: string | null;
   lastRenderedStatusTone: 'info' | 'error';
+  lastRenderedLocale: LocaleCode | undefined;
 }
 
 export function createEmptyDomRefs(): RendererDomRefs {
@@ -123,6 +125,7 @@ export function createEmptyDomRefs(): RendererDomRefs {
     lastRenderedPendingTriagePrompt: null,
     lastRenderedStatusMessage: null,
     lastRenderedStatusTone: 'info',
+    lastRenderedLocale: undefined,
   };
 }
 

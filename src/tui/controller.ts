@@ -1953,40 +1953,7 @@ export class TuiController {
 
     const edited = applyTextEditKey(mode.buffer, mode.cursor, key);
     if (edited) {
-      if (mode.kind === 'group-tasks') {
-      const view = resolveGroupTasksPickerView(this.engine.state, mode);
-      const maxIdx = Math.max(0, view.totalCount - 1);
-      if (key.name === 'down' || (key.ctrl && (key.name === 'n' || key.sequence === '\x0e'))) {
-        this.ui.inputMode = {
-          ...mode,
-          selectedMatchIndex: Math.min(maxIdx, view.selectedIndex + 1),
-        };
-        return 'continue';
-      }
-      if (key.name === 'up' || (key.ctrl && (key.name === 'p' || key.sequence === '\x10'))) {
-        this.ui.inputMode = {
-          ...mode,
-          selectedMatchIndex: Math.max(0, view.selectedIndex - 1),
-        };
-        return 'continue';
-      }
-      if (key.name === 'pagedown') {
-        this.ui.inputMode = {
-          ...mode,
-          selectedMatchIndex: Math.min(maxIdx, view.selectedIndex + HALF_PAGE_STEP),
-        };
-        return 'continue';
-      }
-      if (key.name === 'pageup') {
-        this.ui.inputMode = {
-          ...mode,
-          selectedMatchIndex: Math.max(0, view.selectedIndex - HALF_PAGE_STEP),
-        };
-        return 'continue';
-      }
-    }
-
-    if (mode.kind === 'load-file') {
+      if (mode.kind === 'load-file') {
         const textChanged = edited.text !== mode.buffer;
         const nextMode: LoadFileInputMode = {
           ...mode,
@@ -2161,7 +2128,7 @@ export class TuiController {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         const title = this.engine.state.tasks[topId]?.title ?? topId;
-        await this.engine.setStatus(topId, 'done');
+        await this.engine.setStatus(topId, 'done', undefined, this.nowFn());
         this.checkTriageFinishedPrompt();
         if (this.ui.inputMode.kind !== 'triage-finish') {
           this.setStatus(`Marked "${title}" done.`);
@@ -2711,7 +2678,7 @@ export class TuiController {
 
     if (this.matchesAction(key, 'task.done')) {
       const nextStatus = task.status === 'done' ? 'todo' : 'done';
-      await this.engine.setStatus(task.id, nextStatus);
+      await this.engine.setStatus(task.id, nextStatus, undefined, this.nowFn());
       this.followTaskInTimeline(task.id);
       this.setStatus(
         nextStatus === 'done' ? `Marked "${task.title}" done.` : `Reopened "${task.title}".`,
@@ -2845,6 +2812,25 @@ export class TuiController {
           ...mode,
           selectedMatchIndex: clampedIdx,
         };
+      }
+    } else if (mode.kind === 'group-tasks') {
+      const tasks = this.engine.state.tasks;
+      const validChildIds = mode.childTaskIds.filter((id) => Boolean(tasks[id]));
+      const sourceMissing = Boolean(mode.sourceParentId && !tasks[mode.sourceParentId]);
+      if (this.engine.state.phase !== 'agenda' || validChildIds.length === 0 || sourceMissing) {
+        this.ui.inputMode = { kind: 'none' };
+      } else {
+        const updatedMode =
+          validChildIds.length !== mode.childTaskIds.length
+            ? { ...mode, childTaskIds: validChildIds }
+            : mode;
+        const view = resolveGroupTasksPickerView(this.engine.state, updatedMode);
+        if (updatedMode !== mode || view.selectedIndex !== (mode.selectedMatchIndex ?? 0)) {
+          this.ui.inputMode = {
+            ...updatedMode,
+            selectedMatchIndex: view.selectedIndex,
+          };
+        }
       }
     } else if (mode.kind === 'triage-finish') {
       const tasks = this.engine.state.tasks;
@@ -2993,7 +2979,7 @@ export class TuiController {
 
     if (this.matchesAction(key, 'task.done')) {
       const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
-      await this.engine.setStatus(selectedId, 'done');
+      await this.engine.setStatus(selectedId, 'done', undefined, this.nowFn());
       this.setStatus(`Marked "${title}" done.`);
       return 'continue';
     }

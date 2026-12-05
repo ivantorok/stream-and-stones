@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  AGENDA_HISTORY_FILENAME,
   parseTaskMarkdown,
   parseWorkspaceMetaMarkdown,
   serializeTaskMarkdown,
@@ -162,12 +163,14 @@ describe('BrowserMemoryVault — Listing, Classification & External Writes', () 
     await vault.create('z-note.md', 'Z');
     await vault.create('a-task.md', 'A');
     await vault.create(`tasks/${WORKSPACE_META_FILENAME}`, 'meta');
+    await vault.create(`tasks/${AGENDA_HISTORY_FILENAME}`, 'history');
     await vault.create('.hidden', 'secret');
 
     const files = vault.listAllFiles();
     expect(files.map((f) => f.path)).toEqual([
       '.hidden',
       'a-task.md',
+      `tasks/${AGENDA_HISTORY_FILENAME}`,
       `tasks/${WORKSPACE_META_FILENAME}`,
       'z-note.md',
     ]);
@@ -177,6 +180,9 @@ describe('BrowserMemoryVault — Listing, Classification & External Writes', () 
 
     const metaEntry = files.find((f) => f.name === WORKSPACE_META_FILENAME);
     expect(metaEntry?.isMeta).toBe(true);
+
+    const historyEntry = files.find((f) => f.name === AGENDA_HISTORY_FILENAME);
+    expect(historyEntry?.isMeta).toBe(true);
 
     const taskEntry = files.find((f) => f.name === 'a-task.md');
     expect(taskEntry?.isMeta).toBe(false);

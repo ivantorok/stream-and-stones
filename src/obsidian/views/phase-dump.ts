@@ -1,4 +1,4 @@
-import { matchesControlAction } from '../../core/index.js';
+import { createTranslator, matchesControlAction } from '../../core/index.js';
 import type { DomElement, DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import {
@@ -168,8 +168,9 @@ export function updateDumpPhaseInPlace(
     dom.clockEl.textContent = snapshot.nowFormatted;
   }
   if (dom.laterToggleBtnEl) {
+    const laterLabel = createTranslator(undefined, host.viewModel.timeOptions.locale)('phase.later');
     dom.laterToggleBtnEl.textContent =
-      snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : 'Later';
+      snapshot.laterTasks.length > 0 ? `${laterLabel} ${snapshot.laterTasks.length}` : laterLabel;
   }
   if (dom.undoBtnEl) {
     dom.undoBtnEl.disabled = !snapshot.canUndo;

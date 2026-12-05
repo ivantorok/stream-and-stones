@@ -1096,7 +1096,7 @@ export class ObsidianViewModel {
 
   toggleHideDone(): boolean {
     this.hideDone = !this.hideDone;
-    this.setTransientStatus(
+    this.setStatus(
       this.hideDone
         ? 'Completed tasks hidden in Agenda (press H to show).'
         : 'Showing completed tasks in Agenda.',
@@ -1107,7 +1107,7 @@ export class ObsidianViewModel {
 
   toggleArrangeMode(): boolean {
     this.arrangeMode = !this.arrangeMode;
-    this.setTransientStatus(
+    this.setStatus(
       this.arrangeMode
         ? 'Arrange mode: drag ≡ to reorder or onto a card to group · tap ○ to mark · scroll on right.'
         : 'Scroll mode restored.',

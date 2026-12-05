@@ -6544,6 +6544,13 @@ ${block}`;
     setRecordAgendaHistory(enabled) {
       this.recordAgendaHistory = enabled;
     }
+    /**
+     * Drops the cached `agenda-history.md` snapshot so the next history write reads fresh
+     * disk/Vault content first (preventing stale-cache overwrites after external sync/edits).
+     */
+    invalidateHistoryCache() {
+      this.historyCache = void 0;
+    }
     get machine() {
       return this._machine;
     }
@@ -6565,6 +6572,7 @@ ${block}`;
       const executeReload = async () => {
         while (true) {
           await this.flush();
+          this.historyCache = void 0;
           const gen = this.mutationGeneration;
           const prevState = this._machine.state;
           const [{ tasks, warnings }, meta] = await Promise.all([
@@ -7239,12 +7247,15 @@ ${block}`;
      */
     bindTaskFilePath(taskId, vaultPath) {
       const clean = vaultPath.trim().replace(/^\/+/, "");
-      if (this.isManagedMarkdownPath(clean) && clean !== this.getMetaPath()) {
+      if (this.isManagedMarkdownPath(clean) && clean !== this.getMetaPath() && clean !== this.getHistoryPath()) {
         this.idToPath.set(taskId, clean);
       }
     }
     getMetaPath() {
       return joinVaultPath(this.tasksFolder, OBSIDIAN_META_FILENAME);
+    }
+    getHistoryPath() {
+      return joinVaultPath(this.tasksFolder, AGENDA_HISTORY_FILENAME);
     }
     async listMarkdownFileNames() {
       return this.vault.getMarkdownFiles().filter((file) => this.isManagedMarkdownPath(file.path)).map(
@@ -7290,6 +7301,7 @@ ${block}`;
     async hasUnchangedCachedFiles(paths) {
       let checkedAny = false;
       const metaPath = this.getMetaPath();
+      const historyPath = this.getHistoryPath();
       for (const rawPath of paths) {
         checkedAny = true;
         const clean = rawPath.replace(/^\/+/, "");
@@ -7298,7 +7310,7 @@ ${block}`;
           return false;
         }
         const abstractFile = this.vault.getAbstractFileByPath(clean);
-        if (clean === metaPath) {
+        if (clean === metaPath || clean === historyPath) {
           if (isTFile(abstractFile) && abstractFile.stat && cached.mtime !== void 0 && cached.size !== void 0 && abstractFile.stat.mtime === cached.mtime && abstractFile.stat.size === cached.size) {
             continue;
           }
@@ -7363,7 +7375,7 @@ ${block}`;
     }
     cacheParsedTask(path, raw, task) {
       const clean = path.trim().replace(/^\/+/, "");
-      if (!this.isManagedMarkdownPath(clean) || clean === this.getMetaPath()) {
+      if (!this.isManagedMarkdownPath(clean) || clean === this.getMetaPath() || clean === this.getHistoryPath()) {
         return;
       }
       const existing = this.vault.getAbstractFileByPath(clean);
@@ -7395,13 +7407,16 @@ ${block}`;
       const nextIdToPath = /* @__PURE__ */ new Map();
       const nextIdToTaskIndex = /* @__PURE__ */ new Map();
       const metaPath = this.getMetaPath();
-      const files = this.vault.getMarkdownFiles().filter((file) => this.isManagedMarkdownPath(file.path) && file.path !== metaPath).sort((a, b) => a.path.localeCompare(b.path));
+      const historyPath = this.getHistoryPath();
+      const files = this.vault.getMarkdownFiles().filter(
+        (file) => this.isManagedMarkdownPath(file.path) && file.path !== metaPath && file.path !== historyPath
+      ).sort((a, b) => a.path.localeCompare(b.path));
       const livePaths = /* @__PURE__ */ new Set();
       for (const file of files) {
         livePaths.add(file.path);
       }
       for (const cachedPath of this.parsedCache.keys()) {
-        if (cachedPath !== metaPath && !livePaths.has(cachedPath)) {
+        if (cachedPath !== metaPath && cachedPath !== historyPath && !livePaths.has(cachedPath)) {
           this.parsedCache.delete(cachedPath);
         }
       }
@@ -7578,7 +7593,7 @@ ${block}`;
       }
     }
     async loadAgendaHistory() {
-      const historyPath = joinVaultPath(this.tasksFolder, AGENDA_HISTORY_FILENAME);
+      const historyPath = this.getHistoryPath();
       const exists = await this.vault.adapter.exists(historyPath);
       if (!exists) {
         return null;
@@ -7587,7 +7602,7 @@ ${block}`;
     }
     async saveAgendaHistory(markdown) {
       await this.ensureFolderExists();
-      const historyPath = joinVaultPath(this.tasksFolder, AGENDA_HISTORY_FILENAME);
+      const historyPath = this.getHistoryPath();
       await this.withSelfWriteGuard(historyPath, async () => {
         await this.vault.adapter.write(historyPath, markdown);
       });
@@ -8529,7 +8544,7 @@ ${block}`;
     }
     toggleHideDone() {
       this.hideDone = !this.hideDone;
-      this.setTransientStatus(
+      this.setStatus(
         this.hideDone ? "Completed tasks hidden in Agenda (press H to show)." : "Showing completed tasks in Agenda."
       );
       this.emit();
@@ -8537,7 +8552,7 @@ ${block}`;
     }
     toggleArrangeMode() {
       this.arrangeMode = !this.arrangeMode;
-      this.setTransientStatus(
+      this.setStatus(
         this.arrangeMode ? "Arrange mode: drag \u2261 to reorder or onto a card to group \xB7 tap \u25CB to mark \xB7 scroll on right." : "Scroll mode restored."
       );
       this.emit();
@@ -9082,8 +9097,16 @@ ${block}`;
       if (this.eventRefs.length > 0 || this.disposed) {
         return;
       }
+      const isHistoryPath = (path) => {
+        const clean = path.replace(/^\/+/, "");
+        return clean === this.repository.getHistoryPath();
+      };
       const handleWriteEvent = (file) => {
         if (this.repository.isSelfWrite(file.path)) {
+          return;
+        }
+        if (isHistoryPath(file.path)) {
+          this.viewModel.engine.invalidateHistoryCache();
           return;
         }
         if (!this.repository.isManagedMarkdownPath(file.path)) {
@@ -9094,6 +9117,10 @@ ${block}`;
       };
       const handleDeleteEvent = (file) => {
         if (this.repository.isSelfWrite(file.path)) {
+          return;
+        }
+        if (isHistoryPath(file.path)) {
+          this.viewModel.engine.invalidateHistoryCache();
           return;
         }
         if (!this.repository.isManagedMarkdownPath(file.path)) {
@@ -9113,7 +9140,15 @@ ${block}`;
           if (this.repository.isSelfWrite(file.path) || this.repository.isSelfWrite(oldPath)) {
             return;
           }
-          if (this.repository.isManagedMarkdownPath(file.path) || this.repository.isManagedMarkdownPath(oldPath)) {
+          if (isHistoryPath(file.path) || isHistoryPath(oldPath)) {
+            this.viewModel.engine.invalidateHistoryCache();
+            if (isHistoryPath(file.path) && isHistoryPath(oldPath)) {
+              return;
+            }
+          }
+          const nextIsTask = !isHistoryPath(file.path) && this.repository.isManagedMarkdownPath(file.path);
+          const oldIsTask = !isHistoryPath(oldPath) && this.repository.isManagedMarkdownPath(oldPath);
+          if (nextIsTask || oldIsTask) {
             this.requiresFullReload = true;
             this.scheduleReload();
           }
@@ -9229,7 +9264,8 @@ ${block}`;
       lastRenderedSelectedTaskIdsKey: "",
       lastRenderedPendingTriagePrompt: null,
       lastRenderedStatusMessage: null,
-      lastRenderedStatusTone: "info"
+      lastRenderedStatusTone: "info",
+      lastRenderedLocale: void 0
     };
   }
   function clearElement(el) {
@@ -10727,6 +10763,7 @@ ${block}`;
     let arrangeScrollEl = null;
     let initialScrollTop = 0;
     let arrangeDropTarget = null;
+    let arrangeDragCache = null;
     const cancelAutoScrollRaf = () => {
       if (autoScrollRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
         globalThis.cancelAnimationFrame(autoScrollRafId);
@@ -10777,10 +10814,31 @@ ${block}`;
         arrangeDropTarget = null;
         return;
       }
-      const snap = host.viewModel.getSnapshot();
-      const draggedBatch = getDraggedBatchIds();
-      const draggedSet = new Set(draggedBatch);
-      const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+      const dragCache = arrangeDragCache;
+      const timeline = dragCache ? dragCache.timeline : host.viewModel.getSnapshot().timeline;
+      const draggedBatch = dragCache ? dragCache.draggedBatch : getDraggedBatchIds();
+      const draggedSet = dragCache ? dragCache.draggedSet : new Set(draggedBatch);
+      const canGroupIntoTarget = (targetTask) => {
+        if (isExternalTask(targetTask) || draggedSet.has(targetTask.id)) {
+          return false;
+        }
+        if (dragCache) {
+          const cached = dragCache.canGroupCache.get(targetTask.id);
+          if (cached !== void 0) {
+            return cached;
+          }
+          const allowed = !draggedBatch.some(
+            (childId) => wouldCreateTaskCycle(targetTask.id, childId, dragCache.taskMap, dragCache.linkIndex)
+          );
+          dragCache.canGroupCache.set(targetTask.id, allowed);
+          return allowed;
+        }
+        const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+        const linkIndex = buildTaskLinkIndex(taskMap);
+        return !draggedBatch.some(
+          (childId) => wouldCreateTaskCycle(targetTask.id, childId, taskMap, linkIndex)
+        );
+      };
       let nextDropIdx = cards.length;
       for (let i = 0; i < cards.length; i++) {
         if (i === index) {
@@ -10795,13 +10853,8 @@ ${block}`;
           break;
         }
         if (clientY <= rect.bottom) {
-          const targetSlot = snap.timeline[i];
-          let canGroupInto = false;
-          if (targetSlot?.kind === "task" && !isExternalTask(targetSlot.task) && !draggedSet.has(targetSlot.task.id)) {
-            canGroupInto = !draggedBatch.some(
-              (childId) => wouldCreateTaskCycle(targetSlot.task.id, childId, taskMap)
-            );
-          }
+          const targetSlot = timeline[i];
+          const canGroupInto = targetSlot?.kind === "task" ? canGroupIntoTarget(targetSlot.task) : false;
           const zone = computeArrangeCardDropZone(clientY, rect.top, rect.height, canGroupInto);
           if (zone === "into" && targetSlot?.kind === "task") {
             arrangeDropTarget = { kind: "group", targetTaskId: targetSlot.task.id };
@@ -10993,7 +11046,8 @@ ${block}`;
     });
     main.appendChild(timeBtn);
     if (slot.anchored) {
-      main.appendChild(host.el("span", "sns-badge-stone", "\u25C6", { title: "Anchored Stone" }));
+      const tr = createTranslator(void 0, host.viewModel.timeOptions.locale);
+      main.appendChild(host.el("span", "sns-badge-stone", "\u25C6", { title: tr("badge.stoneTitle") }));
     }
     if (isDone) {
       main.appendChild(host.el("span", "sns-badge-done", "\u2713", { title: "Completed (0m in Agenda)" }));
@@ -11447,6 +11501,17 @@ ${block}`;
         arrangeScrollEl = findScrollContainer();
         initialScrollTop = arrangeScrollEl?.scrollTop ?? 0;
         arrangeDropTarget = { kind: "reorder", beforeSlotIndex: index };
+        const dragSnap = host.viewModel.getSnapshot();
+        const draggedBatch = getDraggedBatchIds();
+        const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+        arrangeDragCache = {
+          timeline: dragSnap.timeline,
+          draggedBatch,
+          draggedSet: new Set(draggedBatch),
+          taskMap,
+          linkIndex: buildTaskLinkIndex(taskMap),
+          canGroupCache: /* @__PURE__ */ new Map()
+        };
         host.isDraggingCard = true;
         card.classList.add("is-arranging");
         safeSetPointerCapture(card, ev.pointerId);
@@ -11567,6 +11632,7 @@ ${block}`;
       if (wasArrange) {
         cancelAutoScrollRaf();
         arrangeScrollEl = null;
+        arrangeDragCache = null;
         host.isDraggingCard = false;
         safeReleasePointerCapture(card, pointerId);
         card.classList.remove("is-arranging");
@@ -11936,16 +12002,21 @@ ${block}`;
   function renderHeader(host, snapshot) {
     const header = host.el("header", "sns-header");
     const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs);
+    const tr = createTranslator(void 0, host.viewModel.timeOptions.locale);
+    const dumpLabel = tr("phase.dumpShort");
+    const triageLabel = tr("phase.triage");
+    const agendaLabel = tr("phase.agenda");
+    const laterLabel = tr("phase.later");
     const tabs = host.el("nav", "sns-tabs", void 0, { "aria-label": "Workflow phases" });
     tabs.appendChild(
-      renderPhaseTab(host, k("phase.dump"), "Dump", snapshot.phase === "dump", "phase-dump", () => {
+      renderPhaseTab(host, k("phase.dump"), dumpLabel, snapshot.phase === "dump", "phase-dump", () => {
         host.switchToPhase("dump");
       }).button
     );
     const triageTab = renderPhaseTab(
       host,
       k("phase.triage"),
-      "Triage",
+      triageLabel,
       snapshot.phase === "triage",
       "phase-triage",
       () => {
@@ -11957,20 +12028,20 @@ ${block}`;
     host.dom.triageCountBadgeEl = triageTab.countEl;
     tabs.appendChild(triageTab.button);
     tabs.appendChild(
-      renderPhaseTab(host, k("phase.agenda"), "Agenda", snapshot.phase === "agenda", "phase-agenda", () => {
+      renderPhaseTab(host, k("phase.agenda"), agendaLabel, snapshot.phase === "agenda", "phase-agenda", () => {
         host.switchToPhase("agenda");
       }).button
     );
     header.appendChild(tabs);
     const toolbar = host.el("div", "sns-toolbar");
     const laterBtn = host.button(
-      snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : "Later",
+      snapshot.laterTasks.length > 0 ? `${laterLabel} ${snapshot.laterTasks.length}` : laterLabel,
       `sns-ghost-btn${host.laterDrawerOpen ? " is-active" : ""}`,
       "toggle-later",
       () => {
         host.toggleLaterDrawer(host.viewModel.getSnapshot());
       },
-      { title: `Toggle Later drawer (${k("drawer.later")})` }
+      { title: `Toggle ${laterLabel} drawer (${k("drawer.later")})` }
     );
     host.dom.laterToggleBtnEl = laterBtn;
     toolbar.appendChild(laterBtn);
@@ -12592,8 +12663,10 @@ ${block}`;
     });
     host.dom.laterDrawerEl = drawer;
     const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
+    const tr = createTranslator(void 0, host.viewModel.timeOptions.locale);
+    const laterLabel = tr("phase.later");
     const head = host.el("div", "sns-later-header");
-    head.appendChild(host.el("span", "sns-section-label", `Later \xB7 ${laterTasks.length}`));
+    head.appendChild(host.el("span", "sns-section-label", `${laterLabel} \xB7 ${laterTasks.length}`));
     head.appendChild(
       host.button(
         "\xD7",
@@ -12602,7 +12675,7 @@ ${block}`;
         () => {
           host.toggleLaterDrawer(host.viewModel.getSnapshot());
         },
-        { title: `Close Later (${k("drawer.later")} / Esc)` }
+        { title: `Close ${laterLabel} (${k("drawer.later")} / Esc)` }
       )
     );
     drawer.appendChild(head);
@@ -12636,7 +12709,7 @@ ${block}`;
         }
       });
       if (task.anchored) {
-        row.appendChild(host.el("span", "sns-badge-stone", "\u25C6", { title: "Anchored Stone" }));
+        row.appendChild(host.el("span", "sns-badge-stone", "\u25C6", { title: tr("badge.stoneTitle") }));
       }
       if (isRenaming) {
         const { form, input } = renderInlineRenameForm(host, task);
@@ -12807,6 +12880,7 @@ ${block}`;
     if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId) {
       return [
         { key: "r", label: "replace" },
+        { key: "n", label: "no export" },
         { key: "a/Enter", label: "append" },
         { key: k("history.undo"), label: "undo" }
       ];
@@ -13254,7 +13328,8 @@ ${block}`;
       dom.clockEl.textContent = snapshot.nowFormatted;
     }
     if (dom.laterToggleBtnEl) {
-      dom.laterToggleBtnEl.textContent = snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : "Later";
+      const laterLabel = createTranslator(void 0, host.viewModel.timeOptions.locale)("phase.later");
+      dom.laterToggleBtnEl.textContent = snapshot.laterTasks.length > 0 ? `${laterLabel} ${snapshot.laterTasks.length}` : laterLabel;
     }
     if (dom.undoBtnEl) {
       dom.undoBtnEl.disabled = !snapshot.canUndo;
@@ -14481,7 +14556,7 @@ ${block}`;
             this.selectedIndex = 0;
             this.selectedSlotKey = null;
             this.runAsync(async () => {
-              await this.viewModel.openSubAgenda(slot.task.id);
+              await this.viewModel.openSubAgenda(liveSlot.task.id);
               if (!this.disposed) {
                 this.openAppendEditor(this.viewModel.getSnapshot());
               }
@@ -14493,7 +14568,7 @@ ${block}`;
           label: "Rename\u2026",
           icon: "pencil",
           action: () => {
-            this.openRenameEditor(slot);
+            this.openRenameEditor(resolveFreshSlot());
           }
         },
         ...this.onOpenTask ? [
@@ -14502,7 +14577,7 @@ ${block}`;
             label: "Open note",
             icon: "file-text",
             action: () => {
-              this.runAsync(async () => this.onOpenTask(slot.task.id));
+              this.runAsync(async () => this.onOpenTask(liveSlot.task.id));
             }
           }
         ] : [],
@@ -14515,7 +14590,7 @@ ${block}`;
               this.clearInlineEditors();
               this.selectedSlotKey = null;
               this.pendingFocusTarget = "root";
-              this.runAsync(() => this.viewModel.deferToLater(slot.task.id));
+              this.runAsync(() => this.viewModel.deferToLater(liveSlot.task.id));
             }
           }
         ] : [],
@@ -14527,7 +14602,7 @@ ${block}`;
             this.clearInlineEditors();
             this.selectedSlotKey = null;
             this.pendingFocusTarget = "root";
-            this.runAsync(() => this.viewModel.removeFromAgenda(slot.task.id));
+            this.runAsync(() => this.viewModel.removeFromAgenda(liveSlot.task.id));
           }
         },
         {
@@ -14561,7 +14636,7 @@ ${block}`;
           }
         ] : []
       ];
-      this.onShowTaskMenu?.(slot.task, pos, actions);
+      this.onShowTaskMenu?.(liveSlot.task, pos, actions);
     }
     openGhostEditor(slot) {
       const key = ghostKey(slot.ghost);
@@ -14646,12 +14721,13 @@ ${block}`;
       }
       const engineState = this.viewModel.engine.state;
       const sameScrollContext = this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen;
+      const currentLocale = this.viewModel.timeOptions.locale;
       const selectedTaskIdsKey = snapshot.selectedTaskIds.join("\0");
-      const sameChrome = !forceRebuild && sameScrollContext && this.helpOpen === this.dom.lastRenderedHelpOpen && snapshot.arrangeMode === this.dom.lastRenderedArrangeMode && snapshot.hideDone === this.dom.lastRenderedHideDone && selectedTaskIdsKey === this.dom.lastRenderedSelectedTaskIdsKey && arePendingTriagePromptsEqual(
+      const sameChrome = !forceRebuild && sameScrollContext && currentLocale === this.dom.lastRenderedLocale && this.helpOpen === this.dom.lastRenderedHelpOpen && snapshot.arrangeMode === this.dom.lastRenderedArrangeMode && snapshot.hideDone === this.dom.lastRenderedHideDone && selectedTaskIdsKey === this.dom.lastRenderedSelectedTaskIdsKey && arePendingTriagePromptsEqual(
         this.dom.lastRenderedPendingTriagePrompt,
         snapshot.pendingTriagePrompt
       );
-      const inlineEditorTargetMissing = this.anchoringTaskId !== null && !(snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
+      const inlineEditorTargetMissing = this.groupOpen && (snapshot.phase !== "agenda" || this.laterDrawerOpen || !this.groupChildTaskIds.some((id) => Boolean(engineState.tasks[id]))) || this.anchoringTaskId !== null && !(snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
         (slot) => slot.kind === "task" && slot.task.id === this.anchoringTaskId
       )) || this.renamingTaskId !== null && !(snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
         (slot) => slot.kind === "task" && slot.task.id === this.renamingTaskId
@@ -14747,6 +14823,16 @@ ${block}`;
         this.groupOpen = false;
         this.groupDraft = "";
         this.groupChildTaskIds = [];
+      }
+      if (this.groupOpen) {
+        const surviving = this.groupChildTaskIds.filter((id) => Boolean(engineState.tasks[id]));
+        if (snapshot.phase !== "agenda" || this.laterDrawerOpen || surviving.length === 0) {
+          this.groupOpen = false;
+          this.groupDraft = "";
+          this.groupChildTaskIds = [];
+        } else if (surviving.length !== this.groupChildTaskIds.length) {
+          this.groupChildTaskIds = surviving;
+        }
       }
       if (this.anchoringTaskId) {
         const exists = snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
@@ -14850,6 +14936,7 @@ ${block}`;
       this.dom.lastRenderedPendingTriagePrompt = snapshot.pendingTriagePrompt;
       this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
       this.dom.lastRenderedStatusTone = snapshot.statusTone;
+      this.dom.lastRenderedLocale = currentLocale;
       const target = this.pendingFocusTarget;
       this.pendingFocusTarget = null;
       if (this.laterDrawerOpen && !wasLaterOpen) {
@@ -15018,7 +15105,7 @@ ${block}`;
           path,
           name,
           content,
-          isMeta: name.startsWith(".") || name === WORKSPACE_META_FILENAME
+          isMeta: name.startsWith(".") || name === WORKSPACE_META_FILENAME || name === AGENDA_HISTORY_FILENAME
         };
       });
     }

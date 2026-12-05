@@ -626,6 +626,40 @@ describe('TUI grouping, multi-mark, Arrange nesting, and elevation (133)', () =>
     await tui.handleKey({ name: 'U', sequence: 'U', ctrl: false, alt: false, shift: true });
     expect(engine.state.nowOrder).toEqual([parent.id, sub.id]);
   });
+
+  it('navigates the TUI group-tasks overlay cleanly and reconciles/dismisses it on external reload', async () => {
+    const { repo, tasks } = createInMemoryTaskRepo();
+    const { engine } = await PersistentEngine.open(repo);
+    const t1 = await engine.captureThought('Alpha', at(9, 0));
+    const t2 = await engine.captureThought('Beta', at(9, 1));
+    const t3 = await engine.captureThought('Gamma', at(9, 2));
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+
+    const tui = new TuiController(engine, '/tmp/test-group-reconcile', () => at(9, 5));
+    // Mark t1 and t2, open Group overlay, navigate down to second row
+    await tui.handleKey({ name: 'v', sequence: 'v', ctrl: false, alt: false, shift: false });
+    await tui.handleKey({ name: 'v', sequence: 'v', ctrl: false, alt: false, shift: false });
+    await tui.handleKey({ name: 'p', sequence: 'p', ctrl: false, alt: false, shift: false });
+    expect(tui.ui.inputMode.kind).toBe('group-tasks');
+    await tui.handleKey({ name: 'down', sequence: '\x1b[B', ctrl: false, alt: false, shift: false });
+
+    // Externally delete t1 -> reload prunes t1 while keeping t2 in group-tasks prompt
+    tasks.delete(t1.id);
+    await engine.reload();
+    tui.reconcileUiAfterReload(true);
+    expect(tui.ui.inputMode.kind).toBe('group-tasks');
+    if (tui.ui.inputMode.kind === 'group-tasks') {
+      expect(tui.ui.inputMode.childTaskIds).toEqual([t2.id]);
+    }
+
+    // Externally delete remaining grouped task t2 -> reload dismisses orphaned group-tasks prompt
+    tasks.delete(t2.id);
+    await engine.reload();
+    tui.reconcileUiAfterReload(true);
+    expect(tui.ui.inputMode.kind).toBe('none');
+    expect(engine.state.tasks[t3.id]).toBeDefined();
+  });
 });
 
 describe('Obsidian Desktop & Mobile grouping, drag-to-group, breadcrumb elevate & settings (133)', () => {
@@ -849,6 +883,40 @@ describe('Obsidian Desktop & Mobile grouping, drag-to-group, breadcrumb elevate 
 
     expect(controller.engine.state.nowOrder).toEqual([rootB.id, rootA.id, rootC.id]);
 
+    renderer.dispose();
+  });
+
+  it('dismisses an open Obsidian Group bar cleanly if external reload deletes all target tasks', async () => {
+    const vault = createInMemoryVault();
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks' }),
+      saveSettings: async () => {},
+      nowFn: () => at(9, 0),
+    });
+    await controller.load();
+    await controller.viewModel.setPhase('agenda');
+
+    const t1 = (await controller.viewModel.appendThought('Ephemeral A ~15m', { target: 'now-after' }))!;
+    await controller.viewModel.appendThought('Keeper B ~15m', { target: 'now-after' });
+
+    const doc = new FakeDocument();
+    const root = new FakeElement('div');
+    const renderer = controller.mountView(root, doc);
+    await flushMicrotasks();
+
+    // Open Group bar on t1
+    root.dispatch('keydown', { key: 'p' });
+    await flushMicrotasks();
+    expect(findAll(root, (el) => el.getAttribute('data-role') === 'group-bar')).toHaveLength(1);
+
+    // Delete t1 directly in Vault and reload -> orphaned Group bar must dismiss cleanly
+    const t1File = vault.getAbstractFileByPath(controller.repository.getTaskPath(t1.id))!;
+    await vault.delete(t1File);
+    await controller.viewModel.reloadFromVault();
+    await flushMicrotasks();
+
+    expect(findAll(root, (el) => el.getAttribute('data-role') === 'group-bar')).toHaveLength(0);
     renderer.dispose();
   });
 });

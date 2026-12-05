@@ -1,4 +1,4 @@
-import { WORKSPACE_META_FILENAME } from '../core/index.js';
+import { AGENDA_HISTORY_FILENAME, WORKSPACE_META_FILENAME } from '../core/index.js';
 import type {
   ObsidianDataAdapter,
   ObsidianEventRef,
@@ -153,7 +153,10 @@ export class BrowserMemoryVault implements ObsidianVault {
           path,
           name,
           content,
-          isMeta: name.startsWith('.') || name === WORKSPACE_META_FILENAME,
+          isMeta:
+            name.startsWith('.') ||
+            name === WORKSPACE_META_FILENAME ||
+            name === AGENDA_HISTORY_FILENAME,
         };
       });
   }

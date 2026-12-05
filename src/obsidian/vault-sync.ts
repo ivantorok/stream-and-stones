@@ -36,8 +36,17 @@ export class VaultSyncController {
       return;
     }
 
+    const isHistoryPath = (path: string): boolean => {
+      const clean = path.replace(/^\/+/, '');
+      return clean === this.repository.getHistoryPath();
+    };
+
     const handleWriteEvent = (file: ObsidianTAbstractFile): void => {
       if (this.repository.isSelfWrite(file.path)) {
+        return;
+      }
+      if (isHistoryPath(file.path)) {
+        this.viewModel.engine.invalidateHistoryCache();
         return;
       }
       if (!this.repository.isManagedMarkdownPath(file.path)) {
@@ -49,6 +58,10 @@ export class VaultSyncController {
 
     const handleDeleteEvent = (file: ObsidianTAbstractFile): void => {
       if (this.repository.isSelfWrite(file.path)) {
+        return;
+      }
+      if (isHistoryPath(file.path)) {
+        this.viewModel.engine.invalidateHistoryCache();
         return;
       }
       if (!this.repository.isManagedMarkdownPath(file.path)) {
@@ -69,10 +82,15 @@ export class VaultSyncController {
         if (this.repository.isSelfWrite(file.path) || this.repository.isSelfWrite(oldPath)) {
           return;
         }
-        if (
-          this.repository.isManagedMarkdownPath(file.path) ||
-          this.repository.isManagedMarkdownPath(oldPath)
-        ) {
+        if (isHistoryPath(file.path) || isHistoryPath(oldPath)) {
+          this.viewModel.engine.invalidateHistoryCache();
+          if (isHistoryPath(file.path) && isHistoryPath(oldPath)) {
+            return;
+          }
+        }
+        const nextIsTask = !isHistoryPath(file.path) && this.repository.isManagedMarkdownPath(file.path);
+        const oldIsTask = !isHistoryPath(oldPath) && this.repository.isManagedMarkdownPath(oldPath);
+        if (nextIsTask || oldIsTask) {
           this.requiresFullReload = true;
           this.scheduleReload();
         }

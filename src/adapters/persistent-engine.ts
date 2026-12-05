@@ -133,6 +133,14 @@ export class PersistentEngine {
     this.recordAgendaHistory = enabled;
   }
 
+  /**
+   * Drops the cached `agenda-history.md` snapshot so the next history write reads fresh
+   * disk/Vault content first (preventing stale-cache overwrites after external sync/edits).
+   */
+  invalidateHistoryCache(): void {
+    this.historyCache = undefined;
+  }
+
   get machine(): CoreStateMachine {
     return this._machine;
   }
@@ -159,6 +167,7 @@ export class PersistentEngine {
     const executeReload = async (): Promise<ReloadPersistentEngineResult> => {
       while (true) {
         await this.flush();
+        this.historyCache = undefined;
         const gen = this.mutationGeneration;
         const prevState = this._machine.state;
         const [{ tasks, warnings }, meta] = await Promise.all([

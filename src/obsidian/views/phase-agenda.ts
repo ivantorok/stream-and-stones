@@ -1,7 +1,9 @@
 import {
+  buildTaskLinkIndex,
   canReorderLiquidTask,
   canReorderSubAgendaLiquidTask,
   computeArrangeCardDropZone,
+  createTranslator,
   formatActionKeyLabel,
   formatDuration,
   formatDurationBadge,
@@ -13,6 +15,7 @@ import {
   type ControlActionId,
   type MobileAgendaLongPressAction,
   type MobileAgendaSwipeAction,
+  type TaskLinkIndex,
   type TaskNode,
 } from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent, DomPointerEvent } from '../types.js';
@@ -658,6 +661,14 @@ export function renderTaskCard(
   let arrangeScrollEl: DomElement | null = null;
   let initialScrollTop = 0;
   let arrangeDropTarget: ArrangeDropTarget | null = null;
+  let arrangeDragCache: {
+    readonly timeline: ObsidianViewSnapshot['timeline'];
+    readonly draggedBatch: readonly string[];
+    readonly draggedSet: ReadonlySet<string>;
+    readonly taskMap: ReadonlyMap<string, TaskNode>;
+    readonly linkIndex: TaskLinkIndex;
+    readonly canGroupCache: Map<string, boolean>;
+  } | null = null;
 
   const cancelAutoScrollRaf = (): void => {
     if (autoScrollRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
@@ -720,10 +731,32 @@ export function renderTaskCard(
       return;
     }
 
-    const snap = host.viewModel.getSnapshot();
-    const draggedBatch = getDraggedBatchIds();
-    const draggedSet = new Set(draggedBatch);
-    const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+    const dragCache = arrangeDragCache;
+    const timeline = dragCache ? dragCache.timeline : host.viewModel.getSnapshot().timeline;
+    const draggedBatch = dragCache ? dragCache.draggedBatch : getDraggedBatchIds();
+    const draggedSet = dragCache ? dragCache.draggedSet : new Set(draggedBatch);
+
+    const canGroupIntoTarget = (targetTask: TaskNode): boolean => {
+      if (isExternalTask(targetTask) || draggedSet.has(targetTask.id)) {
+        return false;
+      }
+      if (dragCache) {
+        const cached = dragCache.canGroupCache.get(targetTask.id);
+        if (cached !== undefined) {
+          return cached;
+        }
+        const allowed = !draggedBatch.some((childId) =>
+          wouldCreateTaskCycle(targetTask.id, childId, dragCache.taskMap, dragCache.linkIndex),
+        );
+        dragCache.canGroupCache.set(targetTask.id, allowed);
+        return allowed;
+      }
+      const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+      const linkIndex = buildTaskLinkIndex(taskMap);
+      return !draggedBatch.some((childId) =>
+        wouldCreateTaskCycle(targetTask.id, childId, taskMap, linkIndex),
+      );
+    };
 
     let nextDropIdx = cards.length;
     for (let i = 0; i < cards.length; i++) {
@@ -740,17 +773,9 @@ export function renderTaskCard(
         break;
       }
       if (clientY <= rect.bottom) {
-        const targetSlot = snap.timeline[i];
-        let canGroupInto = false;
-        if (
-          targetSlot?.kind === 'task' &&
-          !isExternalTask(targetSlot.task) &&
-          !draggedSet.has(targetSlot.task.id)
-        ) {
-          canGroupInto = !draggedBatch.some((childId) =>
-            wouldCreateTaskCycle(targetSlot.task.id, childId, taskMap),
-          );
-        }
+        const targetSlot = timeline[i];
+        const canGroupInto =
+          targetSlot?.kind === 'task' ? canGroupIntoTarget(targetSlot.task) : false;
         const zone = computeArrangeCardDropZone(clientY, rect.top, rect.height, canGroupInto);
         if (zone === 'into' && targetSlot?.kind === 'task') {
           arrangeDropTarget = { kind: 'group', targetTaskId: targetSlot.task.id };
@@ -957,7 +982,8 @@ export function renderTaskCard(
   main.appendChild(timeBtn);
 
   if (slot.anchored) {
-    main.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: 'Anchored Stone' }));
+    const tr = createTranslator(undefined, host.viewModel.timeOptions.locale);
+    main.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: tr('badge.stoneTitle') }));
   }
   if (isDone) {
     main.appendChild(host.el('span', 'sns-badge-done', '✓', { title: 'Completed (0m in Agenda)' }));
@@ -1457,6 +1483,17 @@ export function renderTaskCard(
       arrangeScrollEl = findScrollContainer();
       initialScrollTop = arrangeScrollEl?.scrollTop ?? 0;
       arrangeDropTarget = { kind: 'reorder', beforeSlotIndex: index };
+      const dragSnap = host.viewModel.getSnapshot();
+      const draggedBatch = getDraggedBatchIds();
+      const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+      arrangeDragCache = {
+        timeline: dragSnap.timeline,
+        draggedBatch,
+        draggedSet: new Set(draggedBatch),
+        taskMap,
+        linkIndex: buildTaskLinkIndex(taskMap),
+        canGroupCache: new Map<string, boolean>(),
+      };
       host.isDraggingCard = true;
       card.classList.add('is-arranging');
       safeSetPointerCapture(card, ev.pointerId);
@@ -1597,6 +1634,7 @@ export function renderTaskCard(
     if (wasArrange) {
       cancelAutoScrollRaf();
       arrangeScrollEl = null;
+      arrangeDragCache = null;
       host.isDraggingCard = false;
       safeReleasePointerCapture(card, pointerId);
       card.classList.remove('is-arranging');

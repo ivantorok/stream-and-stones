@@ -1,5 +1,6 @@
 import {
   calculateRollupSummary,
+  createTranslator,
   fastSearchVaultIndex,
   findGroupParentCandidates,
   formatActionKeyLabel,
@@ -60,17 +61,22 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
   const header = host.el('header', 'sns-header');
   const k = (action: ControlActionId, maxSpecs = 1): string =>
     formatActionKeyLabel(host.keybindings, action, maxSpecs);
+  const tr = createTranslator(undefined, host.viewModel.timeOptions.locale);
+  const dumpLabel = tr('phase.dumpShort');
+  const triageLabel = tr('phase.triage');
+  const agendaLabel = tr('phase.agenda');
+  const laterLabel = tr('phase.later');
 
   const tabs = host.el('nav', 'sns-tabs', undefined, { 'aria-label': 'Workflow phases' });
   tabs.appendChild(
-    renderPhaseTab(host, k('phase.dump'), 'Dump', snapshot.phase === 'dump', 'phase-dump', () => {
+    renderPhaseTab(host, k('phase.dump'), dumpLabel, snapshot.phase === 'dump', 'phase-dump', () => {
       host.switchToPhase('dump');
     }).button,
   );
   const triageTab = renderPhaseTab(
     host,
     k('phase.triage'),
-    'Triage',
+    triageLabel,
     snapshot.phase === 'triage',
     'phase-triage',
     () => {
@@ -82,7 +88,7 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
   host.dom.triageCountBadgeEl = triageTab.countEl;
   tabs.appendChild(triageTab.button);
   tabs.appendChild(
-    renderPhaseTab(host, k('phase.agenda'), 'Agenda', snapshot.phase === 'agenda', 'phase-agenda', () => {
+    renderPhaseTab(host, k('phase.agenda'), agendaLabel, snapshot.phase === 'agenda', 'phase-agenda', () => {
       host.switchToPhase('agenda');
     }).button,
   );
@@ -91,13 +97,13 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
   const toolbar = host.el('div', 'sns-toolbar');
 
   const laterBtn = host.button(
-    snapshot.laterTasks.length > 0 ? `Later ${snapshot.laterTasks.length}` : 'Later',
+    snapshot.laterTasks.length > 0 ? `${laterLabel} ${snapshot.laterTasks.length}` : laterLabel,
     `sns-ghost-btn${host.laterDrawerOpen ? ' is-active' : ''}`,
     'toggle-later',
     () => {
       host.toggleLaterDrawer(host.viewModel.getSnapshot());
     },
-    { title: `Toggle Later drawer (${k('drawer.later')})` },
+    { title: `Toggle ${laterLabel} drawer (${k('drawer.later')})` },
   );
   host.dom.laterToggleBtnEl = laterBtn;
   toolbar.appendChild(laterBtn);
@@ -820,8 +826,10 @@ export function renderLaterDrawer(
 
   const k = (action: ControlActionId, maxSpecs = 1): string =>
     formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
+  const tr = createTranslator(undefined, host.viewModel.timeOptions.locale);
+  const laterLabel = tr('phase.later');
   const head = host.el('div', 'sns-later-header');
-  head.appendChild(host.el('span', 'sns-section-label', `Later · ${laterTasks.length}`));
+  head.appendChild(host.el('span', 'sns-section-label', `${laterLabel} · ${laterTasks.length}`));
   head.appendChild(
     host.button(
       '×',
@@ -830,7 +838,7 @@ export function renderLaterDrawer(
       () => {
         host.toggleLaterDrawer(host.viewModel.getSnapshot());
       },
-      { title: `Close Later (${k('drawer.later')} / Esc)` },
+      { title: `Close ${laterLabel} (${k('drawer.later')} / Esc)` },
     ),
   );
   drawer.appendChild(head);
@@ -872,7 +880,7 @@ export function renderLaterDrawer(
     });
 
     if (task.anchored) {
-      row.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: 'Anchored Stone' }));
+      row.appendChild(host.el('span', 'sns-badge-stone', '◆', { title: tr('badge.stoneTitle') }));
     }
 
     if (isRenaming) {
@@ -1052,6 +1060,7 @@ export function getContextualHints(
   if (snapshot.pendingTriagePrompt && !snapshot.activeSubAgendaParentId) {
     return [
       { key: 'r', label: 'replace' },
+      { key: 'n', label: 'no export' },
       { key: 'a/Enter', label: 'append' },
       { key: k('history.undo'), label: 'undo' },
     ];

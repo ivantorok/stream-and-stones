@@ -1027,7 +1027,7 @@ export class StreamAndStonesViewRenderer {
           this.selectedIndex = 0;
           this.selectedSlotKey = null;
           this.runAsync(async () => {
-            await this.viewModel.openSubAgenda(slot.task.id);
+            await this.viewModel.openSubAgenda(liveSlot.task.id);
             if (!this.disposed) {
               this.openAppendEditor(this.viewModel.getSnapshot());
             }
@@ -1039,7 +1039,7 @@ export class StreamAndStonesViewRenderer {
         label: 'Rename…',
         icon: 'pencil',
         action: () => {
-          this.openRenameEditor(slot);
+          this.openRenameEditor(resolveFreshSlot());
         },
       },
       ...(this.onOpenTask
@@ -1049,7 +1049,7 @@ export class StreamAndStonesViewRenderer {
               label: 'Open note',
               icon: 'file-text',
               action: () => {
-                this.runAsync(async () => this.onOpenTask!(slot.task.id));
+                this.runAsync(async () => this.onOpenTask!(liveSlot.task.id));
               },
             },
           ]
@@ -1064,7 +1064,7 @@ export class StreamAndStonesViewRenderer {
                 this.clearInlineEditors();
                 this.selectedSlotKey = null;
                 this.pendingFocusTarget = 'root';
-                this.runAsync(() => this.viewModel.deferToLater(slot.task.id));
+                this.runAsync(() => this.viewModel.deferToLater(liveSlot.task.id));
               },
             },
           ]
@@ -1079,7 +1079,7 @@ export class StreamAndStonesViewRenderer {
           this.clearInlineEditors();
           this.selectedSlotKey = null;
           this.pendingFocusTarget = 'root';
-          this.runAsync(() => this.viewModel.removeFromAgenda(slot.task.id));
+          this.runAsync(() => this.viewModel.removeFromAgenda(liveSlot.task.id));
         },
       },
       {
@@ -1116,7 +1116,7 @@ export class StreamAndStonesViewRenderer {
         : []),
     ];
 
-    this.onShowTaskMenu?.(slot.task, pos, actions);
+    this.onShowTaskMenu?.(liveSlot.task, pos, actions);
   }
 
   private openGhostEditor(slot: ObsidianGhostSlotView): void {
@@ -1222,10 +1222,12 @@ export class StreamAndStonesViewRenderer {
       snapshot.phase === this.dom.lastRenderedPhase &&
       snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId &&
       this.laterDrawerOpen === this.dom.lastRenderedLaterOpen;
+    const currentLocale = this.viewModel.timeOptions.locale;
     const selectedTaskIdsKey = snapshot.selectedTaskIds.join('\0');
     const sameChrome =
       !forceRebuild &&
       sameScrollContext &&
+      currentLocale === this.dom.lastRenderedLocale &&
       this.helpOpen === this.dom.lastRenderedHelpOpen &&
       snapshot.arrangeMode === this.dom.lastRenderedArrangeMode &&
       snapshot.hideDone === this.dom.lastRenderedHideDone &&
@@ -1238,9 +1240,13 @@ export class StreamAndStonesViewRenderer {
     // Fast path 0: Never tear down an open inline input (quick-add, rename, stone time, ghost, search)
     // due to background clock ticks or VaultSync updates while the user is actively typing.
     // Explicit user actions (Undo, Done, Move, etc.) set pendingFocusTarget !== null and must always re-render.
-    // If an external VaultSync reload deleted/completed the specific task being renamed or anchored,
+    // If an external VaultSync reload deleted/completed the specific task being renamed, anchored, or grouped,
     // bail out so the orphaned editor is dismissed cleanly instead of letting Enter fail on a missing task.
     const inlineEditorTargetMissing =
+      (this.groupOpen &&
+        (snapshot.phase !== 'agenda' ||
+          this.laterDrawerOpen ||
+          !this.groupChildTaskIds.some((id) => Boolean(engineState.tasks[id])))) ||
       (this.anchoringTaskId !== null &&
         !(
           snapshot.phase === 'agenda' &&
@@ -1403,6 +1409,16 @@ export class StreamAndStonesViewRenderer {
       this.groupDraft = '';
       this.groupChildTaskIds = [];
     }
+    if (this.groupOpen) {
+      const surviving = this.groupChildTaskIds.filter((id) => Boolean(engineState.tasks[id]));
+      if (snapshot.phase !== 'agenda' || this.laterDrawerOpen || surviving.length === 0) {
+        this.groupOpen = false;
+        this.groupDraft = '';
+        this.groupChildTaskIds = [];
+      } else if (surviving.length !== this.groupChildTaskIds.length) {
+        this.groupChildTaskIds = surviving;
+      }
+    }
     if (this.anchoringTaskId) {
       const exists =
         snapshot.phase === 'agenda' &&
@@ -1538,6 +1554,7 @@ export class StreamAndStonesViewRenderer {
     this.dom.lastRenderedPendingTriagePrompt = snapshot.pendingTriagePrompt;
     this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
     this.dom.lastRenderedStatusTone = snapshot.statusTone;
+    this.dom.lastRenderedLocale = currentLocale;
 
     // Restore focus cleanly without stealing focus from other Obsidian panes during background ticks
     const target = this.pendingFocusTarget;

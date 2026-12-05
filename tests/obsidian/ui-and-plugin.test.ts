@@ -3228,7 +3228,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       .queryAll(() => true)
       .map((el) => el.textContent ?? '')
       .filter(Boolean);
-    expect(hintParts).toEqual(['r', 'replace', 'a/Enter', 'append', 'z', 'undo']);
+    expect(hintParts).toEqual(['r', 'replace', 'n', 'no export', 'a/Enter', 'append', 'z', 'undo']);
 
     // 5. Opening Sub-Agenda dismisses pendingTriagePrompt cleanly & shows contextual Remove tooltip
     await controller.viewModel.openSubAgenda('task-1');
@@ -3782,6 +3782,14 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     expect(controller.engine.locale).toBe('hu');
     expect(controller.viewModel.timeOptions.locale).toBe('hu');
+    // Visible header tabs reflect Hungarian locale immediately on initial mount
+    const huHeaderText = container
+      .queryAll((el) => el.classList.contains('sns-tab-label'))
+      .map((el) => el.textContent);
+    expect(huHeaderText).toEqual(['Gyűjtés', 'Szűrés', 'Napirend']);
+    expect(
+      container.queryOne((el) => el.getAttribute('data-action') === 'toggle-later')?.textContent,
+    ).toBe('Később');
 
     // Quick-Add placeholder uses Hungarian catalog
     container.dispatch('keydown', { key: 'a', target: container });
@@ -3794,11 +3802,18 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     await controller.viewModel.undo();
     expect(controller.viewModel.getSnapshot().statusMessage).toBe('Nincs visszavonható művelet.');
 
-    // Switching locale live to German updates engine & renderer Quick-Add immediately
+    // Switching locale live to German rebuilds header tabs & Quick-Add immediately (not swallowed by Fast Path)
     await controller.viewModel.finishDump();
     await controller.updateSettings({ locale: 'de' });
     expect(controller.engine.locale).toBe('de');
     expect(controller.viewModel.timeOptions.locale).toBe('de');
+    const deHeaderText = container
+      .queryAll((el) => el.classList.contains('sns-tab-label'))
+      .map((el) => el.textContent);
+    expect(deHeaderText).toEqual(['Sammeln', 'Triage', 'Agenda']);
+    expect(
+      container.queryOne((el) => el.getAttribute('data-action') === 'toggle-later')?.textContent,
+    ).toBe('Später');
 
     container.dispatch('keydown', { key: 'a', target: container });
     const appendInputDe = container.byRole('append-input');
@@ -3810,6 +3825,54 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     );
     await controller.viewModel.undo();
     expect(controller.viewModel.getSnapshot().statusMessage).toBe('Nichts zum Rückgängigmachen.');
+
+    controller.unload();
+  });
+
+  it('emits exactly once on toggleHideDone / toggleArrangeMode and uses live task data in Local Menu rename', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let capturedActions: readonly TaskMenuAction[] = [];
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      onShowTaskMenu: (_task, _pos, actions) => {
+        capturedActions = actions ?? [];
+      },
+    });
+    await controller.load();
+    await controller.viewModel.setPhase('agenda');
+    const task = (await controller.viewModel.appendThought('Original Name', { target: 'now-after' }))!;
+    controller.mountView(container, doc);
+
+    // 1. Verify toggleHideDone & toggleArrangeMode emit strictly once per call (no double-emit)
+    let emissions = 0;
+    const unsub = controller.viewModel.subscribe(() => {
+      emissions++;
+    });
+    emissions = 0; // reset after initial subscribe emission
+    controller.viewModel.toggleHideDone();
+    expect(emissions).toBe(1);
+    emissions = 0;
+    controller.viewModel.toggleArrangeMode();
+    expect(emissions).toBe(1);
+    unsub();
+
+    // 2. Open task menu, rename task behind the scenes, then invoke menu's Rename action -> populates fresh title
+    const menuBtn = container.queryOne(
+      (el) => el.getAttribute('data-action') === 'task-menu' && el.getAttribute('data-task-id') === task.id,
+    )!;
+    menuBtn.dispatch('click', { clientX: 50, clientY: 50 });
+    await controller.viewModel.renameTask(task.id, 'Updated Externally');
+
+    const renameAction = capturedActions.find((a) => a.id === 'rename')!;
+    renameAction.action();
+    const renameInput = container.byRole('rename-input');
+    expect(renameInput.value).toBe('Updated Externally');
 
     controller.unload();
   });

@@ -2560,6 +2560,22 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(controller.timeOptions).toEqual({ timeZone: 'UTC', locale: 'hu' });
     await controller.handleKey({ sequence: '3', meta: true });
     expect(controller.ui.statusMessage).toContain('Napirend');
+    const huFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        at(9, 0),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 24 },
+        controller.settings.keybindings,
+        controller.timeOptions,
+      ),
+    );
+    expect(huFrame).toContain('Agyszüret');
+    expect(huFrame).toContain('Szűrés');
+    expect(huFrame).toContain('Napirend');
 
     await controller.handleKey({ sequence: 'a' });
     expect(controller.ui.inputMode.kind).toBe('append');
@@ -2616,5 +2632,33 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     } finally {
       await rm(historyDir, { recursive: true, force: true });
     }
+  });
+
+  it('stamps completedAt from the injected nowFn clock when marking tasks done across Agenda, Triage, and Later', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo);
+    const fixedClock = new Date(2026, 10, 19, 14, 42, 0, 0);
+    const controller = new TuiController(engine, tempDir, () => fixedClock);
+
+    const tAgenda = await engine.captureThought('Agenda task', at(9, 0));
+    const tLater = await engine.captureThought('Later task', at(9, 1));
+    const tTriage = await engine.captureThought('Triage task', at(9, 2));
+    await engine.finishDump();
+    await engine.triageNext('now'); // tAgenda -> Now
+    await engine.triageNext('later'); // tLater -> Later
+
+    // 1. Mark done in Triage (x)
+    await press(controller, { sequence: 'x' });
+    expect(engine.state.tasks[tTriage.id]?.completedAt).toBe(fixedClock.toISOString());
+
+    // 2. Mark done in Agenda (x)
+    expect(engine.state.phase).toBe('agenda');
+    await press(controller, { sequence: 'x' });
+    expect(engine.state.tasks[tAgenda.id]?.completedAt).toBe(fixedClock.toISOString());
+
+    // 3. Mark done in Later drawer (L then x)
+    await press(controller, { sequence: 'L' });
+    await press(controller, { sequence: 'x' });
+    expect(engine.state.tasks[tLater.id]?.completedAt).toBe(fixedClock.toISOString());
   });
 });

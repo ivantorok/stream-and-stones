@@ -99,13 +99,21 @@ export class ObsidianVaultRepository implements TaskRepository {
    */
   bindTaskFilePath(taskId: string, vaultPath: string): void {
     const clean = vaultPath.trim().replace(/^\/+/, '');
-    if (this.isManagedMarkdownPath(clean) && clean !== this.getMetaPath()) {
+    if (
+      this.isManagedMarkdownPath(clean) &&
+      clean !== this.getMetaPath() &&
+      clean !== this.getHistoryPath()
+    ) {
       this.idToPath.set(taskId, clean);
     }
   }
 
   getMetaPath(): string {
     return joinVaultPath(this.tasksFolder, OBSIDIAN_META_FILENAME);
+  }
+
+  getHistoryPath(): string {
+    return joinVaultPath(this.tasksFolder, AGENDA_HISTORY_FILENAME);
   }
 
   async listMarkdownFileNames(): Promise<string[]> {
@@ -160,6 +168,7 @@ export class ObsidianVaultRepository implements TaskRepository {
   async hasUnchangedCachedFiles(paths: Iterable<string>): Promise<boolean> {
     let checkedAny = false;
     const metaPath = this.getMetaPath();
+    const historyPath = this.getHistoryPath();
     for (const rawPath of paths) {
       checkedAny = true;
       const clean = rawPath.replace(/^\/+/, '');
@@ -168,7 +177,7 @@ export class ObsidianVaultRepository implements TaskRepository {
         return false;
       }
       const abstractFile = this.vault.getAbstractFileByPath(clean);
-      if (clean === metaPath) {
+      if (clean === metaPath || clean === historyPath) {
         if (
           isTFile(abstractFile) &&
           abstractFile.stat &&
@@ -248,7 +257,11 @@ export class ObsidianVaultRepository implements TaskRepository {
 
   cacheParsedTask(path: string, raw: string, task: TaskNode): void {
     const clean = path.trim().replace(/^\/+/, '');
-    if (!this.isManagedMarkdownPath(clean) || clean === this.getMetaPath()) {
+    if (
+      !this.isManagedMarkdownPath(clean) ||
+      clean === this.getMetaPath() ||
+      clean === this.getHistoryPath()
+    ) {
       return;
     }
     const existing = this.vault.getAbstractFileByPath(clean);
@@ -283,9 +296,15 @@ export class ObsidianVaultRepository implements TaskRepository {
     const nextIdToTaskIndex = new Map<string, number>();
 
     const metaPath = this.getMetaPath();
+    const historyPath = this.getHistoryPath();
     const files = this.vault
       .getMarkdownFiles()
-      .filter((file) => this.isManagedMarkdownPath(file.path) && file.path !== metaPath)
+      .filter(
+        (file) =>
+          this.isManagedMarkdownPath(file.path) &&
+          file.path !== metaPath &&
+          file.path !== historyPath,
+      )
       .sort((a, b) => a.path.localeCompare(b.path));
 
     const livePaths = new Set<string>();
@@ -293,7 +312,7 @@ export class ObsidianVaultRepository implements TaskRepository {
       livePaths.add(file.path);
     }
     for (const cachedPath of this.parsedCache.keys()) {
-      if (cachedPath !== metaPath && !livePaths.has(cachedPath)) {
+      if (cachedPath !== metaPath && cachedPath !== historyPath && !livePaths.has(cachedPath)) {
         this.parsedCache.delete(cachedPath);
       }
     }
@@ -497,7 +516,7 @@ export class ObsidianVaultRepository implements TaskRepository {
   }
 
   async loadAgendaHistory(): Promise<string | null> {
-    const historyPath = joinVaultPath(this.tasksFolder, AGENDA_HISTORY_FILENAME);
+    const historyPath = this.getHistoryPath();
     const exists = await this.vault.adapter.exists(historyPath);
     if (!exists) {
       return null;
@@ -507,7 +526,7 @@ export class ObsidianVaultRepository implements TaskRepository {
 
   async saveAgendaHistory(markdown: string): Promise<void> {
     await this.ensureFolderExists();
-    const historyPath = joinVaultPath(this.tasksFolder, AGENDA_HISTORY_FILENAME);
+    const historyPath = this.getHistoryPath();
     await this.withSelfWriteGuard(historyPath, async () => {
       await this.vault.adapter.write(historyPath, markdown);
     });
