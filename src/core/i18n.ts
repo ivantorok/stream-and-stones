@@ -186,12 +186,14 @@ const MESSAGE_CATALOGS: Readonly<Record<string, MessageCatalog>> = {
   de: DE_MESSAGES,
 };
 
+const hasOwn = Object.prototype.hasOwnProperty;
+
 /**
  * Resolves a message catalog for the given locale (falling back to English).
  */
 export function getMessageCatalog(locale: LocaleCode = DEFAULT_LOCALE): MessageCatalog {
   const normalized = String(locale).trim().toLowerCase().split(/[-_]/)[0] ?? 'en';
-  return MESSAGE_CATALOGS[normalized] ?? EN_MESSAGES;
+  return hasOwn.call(MESSAGE_CATALOGS, normalized) ? MESSAGE_CATALOGS[normalized]! : EN_MESSAGES;
 }
 
 export type Translator = (key: MessageKey, params?: TranslationParams) => string;
@@ -204,7 +206,7 @@ export function formatMessage(template: string, params?: TranslationParams): str
     return template;
   }
   return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name: string) => {
-    const value = params[name];
+    const value = hasOwn.call(params, name) ? params[name] : undefined;
     return value !== undefined ? String(value) : match;
   });
 }
@@ -221,7 +223,9 @@ export function createTranslator(
     return t;
   }
   return (key: MessageKey, params?: TranslationParams): string => {
-    const template = overrides?.[key] ?? base[key] ?? EN_MESSAGES[key];
+    const override = overrides && hasOwn.call(overrides, key) ? overrides[key] : undefined;
+    const baseMsg = hasOwn.call(base, key) ? base[key] : undefined;
+    const template = override ?? baseMsg ?? EN_MESSAGES[key];
     return formatMessage(template, params);
   };
 }

@@ -13,6 +13,7 @@ import {
   deleteToLineStart,
   deleteWordAfterCursor,
   deleteWordBeforeCursor,
+  findGroupParentCandidates,
   findLaterSearchMatches,
   findTimelineSearchMatches,
   formatDuration,
@@ -364,5 +365,36 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
     ];
     // Dropping 'short-drag' before slot 0 must target index 0 (ahead of 'pushed-liquid'), not index 1
     expect(computeLiquidDropTargetIndex(timelineSlots, nowOrder, 'short-drag', 0)).toBe(0);
+    expect(computeLiquidDropTargetIndex(timelineSlots, nowOrder, 'short-drag', Number.NaN)).toBeNull();
+  });
+
+  it('enforces sliceVisibleInputWindow width bounds on tight CJK/NaN widths, guards prototype keys, and hides non-positive badges (151)', () => {
+    const tightCjk = sliceVisibleInputWindow('a漢b', 1, 3);
+    expect(
+      stringDisplayWidth(tightCjk.visible) +
+        (tightCjk.cursorOffset === tightCjk.visible.length ? 1 : 0),
+    ).toBeLessThanOrEqual(3);
+    expect(tightCjk.visible.codePointAt(tightCjk.cursorOffset)).toBe('漢'.codePointAt(0));
+
+    const nanWidth = sliceVisibleInputWindow('abcdef', 3, Number.NaN);
+    expect(
+      stringDisplayWidth(nanWidth.visible) +
+        (nanWidth.cursorOffset === nanWidth.visible.length ? 1 : 0),
+    ).toBeLessThanOrEqual(3);
+
+    const machine = new CoreStateMachine();
+    const task = machine.captureThought('Alpha');
+    machine.finishDump();
+    machine.acceptAllTriage();
+    expect(getLiquidReorderTargetIndex(machine.state, 'constructor', 1)).toBeNull();
+    expect(getSubAgendaLiquidReorderSteps(machine.state, 'constructor', task.id, 1)).toBeNull();
+    expect(
+      findGroupParentCandidates(machine.state, [task.id], '', { sourceParentId: 'constructor' }),
+    ).toEqual([]);
+    expect(findGroupParentCandidates(machine.state, [], '', { limit: -1 })).toEqual([]);
+
+    expect(formatDurationBadge(0, -5, 0)).toBe('');
+    expect(formatDurationBadge(0, Number.NaN, 0)).toBe('');
+    expect(formatDurationBadge(0, 0.2, 0)).toBe('');
   });
 });

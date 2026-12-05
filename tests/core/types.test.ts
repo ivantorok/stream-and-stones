@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as coreIndex from '../../src/core/index.js';
 import {
+  buildExternalTaskId,
   cloneTaskNode,
   DEFAULT_DURATION_MINUTES,
   DURATION_STEPS_MINUTES,
@@ -149,6 +150,8 @@ describe('core/types.ts — Core Data Structures, Stepping, and Identifiers', ()
     it('caps at 1440 minutes (24 hours)', () => {
       expect(stepDurationUp(1440)).toBe(1440);
       expect(stepDurationUp(1500)).toBe(1440);
+      expect(stepDurationUp(Number.NaN)).toBe(0);
+      expect(stepDurationUp(Number.POSITIVE_INFINITY)).toBe(1440);
     });
 
     it('steps up from 0m to 1m and returns the first step (0m) when duration is negative', () => {
@@ -186,6 +189,9 @@ describe('core/types.ts — Core Data Structures, Stepping, and Identifiers', ()
       expect(stepDurationDown(500)).toBe(440);
       expect(stepDurationDown(1440)).toBe(1380);
       expect(stepDurationDown(660)).toBe(600);
+      expect(stepDurationDown(2000)).toBe(1440);
+      expect(stepDurationDown(Number.POSITIVE_INFINITY)).toBe(1440);
+      expect(stepDurationDown(Number.NaN)).toBe(0);
     });
 
     it('transitions from overflow region back to discrete scale at boundary', () => {
@@ -346,6 +352,15 @@ describe('core/types.ts — Core Data Structures, Stepping, and Identifiers', ()
       expect(normalizeDuration(90)).toBe(90);
       expect(normalizeDuration(120)).toBe(120);
       expect(normalizeDuration(300)).toBe(300);
+    });
+  });
+
+  describe('buildExternalTaskId (151)', () => {
+    it('normalizes leading slashes, backslashes, and surrounding whitespace idempotently', () => {
+      const base = buildExternalTaskId('Projects/Q4 Plan.md');
+      expect(buildExternalTaskId('/Projects/Q4 Plan.md')).toBe(base);
+      expect(buildExternalTaskId('Projects\\Q4 Plan.md')).toBe(base);
+      expect(buildExternalTaskId('/ Projects/Q4 Plan.md ')).toBe(base);
     });
   });
 });

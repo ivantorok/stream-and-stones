@@ -9,6 +9,26 @@ export interface FuzzyScoreResult {
   readonly matches: boolean;
 }
 
+const hasOwn = Object.prototype.hasOwnProperty;
+
+function normalizeSearchLimit(
+  raw: number | undefined,
+  fallback: number,
+  min = 0,
+): number {
+  if (raw === undefined || Number.isNaN(raw)) {
+    return fallback;
+  }
+  if (!Number.isFinite(raw)) {
+    return raw > 0 ? Number.POSITIVE_INFINITY : min;
+  }
+  return Math.max(min, Math.floor(raw));
+}
+
+function finiteMtime(mtimeMs: number | undefined): number {
+  return mtimeMs !== undefined && Number.isFinite(mtimeMs) ? mtimeMs : 0;
+}
+
 /**
  * Pure, deterministic fuzzy scoring algorithm for matching query needles
  * against task titles and identifiers.
@@ -18,62 +38,8 @@ export function fuzzyScore(target: string, query: string): FuzzyScoreResult {
   if (needle.length === 0) {
     return { score: 0, matches: true };
   }
-  const haystack = target.toLowerCase();
-  if (haystack === needle) {
-    return { score: 1000, matches: true };
-  }
-
-  // Exact prefix match
-  if (haystack.startsWith(needle)) {
-    return { score: 600 + needle.length * 10, matches: true };
-  }
-
-  // Exact substring match
-  const subIdx = haystack.indexOf(needle);
-  if (subIdx !== -1) {
-    const boundaryBonus =
-      subIdx === 0 || ' -_/\\.'.includes(haystack[subIdx - 1] ?? '') ? 150 : 0;
-    return {
-      score: Math.max(10, 400 + boundaryBonus + needle.length * 8 - subIdx * 2),
-      matches: true,
-    };
-  }
-
-  // Character subsequence fuzzy matching
-  let hIdx = 0;
-  let score = 0;
-  let consecutive = 0;
-
-  for (let nIdx = 0; nIdx < needle.length; nIdx++) {
-    const char = needle[nIdx]!;
-    let found = false;
-
-    while (hIdx < haystack.length) {
-      const hChar = haystack[hIdx]!;
-      if (hChar === char) {
-        found = true;
-        let charScore = 10;
-        // Word boundary bonus
-        if (hIdx === 0 || ' -_/\\.'.includes(haystack[hIdx - 1] ?? '')) {
-          charScore += 40;
-        }
-        // Consecutive match bonus
-        charScore += consecutive * 20;
-        consecutive++;
-        score += charScore;
-        hIdx++;
-        break;
-      }
-      consecutive = 0;
-      hIdx++;
-    }
-
-    if (!found) {
-      return { score: 0, matches: false };
-    }
-  }
-
-  return { score: Math.max(1, score), matches: true };
+  const score = fuzzyScoreLower(target.toLowerCase(), needle);
+  return score > 0 ? { score, matches: true } : { score: 0, matches: false };
 }
 
 export interface FuzzyTaskMatch {
@@ -95,7 +61,7 @@ export function fuzzySearchTasks(
   options?: { readonly limit?: number; readonly excludeIds?: Iterable<string> },
 ): FuzzyTaskMatch[] {
   const q = query.trim().toLowerCase();
-  const limit = options?.limit ?? 10;
+  const limit = normalizeSearchLimit(options?.limit, 10, 0);
   const excludeSet = options?.excludeIds ? new Set(options.excludeIds) : null;
 
   const nowSet = new Set(state?.nowOrder ?? []);
@@ -198,7 +164,7 @@ export function sortMarkdownFileCandidates<T extends MarkdownFileCandidate>(
       if (agendaDiff !== 0) {
         return agendaDiff;
       }
-      const mtimeDiff = (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0);
+      const mtimeDiff = finiteMtime(b.mtimeMs) - finiteMtime(a.mtimeMs);
       return mtimeDiff !== 0 ? mtimeDiff : a.name.localeCompare(b.name);
     });
 }
@@ -304,7 +270,8 @@ export function buildVisibleFileTreeRows(
       return;
     }
     visited.add(dirKey);
-    const entries = sortDirectoryEntries(childrenByDir[dirKey] ?? []);
+    const rawChildren = hasOwn.call(childrenByDir, dirKey) ? childrenByDir[dirKey] : undefined;
+    const entries = sortDirectoryEntries(rawChildren ?? []);
     for (const entry of entries) {
       if (entry.kind === 'dir') {
         const expanded = expandedSet.has(entry.path);
@@ -344,7 +311,7 @@ export function fuzzySearchDirectoryEntries(
   options?: { readonly limit?: number },
 ): FuzzyDirectoryEntryMatch[] {
   const sorted = sortDirectoryEntries(entries);
-  const limit = options?.limit ?? 50;
+  const limit = normalizeSearchLimit(options?.limit, 50, 0);
   const q = query.trim().toLowerCase();
 
   if (!q) {
@@ -430,7 +397,7 @@ export function fuzzySearchMarkdownFiles(
   options?: { readonly limit?: number },
 ): FuzzyMarkdownFileMatch[] {
   const q = query.trim().toLowerCase();
-  const limit = options?.limit ?? 20;
+  const limit = normalizeSearchLimit(options?.limit, 20, 0);
 
   if (!q) {
     return candidates.slice(0, limit).map((name) => ({
@@ -602,14 +569,18 @@ function fuzzyScoreLower(haystackLower: string, needleLower: string): number {
   if (haystackLower === needleLower) {
     return 1000;
   }
+  const prefixScore = Math.min(990, 600 + needleLower.length * 10);
   if (haystackLower.startsWith(needleLower)) {
-    return 600 + needleLower.length * 10;
+    return prefixScore;
   }
   const subIdx = haystackLower.indexOf(needleLower);
   if (subIdx !== -1) {
     const boundaryBonus =
       subIdx === 0 || ' -_/\\.'.includes(haystackLower[subIdx - 1] ?? '') ? 150 : 0;
-    return Math.max(10, 400 + boundaryBonus + needleLower.length * 8 - subIdx * 2);
+    return Math.min(
+      prefixScore - 1,
+      Math.max(10, 400 + boundaryBonus + needleLower.length * 8 - subIdx * 2),
+    );
   }
   let hIdx = 0;
   let score = 0;
@@ -637,7 +608,7 @@ function fuzzyScoreLower(haystackLower: string, needleLower: string): number {
       return 0;
     }
   }
-  return Math.max(1, score);
+  return Math.min(599, Math.max(1, score));
 }
 
 /**
@@ -650,7 +621,7 @@ export function fastSearchVaultIndex(
   options?: { readonly limit?: number; readonly excludePaths?: ReadonlySet<string> },
 ): VaultPathSearchMatch[] {
   const q = query.trim().toLowerCase();
-  const limit = Math.max(1, options?.limit ?? 5);
+  const limit = normalizeSearchLimit(options?.limit, 5, 1);
   const excludePaths = options?.excludePaths;
 
   if (!q) {

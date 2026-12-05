@@ -6,6 +6,15 @@ import type { EngineState, QuickAddPlacement, WorkflowPhase } from './state.js';
 import { isValidIsoTimestamp } from './time.js';
 import { isExternalTask, type TaskNode } from './types.js';
 
+const hasOwn = Object.prototype.hasOwnProperty;
+
+function getOwnTask(
+  tasks: Readonly<Record<string, TaskNode>>,
+  taskId: string,
+): TaskNode | undefined {
+  return hasOwn.call(tasks, taskId) ? tasks[taskId] : undefined;
+}
+
 /**
  * Canonical phase order for Tab / Shift+Tab cycling across TUI and Obsidian.
  */
@@ -284,7 +293,11 @@ export function sliceVisibleInputWindow(
   cursor: number,
   maxWidth: number,
 ): VisibleInputWindow {
-  const width = Math.max(3, Math.floor(maxWidth));
+  const width = Number.isNaN(maxWidth)
+    ? 3
+    : Number.isFinite(maxWidth)
+      ? Math.max(3, Math.floor(maxWidth))
+      : Number.POSITIVE_INFINITY;
   const pos = clampCursor(text, cursor);
 
   // Split into Unicode codepoint atoms so surrogate pairs are never split and wide CJK/emoji widths stay bounded
@@ -354,7 +367,8 @@ export function sliceVisibleInputWindow(
   }
 
   // Case 3: Middle slice (`…` + centered atoms around cursor + `…`)
-  const midBudget = Math.max(cursorCellWidth, width - 2);
+  const hasRoomForBothEllipses = width - 2 >= cursorCellWidth;
+  const midBudget = hasRoomForBothEllipses ? width - 2 : Math.max(cursorCellWidth, width - 1);
   let leftIdx = cursorAtomIdx;
   let rightIdx = cursorAtomIdx < atoms.length ? cursorAtomIdx + 1 : cursorAtomIdx;
   let used = cursorAtomIdx < atoms.length ? atoms[cursorAtomIdx]!.width : 0;
@@ -375,8 +389,9 @@ export function sliceVisibleInputWindow(
   }
   const sliceStart = leftIdx < atoms.length ? atoms[leftIdx]!.start : text.length;
   const sliceEnd = rightIdx > 0 ? atoms[rightIdx - 1]!.end : sliceStart;
+  const trailingEllipsis = hasRoomForBothEllipses ? '…' : '';
   return {
-    visible: `…${text.slice(sliceStart, sliceEnd)}…`,
+    visible: `…${text.slice(sliceStart, sliceEnd)}${trailingEllipsis}`,
     cursorOffset: 1 + (pos - sliceStart),
   };
 }
@@ -581,7 +596,7 @@ export function getLiquidReorderTargetIndex(
   taskId: string,
   delta: -1 | 1,
 ): number | null {
-  const target = state.tasks[taskId];
+  const target = getOwnTask(state.tasks, taskId);
   if (!target || target.anchored || isPinnedDoneTask(target)) {
     return null;
   }
@@ -593,7 +608,7 @@ export function getLiquidReorderTargetIndex(
 
   let targetIdx = currentIdx + delta;
   while (targetIdx >= 0 && targetIdx < state.nowOrder.length) {
-    const neighbor = state.tasks[state.nowOrder[targetIdx]!];
+    const neighbor = getOwnTask(state.tasks, state.nowOrder[targetIdx]!);
     if (!isPinnedDoneTask(neighbor)) {
       return targetIdx;
     }
@@ -626,8 +641,8 @@ export function getSubAgendaLiquidReorderSteps(
   delta: -1 | 1,
   precomputedDirectIds?: readonly string[],
 ): number | null {
-  const parent = state.tasks[parentTaskId];
-  const target = state.tasks[taskId];
+  const parent = getOwnTask(state.tasks, parentTaskId);
+  const target = getOwnTask(state.tasks, taskId);
   if (!parent || !target || target.anchored || isPinnedDoneTask(target)) {
     return null;
   }
@@ -642,7 +657,7 @@ export function getSubAgendaLiquidReorderSteps(
   }
   let nextPos = currentPos + delta;
   while (nextPos >= 0 && nextPos < directIds.length) {
-    const neighbor = state.tasks[directIds[nextPos]!];
+    const neighbor = getOwnTask(state.tasks, directIds[nextPos]!);
     if (!isPinnedDoneTask(neighbor)) {
       return nextPos - currentPos;
     }
@@ -688,11 +703,11 @@ export function computeLiquidDropTargetIndex(
   dropBeforeSlotIndex: number,
 ): number | null {
   const currentIdx = nowOrder.indexOf(draggedTaskId);
-  if (currentIdx === -1) {
+  if (currentIdx === -1 || Number.isNaN(dropBeforeSlotIndex)) {
     return null;
   }
 
-  const clampedDrop = Math.max(0, Math.min(dropBeforeSlotIndex, timelineSlots.length));
+  const clampedDrop = Math.max(0, Math.min(Math.floor(dropBeforeSlotIndex), timelineSlots.length));
   const remainingNow = nowOrder.filter((id) => id !== draggedTaskId);
   const remainingSet = new Set(remainingNow);
 
@@ -848,7 +863,15 @@ export function findGroupParentCandidates(
   options?: { readonly sourceParentId?: string | null; readonly limit?: number },
 ): GroupParentCandidate[] {
   const q = query.trim().toLowerCase();
-  const limit = options?.limit ?? 20;
+  const rawLimit = options?.limit;
+  const limit =
+    rawLimit === undefined || Number.isNaN(rawLimit)
+      ? 20
+      : !Number.isFinite(rawLimit)
+        ? rawLimit > 0
+          ? Number.POSITIVE_INFINITY
+          : 0
+        : Math.max(0, Math.floor(rawLimit));
   const sourceParentId = options?.sourceParentId ?? null;
   const allTasks = Object.values(state.tasks);
   const taskMap = toTaskMap(allTasks);
@@ -866,7 +889,7 @@ export function findGroupParentCandidates(
 
   let currentOrder: readonly string[];
   if (sourceParentId) {
-    const sourceParent = state.tasks[sourceParentId];
+    const sourceParent = getOwnTask(state.tasks, sourceParentId);
     currentOrder = sourceParent
       ? getDirectLinkedTaskIds(sourceParent, allTasks, { includeDone: true })
       : [];
@@ -985,10 +1008,13 @@ export function formatDurationBadge(
   rollupDurationMinutes: number,
   linkedTodoCount: number,
 ): string {
-  if (rollupDurationMinutes === 0) {
+  if (!Number.isFinite(rollupDurationMinutes) || Math.round(rollupDurationMinutes) <= 0) {
     return '';
   }
-  if (linkedTodoCount > 0 && rollupDurationMinutes !== ownDurationMinutes) {
+  if (
+    linkedTodoCount > 0 &&
+    Math.round(rollupDurationMinutes) !== Math.round(Math.max(0, Number.isFinite(ownDurationMinutes) ? ownDurationMinutes : 0))
+  ) {
     return `${formatDuration(rollupDurationMinutes)} (${formatDuration(ownDurationMinutes)} + ${linkedTodoCount})`;
   }
   return formatDuration(rollupDurationMinutes);

@@ -41,7 +41,7 @@ export function isExternalTask(task: Pick<TaskNode, 'externalPath' | 'readOnly'>
  * Avoids raw `#`, `|`, `[`, `]` characters from filenames inside `stream-and-stones.md` wikilinks.
  */
 export function buildExternalTaskId(externalPath: string): string {
-  const normalized = externalPath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  const normalized = externalPath.replace(/\\/g, '/').replace(/^[\s/]+/, '').trimEnd();
   let hash = 0x811c9dc5;
   for (let i = 0; i < normalized.length; i++) {
     hash ^= normalized.charCodeAt(i);
@@ -113,6 +113,9 @@ const DURATION_OVERFLOW_STEP = 60;
 const MAX_DURATION_MINUTES = 1440;
 
 export function stepDurationUp(currentMinutes: number): number {
+  if (Number.isNaN(currentMinutes)) {
+    return DURATION_STEPS_MINUTES[0]!;
+  }
   for (const step of DURATION_STEPS_MINUTES) {
     if (step > currentMinutes) {
       return step;
@@ -128,10 +131,13 @@ export function stepDurationUp(currentMinutes: number): number {
 }
 
 export function stepDurationDown(currentMinutes: number): number {
+  if (Number.isNaN(currentMinutes)) {
+    return DURATION_STEPS_MINUTES[0]!;
+  }
   const last = DURATION_STEPS_MINUTES[DURATION_STEPS_MINUTES.length - 1]!;
   // Beyond the discrete scale: descend in 60-minute increments back to the last step.
   if (currentMinutes > last + DURATION_OVERFLOW_STEP) {
-    return currentMinutes - DURATION_OVERFLOW_STEP;
+    return Math.min(currentMinutes - DURATION_OVERFLOW_STEP, MAX_DURATION_MINUTES);
   }
   for (let i = DURATION_STEPS_MINUTES.length - 1; i >= 0; i--) {
     const step = DURATION_STEPS_MINUTES[i]!;

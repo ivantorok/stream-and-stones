@@ -115,6 +115,12 @@ describe('i18n and timezone preparation seams', () => {
     const overrideHuT = createTranslator({ 'phase.agenda': 'Napi terv' }, 'hu');
     expect(overrideHuT('phase.agenda')).toBe('Napi terv');
     expect(overrideHuT('phase.later')).toBe(HU_MESSAGES['phase.later']);
+
+    // Prototype-key locales and placeholders never leak Object.prototype properties (151)
+    for (const pk of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      expect(getMessageCatalog(pk)).toBe(EN_MESSAGES);
+      expect(formatMessage(`Hello {${pk}}`, {})).toBe(`Hello {${pk}}`);
+    }
   });
 
   it('centralizes local date/time formatting behind TimeFormatOptions', () => {

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   AGENDA_HISTORY_FILENAME,
+  buildVaultPathIndex,
   buildVisibleFileTreeRows,
   CoreStateMachine,
+  fastSearchVaultIndex,
   fuzzyScore,
   fuzzySearchDirectoryEntries,
   fuzzySearchMarkdownFiles,
@@ -301,5 +303,58 @@ describe('Re-add existing tasks (src/core/state.ts)', () => {
       nameQuery: 'a',
       isExternalOrRoot: true,
     });
+  });
+
+  it('keeps exact > prefix > substring > subsequence score hierarchy on long queries and consecutive subsequences (151)', () => {
+    const longExact = 'Write a comprehensive design document for version two release';
+    const exact = fuzzyScore(longExact, longExact);
+    const prefix = fuzzyScore(`${longExact} draft`, longExact);
+    const sub = fuzzyScore(`Review: ${longExact} draft`, longExact);
+    expect(exact.score).toBe(1000);
+    expect(exact.score).toBeGreaterThan(prefix.score);
+    expect(prefix.score).toBeGreaterThan(sub.score);
+
+    const exactShort = fuzzyScore('Deploy release', 'Deploy release');
+    const prefixShort = fuzzyScore('Deploy release now', 'Deploy release');
+    const subseqShort = fuzzyScore('Deploy releas_e', 'Deploy release');
+    expect(exactShort.score).toBeGreaterThan(prefixShort.score);
+    expect(prefixShort.score).toBeGreaterThan(subseqShort.score);
+  });
+
+  it('guards buildVisibleFileTreeRows against prototype-key folders, sanitizes hostile limits, and handles NaN mtimes (151)', () => {
+    const rows = buildVisibleFileTreeRows(
+      {
+        '': [
+          { name: 'constructor', path: 'constructor', kind: 'dir' },
+          { name: 'toString', path: 'toString', kind: 'dir' },
+          { name: 'notes.md', path: 'notes.md', kind: 'file', mtimeMs: Number.NaN },
+        ],
+      },
+      ['constructor', 'toString'],
+    );
+    expect(rows.map((r) => r.label)).toEqual(['constructor/', 'toString/', 'notes.md']);
+
+    const sortedNaN = sortMarkdownFileCandidates([
+      { name: 'b.md', mtimeMs: Number.NaN },
+      { name: 'a.md', mtimeMs: 100 },
+      { name: 'c.md', mtimeMs: Number.POSITIVE_INFINITY },
+    ]);
+    expect(sortedNaN.map((c) => c.name)).toEqual(['a.md', 'b.md', 'c.md']);
+
+    const t1 = createMockTask('t1', 'Alpha task', 'todo');
+    const t2 = createMockTask('t2', 'Beta task', 'todo');
+    expect(fuzzySearchTasks([t1, t2], '', undefined, { limit: -1 })).toEqual([]);
+    expect(fuzzySearchTasks([t1, t2], '', undefined, { limit: 0 })).toEqual([]);
+    expect(fuzzySearchTasks([t1, t2], '', undefined, { limit: Number.NaN })).toHaveLength(2);
+    expect(fuzzySearchMarkdownFiles(['a.md', 'b.md'], '', { limit: -2 })).toEqual([]);
+    expect(
+      fuzzySearchDirectoryEntries([{ name: 'a.md', path: 'a.md', kind: 'file' }], '', { limit: -1 }),
+    ).toEqual([]);
+
+    const vaultIndex = buildVaultPathIndex(
+      Array.from({ length: 12 }, (_, i) => `Notes/Note ${i}.md`),
+    );
+    expect(fastSearchVaultIndex(vaultIndex, '', { limit: Number.NaN })).toHaveLength(5);
+    expect(fastSearchVaultIndex(vaultIndex, 'note', { limit: Number.NaN })).toHaveLength(5);
   });
 });
