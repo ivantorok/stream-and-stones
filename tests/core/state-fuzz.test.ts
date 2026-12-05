@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { CoreStateMachine, type EngineState } from '../../src/core/index.js';
+import {
+  CoreStateMachine,
+  parseTaskMarkdown,
+  serializeTaskMarkdown,
+  type EngineState,
+} from '../../src/core/index.js';
 
 /** Deterministic mulberry32 PRNG so failures are reproducible by seed. */
 function rng(seed: number): () => number {
@@ -12,6 +17,11 @@ function rng(seed: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+const NASTY = [
+  'a: b', '"quoted"', "it's", 'back\\slash', '#hash', '[[link]]', '- [ ] x', 'émoji ✓', '日本語',
+  '---', '{brace}', '[bracket]', '50%', '& and', '? q', '| pipe',
+];
 
 const NOW = new Date(2026, 10, 19, 9, 0, 0, 0);
 
@@ -40,6 +50,19 @@ function checkInvariants(state: EngineState, ctx: string): void {
     expect(task.duration, `${ctx}: ${task.id} duration >= 0`).toBeGreaterThanOrEqual(0);
     expect(new Set(task.links).size, `${ctx}: ${task.id} has duplicate links`).toBe(task.links.length);
     expect(task.links, `${ctx}: ${task.id} links to itself`).not.toContain(task.id);
+
+    // Persistence: every reachable task survives Markdown serialize → parse unchanged.
+    const md = serializeTaskMarkdown(task);
+    const parsed = parseTaskMarkdown(md);
+    const pctx = `${ctx}: ${task.id} title=${JSON.stringify(task.title)}`;
+    expect(parsed.id, pctx).toBe(task.id);
+    expect(parsed.title, pctx).toBe(task.title);
+    expect(parsed.status, pctx).toBe(task.status);
+    expect(parsed.anchored, pctx).toBe(task.anchored);
+    expect(parsed.due, pctx).toBe(task.due);
+    expect(parsed.duration, pctx).toBe(task.duration);
+    expect(parsed.links, pctx).toEqual(task.links);
+    expect(serializeTaskMarkdown(parsed), pctx).toBe(md);
   }
 
   // No Sub-Agenda cycles (iterative 3-colour DFS over managed links).
@@ -72,6 +95,7 @@ describe('Fuzz: CoreStateMachine operations keep invariants, throw atomically, a
   it('survives random operation sequences (seeded, deterministic)', () => {
     for (let seed = 1; seed <= 80; seed++) {
       const r = rng(seed * 104729);
+      const title = (base: string): string => `${base} ${NASTY[Math.floor(r() * NASTY.length)]!}`;
       const pick = <T>(items: readonly T[]): T | undefined =>
         items.length === 0 ? undefined : items[Math.floor(r() * items.length)];
 
@@ -83,7 +107,7 @@ describe('Fuzz: CoreStateMachine operations keep invariants, throw atomically, a
       const log: string[] = [];
 
       const ops: Array<[string, () => unknown]> = [
-        ['capture', () => machine.captureThought(`thought ${Math.floor(r() * 1000)}`, NOW)],
+        ['capture', () => machine.captureThought(title(`thought ${Math.floor(r() * 1000)}`), NOW)],
         ['finishDump', () => machine.finishDump()],
         ['triageNow', () => machine.triageNext('now')],
         ['triageLater', () => machine.triageNext('later')],
@@ -92,11 +116,11 @@ describe('Fuzz: CoreStateMachine operations keep invariants, throw atomically, a
         ['step', () => machine.stepTaskDuration(pick(ids())!, r() < 0.5 ? 'up' : 'down')],
         ['defer', () => machine.deferNowToLater(pick(ids())!)],
         ['promote', () => machine.promoteLaterToNow(pick(ids())!)],
-        ['rename', () => machine.updateTaskTitle(pick(ids())!, `renamed ${Math.floor(r() * 100)}`)],
+        ['rename', () => machine.updateTaskTitle(pick(ids())!, title(`renamed ${Math.floor(r() * 100)}`))],
         ['done', () => machine.setStatus(pick(ids())!, r() < 0.7 ? 'done' : 'todo', NOW)],
         ['clearDone', () => machine.clearDoneFromAgenda(r() < 0.5 ? null : pick(ids()))],
         ['remove', () => machine.removeFromAgenda(pick(ids())!, r() < 0.5 ? null : pick(ids()))],
-        ['addSub', () => machine.addSubtaskToParent(pick(ids())!, `sub ${Math.floor(r() * 100)}`, {}, NOW)],
+        ['addSub', () => machine.addSubtaskToParent(pick(ids())!, title(`sub ${Math.floor(r() * 100)}`), {}, NOW)],
         ['addExistingSub', () => machine.addExistingSubtaskToParent(pick(ids())!, pick(ids())!)],
         ['reorderSub', () => machine.reorderSubtaskInParent(pick(ids())!, pick(ids())!, r() < 0.5 ? -1 : 1)],
         ['group', () => machine.groupTasksIntoParent([pick(ids())!, pick(ids())!], pick(ids())!)],
