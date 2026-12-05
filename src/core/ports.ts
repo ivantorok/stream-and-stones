@@ -45,6 +45,30 @@ function isValidPhase(value: unknown): value is WorkflowPhase {
   return value === 'dump' || value === 'triage' || value === 'agenda';
 }
 
+function hasOwnTask(tasks: Readonly<Record<string, TaskNode>>, id: string): boolean {
+  return Object.prototype.hasOwnProperty.call(tasks, id);
+}
+
+function getOwnTask(
+  tasks: Readonly<Record<string, TaskNode>>,
+  id: string,
+): TaskNode | undefined {
+  return hasOwnTask(tasks, id) ? tasks[id] : undefined;
+}
+
+function setOwnTask(tasks: Record<string, TaskNode>, id: string, task: TaskNode): void {
+  if (id === '__proto__') {
+    Object.defineProperty(tasks, id, {
+      value: task,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    tasks[id] = task;
+  }
+}
+
 /**
  * Reconciles flat Markdown TaskNodes loaded from storage with optional persisted WorkspaceMeta.
  *
@@ -64,14 +88,14 @@ export function reconcileEngineState(
 ): EngineState {
   const taskRecord: Record<string, TaskNode> = {};
   for (const task of tasks) {
-    if (!(task.id in taskRecord)) {
-      taskRecord[task.id] = cloneTaskNode(task);
+    if (!hasOwnTask(taskRecord, task.id)) {
+      setOwnTask(taskRecord, task.id, cloneTaskNode(task));
     }
   }
   if (meta?.externalTasks) {
     for (const ext of meta.externalTasks) {
-      if (!(ext.id in taskRecord)) {
-        taskRecord[ext.id] = {
+      if (!hasOwnTask(taskRecord, ext.id)) {
+        setOwnTask(taskRecord, ext.id, {
           id: ext.id,
           title: ext.title,
           status: ext.status,
@@ -82,7 +106,7 @@ export function reconcileEngineState(
           links: [],
           externalPath: ext.externalPath,
           readOnly: true,
-        };
+        });
       }
     }
   }
@@ -94,21 +118,21 @@ export function reconcileEngineState(
 
   if (meta) {
     for (const id of meta.nowOrder) {
-      const task = taskRecord[id];
+      const task = getOwnTask(taskRecord, id);
       if (task && !assigned.has(id)) {
         nowOrder.push(id);
         assigned.add(id);
       }
     }
     for (const id of meta.laterOrder) {
-      const task = taskRecord[id];
+      const task = getOwnTask(taskRecord, id);
       if (task && task.status === 'todo' && !assigned.has(id)) {
         laterOrder.push(id);
         assigned.add(id);
       }
     }
     for (const id of meta.triageQueue) {
-      const task = taskRecord[id];
+      const task = getOwnTask(taskRecord, id);
       if (task && task.status === 'todo' && !assigned.has(id)) {
         triageQueue.push(id);
         assigned.add(id);
@@ -178,7 +202,7 @@ export function extractWorkspaceMeta(state: EngineState): WorkspaceMeta {
   }
   const externalTasks: ExternalTaskMeta[] = [];
   for (const id of activeIds) {
-    const task = state.tasks[id];
+    const task = getOwnTask(state.tasks, id);
     if (task && isExternalTask(task) && task.externalPath) {
       externalTasks.push({
         id: task.id,
@@ -211,7 +235,7 @@ export function diffModifiedTasks(prev: EngineState, next: EngineState): TaskNod
   const modified: TaskNode[] = [];
 
   for (const [id, nextTask] of Object.entries(next.tasks)) {
-    const prevTask = prev.tasks[id];
+    const prevTask = getOwnTask(prev.tasks, id);
     if (!prevTask || !areTasksEqual(prevTask, nextTask)) {
       modified.push(nextTask);
     }
@@ -226,7 +250,7 @@ export function diffModifiedTasks(prev: EngineState, next: EngineState): TaskNod
 export function diffRemovedTaskIds(prev: EngineState, next: EngineState): string[] {
   const removed: string[] = [];
   for (const id of Object.keys(prev.tasks)) {
-    if (!(id in next.tasks)) {
+    if (!hasOwnTask(next.tasks, id)) {
       removed.push(id);
     }
   }

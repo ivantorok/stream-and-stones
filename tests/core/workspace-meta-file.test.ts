@@ -362,4 +362,37 @@ describe('core/workspace-meta-file.ts', () => {
       ).toBeNull();
     });
   });
+
+  it('rejects empty-frontmatter spoofing and drops invalid external completedAt timestamps (150)', () => {
+    const spoofed = [
+      '---',
+      '---',
+      'type: "stream-and-stones-workspace"',
+      'phase: "agenda"',
+      '---',
+      '',
+      '## Now',
+      '- [[t1]]',
+    ].join('\n');
+    expect(isWorkspaceMetaMarkdown(spoofed)).toBe(false);
+    expect(parseWorkspaceMetaMarkdown(spoofed)).toBeNull();
+
+    const withBadCompletedAt = [
+      '---',
+      'type: "stream-and-stones-workspace"',
+      'version: 1',
+      'phase: "agenda"',
+      '---',
+      '',
+      '## Now',
+      '- [[ext-1]]',
+      '',
+      '## External',
+      '- `ext-1`: {"externalPath":"Notes/A.md","title":"A","status":"done","duration":15,"anchored":false,"completedAt":"not-a-date"}',
+    ].join('\n');
+    const parsed = parseWorkspaceMetaMarkdown(withBadCompletedAt);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.externalTasks).toHaveLength(1);
+    expect(parsed!.externalTasks![0]!.completedAt).toBeUndefined();
+  });
 });

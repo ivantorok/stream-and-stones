@@ -1,6 +1,8 @@
 import { formatDuration } from './interactions.js';
+import { sanitizeWikilinkAlias as sanitizeCoreWikilinkAlias } from './parser.js';
 import type { EngineState } from './state.js';
 import { formatHHMM, formatLocalIsoDate, type TimeFormatOptions } from './time.js';
+import type { TaskNode } from './types.js';
 
 export const AGENDA_HISTORY_FILENAME = 'agenda-history.md';
 export const AGENDA_HISTORY_FRONTMATTER_KEY = 'stream-and-stones-history';
@@ -43,12 +45,21 @@ const HISTORY_HEADER = [
  */
 export function isAgendaHistoryMarkdown(markdown: string): boolean {
   const normalized = markdown.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  const match = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
-  if (!match) {
+  const match = normalized.match(
+    /^---[ \t]*\n(?:---[ \t]*(?:\n|$)|([\s\S]*?)\n---[ \t]*(?:\n|$))/,
+  );
+  if (!match || match[1] === undefined) {
     return false;
   }
-  const frontmatter = match[1] ?? '';
+  const frontmatter = match[1];
   return /^\s*stream-and-stones-history\s*:\s*true\s*$/im.test(frontmatter);
+}
+
+function getOwnTask(
+  tasks: Readonly<Record<string, TaskNode>>,
+  id: string,
+): TaskNode | undefined {
+  return Object.prototype.hasOwnProperty.call(tasks, id) ? tasks[id] : undefined;
 }
 
 function getHistoryLinkTarget(task: { readonly externalPath?: string }): string | undefined {
@@ -59,11 +70,20 @@ function getHistoryLinkTarget(task: { readonly externalPath?: string }): string 
   if (!clean) {
     return undefined;
   }
-  return clean.toLowerCase().endsWith('.md') ? clean.slice(0, -3) : clean;
+  const stripped = clean.toLowerCase().endsWith('.md') ? clean.slice(0, -3) : clean;
+  return stripped.trim() || undefined;
+}
+
+function sanitizeHistoryWikilinkPart(raw: string): string {
+  return sanitizeCoreWikilinkAlias(raw.replace(/\|/g, '/'));
 }
 
 function sanitizeWikilinkAlias(title: string): string {
-  return title.replace(/[\r\n]+/g, ' ').replace(/\|/g, '/').replace(/\]\]/g, ')').trim() || 'Untitled';
+  return sanitizeHistoryWikilinkPart(title) || 'Untitled';
+}
+
+function sanitizeHistoryDetail(detail: string): string {
+  return detail.replace(/[\r\n]+/g, ' ').trim();
 }
 
 function findPrimaryMovedTask(
@@ -125,7 +145,7 @@ export function deriveAgendaHistoryEvents(
 
   // 1. Newly created tasks
   for (const [id, task] of Object.entries(next.tasks)) {
-    if (id in prev.tasks) {
+    if (getOwnTask(prev.tasks, id)) {
       continue;
     }
     const bucket = nextNow.has(id)
@@ -148,7 +168,7 @@ export function deriveAgendaHistoryEvents(
 
   // 2. Deleted tasks
   for (const [id, prevTask] of Object.entries(prev.tasks)) {
-    if (id in next.tasks) {
+    if (getOwnTask(next.tasks, id)) {
       continue;
     }
     const detail = prevNow.has(id)
@@ -171,7 +191,7 @@ export function deriveAgendaHistoryEvents(
 
   // 3. Modified or bucket-transitioned tasks
   for (const [id, nextTask] of Object.entries(next.tasks)) {
-    const prevTask = prev.tasks[id];
+    const prevTask = getOwnTask(prev.tasks, id);
     if (!prevTask) {
       continue;
     }
@@ -196,7 +216,7 @@ export function deriveAgendaHistoryEvents(
         taskId: id,
         title: nextTask.title,
         ...targetField,
-        detail: `"${prevTask.title}" → "${nextTask.title}"`,
+        detail: `"${prevTask.title.replace(/[\r\n]+/g, ' ')}" → "${nextTask.title.replace(/[\r\n]+/g, ' ')}"`,
       });
     }
 
@@ -288,7 +308,7 @@ export function deriveAgendaHistoryEvents(
   // 4. Agenda ordering changes among tasks remaining in nowOrder
   const moved = findPrimaryMovedTask(prev.nowOrder, next.nowOrder);
   if (moved) {
-    const task = next.tasks[moved.id];
+    const task = getOwnTask(next.tasks, moved.id);
     if (task) {
       const linkTarget = getHistoryLinkTarget(task);
       events.push({
@@ -311,8 +331,12 @@ export function formatAgendaHistoryLine(
 ): string {
   const time = formatHHMM(event.timestamp, timeOptions);
   const alias = sanitizeWikilinkAlias(event.title);
-  const target = event.linkTarget ?? event.taskId;
-  const detail = event.detail ? ` ${event.detail}` : '';
+  const target =
+    (event.linkTarget !== undefined ? sanitizeHistoryWikilinkPart(event.linkTarget) : '') ||
+    sanitizeHistoryWikilinkPart(event.taskId) ||
+    'task';
+  const cleanDetail = event.detail ? sanitizeHistoryDetail(event.detail) : '';
+  const detail = cleanDetail ? ` ${cleanDetail}` : '';
   return `- \`${time}\` **${event.action}** [[${target}|${alias}]]${detail}`;
 }
 

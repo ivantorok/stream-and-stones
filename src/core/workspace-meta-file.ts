@@ -138,11 +138,13 @@ export function serializeWorkspaceMetaMarkdown(meta: WorkspaceMeta): string {
  */
 export function isWorkspaceMetaMarkdown(markdown: string): boolean {
   const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const match = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
-  if (!match) {
+  const match = clean.match(
+    /^---[ \t]*\r?\n(?:---[ \t]*(?:\r?\n|$)|([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$))/,
+  );
+  if (!match || match[1] === undefined) {
     return false;
   }
-  const fm = match[1]!;
+  const fm = match[1];
   for (const line of fm.split(/\r?\n/)) {
     const colonIdx = line.indexOf(':');
     if (colonIdx === -1) continue;
@@ -204,6 +206,10 @@ function extractExternalTasksSection(sectionText: string): ExternalTaskMeta[] {
       const rawDue = typeof parsed.due === 'string' ? parsed.due.trim() : '';
       const validDue = rawDue && isValidIsoTimestamp(rawDue) ? rawDue : undefined;
       const anchored = Boolean(parsed.anchored && validDue);
+      const rawCompletedAt =
+        status === 'done' && typeof parsed.completedAt === 'string' ? parsed.completedAt.trim() : '';
+      const validCompletedAt =
+        rawCompletedAt && isValidIsoTimestamp(rawCompletedAt) ? rawCompletedAt : undefined;
       if (!externalPath) continue;
       seen.add(id);
       result.push({
@@ -214,9 +220,7 @@ function extractExternalTasksSection(sectionText: string): ExternalTaskMeta[] {
         duration,
         anchored,
         ...(validDue ? { due: validDue } : {}),
-        ...(status === 'done' && typeof parsed.completedAt === 'string' && parsed.completedAt.trim()
-          ? { completedAt: parsed.completedAt.trim() }
-          : {}),
+        ...(validCompletedAt ? { completedAt: validCompletedAt } : {}),
       });
     } catch {
       // Ignore malformed external entry lines
@@ -230,12 +234,14 @@ function extractExternalTasksSection(sectionText: string): ExternalTaskMeta[] {
  */
 export function parseWorkspaceMetaMarkdown(markdown: string): WorkspaceMeta | null {
   const clean = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const fmMatch = clean.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
-  if (!fmMatch) {
+  const fmMatch = clean.match(
+    /^---[ \t]*\r?\n(?:---[ \t]*(?:\r?\n|$)|([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$))([\s\S]*)$/,
+  );
+  if (!fmMatch || fmMatch[1] === undefined) {
     return null;
   }
 
-  const fm = fmMatch[1]!;
+  const fm = fmMatch[1];
   const body = fmMatch[2] ?? '';
 
   let type: string | null = null;

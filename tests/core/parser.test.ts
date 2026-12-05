@@ -1022,5 +1022,10 @@ describe('src/core/parser.ts direct pure unit tests', () => {
         'Frontmatter field "completedAt" is not a valid ISO timestamp: "not-a-date".',
       );
     });
+
+    it('does not treat body lines after an empty frontmatter block as YAML frontmatter (150)', () => {
+      const spoofed = '---\n---\nid: "spoof"\ntitle: "Spoof"\n---\n';
+      expect(() => parseTaskMarkdown(spoofed)).toThrow('Frontmatter field "id" is required.');
+    });
   });
 });

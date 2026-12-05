@@ -517,12 +517,14 @@ function parseStatus(value: string | string[] | undefined): TaskStatus {
  */
 export function parseTaskMarkdown(markdown: string): TaskNode {
   const cleanMarkdown = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
-  const match = cleanMarkdown.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/);
+  const match = cleanMarkdown.match(
+    /^---[ \t]*\r?\n(?:---[ \t]*(?:\r?\n|$)|([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$))([\s\S]*)$/,
+  );
   if (!match) {
     throw new Error('Markdown content is missing valid YAML frontmatter delimited by "---".');
   }
 
-  const yamlText = match[1]!;
+  const yamlText = match[1] ?? '';
   const body = (match[2] ?? '').replace(/^\r?\n/, '');
   const { fields, extraLines } = parseYamlBlock(yamlText);
 

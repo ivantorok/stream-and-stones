@@ -386,5 +386,41 @@ describe('core/ports.ts', () => {
       expect(areTasksEqual(a, b)).toBe(false);
       expect(areTasksEqual(a, c)).toBe(true);
     });
+
+    it('guards prototype-key task IDs in reconcileEngineState, diffModifiedTasks, and diffRemovedTaskIds (150)', () => {
+      // Stale prototype keys in WorkspaceMeta must never leak into buckets
+      const pollutedMeta: WorkspaceMeta = {
+        version: 1,
+        phase: 'agenda',
+        nowOrder: ['toString', 'constructor', 'hasOwnProperty', '__proto__'],
+        laterOrder: ['valueOf'],
+        triageQueue: ['toString'],
+      };
+      const clean = reconcileEngineState([], pollutedMeta);
+      expect(clean.nowOrder).toEqual([]);
+      expect(clean.laterOrder).toEqual([]);
+      expect(clean.triageQueue).toEqual([]);
+
+      // Real tasks whose IDs collide with Object.prototype keys must still reconcile and diff accurately
+      const protoTask = makeTask({ id: 'constructor', title: 'Build constructor' });
+      const dunderTask = makeTask({ id: '__proto__', title: 'Dunder proto' });
+      const reconciled = reconcileEngineState([protoTask, dunderTask], {
+        version: 1,
+        phase: 'agenda',
+        nowOrder: ['constructor', '__proto__'],
+        laterOrder: [],
+        triageQueue: [],
+      });
+      expect(reconciled.nowOrder).toEqual(['constructor', '__proto__']);
+      expect(Object.prototype.hasOwnProperty.call(reconciled.tasks, 'constructor')).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(reconciled.tasks, '__proto__')).toBe(true);
+
+      const empty = makeState({ phase: 'agenda' });
+      expect(diffModifiedTasks(empty, reconciled).map((t) => t.id).sort()).toEqual([
+        '__proto__',
+        'constructor',
+      ]);
+      expect(diffRemovedTaskIds(reconciled, empty).sort()).toEqual(['__proto__', 'constructor']);
+    });
   });
 });

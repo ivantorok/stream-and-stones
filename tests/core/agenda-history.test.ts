@@ -9,6 +9,8 @@ import {
   appendAgendaHistoryEntries,
   CoreStateMachine,
   deriveAgendaHistoryEvents,
+  findWikilinks,
+  formatAgendaHistoryLine,
   isAgendaHistoryMarkdown,
 } from '../../src/core/index.js';
 import { BrowserMemoryVault } from '../../src/demo/browser-vault.js';
@@ -358,5 +360,72 @@ describe('agenda-history core & persistence', () => {
 
     // 4. ObsidianVaultRepository shortest-path fallback skips agenda-history.md (case-insensitive)
     await expect(repo.readMarkdownFile('AGENDA-HISTORY')).rejects.toThrow();
+  });
+
+  it('rejects empty-frontmatter spoofing, sanitizes hostile wikilinks/newlines in history lines, and handles prototype-key IDs (150)', () => {
+    // 1. Empty frontmatter followed by marker + horizontal rule in body is NOT history markdown
+    expect(
+      isAgendaHistoryMarkdown('---\n---\nstream-and-stones-history: true\n---\n'),
+    ).toBe(false);
+
+    // 2. Hostile titles with nested [[ ]], trailing unbalanced ], and multiline rename details stay single-line & non-leaking
+    const ts = new Date('2026-12-05T10:15:00.000Z');
+    const nestedLine = formatAgendaHistoryLine(
+      { timestamp: ts, action: 'added', taskId: 't-1', title: 'Review [[PR]] and End]' },
+      { timeZone: 'UTC' },
+    );
+    expect(nestedLine).not.toMatch(/[\r\n]/);
+    const links = findWikilinks(nestedLine);
+    expect(links).toHaveLength(1);
+    expect(links[0]!.inner).toBe('t-1|Review [PR] and End)');
+    expect(nestedLine.endsWith(']]')).toBe(true);
+
+    const renameLine = formatAgendaHistoryLine(
+      {
+        timestamp: ts,
+        action: 'renamed',
+        taskId: 't-2',
+        linkTarget: '.md',
+        title: 'After\n## 2026-12-06\nTitle',
+        detail: '"Before" → "After\n## 2026-12-06\nTitle"',
+      },
+      { timeZone: 'UTC' },
+    );
+    expect(renameLine).not.toMatch(/[\r\n]/);
+    const doc = appendAgendaHistoryEntries(
+      null,
+      [
+        {
+          timestamp: ts,
+          action: 'renamed',
+          taskId: 't-2',
+          title: 'After\n## 2026-12-06\nTitle',
+          detail: '"Before" → "After\n## 2026-12-06\nTitle"',
+        },
+      ],
+      { timeZone: 'UTC' },
+    );
+    expect(doc).not.toMatch(/^## 2026-12-06$/m);
+
+    // 3. Prototype-property task IDs are tracked as own properties in deriveAgendaHistoryEvents
+    const emptyState = { phase: 'agenda' as const, tasks: {}, triageQueue: [], nowOrder: [], laterOrder: [] };
+    const protoState = {
+      phase: 'agenda' as const,
+      tasks: {
+        constructor: {
+          id: 'constructor',
+          title: 'Constructor task',
+          status: 'todo' as const,
+          anchored: false,
+          duration: 15,
+          links: [],
+        },
+      },
+      triageQueue: [],
+      nowOrder: ['constructor'],
+      laterOrder: [],
+    };
+    expect(deriveAgendaHistoryEvents(emptyState, protoState, ts).map((e) => e.action)).toContain('added');
+    expect(deriveAgendaHistoryEvents(protoState, emptyState, ts).map((e) => e.action)).toContain('removed');
   });
 });
