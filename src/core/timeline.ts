@@ -190,7 +190,7 @@ export function calculateTimeline(
         task.links.length > 0 ? getLinkIndex() : undefined,
       );
       if (isDone && task.completedAt) {
-        const completedMs = new Date(task.completedAt).getTime();
+        const completedMs = parseTimestampInTimeZone(task.completedAt, timeOptions);
         if (!Number.isNaN(completedMs)) {
           pinnedDoneTasks.push({
             task,

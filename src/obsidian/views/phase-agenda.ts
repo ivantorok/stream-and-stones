@@ -537,7 +537,7 @@ function executeAgendaGestureAction(
       const inRootNowOrder =
         reorder.inRootNowOrder ?? host.viewModel.engine.state.nowOrder.includes(slot.task.id);
       const backKey = formatActionKeyLabel(host.keybindings, 'subAgenda.back', 1);
-      if (inRootNowOrder) {
+      if (inRootNowOrder && slot.task.status !== 'done') {
         host.clearInlineEditors();
         host.selectedSlotKey = null;
         host.pendingFocusTarget = 'root';
@@ -1347,7 +1347,7 @@ export function renderTaskCard(
     );
     const inRootNowOrder =
       reorder.inRootNowOrder ?? host.viewModel.engine.state.nowOrder.includes(slot.task.id);
-    if (inRootNowOrder) {
+    if (inRootNowOrder && !isDone) {
       actions.appendChild(
         host.button(
           '→',

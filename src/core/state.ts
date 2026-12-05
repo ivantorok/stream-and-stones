@@ -34,6 +34,7 @@ import {
 import {
   DEFAULT_TIME_ZONE,
   formatLocalIsoDateTime,
+  isValidIsoTimestamp,
   isValidTimeZone,
   parseTimestampInTimeZone,
   type TimeFormatOptions,
@@ -241,8 +242,17 @@ function mergeExternalTaskChange(
   if (prevTask.title !== incTask.title && snapTask.title === prevTask.title) {
     merged.title = incTask.title;
   }
-  if (prevTask.status !== incTask.status && snapTask.status === prevTask.status) {
+  if (
+    (prevTask.status !== incTask.status || prevTask.completedAt !== incTask.completedAt) &&
+    snapTask.status === prevTask.status &&
+    snapTask.completedAt === prevTask.completedAt
+  ) {
     merged.status = incTask.status;
+    if (incTask.completedAt !== undefined) {
+      merged.completedAt = incTask.completedAt;
+    } else {
+      delete merged.completedAt;
+    }
   }
   if (prevTask.duration !== incTask.duration && snapTask.duration === prevTask.duration) {
     merged.duration = incTask.duration;
@@ -891,6 +901,121 @@ export class CoreStateMachine {
 
     this.commit(next);
     return node;
+  }
+
+  /**
+   * Registers (or reuses) a read-only external Vault Markdown note reference and links it
+   * directly into `parentTaskId`'s sub-agenda in a single atomic Undo commit without adding
+   * the note to `nowOrder`, `laterOrder`, or `triageQueue`.
+   */
+  addExternalSubtaskToParent(
+    parentTaskId: string,
+    externalPath: string,
+    options?: {
+      readonly title?: string;
+      readonly duration?: number;
+      readonly afterTaskId?: string | null;
+      readonly beforeTaskId?: string | null;
+      readonly reopen?: boolean;
+    },
+  ): TaskNode {
+    const parent = this.current.tasks[parentTaskId];
+    if (!parent) {
+      throw new Error(`Parent task "${parentTaskId}" not found.`);
+    }
+    if (isExternalTask(parent)) {
+      throw new Error(
+        `Read-only external note "${parent.title}" cannot be modified as a Sub-Agenda; use Open note or Load .md file.`,
+      );
+    }
+    const normalizedPath = externalPath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!normalizedPath) {
+      throw new Error('External note path cannot be empty.');
+    }
+
+    const id = buildExternalTaskId(normalizedPath);
+    const existing =
+      this.current.tasks[id] ??
+      Object.values(this.current.tasks).find((t) => t.externalPath === normalizedPath);
+    const targetId = existing?.id ?? id;
+    if (targetId === parentTaskId) {
+      throw new Error(`Cannot link task "${parentTaskId}" as a subtask of itself.`);
+    }
+
+    const reopen = options?.reopen ?? true;
+    const allCurrentTasks = Object.values(this.current.tasks);
+    const alreadyLinked =
+      existing !== undefined &&
+      getDirectLinkedTaskIds(parent, allCurrentTasks, { includeDone: true }).includes(targetId);
+
+    if (existing && alreadyLinked && (!reopen || existing.status !== 'done')) {
+      return existing;
+    }
+
+    const next = cloneState(this.current);
+    let childNode: TaskNode;
+    if (existing) {
+      if (reopen && existing.status === 'done') {
+        const reopened = cloneTaskNode(existing);
+        reopened.status = 'todo';
+        delete reopened.completedAt;
+        next.tasks[targetId] = reopened;
+        syncReferencingBodyCheckboxes(next.tasks, targetId);
+        childNode = reopened;
+      } else {
+        childNode = existing;
+      }
+    } else {
+      const baseName = normalizedPath.split('/').pop() ?? normalizedPath;
+      const defaultTitle = baseName.toLowerCase().endsWith('.md')
+        ? baseName.slice(0, -3)
+        : baseName;
+      const title = options?.title?.trim() || defaultTitle;
+      const duration =
+        options?.duration !== undefined && Number.isFinite(options.duration) && options.duration >= 0
+          ? Math.round(options.duration)
+          : this._defaultDurationMinutes;
+      childNode = {
+        id: targetId,
+        title,
+        status: 'todo',
+        anchored: false,
+        duration,
+        links: [],
+        externalPath: normalizedPath,
+        readOnly: true,
+      };
+      next.tasks[targetId] = childNode;
+    }
+
+    if (!alreadyLinked) {
+      const allTasksMap = toTaskMap(Object.values(next.tasks));
+      const updatedParent = cloneTaskNode(next.tasks[parentTaskId] ?? parent);
+      const updatedBody = insertWikilinkLineIntoBody(
+        updatedParent.body,
+        updatedParent.title,
+        childNode.id,
+        childNode.title,
+        allTasksMap,
+        {
+          afterTaskId: options?.afterTaskId,
+          beforeTaskId: options?.beforeTaskId,
+        },
+        childNode.status,
+      );
+      updatedParent.body = updatedBody;
+      const extractedLinks = extractWikilinks(updatedBody);
+      updatedParent.links = mergeParentBodyAndHeadLinks(
+        extractedLinks,
+        [...updatedParent.links, childNode.id],
+        allTasksMap,
+        new Set([parentTaskId]),
+      );
+      next.tasks[parentTaskId] = updatedParent;
+    }
+
+    this.commit(next);
+    return this.current.tasks[targetId] ?? childNode;
   }
 
   /**
@@ -2008,7 +2133,9 @@ export class CoreStateMachine {
     if (
       !target ||
       target.anchored ||
-      (target.status === 'done' && Boolean(target.completedAt)) ||
+      (target.status === 'done' &&
+        Boolean(target.completedAt) &&
+        isValidIsoTimestamp(target.completedAt!)) ||
       totalSteps === 0
     ) {
       return this.current;

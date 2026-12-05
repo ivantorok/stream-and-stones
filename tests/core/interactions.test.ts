@@ -186,6 +186,7 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
     expect(isPinnedDoneTask(machine.state.tasks[doneTop.id])).toBe(true);
     expect(isPinnedDoneTask(machine.state.tasks[liq1.id])).toBe(false);
     expect(isPinnedDoneTask({ status: 'done' })).toBe(false);
+    expect(isPinnedDoneTask({ status: 'done', completedAt: '2026-02-30T10:00:00' })).toBe(false);
 
     // Pinned done tasks cannot be reordered themselves
     expect(canReorderLiquidTask(machine.state, doneTop.id, 1)).toBe(false);

@@ -819,22 +819,28 @@ export class ObsidianViewModel {
     placement: QuickAddPlacement = { target: 'triage-next' },
     options?: { readonly title?: string; readonly duration?: number },
   ): Promise<TaskNode> {
-    const subParentId = this.activeSubAgendaParentId;
-    if (subParentId) {
-      const added = await this.engine.addExternalNote(externalPath, {
-        ...options,
-        placement: { target: 'later-after' },
-      });
-      await this.engine.addExistingSubtaskToParent(subParentId, added.id, {
-        afterTaskId:
-          placement.target === 'now-after' || placement.target === 'later-after'
-            ? placement.afterTaskId
-            : undefined,
-        beforeTaskId: placement.target === 'now-after' ? placement.beforeTaskId : undefined,
-        reopen: true,
-      });
-      this.setStatus(`Added external note "${added.title}" to sub-agenda.`);
-      this.emit();
+    const subParentId = placement.target === 'now-after' ? this.activeSubAgendaParentId : null;
+    if (subParentId && placement.target === 'now-after') {
+      let emitted = false;
+      const added = await this.engine.addExternalSubtaskToParent(
+        subParentId,
+        externalPath,
+        {
+          ...options,
+          afterTaskId: placement.afterTaskId,
+          beforeTaskId: placement.beforeTaskId,
+          reopen: true,
+        },
+        (created) => {
+          emitted = true;
+          this.setStatus(`Added external note "${created.title}" to sub-agenda.`);
+          this.emit();
+        },
+      );
+      if (!emitted) {
+        this.setStatus(`Added external note "${added.title}" to sub-agenda.`);
+        this.emit();
+      }
       return this.engine.state.tasks[added.id] ?? added;
     }
 
@@ -1507,7 +1513,15 @@ export class ObsidianViewModel {
       this.setTransientStatus(`Subtask is not in root Now agenda (${subAgendaBackKey} to return).`);
       return;
     }
-    const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+    const existing = this.engine.state.tasks[taskId];
+    if (existing?.status === 'done') {
+      this.setTransientStatus(
+        `Cannot defer completed task "${existing.title}" to Later (reopen or clear it instead).`,
+        'error',
+      );
+      return;
+    }
+    const title = existing?.title ?? taskId;
     let emitted = false;
     await this.engine.deferNowToLater(taskId, () => {
       emitted = true;

@@ -8,6 +8,7 @@ import {
   findTimelineSearchMatches,
   formatDuration,
   getDirectLinkedTaskIds,
+  isExternalTask,
   mergeKeybindings,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
@@ -886,6 +887,7 @@ export class StreamAndStonesViewRenderer {
     };
     const liveSlot = resolveFreshSlot();
     const isDone = liveSlot.task.status === 'done';
+    const isExt = isExternalTask(liveSlot.task);
     const liveSnap = this.viewModel.getSnapshot();
     const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(liveSlot.task.id);
     const inSubAgenda = Boolean(liveSnap.activeSubAgendaParentId);
@@ -934,14 +936,18 @@ export class StreamAndStonesViewRenderer {
           this.openAnchorEditor(resolveFreshSlot());
         },
       },
-      {
-        id: 'open-sub-agenda',
-        label: 'Open sub-agenda',
-        icon: 'folder-tree',
-        action: () => {
-          this.openSubAgenda(liveSlot.task.id);
-        },
-      },
+      ...(!isExt
+        ? [
+            {
+              id: 'open-sub-agenda',
+              label: 'Open sub-agenda',
+              icon: 'folder-tree',
+              action: () => {
+                this.openSubAgenda(liveSlot.task.id);
+              },
+            },
+          ]
+        : []),
       {
         id: 'group-into-sub-agenda',
         label:
@@ -1016,24 +1022,28 @@ export class StreamAndStonesViewRenderer {
           this.openAppendEditor(fresh);
         },
       },
-      {
-        id: 'add-subtask',
-        label: 'Add linked subtask…',
-        icon: 'plus-circle',
-        action: () => {
-          this.laterDrawerOpen = false;
-          this.searchQuery = '';
-          this.clearInlineEditors();
-          this.selectedIndex = 0;
-          this.selectedSlotKey = null;
-          this.runAsync(async () => {
-            await this.viewModel.openSubAgenda(liveSlot.task.id);
-            if (!this.disposed) {
-              this.openAppendEditor(this.viewModel.getSnapshot());
-            }
-          });
-        },
-      },
+      ...(!isExt
+        ? [
+            {
+              id: 'add-subtask',
+              label: 'Add linked subtask…',
+              icon: 'plus-circle',
+              action: () => {
+                this.laterDrawerOpen = false;
+                this.searchQuery = '';
+                this.clearInlineEditors();
+                this.selectedIndex = 0;
+                this.selectedSlotKey = null;
+                this.runAsync(async () => {
+                  await this.viewModel.openSubAgenda(liveSlot.task.id);
+                  if (!this.disposed && this.viewModel.activeSubAgendaParentId === liveSlot.task.id) {
+                    this.openAppendEditor(this.viewModel.getSnapshot());
+                  }
+                });
+              },
+            },
+          ]
+        : []),
       {
         id: 'rename',
         label: 'Rename…',
@@ -1054,7 +1064,7 @@ export class StreamAndStonesViewRenderer {
             },
           ]
         : []),
-      ...(inRootNowOrder
+      ...(inRootNowOrder && !isDone
         ? [
             {
               id: 'defer',

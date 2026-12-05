@@ -47,7 +47,7 @@ export interface PersistentEngineOptions
   readonly metaDebounceMs?: number;
   /** Maximum wait time in milliseconds before forcing a pending debounced workspace meta write. */
   readonly metaMaxWaitMs?: number;
-  /** Record timestamped agenda actions to `agenda-history.md` (default: true). */
+  /** Record timestamped agenda actions to `agenda-history.md` (default: false). */
   readonly recordAgendaHistory?: boolean;
 }
 
@@ -446,10 +446,12 @@ export class PersistentEngine {
         this.historyCache = (await this.repository.loadAgendaHistory?.()) ?? null;
       }
       const updated = appendAgendaHistoryEntries(this.historyCache, events, this.timeOptions);
-      this.historyCache = updated;
       await this.repository.saveAgendaHistory(updated);
+      this.historyCache = updated;
     } catch {
       // Non-fatal: history audit must never block primary task persistence.
+      // Reset cache so the next flush re-reads ground truth from storage.
+      this.historyCache = undefined;
     }
   }
 
@@ -534,6 +536,24 @@ export class PersistentEngine {
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
     return this.run(() => this.machine.addExternalNote(externalPath, options), onMutated);
+  }
+
+  async addExternalSubtaskToParent(
+    parentTaskId: string,
+    externalPath: string,
+    options?: {
+      readonly title?: string;
+      readonly duration?: number;
+      readonly afterTaskId?: string | null;
+      readonly beforeTaskId?: string | null;
+      readonly reopen?: boolean;
+    },
+    onMutated?: (task: TaskNode) => void,
+  ): Promise<TaskNode> {
+    return this.run(
+      () => this.machine.addExternalSubtaskToParent(parentTaskId, externalPath, options),
+      onMutated,
+    );
   }
 
   async addExistingSubtaskToParent(

@@ -311,12 +311,13 @@ export function appendAgendaHistoryEntries(
   let doc = base;
   for (const [dateKey, lines] of byDate.entries()) {
     const heading = `## ${dateKey}`;
-    const headingIdx = doc.indexOf(heading);
+    const headingRe = new RegExp(`^## ${dateKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`, 'm');
+    const headingMatch = headingRe.exec(doc);
     const block = lines.join('\n');
-    if (headingIdx === -1) {
+    if (!headingMatch) {
       doc = `${doc}\n\n${heading}\n\n${block}`;
     } else {
-      const afterHeadingStart = headingIdx + heading.length;
+      const afterHeadingStart = headingMatch.index + headingMatch[0].length;
       const nextHeadingMatch = doc.slice(afterHeadingStart).match(/\n## /);
       if (nextHeadingMatch && nextHeadingMatch.index !== undefined) {
         const insertAt = afterHeadingStart + nextHeadingMatch.index;

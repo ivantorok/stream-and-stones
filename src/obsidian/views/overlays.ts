@@ -1,4 +1,5 @@
 import {
+  buildTaskLinkIndex,
   calculateRollupSummary,
   createTranslator,
   fastSearchVaultIndex,
@@ -861,6 +862,7 @@ export function renderLaterDrawer(
   const taskMap = needsLinkLookup
     ? toTaskMap(Object.values(host.viewModel.engine.state.tasks))
     : null;
+  const linkIndex = taskMap ? buildTaskLinkIndex(taskMap) : undefined;
   for (let i = 0; i < laterTasks.length; i++) {
     const task = laterTasks[i]!;
     const isSelected = i === host.laterSelectedIndex;
@@ -901,6 +903,8 @@ export function renderLaterDrawer(
         'data-task-id': task.id,
       });
       titleBtn.type = 'button';
+      const fileDisplay = task.externalPath ?? `${task.id}.md`;
+      titleBtn.title = `Open ${fileDisplay} (${k('task.openEdit', 2)})`;
       titleBtn.addEventListener('click', (ev: DomEvent) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -959,7 +963,7 @@ export function renderLaterDrawer(
     }
     let durLabel = formatDuration(task.duration);
     if (taskMap && task.links.length > 0) {
-      const summary = calculateRollupSummary(task.id, taskMap);
+      const summary = calculateRollupSummary(task.id, taskMap, linkIndex);
       durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
     }
     row.appendChild(host.el('span', 'sns-slot-duration', durLabel, { 'data-role': 'later-duration' }));

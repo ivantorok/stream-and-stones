@@ -896,5 +896,43 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
         ].join('\n'),
       );
     });
+
+    it('parses naive local ISO completedAt in the configured IANA timeZone and rejects calendar rollover dates', () => {
+      const tasks: TaskNode[] = [
+        makeTask({
+          id: 'done-ny',
+          title: 'NY Morning Done',
+          status: 'done',
+          completedAt: '2026-11-19T09:15:00',
+          duration: 30,
+        }),
+        makeTask({
+          id: 'done-rollover',
+          title: 'Invalid Date Done',
+          status: 'done',
+          completedAt: '2026-02-30T08:00:00',
+          duration: 15,
+        }),
+        makeTask({
+          id: 'todo-ny',
+          title: 'NY Active',
+          duration: 30,
+        }),
+      ];
+
+      // 2026-11-19T15:00:00Z = 10:00 in America/New_York (EST, UTC-5)
+      const nowUtc = new Date('2026-11-19T15:00:00.000Z');
+      const timeOpts = { timeZone: 'America/New_York' };
+      const slots = calculateTimeline(tasks, nowUtc, tasks, timeOpts);
+
+      // done-ny is pinned at 09:15 EST (before 10:00 EST); done-rollover has an invalid calendar date so it falls back to unpinned 0m at 10:00 EST
+      expect(formatTimeline(slots, timeOpts)).toBe(
+        [
+          '09:15 - 09:15 [DONE] NY Morning Done (0m)',
+          '10:00 - 10:00 [DONE] Invalid Date Done (0m)',
+          '10:00 - 10:30 [TASK] NY Active (30m)',
+        ].join('\n'),
+      );
+    });
   });
 });

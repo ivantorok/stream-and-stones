@@ -107,6 +107,7 @@ export class FsTaskRepository implements TaskRepository {
   private readonly activeWrites = new Map<string, number>();
   private readonly recentSelfDeletes = new Map<string, number>();
   private lastMetaRaw: string | null = null;
+  private lastHistoryRaw: string | null = null;
   private legacyMetaCleaned = false;
   private writeCounter = 0;
 
@@ -181,6 +182,20 @@ export class FsTaskRepository implements TaskRepository {
         try {
           const content = await readFile(fullPath, 'utf8');
           if (content !== this.lastMetaRaw) {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+        continue;
+      }
+      if (lowerFilename === AGENDA_HISTORY_FILENAME) {
+        if (this.lastHistoryRaw === null) {
+          return false;
+        }
+        try {
+          const content = await readFile(fullPath, 'utf8');
+          if (content !== this.lastHistoryRaw) {
             return false;
           }
         } catch {
@@ -543,7 +558,7 @@ export class FsTaskRepository implements TaskRepository {
   async saveTask(task: TaskNode): Promise<void> {
     const filename = this.idToFilename.get(task.id) ?? toFilename(task.id);
     this.idToFilename.set(task.id, filename);
-    this.recentSelfDeletes.delete(filename);
+    this.recentSelfDeletes.delete(normalizeWatchKey(filename));
     const fullPath = join(this.rootDir, filename);
     const markdown = serializeTaskMarkdown(task);
     await this.withSelfWriteGuard(filename, async () => {
@@ -622,9 +637,12 @@ export class FsTaskRepository implements TaskRepository {
 
   async loadAgendaHistory(): Promise<string | null> {
     try {
-      return await readFile(join(this.rootDir, AGENDA_HISTORY_FILENAME), 'utf8');
+      const content = await readFile(join(this.rootDir, AGENDA_HISTORY_FILENAME), 'utf8');
+      this.lastHistoryRaw = content;
+      return content;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.lastHistoryRaw = null;
         return null;
       }
       throw err;
@@ -635,7 +653,7 @@ export class FsTaskRepository implements TaskRepository {
     await this.withSelfWriteGuard(AGENDA_HISTORY_FILENAME, async () => {
       await this.writeFileAtomic(join(this.rootDir, AGENDA_HISTORY_FILENAME), markdown);
     });
-    this.parsedCache.set(AGENDA_HISTORY_FILENAME, { raw: markdown, task: null });
+    this.lastHistoryRaw = markdown;
   }
 
   /**
@@ -719,7 +737,13 @@ export class FsTaskRepository implements TaskRepository {
 
     if (isDirectRootChild) {
       await this.withSelfWriteGuard(rel, doWrite);
-      if (isAgendaExportMarkdown(content) || isLinkListMarkdown(content)) {
+      if (rel.toLowerCase() === AGENDA_HISTORY_FILENAME) {
+        this.lastHistoryRaw = content;
+      } else if (
+        isAgendaExportMarkdown(content) ||
+        isLinkListMarkdown(content) ||
+        isAgendaHistoryMarkdown(content)
+      ) {
         this.parsedCache.set(rel, { raw: content, task: null });
       } else {
         this.parsedCache.delete(rel);

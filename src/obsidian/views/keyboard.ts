@@ -953,7 +953,7 @@ function handleAgendaKeyDown(
 
   if (matchesDomAction(host, ev, 'task.defer')) {
     ev.preventDefault();
-    if (host.viewModel.engine.state.nowOrder.includes(task.id)) {
+    if (task.status !== 'done' && host.viewModel.engine.state.nowOrder.includes(task.id)) {
       host.selectedSlotKey = null;
       host.pendingFocusTarget = 'root';
     }

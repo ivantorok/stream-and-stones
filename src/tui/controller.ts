@@ -2697,6 +2697,13 @@ export class TuiController {
         this.setStatus(`Subtask is not in root Now agenda (${backKey} to return).`);
         return 'continue';
       }
+      if (task.status === 'done') {
+        this.setStatus(
+          `Cannot defer completed task "${task.title}" to Later (reopen or clear it instead).`,
+          'error',
+        );
+        return 'continue';
+      }
       await this.engine.deferNowToLater(task.id);
       this.setStatus(`Deferred "${task.title}" to Later.`);
       return 'continue';

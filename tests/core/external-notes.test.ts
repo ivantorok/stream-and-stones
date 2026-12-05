@@ -204,4 +204,34 @@ describe('External Vault notes & Quick-Add scope (Card 117)', () => {
     expect(reopened.engine.state.tasks[ext.id]?.title).toBe('Renamed Local Label');
     expect(reopened.engine.state.nowOrder).toContain(ext.id);
   });
+
+  it('adds external notes directly to a parent sub-agenda atomically without polluting Later/Now/Triage', async () => {
+    const repo = createSpyMemoryRepository();
+    const { engine } = await PersistentEngine.open(repo);
+
+    const parent = await engine.captureThought('Launch Prep');
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    repo.savedTasks.length = 0;
+
+    const extChild = await engine.addExternalSubtaskToParent(parent.id, 'Docs/Runbook.md', {
+      title: 'Runbook',
+      duration: 20,
+    });
+
+    expect(isExternalTask(extChild)).toBe(true);
+    expect(extChild.externalPath).toBe('Docs/Runbook.md');
+    expect(engine.state.tasks[parent.id]?.links).toContain(extChild.id);
+    expect(engine.state.laterOrder).toEqual([]);
+    expect(engine.state.triageQueue).toEqual([]);
+    expect(engine.state.nowOrder).toEqual([parent.id]);
+    // Only parent task file was saved; external note file was never written
+    expect(repo.savedTasks.map((t) => t.id)).toEqual([parent.id]);
+
+    // Single Undo atomically removes both the subtask link and the newly registered external node
+    await engine.undo();
+    expect(engine.state.tasks[parent.id]?.links).not.toContain(extChild.id);
+    expect(engine.state.tasks[extChild.id]).toBeUndefined();
+    expect(engine.state.laterOrder).toEqual([]);
+  });
 });

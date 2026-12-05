@@ -618,4 +618,49 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     expect(machine.state.tasks[b.id]?.status).toBe('todo');
     expect(machine.state.tasks[b.id]?.completedAt).toBeUndefined();
   });
+
+  it('merges external status and completedAt changes cleanly across Undo/Redo rebase', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({ idGenerator: () => `rebase-done-${++seq}` });
+    const a = machine.captureThought('Alpha', at(9, 0));
+    machine.finishDump();
+    machine.acceptAllTriage();
+
+    // Local edit: step duration 30m -> 45m
+    machine.stepTaskDuration(a.id, 'up');
+    expect(machine.state.tasks[a.id]?.duration).toBe(45);
+
+    // External device marks Alpha done with a completedAt timestamp
+    const completedIso = at(9, 45).toISOString();
+    machine.syncExternalState({
+      ...machine.state,
+      tasks: {
+        [a.id]: {
+          ...machine.state.tasks[a.id]!,
+          status: 'done',
+          completedAt: completedIso,
+        },
+      },
+    });
+
+    // Undoing local duration edit must keep BOTH external status: 'done' AND completedAt!
+    machine.undo();
+    expect(machine.state.tasks[a.id]?.duration).toBe(30);
+    expect(machine.state.tasks[a.id]?.status).toBe('done');
+    expect(machine.state.tasks[a.id]?.completedAt).toBe(completedIso);
+
+    // External device reopens Alpha (clearing completedAt)
+    const reopenedTask = { ...machine.state.tasks[a.id]!, status: 'todo' as const };
+    delete reopenedTask.completedAt;
+    machine.syncExternalState({
+      ...machine.state,
+      tasks: { [a.id]: reopenedTask },
+    });
+
+    // Redoing local duration edit must keep Alpha reopened with completedAt cleared!
+    machine.redo();
+    expect(machine.state.tasks[a.id]?.duration).toBe(45);
+    expect(machine.state.tasks[a.id]?.status).toBe('todo');
+    expect(machine.state.tasks[a.id]?.completedAt).toBeUndefined();
+  });
 });

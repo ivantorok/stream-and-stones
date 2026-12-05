@@ -1,6 +1,6 @@
 # Checkpoint v1 Csomag: Rendszerterv, Architektúra és Verifikált Specifikáció
 
-Ez a dokumentum a **Stream & Stones** rendszer kőbe vésett referenciapontja és élő architektúrális specifikációja. A kiinduló **Checkpoint v1 (Release Candidate 1)** matematikai és adatmodell-invariánsaira építve tükrözi a rendszer jelenlegi, élesben verifikált állapotát (**v0.1.8**, `kanban/done/001`–`139`, valamint az automatizált futási naplók alapján). *(Megjegyzés a `044` angol nyelvű kód- és dokumentációs szabványhoz: a kódbázis, UI, CLI, tesztek és felhasználói útmutatók 100%-ban angol nyelvűek; ez a kanonikus rendszerterv a szerző eredeti tervezési nyelvén, magyarul vezetett elsődleges architektúrális referencia.)*
+Ez a dokumentum a **Stream & Stones** rendszer kőbe vésett referenciapontja és élő architektúrális specifikációja. A kiinduló **Checkpoint v1 (Release Candidate 1)** matematikai és adatmodell-invariánsaira építve tükrözi a rendszer jelenlegi, élesben verifikált állapotát (**v0.1.8**, `kanban/done/001`–`140`, valamint az automatizált futási naplók alapján). *(Megjegyzés a `044` angol nyelvű kód- és dokumentációs szabványhoz: a kódbázis, UI, CLI, tesztek és felhasználói útmutatók 100%-ban angol nyelvűek; ez a kanonikus rendszerterv a szerző eredeti tervezési nyelvén, magyarul vezetett elsődleges architektúrális referencia.)*
 
 Célja, hogy teljes, önmagában megálló specifikációt és architektúrális védőhálót biztosítson mind emberi fejlesztők, mind AI kódoló ágensek számára, garantálva a determinisztikus működést és a regressziómentes továbbfejlesztést.
 

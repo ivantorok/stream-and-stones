@@ -236,4 +236,70 @@ describe('agenda-history core & persistence', () => {
       sync.dispose();
     }
   });
+
+  it('matches date headings strictly on line boundaries, preserves FsTaskRepository history cache across loadTasks(), and resets historyCache on write failure', async () => {
+    // 1. A task title mentioning "## 2026-12-03" under 2026-12-02 must not hijack the 2026-12-03 section heading
+    const d1 = new Date('2026-12-02T09:00:00.000Z');
+    const d2 = new Date('2026-12-03T10:00:00.000Z');
+    const doc1 = appendAgendaHistoryEntries(
+      null,
+      [{ timestamp: d1, action: 'added', taskId: 't-1', title: 'Review ## 2026-12-03 agenda' }],
+      { timeZone: 'UTC' },
+    );
+    const doc2 = appendAgendaHistoryEntries(
+      doc1,
+      [{ timestamp: d2, action: 'added', taskId: 't-2', title: 'Real Dec 3 task' }],
+      { timeZone: 'UTC' },
+    );
+    expect(doc2).toMatch(/^## 2026-12-03$/m);
+    expect(doc2).toContain('- `09:00` **added** [[t-1|Review ## 2026-12-03 agenda]]');
+    expect(doc2).toContain('## 2026-12-03\n\n- `10:00` **added** [[t-2|Real Dec 3 task]]');
+
+    // 2. FsTaskRepository.hasUnchangedCachedFiles([AGENDA_HISTORY_FILENAME]) remains true after loadTasks()
+    const dir = mkdtempSync(join(tmpdir(), 'sns-history-cache-'));
+    try {
+      const repo = new FsTaskRepository(dir);
+      const { engine } = await PersistentEngine.open(repo, { recordAgendaHistory: true });
+      await engine.appendThought('Cache Survivor');
+      await engine.flush();
+
+      await repo.loadTasks();
+      expect(await repo.hasUnchangedCachedFiles([AGENDA_HISTORY_FILENAME])).toBe(true);
+
+      // 3. If saveAgendaHistory fails transiently, historyCache is invalidated so subsequent writes re-read disk
+      let failOnce = true;
+      const origSave = repo.saveAgendaHistory.bind(repo);
+      const spy = vi.spyOn(repo, 'saveAgendaHistory').mockImplementation(async (md) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('simulated disk busy');
+        }
+        return origSave(md);
+      });
+
+      await engine.appendThought('Dropped during busy disk');
+      await engine.flush();
+      expect(readFileSync(join(dir, AGENDA_HISTORY_FILENAME), 'utf8')).not.toContain(
+        'Dropped during busy disk',
+      );
+
+      // Simulate another device writing while cache was invalidated
+      const historyPath = join(dir, AGENDA_HISTORY_FILENAME);
+      writeFileSync(
+        historyPath,
+        `${readFileSync(historyPath, 'utf8')}- \`11:00\` **done** [[ext-1|External after error]]\n`,
+        'utf8',
+      );
+
+      await engine.appendThought('Recovered write');
+      await engine.flush();
+      const finalHistory = readFileSync(historyPath, 'utf8');
+      expect(finalHistory).toContain('External after error');
+      expect(finalHistory).toContain('Recovered write');
+      expect(finalHistory).not.toContain('Dropped during busy disk');
+      spy.mockRestore();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

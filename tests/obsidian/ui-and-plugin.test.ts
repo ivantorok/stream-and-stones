@@ -3976,4 +3976,89 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('guards done-task defer, isolates Sub-Agenda external note routing, and filters external Local Menu actions (Card 140)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let seq = 0;
+    let capturedMenuActions: readonly TaskMenuAction[] = [];
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', quickAddScope: 'vault', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => at(10, 0),
+      idGenerator: () => `c140-${++seq}`,
+      onShowTaskMenu: (_task, _pos, actions) => {
+        capturedMenuActions = actions ?? [];
+      },
+    });
+    await controller.load();
+
+    const mounted = controller.mountView(container, doc);
+
+    const parent = await controller.viewModel.appendThought('Project Parent', { target: 'now-after' });
+    const doneTask = await controller.viewModel.appendThought('Already Done', { target: 'now-after' });
+    await controller.viewModel.setPhase('agenda');
+    await controller.viewModel.setTaskStatus(doneTask!.id, 'done');
+
+    // 1. Desktop card for done task hides Defer button, Local Menu omits Defer, and deferToLater surfaces error gracefully
+    const doneCard = container.queryOne(
+      (el) => el.getAttribute('data-task-id') === doneTask!.id && el.classList.contains('sns-slot-card'),
+    );
+    expect(doneCard.queryAll((el) => el.getAttribute('data-action') === 'defer')).toHaveLength(0);
+
+    doneCard.byAction('task-menu').dispatch('click');
+    expect(capturedMenuActions.some((a) => a.id === 'defer')).toBe(false);
+
+    await controller.viewModel.deferToLater(doneTask!.id);
+    expect(controller.viewModel.getSnapshot().statusTone).toBe('error');
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain('Cannot defer completed task');
+    expect(controller.engine.state.laterOrder).toEqual([]);
+
+    // 2. External read-only note Local Menu hides open-sub-agenda and add-subtask
+    const extRoot = await controller.viewModel.addExternalNote('Notes/Architecture.md', {
+      target: 'now-after',
+    });
+    const extCard = container.queryOne(
+      (el) => el.getAttribute('data-task-id') === extRoot.id && el.classList.contains('sns-slot-card'),
+    )!;
+    extCard.byAction('task-menu').dispatch('click');
+    expect(capturedMenuActions.some((a) => a.id === 'open-sub-agenda')).toBe(false);
+    expect(capturedMenuActions.some((a) => a.id === 'add-subtask')).toBe(false);
+    expect(capturedMenuActions.some((a) => a.id === 'defer')).toBe(true);
+
+    // 3. Inside a Sub-Agenda, addExternalNote routes atomically by placement without polluting laterOrder
+    await controller.viewModel.openSubAgenda(parent!.id);
+    const extSub = await controller.viewModel.addExternalNote('Notes/SubDoc.md', {
+      target: 'now-after',
+    });
+    expect(controller.engine.state.tasks[parent!.id]?.links).toContain(extSub.id);
+    expect(controller.engine.state.laterOrder).toEqual([]);
+
+    // Adding an external note with target 'later-after' while inside Sub-Agenda goes to Later (NOT Sub-Agenda!)
+    const extLater = await controller.viewModel.addExternalNote('Notes/LaterRef.md', {
+      target: 'later-after',
+    });
+    expect(controller.engine.state.laterOrder).toContain(extLater.id);
+    expect(controller.engine.state.tasks[parent!.id]?.links).not.toContain(extLater.id);
+
+    // Adding an external note with target 'triage-next' while inside Sub-Agenda goes to Triage (NOT Sub-Agenda!)
+    const extTriage = await controller.viewModel.addExternalNote('Notes/TriageRef.md', {
+      target: 'triage-next',
+    });
+    expect(controller.engine.state.triageQueue).toContain(extTriage.id);
+    expect(controller.engine.state.tasks[parent!.id]?.links).not.toContain(extTriage.id);
+
+    // 4. Later drawer tooltip shows externalPath for external notes
+    container.dispatch('keydown', { key: 'L', target: container });
+    const laterExtTitle = container.queryOne(
+      (el) => el.getAttribute('data-action') === 'open-task' && el.getAttribute('data-task-id') === extLater.id,
+    );
+    expect(laterExtTitle?.title).toContain('Open Notes/LaterRef.md');
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

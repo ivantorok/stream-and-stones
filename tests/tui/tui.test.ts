@@ -2772,5 +2772,16 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(extFrame).toContain('File: Projects/Spec.md (read-only)');
     expect(extFrame).not.toContain(`${ext.id}.md`);
     expect(tLater.id).toBeTruthy();
+
+    // 8. Pressing task.defer ('d') on a completed task sets an error status gracefully instead of rejecting
+    await controller.handleKey({ sequence: 'H' }); // show done tasks again
+    const visibleSlots = controller.getTimeline();
+    const doneIdx = visibleSlots.findIndex((s) => s.kind === 'task' && s.task.id === tDone.id);
+    expect(doneIdx).toBeGreaterThanOrEqual(0);
+    controller.ui.selectedIndex = doneIdx;
+    await controller.handleKey({ sequence: 'd' });
+    expect(controller.ui.statusTone).toBe('error');
+    expect(controller.ui.statusMessage).toContain('Cannot defer completed task');
+    expect(engine.state.laterOrder).not.toContain(tDone.id);
   });
 });

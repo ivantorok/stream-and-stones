@@ -3,6 +3,7 @@ import { buildTaskLinkIndex, toTaskMap, wouldCreateTaskCycle } from './graph.js'
 import { t, type Translator } from './i18n.js';
 import { getDirectLinkedTaskIds } from './list-file.js';
 import type { EngineState, QuickAddPlacement, WorkflowPhase } from './state.js';
+import { isValidIsoTimestamp } from './time.js';
 import { isExternalTask, type TaskNode } from './types.js';
 
 /**
@@ -566,7 +567,7 @@ export function isPinnedDoneTask(
     Boolean(task) &&
     task!.status === 'done' &&
     Boolean(task!.completedAt) &&
-    !Number.isNaN(new Date(task!.completedAt!).getTime())
+    isValidIsoTimestamp(task!.completedAt!)
   );
 }
 
