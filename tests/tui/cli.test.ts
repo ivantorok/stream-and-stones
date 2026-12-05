@@ -87,6 +87,7 @@ describe('TUI CLI binary (dist/tui/cli.js) — End-to-End', () => {
       expect(content.locale).toBe('en');
       expect(content.tickIntervalMs).toBe(5000);
       expect(content.defaultDurationMinutes).toBe(30);
+      expect(content.recordAgendaHistory).toBe(false);
       expect(content.keybindings).toBeDefined();
       expect(content.keybindings['phase.dump']).toEqual(['1']);
     });
@@ -347,6 +348,70 @@ describe('TUI CLI binary (dist/tui/cli.js) — End-to-End', () => {
       const res = await runCli([tempDir, '--input', 'notes.md', '--phase', 'dump']);
       expect(res.code).toBe(1);
       expect(res.stderr).toContain('Option --phase must be "triage" or "agenda".');
+    });
+
+    it('creates second-precision boundary snapshots on --input replace and records agenda-history.md when enabled via --config', async () => {
+      const configPath = join(tempDir, 'history-config.json');
+      await writeFile(configPath, JSON.stringify({ recordAgendaHistory: true }), 'utf8');
+
+      // Ensure wall-clock seconds avoid the :59/:00 boundary so minute-flooring regressions fail reliably
+      const sec = new Date().getSeconds();
+      if (sec === 0 || sec === 59) {
+        await new Promise((r) => setTimeout(r, 2050));
+      }
+
+      const addRes = await runCli([tempDir, '--config', configPath, '--add', 'Existing agenda item', '--json']);
+      expect(addRes.code).toBe(0);
+      const existing = JSON.parse(addRes.stdout);
+
+      await writeFile(
+        join(tempDir, 'stream-and-stones.md'),
+        [
+          '---',
+          'type: stream-and-stones-workspace',
+          'version: 1',
+          'phase: agenda',
+          '---',
+          '',
+          '## Triage',
+          '',
+          '## Now',
+          `- [[${existing.id}|Existing agenda item]]`,
+          '',
+          '## Later',
+          '',
+        ].join('\n'),
+      );
+
+      const planFile = join(tempDir, 'incoming-plan.md');
+      await writeFile(planFile, '# Plan\n\n- [ ] Incoming replacement task\n', 'utf8');
+
+      const res = await runCli([tempDir, '--config', configPath, '--input', planFile, '--dump-timeline']);
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain('Incoming replacement task');
+
+      const files = await readdir(tempDir);
+      const snapshotFile = files.find((f) => /^agenda-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.md$/.test(f));
+      expect(snapshotFile).toBeDefined();
+      expect(snapshotFile).not.toMatch(/-00\.md$/);
+
+      const historyRaw = await readFile(join(tempDir, 'agenda-history.md'), 'utf8');
+      expect(historyRaw).toContain('stream-and-stones-history: true');
+      expect(historyRaw).toContain('Existing agenda item');
+      expect(historyRaw).toContain('Incoming replacement task');
+    });
+
+    it('localizes --dump-timeline output when locale is configured via --config', async () => {
+      const configPath = join(tempDir, 'hu-config.json');
+      await writeFile(configPath, JSON.stringify({ locale: 'hu' }), 'utf8');
+
+      const planFile = join(tempDir, 'hu-plan.md');
+      await writeFile(planFile, '# Terv\n\n- [ ] Magyar feladat\n', 'utf8');
+
+      const res = await runCli([tempDir, '--config', configPath, '--input', planFile, '--dump-timeline']);
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain('[FELADAT]');
+      expect(res.stdout).toContain('Magyar feladat');
     });
   });
 

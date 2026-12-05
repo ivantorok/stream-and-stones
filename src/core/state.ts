@@ -7,6 +7,7 @@ import {
   syncReferencingBodyWikilinks,
 } from './body-sync.js';
 import { buildTaskLinkIndex, resolveLinkedTask, toTaskMap, wouldCreateTaskCycle } from './graph.js';
+import { createTranslator, DEFAULT_LOCALE, type LocaleCode } from './i18n.js';
 import {
   digestMarkdownForTasks,
   exportAgendaMarkdown as buildAgendaExportMarkdown,
@@ -94,6 +95,8 @@ export interface CoreStateMachineOptions {
   defaultDurationMinutes?: number;
   /** Timezone identifier (`'local'` or any IANA zone) used for task IDs, Stone anchors, and timelines. */
   timeZone?: TimeZoneId;
+  /** Locale identifier (`'en'`, `'hu'`, `'de'`) used for localized core messages. */
+  locale?: LocaleCode;
 }
 
 export interface LoadFromLinkFileOptions extends ExtractSingleLayerOptions {
@@ -382,6 +385,7 @@ export class CoreStateMachine {
   private readonly maxHistorySize: number;
   private _defaultDurationMinutes: number;
   private _timeZone: TimeZoneId;
+  private _locale: LocaleCode;
 
   constructor(options: CoreStateMachineOptions = {}) {
     this.current = options.initialState ? cloneStateDeep(options.initialState) : createEmptyState();
@@ -389,6 +393,10 @@ export class CoreStateMachine {
       options.timeZone && isValidTimeZone(options.timeZone)
         ? options.timeZone.trim()
         : DEFAULT_TIME_ZONE;
+    this._locale =
+      options.locale && options.locale.trim().length > 0
+        ? options.locale.trim()
+        : DEFAULT_LOCALE;
     this.idGenerator =
       options.idGenerator ??
       ((title, timestamp) => generateTaskId(title, timestamp, undefined, this.timeOptions));
@@ -403,12 +411,20 @@ export class CoreStateMachine {
     return this._timeZone;
   }
 
+  get locale(): LocaleCode {
+    return this._locale;
+  }
+
   get timeOptions(): TimeFormatOptions {
-    return { timeZone: this._timeZone };
+    return { timeZone: this._timeZone, locale: this._locale };
   }
 
   setTimeZone(timeZone: TimeZoneId): void {
     this._timeZone = isValidTimeZone(timeZone) ? timeZone.trim() : DEFAULT_TIME_ZONE;
+  }
+
+  setLocale(locale: LocaleCode): void {
+    this._locale = locale && locale.trim().length > 0 ? locale.trim() : DEFAULT_LOCALE;
   }
 
   get defaultDurationMinutes(): number {
@@ -1824,10 +1840,12 @@ export class CoreStateMachine {
     }
     const allTasks = Object.values(this.current.tasks);
     const timeOptions = options?.timeOptions ?? this.timeOptions;
+    const translate = options?.translate ?? createTranslator(undefined, timeOptions.locale);
     const slots = calculateTimeline(agendaTasks, currentTime, allTasks, timeOptions);
     return buildAgendaExportMarkdown({
       ...options,
       timeOptions,
+      translate,
       slots,
       exportedAt: currentTime,
     });
@@ -2099,10 +2117,12 @@ export class CoreStateMachine {
     const parent = this.current.tasks[parentTaskId];
     const slots = this.getSubAgendaTimeline(parentTaskId, currentTime);
     const timeOptions = options?.timeOptions ?? this.timeOptions;
+    const translate = options?.translate ?? createTranslator(undefined, timeOptions.locale);
     return buildAgendaExportMarkdown({
       title: parent?.title,
       ...options,
       timeOptions,
+      translate,
       slots,
       exportedAt: currentTime,
     });

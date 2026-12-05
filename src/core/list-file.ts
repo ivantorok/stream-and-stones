@@ -4,7 +4,7 @@ import {
   toTaskMap,
   type TaskCollection,
 } from './graph.js';
-import { t, type Translator } from './i18n.js';
+import { createTranslator, t, type Translator } from './i18n.js';
 import {
   extractWikilinks,
   hasWikilink,
@@ -1252,7 +1252,9 @@ export function getDirectLinkedTaskIds(
 export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
   const exportedAt = options.exportedAt ?? new Date();
   const timeOptions = options.timeOptions;
-  const translate = options.translate ?? t;
+  const translate =
+    options.translate ??
+    (timeOptions?.locale ? createTranslator(undefined, timeOptions.locale) : t);
   const includeScheduleInfo = options.includeScheduleInfo ?? true;
   const includeDone = options.includeDone ?? true;
   const defaultTitle = `${translate('phase.agenda')} ${formatLocalIsoDate(exportedAt, timeOptions)}`;

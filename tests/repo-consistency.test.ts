@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SUPPORTED_LOCALES } from '../src/core/i18n.js';
 import { ALL_CONTROL_ACTION_IDS } from '../src/core/settings.js';
 import { DURATION_STEPS_MINUTES } from '../src/core/types.js';
 
@@ -115,6 +116,7 @@ describe('Repository consistency across source code, documentation, and kanban',
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
     const manual = readFileSync(join(DOCS_DIR, 'USER-MANUAL.md'), 'utf8');
     const verifyDoc = readFileSync(join(DOCS_DIR, 'VERIFY.md'), 'utf8');
+    const specDoc = readFileSync(join(DOCS_DIR, 'checkpoint-v1-csomag.md'), 'utf8');
     const cliSource = readFileSync(join(ROOT, 'src', 'tui', 'cli.ts'), 'utf8');
 
     // Every `npm run <script>` mentioned in README.md or VERIFY.md must exist in package.json.
@@ -127,8 +129,22 @@ describe('Repository consistency across source code, documentation, and kanban',
       }
     }
 
-    // Keybinding action count in README.md must match ALL_CONTROL_ACTION_IDS.
+    // Keybinding action count in README.md and canonical spec must match ALL_CONTROL_ACTION_IDS.
     expect(readme).toContain(`${ALL_CONTROL_ACTION_IDS.length} customizable \`keybindings\``);
+    expect(specDoc).toContain(`${ALL_CONTROL_ACTION_IDS.length} \`ControlActionId\``);
+
+    // Supported i18n locales must stay aligned across README.md, USER-MANUAL.md, and canonical spec.
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(readme).toContain(`\`'${locale}'\``);
+      expect(specDoc).toContain(`\`'${locale}'\``);
+      expect(manual).toContain(`(${locale})`);
+    }
+
+    // Major Agenda curation & history features must remain documented in README.md and USER-MANUAL.md.
+    expect(readme).toContain('`H`');
+    expect(readme).toContain('`agenda-history.md`');
+    expect(manual).toContain('Hide Done');
+    expect(manual).toContain('`agenda-history.md`');
 
     // Duration scale bounds in USER-MANUAL.md must match DURATION_STEPS_MINUTES (0m .. 24h).
     expect(DURATION_STEPS_MINUTES[0]).toBe(0);

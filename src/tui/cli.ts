@@ -2,7 +2,12 @@
 import { access } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { FsTaskRepository, PersistentEngine } from '../adapters/index.js';
-import { DEFAULT_CORE_SETTINGS, formatLinkFileLoadStatus, formatTimeline } from '../core/index.js';
+import {
+  createTranslator,
+  DEFAULT_CORE_SETTINGS,
+  formatLinkFileLoadStatus,
+  formatTimeline,
+} from '../core/index.js';
 import { runTuiApp } from './app.js';
 import { expandHomePath } from './platform.js';
 import {
@@ -70,18 +75,19 @@ async function loadInputFileForCli(
 ): Promise<void> {
   const effectiveInputPath = await resolveCliInputPath(inputFile);
   const { resolvedPath, content } = await repo.readMarkdownFile(effectiveInputPath);
-  const nowForSnapshot = floorToMinute(new Date(), engine.timeOptions);
   const result = await engine.loadFromLinkFile(
     content,
     inputPhase,
     { sourcePath: resolvedPath },
     undefined,
-    nowForSnapshot,
+    new Date(),
   );
   if (result.applied === false) {
+    const tr = createTranslator(undefined, engine.timeOptions.locale);
     const status = formatLinkFileLoadStatus(result, {
       source: result.sourceTitle ?? inputFile,
-      phase: inputPhase === 'triage' ? 'Triage' : 'Agenda',
+      phase: inputPhase === 'triage' ? tr('phase.triage') : tr('phase.agenda'),
+      translate: tr,
     });
     process.stderr.write(`[warn] ${status.message}\n`);
   }
@@ -234,6 +240,8 @@ async function main(): Promise<void> {
   const engineOptions = {
     defaultDurationMinutes: settings.defaultDurationMinutes,
     timeZone: settings.timeZone,
+    locale: settings.locale,
+    recordAgendaHistory: settings.recordAgendaHistory,
   };
 
   if (showSettings) {

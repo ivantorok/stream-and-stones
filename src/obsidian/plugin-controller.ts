@@ -1,7 +1,7 @@
 import {
   buildAgendaExportFilename,
+  createTranslator,
   mergeKeybindings,
-  t,
   type SingleLayerLinkResult,
   type TaskNode,
   type VaultPathIndexEntry,
@@ -194,6 +194,7 @@ export class StreamAndStonesPluginController {
         idGenerator: this.options.idGenerator,
         defaultDurationMinutes: this._settings.defaultDurationMinutes,
         timeZone: this._settings.timeZone,
+        locale: this._settings.locale,
         recordAgendaHistory: this._settings.recordAgendaHistory,
         metaDebounceMs: 350,
         metaMaxWaitMs: 1_000,
@@ -341,6 +342,10 @@ export class StreamAndStonesPluginController {
         this._engine?.setTimeZone(next.timeZone);
         this._viewModel?.refresh();
       }
+      if (next.locale !== prev.locale) {
+        this._engine?.setLocale(next.locale);
+        this._viewModel?.refresh();
+      }
       if (next.recordAgendaHistory !== prev.recordAgendaHistory) {
         this._engine?.setRecordAgendaHistory(next.recordAgendaHistory);
       }
@@ -460,8 +465,9 @@ export class StreamAndStonesPluginController {
     const count = snapshot.timeline.filter((s) => s.kind === 'task').length;
     const markdown = this.viewModel.exportAgendaMarkdown(title);
     const writtenPath = await this.repository.writeMarkdownFile(targetPath, markdown);
+    const translate = createTranslator(undefined, this._engine?.timeOptions.locale);
     this.viewModel.setTransientStatus(
-      t('status.exportedAgenda', { count, path: writtenPath }),
+      translate('status.exportedAgenda', { count, path: writtenPath }),
     );
     return { path: writtenPath, count };
   }

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FsTaskRepository } from '../../src/adapters/fs-repository.js';
 import { PersistentEngine } from '../../src/adapters/persistent-engine.js';
 import {
@@ -128,6 +128,36 @@ describe('agenda-history core & persistence', () => {
       expect(vm.toggleHideDone()).toBe(false);
       expect(vm.getSnapshot().timeline.some((s) => s.kind === 'task' && s.task.status === 'done')).toBe(true);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses updated PersistentEngine timezone when appending subsequent agenda-history entries', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sns-history-tz-'));
+    const utcInstant = new Date('2026-12-02T22:30:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(utcInstant);
+    try {
+      const repo = new FsTaskRepository(dir);
+      const { engine } = await PersistentEngine.open(repo, {
+        recordAgendaHistory: true,
+        timeZone: 'UTC',
+      });
+      await engine.appendThought('UTC entry', utcInstant);
+      await engine.flush();
+
+      // Switch live to UTC+13 (Pacific/Auckland in December: 2026-12-03 11:30)
+      engine.setTimeZone('Pacific/Auckland');
+      await engine.appendThought('Auckland entry', utcInstant);
+      await engine.flush();
+
+      const historyContent = readFileSync(join(dir, AGENDA_HISTORY_FILENAME), 'utf8');
+      expect(historyContent).toContain('## 2026-12-02');
+      expect(historyContent).toContain('- `22:30` **added**');
+      expect(historyContent).toContain('## 2026-12-03');
+      expect(historyContent).toContain('- `11:30` **added**');
+    } finally {
+      vi.useRealTimers();
       rmSync(dir, { recursive: true, force: true });
     }
   });

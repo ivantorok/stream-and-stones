@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CoreStateMachine,
   createTranslator,
   DE_MESSAGES,
   DEFAULT_LOCALE,
   DEFAULT_TIME_ZONE,
   EN_MESSAGES,
+  exportAgendaMarkdown,
   floorToMinute,
   formatHHMM,
   formatHHMMSS,
@@ -376,6 +378,48 @@ describe('IANA timezone support', () => {
       expect(parseDueInput('1700', utcInstant, opts)).toBe('2026-11-23T17:00:00');
       expect(parseDueInput('930', utcInstant, opts)).toBe('2026-11-23T09:30:00');
       expect(parseDueInput('5pm', utcInstant, opts)).toBe('2026-11-23T17:00:00');
+    });
+
+    it('localizes parseDueInput errors and CoreStateMachine timeOptions/exports via locale', () => {
+      expect(() => parseDueInput('', ref, { locale: 'hu' })).toThrow(HU_MESSAGES['error.emptyDue']);
+      expect(() => parseDueInput('25:00', ref, { locale: 'de' })).toThrow('Ungültige Zeit');
+      expect(() => parseDueInput('nonsense', ref, { locale: 'hu' })).toThrow(
+        'Érvénytelen határidő',
+      );
+
+      const machine = new CoreStateMachine({ locale: 'hu', timeZone: 'UTC' });
+      expect(machine.locale).toBe('hu');
+      expect(machine.timeOptions).toEqual({ timeZone: 'UTC', locale: 'hu' });
+
+      const task = machine.appendThought('Teszt feladat', new Date('2026-11-22T09:00:00Z'));
+      machine.triageNext('now');
+      machine.setAnchored(task.id, true, '2026-11-22T10:00:00');
+
+      const huExport = machine.exportAgendaMarkdown(new Date('2026-11-22T09:00:00Z'));
+      expect(huExport).toContain(HU_MESSAGES['phase.agenda']);
+      expect(huExport).toContain(HU_MESSAGES['timeline.stoneTag']);
+
+      machine.setLocale('de');
+      expect(machine.locale).toBe('de');
+      expect(machine.timeOptions.locale).toBe('de');
+      const deExport = machine.exportAgendaMarkdown(new Date('2026-11-22T09:00:00Z'));
+      expect(deExport).toContain(DE_MESSAGES['phase.agenda']);
+      expect(deExport).toContain(DE_MESSAGES['timeline.stoneTag']);
+
+      // Direct formatTimeline & exportAgendaMarkdown respect timeOptions.locale without an explicit translate fn
+      const slots = machine.getTimeline(new Date('2026-11-22T09:00:00Z'));
+      const huFormatted = formatTimeline(slots, { timeZone: 'UTC', locale: 'hu' });
+      expect(huFormatted).toContain(HU_MESSAGES['timeline.ghostTag']);
+      expect(huFormatted).toContain(HU_MESSAGES['timeline.taskTag']);
+      expect(huFormatted).toContain(HU_MESSAGES['timeline.stoneTag']);
+
+      const deDirectExport = exportAgendaMarkdown({
+        slots,
+        exportedAt: new Date('2026-11-22T09:00:00Z'),
+        timeOptions: { timeZone: 'UTC', locale: 'de' },
+      });
+      expect(deDirectExport).toContain(DE_MESSAGES['phase.agenda']);
+      expect(deDirectExport).toContain(DE_MESSAGES['timeline.stoneTag']);
     });
   });
 });

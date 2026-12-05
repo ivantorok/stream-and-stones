@@ -1,4 +1,4 @@
-import { t, type LocaleCode } from './i18n.js';
+import { createTranslator, t, type LocaleCode } from './i18n.js';
 
 /**
  * Timezone identifier: `'local'` uses the host's system clock,
@@ -208,9 +208,10 @@ export function parseDueInput(
   referenceDate: Date,
   options?: TimeFormatOptions,
 ): string {
+  const tr = options?.locale ? createTranslator(undefined, options.locale) : t;
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
-    throw new Error(t('error.emptyDue'));
+    throw new Error(tr('error.emptyDue'));
   }
 
   // 1. 12-hour clock with AM/PM (e.g. 5pm, 5:30pm, 5.30pm, 5,30 pm, 12am, 9am)
@@ -220,7 +221,7 @@ export function parseDueInput(
     const minutes = ampmMatch[2] !== undefined ? Number(ampmMatch[2]) : 0;
     const meridiem = ampmMatch[3].toLowerCase();
     if (rawHours < 1 || rawHours > 12 || minutes < 0 || minutes > 59) {
-      throw new Error(t('error.invalidTime', { input: trimmed }));
+      throw new Error(tr('error.invalidTime', { input: trimmed }));
     }
     const hours = (rawHours % 12) + (meridiem === 'pm' ? 12 : 0);
     return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours)}:${pad2(minutes)}:00`;
@@ -232,7 +233,7 @@ export function parseDueInput(
     const hours = Number(delimitedMatch[1]);
     const minutes = Number(delimitedMatch[2]);
     if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
-      throw new Error(t('error.invalidTime', { input: trimmed }));
+      throw new Error(tr('error.invalidTime', { input: trimmed }));
     }
     return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours)}:${pad2(minutes)}:00`;
   }
@@ -244,7 +245,7 @@ export function parseDueInput(
     const hours = digits.length === 4 ? Number(digits.slice(0, 2)) : Number(digits.slice(0, 1));
     const minutes = digits.length === 4 ? Number(digits.slice(2, 4)) : Number(digits.slice(1, 3));
     if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
-      throw new Error(t('error.invalidTime', { input: trimmed }));
+      throw new Error(tr('error.invalidTime', { input: trimmed }));
     }
     return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours)}:${pad2(minutes)}:00`;
   }
@@ -254,7 +255,7 @@ export function parseDueInput(
   if (hourSuffixMatch && hourSuffixMatch[1]) {
     const hours = Number(hourSuffixMatch[1]);
     if (hours < 0 || hours > 23) {
-      throw new Error(t('error.invalidTime', { input: trimmed }));
+      throw new Error(tr('error.invalidTime', { input: trimmed }));
     }
     return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours)}:00:00`;
   }
@@ -272,7 +273,7 @@ export function parseDueInput(
     !isoDateTimeMatch[5] ||
     Number.isNaN(Date.parse(trimmed))
   ) {
-    throw new Error(t('error.invalidDue', { input: trimmed }));
+    throw new Error(tr('error.invalidDue', { input: trimmed }));
   }
   const year = Number(isoDateTimeMatch[1]);
   const month = Number(isoDateTimeMatch[2]);
@@ -289,7 +290,7 @@ export function parseDueInput(
     seconds < 0 ||
     seconds > 59
   ) {
-    throw new Error(t('error.invalidDue', { input: trimmed }));
+    throw new Error(tr('error.invalidDue', { input: trimmed }));
   }
   return trimmed;
 }

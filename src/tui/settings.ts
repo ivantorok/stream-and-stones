@@ -102,6 +102,7 @@ export async function saveTuiSettings(
     timeZone: settings.timeZone,
     tickIntervalMs: settings.tickIntervalMs,
     defaultDurationMinutes: settings.defaultDurationMinutes,
+    recordAgendaHistory: settings.recordAgendaHistory,
     keybindings: options.includeAllKeybindings
       ? settings.keybindings
       : extractKeybindingOverrides(settings.keybindings),

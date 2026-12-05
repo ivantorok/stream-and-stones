@@ -48,6 +48,8 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   const { engine, warnings } = await PersistentEngine.open(repository, {
     defaultDurationMinutes: options.settings?.defaultDurationMinutes,
     timeZone: options.settings?.timeZone,
+    locale: options.settings?.locale,
+    recordAgendaHistory: options.settings?.recordAgendaHistory,
     metaDebounceMs: 350,
     metaMaxWaitMs: 1_000,
   });

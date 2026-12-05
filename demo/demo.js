@@ -316,9 +316,10 @@
     return true;
   }
   function parseDueInput(raw, referenceDate, options) {
+    const tr = options?.locale ? createTranslator(void 0, options.locale) : t;
     const trimmed = raw.trim();
     if (trimmed.length === 0) {
-      throw new Error(t("error.emptyDue"));
+      throw new Error(tr("error.emptyDue"));
     }
     const ampmMatch = trimmed.match(/^(\d{1,2})(?:[:.,hH](\d{2}))?\s*([ap]m)$/i);
     if (ampmMatch && ampmMatch[1] && ampmMatch[3]) {
@@ -326,7 +327,7 @@
       const minutes2 = ampmMatch[2] !== void 0 ? Number(ampmMatch[2]) : 0;
       const meridiem = ampmMatch[3].toLowerCase();
       if (rawHours < 1 || rawHours > 12 || minutes2 < 0 || minutes2 > 59) {
-        throw new Error(t("error.invalidTime", { input: trimmed }));
+        throw new Error(tr("error.invalidTime", { input: trimmed }));
       }
       const hours2 = rawHours % 12 + (meridiem === "pm" ? 12 : 0);
       return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours2)}:${pad2(minutes2)}:00`;
@@ -336,7 +337,7 @@
       const hours2 = Number(delimitedMatch[1]);
       const minutes2 = Number(delimitedMatch[2]);
       if (hours2 < 0 || hours2 > 23 || minutes2 < 0 || minutes2 > 59) {
-        throw new Error(t("error.invalidTime", { input: trimmed }));
+        throw new Error(tr("error.invalidTime", { input: trimmed }));
       }
       return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours2)}:${pad2(minutes2)}:00`;
     }
@@ -346,7 +347,7 @@
       const hours2 = digits.length === 4 ? Number(digits.slice(0, 2)) : Number(digits.slice(0, 1));
       const minutes2 = digits.length === 4 ? Number(digits.slice(2, 4)) : Number(digits.slice(1, 3));
       if (hours2 < 0 || hours2 > 23 || minutes2 < 0 || minutes2 > 59) {
-        throw new Error(t("error.invalidTime", { input: trimmed }));
+        throw new Error(tr("error.invalidTime", { input: trimmed }));
       }
       return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours2)}:${pad2(minutes2)}:00`;
     }
@@ -354,7 +355,7 @@
     if (hourSuffixMatch && hourSuffixMatch[1]) {
       const hours2 = Number(hourSuffixMatch[1]);
       if (hours2 < 0 || hours2 > 23) {
-        throw new Error(t("error.invalidTime", { input: trimmed }));
+        throw new Error(tr("error.invalidTime", { input: trimmed }));
       }
       return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours2)}:00:00`;
     }
@@ -362,7 +363,7 @@
       /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/
     );
     if (!isoDateTimeMatch || !isoDateTimeMatch[1] || !isoDateTimeMatch[2] || !isoDateTimeMatch[3] || !isoDateTimeMatch[4] || !isoDateTimeMatch[5] || Number.isNaN(Date.parse(trimmed))) {
-      throw new Error(t("error.invalidDue", { input: trimmed }));
+      throw new Error(tr("error.invalidDue", { input: trimmed }));
     }
     const year = Number(isoDateTimeMatch[1]);
     const month = Number(isoDateTimeMatch[2]);
@@ -371,7 +372,7 @@
     const minutes = Number(isoDateTimeMatch[5]);
     const seconds = isoDateTimeMatch[6] !== void 0 ? Number(isoDateTimeMatch[6]) : 0;
     if (!isValidCalendarDate(year, month, day) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
-      throw new Error(t("error.invalidDue", { input: trimmed }));
+      throw new Error(tr("error.invalidDue", { input: trimmed }));
     }
     return trimmed;
   }
@@ -2118,7 +2119,7 @@
   function exportAgendaMarkdown(options) {
     const exportedAt = options.exportedAt ?? /* @__PURE__ */ new Date();
     const timeOptions = options.timeOptions;
-    const translate = options.translate ?? t;
+    const translate = options.translate ?? (timeOptions?.locale ? createTranslator(void 0, timeOptions.locale) : t);
     const includeScheduleInfo = options.includeScheduleInfo ?? true;
     const includeDone = options.includeDone ?? true;
     const defaultTitle = `${translate("phase.agenda")} ${formatLocalIsoDate(exportedAt, timeOptions)}`;
@@ -4245,9 +4246,11 @@ ${block}`;
     maxHistorySize;
     _defaultDurationMinutes;
     _timeZone;
+    _locale;
     constructor(options = {}) {
       this.current = options.initialState ? cloneStateDeep(options.initialState) : createEmptyState();
       this._timeZone = options.timeZone && isValidTimeZone(options.timeZone) ? options.timeZone.trim() : DEFAULT_TIME_ZONE;
+      this._locale = options.locale && options.locale.trim().length > 0 ? options.locale.trim() : DEFAULT_LOCALE;
       this.idGenerator = options.idGenerator ?? ((title, timestamp) => generateTaskId(title, timestamp, void 0, this.timeOptions));
       this.maxHistorySize = Math.max(
         0,
@@ -4258,11 +4261,17 @@ ${block}`;
     get timeZone() {
       return this._timeZone;
     }
+    get locale() {
+      return this._locale;
+    }
     get timeOptions() {
-      return { timeZone: this._timeZone };
+      return { timeZone: this._timeZone, locale: this._locale };
     }
     setTimeZone(timeZone) {
       this._timeZone = isValidTimeZone(timeZone) ? timeZone.trim() : DEFAULT_TIME_ZONE;
+    }
+    setLocale(locale) {
+      this._locale = locale && locale.trim().length > 0 ? locale.trim() : DEFAULT_LOCALE;
     }
     get defaultDurationMinutes() {
       return this._defaultDurationMinutes;
@@ -5462,10 +5471,12 @@ ${block}`;
       }
       const allTasks = Object.values(this.current.tasks);
       const timeOptions = options?.timeOptions ?? this.timeOptions;
+      const translate = options?.translate ?? createTranslator(void 0, timeOptions.locale);
       const slots = calculateTimeline(agendaTasks, currentTime, allTasks, timeOptions);
       return exportAgendaMarkdown({
         ...options,
         timeOptions,
+        translate,
         slots,
         exportedAt: currentTime
       });
@@ -5684,10 +5695,12 @@ ${block}`;
       const parent = this.current.tasks[parentTaskId];
       const slots = this.getSubAgendaTimeline(parentTaskId, currentTime);
       const timeOptions = options?.timeOptions ?? this.timeOptions;
+      const translate = options?.translate ?? createTranslator(void 0, timeOptions.locale);
       return exportAgendaMarkdown({
         title: parent?.title,
         ...options,
         timeOptions,
+        translate,
         slots,
         exportedAt: currentTime
       });
@@ -6587,11 +6600,17 @@ ${block}`;
     get timeZone() {
       return this.machine.timeZone;
     }
+    get locale() {
+      return this.machine.locale;
+    }
     get timeOptions() {
       return this.machine.timeOptions;
     }
     setTimeZone(timeZone) {
       this.machine.setTimeZone(timeZone);
+    }
+    setLocale(locale) {
+      this.machine.setLocale(locale);
     }
     get canUndo() {
       return this.machine.canUndo;
@@ -6768,8 +6787,7 @@ ${block}`;
         if (this.historyCache === void 0) {
           this.historyCache = await this.repository.loadAgendaHistory?.() ?? null;
         }
-        const timeOptions = this.machineOptions.timeZone ? { timeZone: this.machineOptions.timeZone } : void 0;
-        const updated = appendAgendaHistoryEntries(this.historyCache, events, timeOptions);
+        const updated = appendAgendaHistoryEntries(this.historyCache, events, this.timeOptions);
         this.historyCache = updated;
         await this.repository.saveAgendaHistory(updated);
       } catch {
@@ -7747,6 +7765,7 @@ ${block}`;
     lastEmittedMinuteMs = null;
     lastEmittedState = null;
     lastEmittedTimeZone = null;
+    lastEmittedLocale = void 0;
     cachedDerived = null;
     cachedSnapshot = null;
     subscribe(listener) {
@@ -7755,6 +7774,7 @@ ${block}`;
       this.lastEmittedMinuteMs = snapshot.now.getTime();
       this.lastEmittedState = this.engine.state;
       this.lastEmittedTimeZone = this.engine.timeZone;
+      this.lastEmittedLocale = this.engine.locale;
       listener(snapshot);
       return () => {
         this.listeners.delete(listener);
@@ -7765,6 +7785,7 @@ ${block}`;
       this.lastEmittedMinuteMs = snapshot.now.getTime();
       this.lastEmittedState = this.engine.state;
       this.lastEmittedTimeZone = this.engine.timeZone;
+      this.lastEmittedLocale = this.engine.locale;
       for (const listener of this.listeners) {
         listener(snapshot);
       }
@@ -7829,7 +7850,8 @@ ${block}`;
       if (this.engine.state.phase !== "agenda") {
         await this.engine.setPhase("agenda");
       }
-      this.setStatus(t("status.openedSubAgenda", { title: freshTask.title }));
+      const tr = this.getTranslator();
+      this.setStatus(tr("status.openedSubAgenda", { title: freshTask.title }));
       this.emit();
     }
     closeSubAgenda() {
@@ -7840,8 +7862,9 @@ ${block}`;
       this.subAgendaStack = this.subAgendaStack.slice(0, -1);
       this.selectedTaskIds = [];
       const parentId = this.activeSubAgendaParentId;
-      const target = parentId ? this.engine.state.tasks[parentId]?.title ?? "Sub-agenda" : t("phase.agenda");
-      this.setStatus(t("status.closedSubAgenda", { target }));
+      const tr = this.getTranslator();
+      const target = parentId ? this.engine.state.tasks[parentId]?.title ?? "Sub-agenda" : tr("phase.agenda");
+      this.setStatus(tr("status.closedSubAgenda", { target }));
       this.emit();
       return true;
     }
@@ -7854,9 +7877,13 @@ ${block}`;
       this.subAgendaStack = this.subAgendaStack.slice(0, clamped);
       this.selectedTaskIds = [];
       const parentId = this.activeSubAgendaParentId;
-      const target = parentId ? this.engine.state.tasks[parentId]?.title ?? "Sub-agenda" : t("phase.agenda");
-      this.setStatus(t("status.closedSubAgenda", { target }));
+      const tr = this.getTranslator();
+      const target = parentId ? this.engine.state.tasks[parentId]?.title ?? "Sub-agenda" : tr("phase.agenda");
+      this.setStatus(tr("status.closedSubAgenda", { target }));
       this.emit();
+    }
+    getTranslator() {
+      return createTranslator(void 0, this.timeOptions.locale);
     }
     get timeOptions() {
       return this.engine.timeOptions;
@@ -8008,7 +8035,7 @@ ${block}`;
      */
     tick() {
       const minuteMs = this.getNow().getTime();
-      if (minuteMs === this.lastEmittedMinuteMs && this.engine.state === this.lastEmittedState && this.engine.timeZone === this.lastEmittedTimeZone) {
+      if (minuteMs === this.lastEmittedMinuteMs && this.engine.state === this.lastEmittedState && this.engine.timeZone === this.lastEmittedTimeZone && this.engine.locale === this.lastEmittedLocale) {
         return;
       }
       this.emit();
@@ -8183,6 +8210,7 @@ ${block}`;
       if (trimmed.length === 0) {
         return null;
       }
+      const tr = this.getTranslator();
       const subParentId = placement.target === "now-after" ? this.activeSubAgendaParentId : null;
       if (subParentId && placement.target === "now-after") {
         let emitted2 = false;
@@ -8196,12 +8224,12 @@ ${block}`;
           this.nowFn(),
           (created) => {
             emitted2 = true;
-            this.setStatus(t("status.addedSubtask", { title: created.title }));
+            this.setStatus(tr("status.addedSubtask", { title: created.title }));
             this.emit();
           }
         );
         if (!emitted2) {
-          this.setStatus(t("status.addedSubtask", { title: child.title }));
+          this.setStatus(tr("status.addedSubtask", { title: child.title }));
           this.emit();
         }
         return child;
@@ -8209,11 +8237,11 @@ ${block}`;
       let emitted = false;
       const task = await this.engine.insertThought(trimmed, placement, this.nowFn(), (created) => {
         emitted = true;
-        this.setStatus(formatQuickAddStatus(created.title, placement));
+        this.setStatus(formatQuickAddStatus(created.title, placement, tr));
         this.emit();
       });
       if (!emitted) {
-        this.setStatus(formatQuickAddStatus(task.title, placement));
+        this.setStatus(formatQuickAddStatus(task.title, placement, tr));
         this.emit();
       }
       return task;
@@ -8800,18 +8828,19 @@ ${block}`;
       const subParentId = this.activeSubAgendaParentId;
       const snap = this.getSnapshot();
       const doneCount = snap.hiddenDoneCount + snap.timeline.filter((s) => s.kind === "task" && s.task.status === "done").length;
+      const tr = this.getTranslator();
       if (doneCount === 0) {
-        this.setTransientStatus(t("status.noDoneToClear"));
+        this.setTransientStatus(tr("status.noDoneToClear"));
         return 0;
       }
       let emitted = false;
       await this.engine.clearDoneFromAgenda(subParentId, () => {
         emitted = true;
-        this.setStatus(t("status.clearedDone", { count: doneCount }));
+        this.setStatus(tr("status.clearedDone", { count: doneCount }));
         this.emit();
       });
       if (!emitted) {
-        this.setStatus(t("status.clearedDone", { count: doneCount }));
+        this.setStatus(tr("status.clearedDone", { count: doneCount }));
         this.emit();
       }
       return doneCount;
@@ -8900,8 +8929,9 @@ ${block}`;
       }
     }
     async undo() {
+      const tr = this.getTranslator();
       if (!this.engine.canUndo) {
-        this.setTransientStatus("Nothing to undo.");
+        this.setTransientStatus(tr("status.nothingToUndo"));
         return;
       }
       this.pendingTriagePrompt = null;
@@ -8909,18 +8939,19 @@ ${block}`;
       await this.engine.undo(() => {
         emitted = true;
         this.pruneSubAgendaStack();
-        this.setStatus("Undid last action.");
+        this.setStatus(tr("status.undid"));
         this.emit();
       });
       if (!emitted) {
         this.pruneSubAgendaStack();
-        this.setStatus("Undid last action.");
+        this.setStatus(tr("status.undid"));
         this.emit();
       }
     }
     async redo() {
+      const tr = this.getTranslator();
       if (!this.engine.canRedo) {
-        this.setTransientStatus("Nothing to redo.");
+        this.setTransientStatus(tr("status.nothingToRedo"));
         return;
       }
       this.pendingTriagePrompt = null;
@@ -8928,12 +8959,12 @@ ${block}`;
       await this.engine.redo(() => {
         emitted = true;
         this.pruneSubAgendaStack();
-        this.setStatus("Redid action.");
+        this.setStatus(tr("status.redid"));
         this.emit();
       });
       if (!emitted) {
         this.pruneSubAgendaStack();
-        this.setStatus("Redid action.");
+        this.setStatus(tr("status.redid"));
         this.emit();
       }
     }
@@ -8971,9 +9002,11 @@ ${block}`;
           this.pendingTriagePrompt = null;
         }
       }
+      const tr = this.getTranslator();
       const status = formatLinkFileLoadStatus(result, {
         source: result.sourceTitle ?? sourceLabel ?? "file",
-        phase: targetPhase === "triage" ? "Triage" : "Agenda"
+        phase: targetPhase === "triage" ? tr("phase.triage") : tr("phase.agenda"),
+        translate: tr
       });
       this.setStatus(status.message, status.level === "warning" ? "error" : "info");
       this.emit();
@@ -15530,7 +15563,8 @@ ${block}`;
           const count = snapshot.timeline.filter((s) => s.kind === "task").length;
           const writtenPath = await repo.writeMarkdownFile(filename, viewModel.exportAgendaMarkdown());
           selectedFilePath = writtenPath;
-          viewModel.setTransientStatus(t("status.exportedAgenda", { count, path: writtenPath }));
+          const tr = createTranslator(void 0, viewModel.timeOptions.locale);
+          viewModel.setTransientStatus(tr("status.exportedAgenda", { count, path: writtenPath }));
           renderVaultInspector(true);
         },
         onLoadFile: async (targetPhase) => {

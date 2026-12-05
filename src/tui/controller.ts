@@ -35,9 +35,9 @@ import {
   splitPathPrefixQuery,
   stepCursorLeft,
   stepCursorRight,
-  t,
   type ControlActionId,
   type CoreSettings,
+  type Translator,
   type DirectoryEntry,
   type EngineState,
   type KeybindingMap,
@@ -544,8 +544,12 @@ export class TuiController {
     this.onListDirectoryEntries = options.onListDirectoryEntries;
   }
 
+  private getTranslator(): Translator {
+    return createTranslator(undefined, this.timeOptions.locale);
+  }
+
   get timeOptions(): TimeFormatOptions {
-    return { timeZone: this.settings.timeZone };
+    return { timeZone: this.settings.timeZone, locale: this.settings.locale };
   }
 
   private matchesAction(key: KeyEvent, action: ControlActionId): boolean {
@@ -630,7 +634,7 @@ export class TuiController {
     if (this.engine.state.phase !== 'agenda') {
       await this.engine.setPhase('agenda');
     }
-    this.setStatus(t('status.openedSubAgenda', { title: freshTask.title }));
+    this.setStatus(this.getTranslator()('status.openedSubAgenda', { title: freshTask.title }));
   }
 
   closeSubAgenda(): boolean {
@@ -643,10 +647,11 @@ export class TuiController {
     this.ui.selectedIndex = 0;
     this.followTaskInTimeline(closedId);
     const parentId = this.getActiveSubAgendaParentId();
+    const tr = this.getTranslator();
     const targetTitle = parentId
       ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
-      : t('phase.agenda');
-    this.setStatus(t('status.closedSubAgenda', { target: targetTitle }));
+      : tr('phase.agenda');
+    this.setStatus(tr('status.closedSubAgenda', { target: targetTitle }));
     return true;
   }
 
@@ -752,13 +757,14 @@ export class TuiController {
     const doneCount = slotsBefore.filter(
       (s) => s.kind === 'task' && s.task.status === 'done',
     ).length;
+    const tr = this.getTranslator();
     if (doneCount === 0) {
-      this.setStatus(t('status.noDoneToClear'));
+      this.setStatus(tr('status.noDoneToClear'));
       return;
     }
     await this.engine.clearDoneFromAgenda(subParentId);
     this.getTimeline();
-    this.setStatus(t('status.clearedDone', { count: doneCount }));
+    this.setStatus(tr('status.clearedDone', { count: doneCount }));
   }
 
   private formatBrowseDirLabel(dirPath: string): string {
@@ -976,9 +982,11 @@ export class TuiController {
         };
       }
     }
+    const tr = this.getTranslator();
     const status = formatLinkFileLoadStatus(result, {
       source: result.sourceTitle ?? displayLabel,
-      phase: targetPhase === 'triage' ? 'Triage' : 'Agenda',
+      phase: targetPhase === 'triage' ? tr('phase.triage') : tr('phase.agenda'),
+      translate: tr,
     });
     this.setStatus(status.message, status.level === 'warning' ? 'error' : 'info');
   }
@@ -1105,8 +1113,9 @@ export class TuiController {
   }
 
   private async performUndo(): Promise<void> {
+    const tr = this.getTranslator();
     if (!this.engine.canUndo) {
-      this.setStatus('Nothing to undo.');
+      this.setStatus(tr('status.nothingToUndo'));
       return;
     }
     const prevPhase = this.engine.state.phase;
@@ -1115,12 +1124,13 @@ export class TuiController {
     if (prevPhase !== 'dump' && this.engine.state.phase === 'dump') {
       this.ui.dumpEditing = true;
     }
-    this.setStatus('Undid last action.');
+    this.setStatus(tr('status.undid'));
   }
 
   private async performRedo(): Promise<void> {
+    const tr = this.getTranslator();
     if (!this.engine.canRedo) {
-      this.setStatus('Nothing to redo.');
+      this.setStatus(tr('status.nothingToRedo'));
       return;
     }
     const prevPhase = this.engine.state.phase;
@@ -1129,7 +1139,7 @@ export class TuiController {
     if (prevPhase !== 'dump' && this.engine.state.phase === 'dump') {
       this.ui.dumpEditing = true;
     }
-    this.setStatus('Redid action.');
+    this.setStatus(tr('status.redid'));
   }
 
   private async switchToPhase(phase: WorkflowPhase): Promise<void> {
@@ -1149,8 +1159,9 @@ export class TuiController {
       this.ui.dumpEditing = true;
     }
     await this.engine.setPhase(phase);
-    const label = phase === 'dump' ? 'Brain Dump' : phase === 'triage' ? 'Triage' : 'Agenda';
-    this.setStatus(`Switched to ${label}.`);
+    const tr = this.getTranslator();
+    const label = tr(phase === 'dump' ? 'phase.dump' : phase === 'triage' ? 'phase.triage' : 'phase.agenda');
+    this.setStatus(tr('status.switchedPhase', { label }));
   }
 
   private async cyclePhase(direction: 1 | -1): Promise<void> {
@@ -1758,7 +1769,7 @@ export class TuiController {
               this.nowFn(),
             );
             this.followTaskInTimeline(child.id);
-            this.setStatus(t('status.addedSubtask', { title: child.title }));
+            this.setStatus(this.getTranslator()('status.addedSubtask', { title: child.title }));
           } else {
             const task = await this.engine.insertThought(value, mode.placement, this.nowFn());
             if (mode.placement.target === 'now-after') {
@@ -1776,7 +1787,7 @@ export class TuiController {
                 this.ui.laterSelectedIndex = insertedIdx;
               }
             }
-            this.setStatus(formatQuickAddStatus(task.title, mode.placement));
+            this.setStatus(formatQuickAddStatus(task.title, mode.placement, this.getTranslator()));
           }
         } else if (mode.kind === 'materialize') {
           if (value.length === 0) {
@@ -1837,7 +1848,7 @@ export class TuiController {
             : this.engine.exportAgendaMarkdown(now);
           const writtenPath = await this.writeMarkdownFile(targetPath, markdown);
           this.setStatus(
-            t('status.exportedAgenda', { count: taskCount, path: writtenPath }),
+            this.getTranslator()('status.exportedAgenda', { count: taskCount, path: writtenPath }),
           );
         } else if (mode.kind === 'load-file') {
           const browseDir = mode.browseDir ?? resolve(this.ui.workspaceDir);

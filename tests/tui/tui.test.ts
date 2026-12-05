@@ -2549,4 +2549,72 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       await rm(vaultDir, { recursive: true, force: true });
     }
   });
+
+  it('propagates locale into TuiController timeOptions/Quick-Add/status and forwards recordAgendaHistory in runTuiApp', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, { locale: 'hu' });
+    const controller = new TuiController(engine, tempDir, () => at(9, 0), {
+      settings: { locale: 'hu', timeZone: 'UTC' },
+    });
+
+    expect(controller.timeOptions).toEqual({ timeZone: 'UTC', locale: 'hu' });
+    await controller.handleKey({ sequence: '3', meta: true });
+    expect(controller.ui.statusMessage).toContain('Napirend');
+
+    await controller.handleKey({ sequence: 'a' });
+    expect(controller.ui.inputMode.kind).toBe('append');
+    if (controller.ui.inputMode.kind === 'append') {
+      expect(controller.ui.inputMode.promptLabel).toContain('Napirend');
+    }
+    await controller.handleKey({ name: 'escape' });
+    await controller.handleKey({ sequence: 'u' });
+    expect(controller.ui.statusMessage).toBe('Utolsó művelet visszavonva.');
+    await controller.handleKey({ name: 'escape' });
+    await controller.handleKey({ sequence: 'u' });
+    expect(controller.ui.statusMessage).toBe('Nincs visszavonható művelet.');
+
+    // Verify runTuiApp wires recordAgendaHistory from settings into PersistentEngine -> agenda-history.md
+    const historyDir = await mkdtemp(join(tmpdir(), 'stream-and-stones-tui-hist-'));
+    try {
+      const stdin = new PassThrough() as unknown as NodeJS.ReadStream & {
+        isTTY?: boolean;
+        setRawMode?: (mode: boolean) => void;
+      };
+      const stdout = new PassThrough() as unknown as NodeJS.WriteStream & {
+        isTTY?: boolean;
+        columns?: number;
+        rows?: number;
+      };
+      stdin.isTTY = true;
+      stdin.setRawMode = () => {};
+      stdout.isTTY = true;
+      stdout.columns = 80;
+      stdout.rows = 24;
+
+      const appPromise = runTuiApp({
+        workspaceDir: historyDir,
+        settings: { recordAgendaHistory: true, locale: 'de' },
+        stdin,
+        stdout,
+        tickMs: 60_000,
+      });
+
+      await new Promise((r) => setTimeout(r, 30));
+      for (const ch of 'History wired thought') {
+        stdin.emit('keypress', ch, { sequence: ch });
+      }
+      stdin.emit('keypress', '\r', { name: 'return', sequence: '\r' });
+      await new Promise((r) => setTimeout(r, 40));
+      stdin.emit('keypress', '', { name: 'escape' });
+      stdin.emit('keypress', 'q', { name: 'q', sequence: 'q' });
+      stdin.emit('keypress', 'y', { name: 'y', sequence: 'y' });
+      await appPromise;
+
+      const historyRaw = await readFile(join(historyDir, 'agenda-history.md'), 'utf8');
+      expect(historyRaw).toContain('stream-and-stones-history: true');
+      expect(historyRaw).toContain('History wired thought');
+    } finally {
+      await rm(historyDir, { recursive: true, force: true });
+    }
+  });
 });

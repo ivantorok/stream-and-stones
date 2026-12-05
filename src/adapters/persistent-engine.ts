@@ -27,6 +27,7 @@ import {
   type GhostSlot,
   type GroupTasksResult,
   type LoadFromLinkFileOptions,
+  type LocaleCode,
   type QuickAddPlacement,
   type SemiPreparedFileInput,
   type SingleLayerLinkResult,
@@ -199,12 +200,20 @@ export class PersistentEngine {
     return this.machine.timeZone;
   }
 
+  get locale(): LocaleCode {
+    return this.machine.locale;
+  }
+
   get timeOptions(): TimeFormatOptions {
     return this.machine.timeOptions;
   }
 
   setTimeZone(timeZone: TimeZoneId): void {
     this.machine.setTimeZone(timeZone);
+  }
+
+  setLocale(locale: LocaleCode): void {
+    this.machine.setLocale(locale);
   }
 
   get canUndo(): boolean {
@@ -427,10 +436,7 @@ export class PersistentEngine {
       if (this.historyCache === undefined) {
         this.historyCache = (await this.repository.loadAgendaHistory?.()) ?? null;
       }
-      const timeOptions = this.machineOptions.timeZone
-        ? { timeZone: this.machineOptions.timeZone }
-        : undefined;
-      const updated = appendAgendaHistoryEntries(this.historyCache, events, timeOptions);
+      const updated = appendAgendaHistoryEntries(this.historyCache, events, this.timeOptions);
       this.historyCache = updated;
       await this.repository.saveAgendaHistory(updated);
     } catch {

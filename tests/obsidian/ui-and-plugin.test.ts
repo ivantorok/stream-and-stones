@@ -3759,4 +3759,58 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     controller.unload();
   });
+
+  it('wires configured locale end-to-end into PersistentEngine, ViewModel status messages, Quick-Add, and live settings updates', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        locale: 'hu',
+        tickIntervalMs: 60_000,
+      }),
+      saveSettings: async () => {},
+    });
+
+    await controller.load();
+    await controller.viewModel.finishDump();
+    controller.mountView(container, doc);
+
+    expect(controller.engine.locale).toBe('hu');
+    expect(controller.viewModel.timeOptions.locale).toBe('hu');
+
+    // Quick-Add placeholder uses Hungarian catalog
+    container.dispatch('keydown', { key: 'a', target: container });
+    const appendInputHu = container.byRole('append-input');
+    expect(appendInputHu.getAttribute('placeholder')).toContain('Napirend');
+
+    // Undo finishDump emits Hungarian status, then second Undo when stack is empty emits Hungarian empty status
+    await controller.viewModel.undo();
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe('Utolsó művelet visszavonva.');
+    await controller.viewModel.undo();
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe('Nincs visszavonható művelet.');
+
+    // Switching locale live to German updates engine & renderer Quick-Add immediately
+    await controller.viewModel.finishDump();
+    await controller.updateSettings({ locale: 'de' });
+    expect(controller.engine.locale).toBe('de');
+    expect(controller.viewModel.timeOptions.locale).toBe('de');
+
+    container.dispatch('keydown', { key: 'a', target: container });
+    const appendInputDe = container.byRole('append-input');
+    expect(appendInputDe.getAttribute('placeholder')).toBe('Aufgabe zur Agenda hinzufügen…');
+
+    await controller.viewModel.undo();
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Letzte Aktion rückgängig gemacht.',
+    );
+    await controller.viewModel.undo();
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe('Nichts zum Rückgängigmachen.');
+
+    controller.unload();
+  });
 });

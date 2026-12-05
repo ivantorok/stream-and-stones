@@ -2,6 +2,7 @@ import {
   canReorderSubAgendaLiquidTask,
   computeLiquidDropTargetIndex,
   computeSubAgendaLiquidDropSteps,
+  createTranslator,
   floorToMinute,
   formatDuration,
   formatHHMM,
@@ -12,17 +13,18 @@ import {
   isExternalTask,
   parseDueInput,
   parseTimestampInTimeZone,
-  t,
   type ElevateTasksResult,
   type EngineState,
   type GhostSlot,
   type GroupTasksResult,
+  type LocaleCode,
   type QuickAddPlacement,
   type SingleLayerLinkResult,
   type TaskNode,
   type TaskStatus,
   type TimeFormatOptions,
   type TimeZoneId,
+  type Translator,
   type UngroupParentResult,
   type WorkflowPhase,
 } from '../core/index.js';
@@ -131,6 +133,7 @@ export class ObsidianViewModel {
   private lastEmittedMinuteMs: number | null = null;
   private lastEmittedState: EngineState | null = null;
   private lastEmittedTimeZone: TimeZoneId | null = null;
+  private lastEmittedLocale: LocaleCode | undefined = undefined;
   private cachedDerived: {
     readonly state: EngineState;
     readonly minuteMs: number;
@@ -184,6 +187,7 @@ export class ObsidianViewModel {
     this.lastEmittedMinuteMs = snapshot.now.getTime();
     this.lastEmittedState = this.engine.state;
     this.lastEmittedTimeZone = this.engine.timeZone;
+    this.lastEmittedLocale = this.engine.locale;
     listener(snapshot);
     return () => {
       this.listeners.delete(listener);
@@ -195,6 +199,7 @@ export class ObsidianViewModel {
     this.lastEmittedMinuteMs = snapshot.now.getTime();
     this.lastEmittedState = this.engine.state;
     this.lastEmittedTimeZone = this.engine.timeZone;
+    this.lastEmittedLocale = this.engine.locale;
     for (const listener of this.listeners) {
       listener(snapshot);
     }
@@ -267,7 +272,8 @@ export class ObsidianViewModel {
     if (this.engine.state.phase !== 'agenda') {
       await this.engine.setPhase('agenda');
     }
-    this.setStatus(t('status.openedSubAgenda', { title: freshTask.title }));
+    const tr = this.getTranslator();
+    this.setStatus(tr('status.openedSubAgenda', { title: freshTask.title }));
     this.emit();
   }
 
@@ -279,10 +285,11 @@ export class ObsidianViewModel {
     this.subAgendaStack = this.subAgendaStack.slice(0, -1);
     this.selectedTaskIds = [];
     const parentId = this.activeSubAgendaParentId;
+    const tr = this.getTranslator();
     const target = parentId
       ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
-      : t('phase.agenda');
-    this.setStatus(t('status.closedSubAgenda', { target }));
+      : tr('phase.agenda');
+    this.setStatus(tr('status.closedSubAgenda', { target }));
     this.emit();
     return true;
   }
@@ -296,11 +303,16 @@ export class ObsidianViewModel {
     this.subAgendaStack = this.subAgendaStack.slice(0, clamped);
     this.selectedTaskIds = [];
     const parentId = this.activeSubAgendaParentId;
+    const tr = this.getTranslator();
     const target = parentId
       ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
-      : t('phase.agenda');
-    this.setStatus(t('status.closedSubAgenda', { target }));
+      : tr('phase.agenda');
+    this.setStatus(tr('status.closedSubAgenda', { target }));
     this.emit();
+  }
+
+  private getTranslator(): Translator {
+    return createTranslator(undefined, this.timeOptions.locale);
   }
 
   get timeOptions(): TimeFormatOptions {
@@ -499,7 +511,8 @@ export class ObsidianViewModel {
     if (
       minuteMs === this.lastEmittedMinuteMs &&
       this.engine.state === this.lastEmittedState &&
-      this.engine.timeZone === this.lastEmittedTimeZone
+      this.engine.timeZone === this.lastEmittedTimeZone &&
+      this.engine.locale === this.lastEmittedLocale
     ) {
       return;
     }
@@ -705,6 +718,7 @@ export class ObsidianViewModel {
     if (trimmed.length === 0) {
       return null;
     }
+    const tr = this.getTranslator();
     const subParentId = placement.target === 'now-after' ? this.activeSubAgendaParentId : null;
     if (subParentId && placement.target === 'now-after') {
       let emitted = false;
@@ -718,12 +732,12 @@ export class ObsidianViewModel {
         this.nowFn(),
         (created) => {
           emitted = true;
-          this.setStatus(t('status.addedSubtask', { title: created.title }));
+          this.setStatus(tr('status.addedSubtask', { title: created.title }));
           this.emit();
         },
       );
       if (!emitted) {
-        this.setStatus(t('status.addedSubtask', { title: child.title }));
+        this.setStatus(tr('status.addedSubtask', { title: child.title }));
         this.emit();
       }
       return child;
@@ -731,11 +745,11 @@ export class ObsidianViewModel {
     let emitted = false;
     const task = await this.engine.insertThought(trimmed, placement, this.nowFn(), (created) => {
       emitted = true;
-      this.setStatus(formatQuickAddStatus(created.title, placement));
+      this.setStatus(formatQuickAddStatus(created.title, placement, tr));
       this.emit();
     });
     if (!emitted) {
-      this.setStatus(formatQuickAddStatus(task.title, placement));
+      this.setStatus(formatQuickAddStatus(task.title, placement, tr));
       this.emit();
     }
     return task;
@@ -1440,18 +1454,19 @@ export class ObsidianViewModel {
     const doneCount =
       snap.hiddenDoneCount +
       snap.timeline.filter((s) => s.kind === 'task' && s.task.status === 'done').length;
+    const tr = this.getTranslator();
     if (doneCount === 0) {
-      this.setTransientStatus(t('status.noDoneToClear'));
+      this.setTransientStatus(tr('status.noDoneToClear'));
       return 0;
     }
     let emitted = false;
     await this.engine.clearDoneFromAgenda(subParentId, () => {
       emitted = true;
-      this.setStatus(t('status.clearedDone', { count: doneCount }));
+      this.setStatus(tr('status.clearedDone', { count: doneCount }));
       this.emit();
     });
     if (!emitted) {
-      this.setStatus(t('status.clearedDone', { count: doneCount }));
+      this.setStatus(tr('status.clearedDone', { count: doneCount }));
       this.emit();
     }
     return doneCount;
@@ -1550,8 +1565,9 @@ export class ObsidianViewModel {
   }
 
   async undo(): Promise<void> {
+    const tr = this.getTranslator();
     if (!this.engine.canUndo) {
-      this.setTransientStatus('Nothing to undo.');
+      this.setTransientStatus(tr('status.nothingToUndo'));
       return;
     }
     this.pendingTriagePrompt = null;
@@ -1559,19 +1575,20 @@ export class ObsidianViewModel {
     await this.engine.undo(() => {
       emitted = true;
       this.pruneSubAgendaStack();
-      this.setStatus('Undid last action.');
+      this.setStatus(tr('status.undid'));
       this.emit();
     });
     if (!emitted) {
       this.pruneSubAgendaStack();
-      this.setStatus('Undid last action.');
+      this.setStatus(tr('status.undid'));
       this.emit();
     }
   }
 
   async redo(): Promise<void> {
+    const tr = this.getTranslator();
     if (!this.engine.canRedo) {
-      this.setTransientStatus('Nothing to redo.');
+      this.setTransientStatus(tr('status.nothingToRedo'));
       return;
     }
     this.pendingTriagePrompt = null;
@@ -1579,12 +1596,12 @@ export class ObsidianViewModel {
     await this.engine.redo(() => {
       emitted = true;
       this.pruneSubAgendaStack();
-      this.setStatus('Redid action.');
+      this.setStatus(tr('status.redid'));
       this.emit();
     });
     if (!emitted) {
       this.pruneSubAgendaStack();
-      this.setStatus('Redid action.');
+      this.setStatus(tr('status.redid'));
       this.emit();
     }
   }
@@ -1631,9 +1648,11 @@ export class ObsidianViewModel {
         this.pendingTriagePrompt = null;
       }
     }
+    const tr = this.getTranslator();
     const status = formatLinkFileLoadStatus(result, {
       source: result.sourceTitle ?? sourceLabel ?? 'file',
-      phase: targetPhase === 'triage' ? 'Triage' : 'Agenda',
+      phase: targetPhase === 'triage' ? tr('phase.triage') : tr('phase.agenda'),
+      translate: tr,
     });
     this.setStatus(status.message, status.level === 'warning' ? 'error' : 'info');
     this.emit();

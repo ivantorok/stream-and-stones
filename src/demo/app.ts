@@ -1,5 +1,5 @@
 import { PersistentEngine } from '../adapters/persistent-engine.js';
-import { buildAgendaExportFilename, formatHHMM, t } from '../core/index.js';
+import { buildAgendaExportFilename, createTranslator, formatHHMM } from '../core/index.js';
 import {
   ObsidianVaultRepository,
   ObsidianViewModel,
@@ -299,7 +299,8 @@ async function bootstrap(): Promise<void> {
         const count = snapshot.timeline.filter((s) => s.kind === 'task').length;
         const writtenPath = await repo.writeMarkdownFile(filename, viewModel.exportAgendaMarkdown());
         selectedFilePath = writtenPath;
-        viewModel.setTransientStatus(t('status.exportedAgenda', { count, path: writtenPath }));
+        const tr = createTranslator(undefined, viewModel.timeOptions.locale);
+        viewModel.setTransientStatus(tr('status.exportedAgenda', { count, path: writtenPath }));
         renderVaultInspector(true);
       },
       onLoadFile: async (targetPhase: 'triage' | 'agenda') => {

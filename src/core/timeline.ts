@@ -5,7 +5,7 @@ import {
   type TaskCollection,
   type TaskLinkIndex,
 } from './graph.js';
-import { t, type Translator } from './i18n.js';
+import { createTranslator, t, type Translator } from './i18n.js';
 import { formatDuration } from './interactions.js';
 import { formatHHMM, parseTimestampInTimeZone, type TimeFormatOptions } from './time.js';
 import type { GhostSlot, TaskNode, TaskSlot, TimelineSlot } from './types.js';
@@ -345,7 +345,9 @@ export function formatTimeline(
   slots: readonly TimelineSlot[],
   options?: FormatTimelineOptions,
 ): string {
-  const translate = options?.translate ?? t;
+  const translate =
+    options?.translate ??
+    (options?.locale ? createTranslator(undefined, options.locale) : t);
   const taskTag = translate('timeline.taskTag');
   const doneTag = translate('timeline.doneTag');
   const stoneLabel = translate('timeline.stoneTag');
