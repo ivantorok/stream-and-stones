@@ -556,9 +556,24 @@ export function formatQuickAddStatus(
 }
 
 /**
+ * Returns true when a completed (`done`) task carries a valid `completedAt` timestamp
+ * and is therefore pinned chronologically on the timeline (independent of `nowOrder`).
+ */
+export function isPinnedDoneTask(
+  task: Pick<TaskNode, 'status' | 'completedAt'> | undefined,
+): boolean {
+  return (
+    Boolean(task) &&
+    task!.status === 'done' &&
+    Boolean(task!.completedAt) &&
+    !Number.isNaN(new Date(task!.completedAt!).getTime())
+  );
+}
+
+/**
  * Computes the target index in `state.nowOrder` when moving a liquid task up (-1) or down (+1)
- * in the Agenda (including moving across Stone boundaries).
- * Returns `null` if the move is not possible (boundary, Stone itself, or task not found).
+ * in the Agenda (including moving across Stone boundaries while skipping pinned `done` tasks).
+ * Returns `null` if the move is not possible (boundary, Stone, pinned `done`, or task not found).
  */
 export function getLiquidReorderTargetIndex(
   state: EngineState,
@@ -566,7 +581,7 @@ export function getLiquidReorderTargetIndex(
   delta: -1 | 1,
 ): number | null {
   const target = state.tasks[taskId];
-  if (!target || target.anchored) {
+  if (!target || target.anchored || isPinnedDoneTask(target)) {
     return null;
   }
 
@@ -575,12 +590,16 @@ export function getLiquidReorderTargetIndex(
     return null;
   }
 
-  const targetIdx = currentIdx + delta;
-  if (targetIdx < 0 || targetIdx >= state.nowOrder.length) {
-    return null;
+  let targetIdx = currentIdx + delta;
+  while (targetIdx >= 0 && targetIdx < state.nowOrder.length) {
+    const neighbor = state.tasks[state.nowOrder[targetIdx]!];
+    if (!isPinnedDoneTask(neighbor)) {
+      return targetIdx;
+    }
+    targetIdx += delta;
   }
 
-  return targetIdx;
+  return null;
 }
 
 /**
@@ -595,6 +614,40 @@ export function canReorderLiquidTask(
 }
 
 /**
+ * Computes the signed step count (`-1`, `-2`, … or `+1`, `+2`, …) required to move a liquid
+ * subtask one visible position up or down inside `parentTaskId`'s sub-agenda while skipping
+ * pinned completed (`done` + `completedAt`) subtasks.
+ */
+export function getSubAgendaLiquidReorderSteps(
+  state: EngineState,
+  parentTaskId: string,
+  taskId: string,
+  delta: -1 | 1,
+): number | null {
+  const parent = state.tasks[parentTaskId];
+  const target = state.tasks[taskId];
+  if (!parent || !target || target.anchored || isPinnedDoneTask(target)) {
+    return null;
+  }
+  const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+    includeDone: true,
+  });
+  const currentPos = directIds.indexOf(taskId);
+  if (currentPos === -1) {
+    return null;
+  }
+  let nextPos = currentPos + delta;
+  while (nextPos >= 0 && nextPos < directIds.length) {
+    const neighbor = state.tasks[directIds[nextPos]!];
+    if (!isPinnedDoneTask(neighbor)) {
+      return nextPos - currentPos;
+    }
+    nextPos += delta;
+  }
+  return null;
+}
+
+/**
  * Returns whether a liquid task can be reordered inside a parent task's sub-agenda.
  */
 export function canReorderSubAgendaLiquidTask(
@@ -603,20 +656,7 @@ export function canReorderSubAgendaLiquidTask(
   taskId: string,
   delta: -1 | 1,
 ): boolean {
-  const parent = state.tasks[parentTaskId];
-  const target = state.tasks[taskId];
-  if (!parent || !target || target.anchored) {
-    return false;
-  }
-  const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
-    includeDone: true,
-  });
-  const currentPos = directIds.indexOf(taskId);
-  if (currentPos === -1) {
-    return false;
-  }
-  const nextPos = currentPos + delta;
-  return nextPos >= 0 && nextPos < directIds.length;
+  return getSubAgendaLiquidReorderSteps(state, parentTaskId, taskId, delta) !== null;
 }
 
 export interface TimelineDropSlotDescriptor {

@@ -7,7 +7,6 @@ import {
   formatLinkFileLoadStatus,
   backspaceAtCursor,
   buildAgendaExportFilename,
-  canReorderSubAgendaLiquidTask,
   clampCursor,
   cycleWorkflowPhase,
   DEFAULT_CORE_SETTINGS,
@@ -22,8 +21,10 @@ import {
   formatQuickAddStatus,
   fuzzySearchTasks,
   getLiquidReorderTargetIndex,
+  getSubAgendaLiquidReorderSteps,
   insertAtCursor,
   isExternalTask,
+  isPinnedDoneTask,
   matchesControlAction,
   moveCursorWordLeft,
   moveCursorWordRight,
@@ -531,9 +532,13 @@ export class TuiController {
       ...DEFAULT_CORE_SETTINGS,
       homeFolder: workspaceDir,
       timeZone: engine.timeZone,
+      locale: engine.locale,
     });
     if (options.settings?.timeZone !== undefined) {
       this.engine.setTimeZone(this.settings.timeZone);
+    }
+    if (options.settings?.locale !== undefined) {
+      this.engine.setLocale(this.settings.locale);
     }
     this.keybindings = this.settings.keybindings;
     this.nowFn = nowFn;
@@ -1840,7 +1845,7 @@ export class TuiController {
           }
           const targetPath = value.endsWith('.md') ? value : `${value}.md`;
           const now = this.getNow();
-          const slots = this.getTimeline();
+          const slots = this.getRawTimeline();
           const taskCount = slots.filter((s) => s.kind === 'task').length;
           const subParentId = this.getActiveSubAgendaParentId();
           const markdown = subParentId
@@ -2351,7 +2356,7 @@ export class TuiController {
       if (this.ui.arrangeMode && this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
         if (selected.anchored) {
           this.setStatus('Stones are anchored to due time (unanchor to move).');
-        } else if (selected.task.status === 'done' && Boolean(selected.task.completedAt)) {
+        } else if (isPinnedDoneTask(selected.task)) {
           this.setStatus('Completed task is pinned at completion time.');
         } else {
           await this.reorderLiquidRelative(selected.task.id, 1);
@@ -2367,7 +2372,7 @@ export class TuiController {
       if (this.ui.arrangeMode && this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
         if (selected.anchored) {
           this.setStatus('Stones are anchored to due time (unanchor to move).');
-        } else if (selected.task.status === 'done' && Boolean(selected.task.completedAt)) {
+        } else if (isPinnedDoneTask(selected.task)) {
           this.setStatus('Completed task is pinned at completion time.');
         } else {
           await this.reorderLiquidRelative(selected.task.id, -1);
@@ -2779,6 +2784,10 @@ export class TuiController {
         );
         return 'continue';
       }
+      if (isPinnedDoneTask(task)) {
+        this.setStatus('Completed task is pinned at completion time.');
+        return 'continue';
+      }
       const delta: 1 | -1 = this.matchesAction(key, 'task.reorderDown') ? 1 : -1;
       await this.reorderLiquidRelative(task.id, delta);
       return 'continue';
@@ -2863,13 +2872,14 @@ export class TuiController {
     const state: EngineState = this.engine.state;
     const subParentId = this.getActiveSubAgendaParentId();
     if (subParentId) {
-      if (!canReorderSubAgendaLiquidTask(state, subParentId, taskId, delta)) {
+      const steps = getSubAgendaLiquidReorderSteps(state, subParentId, taskId, delta);
+      if (steps === null) {
         this.setStatus(
           delta < 0 ? 'Already at top of sub-agenda.' : 'Already at bottom of sub-agenda.',
         );
         return;
       }
-      await this.engine.reorderSubtaskInParent(subParentId, taskId, delta);
+      await this.engine.reorderSubtaskInParent(subParentId, taskId, steps);
       this.followTaskInTimeline(taskId);
       this.setStatus(
         `Moved "${state.tasks[taskId]?.title ?? taskId}" ${delta > 0 ? 'down' : 'up'}.`,

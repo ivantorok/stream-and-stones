@@ -8,6 +8,7 @@ import {
   formatDuration,
   formatDurationBadge,
   isExternalTask,
+  isPinnedDoneTask,
   stepDurationDown,
   stepDurationUp,
   toTaskMap,
@@ -195,8 +196,9 @@ export function renderAgendaPhase(
     });
     bar.appendChild(backBtn);
     const trail = host.el('div', 'sns-sub-agenda-trail');
+    const tr = createTranslator(undefined, host.viewModel.timeOptions.locale);
     const rootCrumb = host.button(
-      'Agenda',
+      tr('phase.agenda'),
       'sns-breadcrumb-btn',
       'sub-agenda-root',
       () => {
@@ -236,7 +238,28 @@ export function renderAgendaPhase(
   if (snapshot.timeline.length === 0) {
     const emptyWrap = host.el('div', 'sns-empty-state');
     if (snapshot.activeSubAgendaParentId) {
-      emptyWrap.appendChild(host.el('div', 'sns-empty', 'No linked subtasks yet.'));
+      emptyWrap.appendChild(
+        host.el(
+          'div',
+          'sns-empty',
+          snapshot.hiddenDoneCount > 0
+            ? `All ${snapshot.hiddenDoneCount} completed subtask(s) hidden.`
+            : 'No linked subtasks yet.',
+        ),
+      );
+      if (snapshot.hiddenDoneCount > 0) {
+        emptyWrap.appendChild(
+          host.button(
+            `Show done (${snapshot.hiddenDoneCount})`,
+            'sns-ghost-btn is-accent',
+            'agenda-show-done',
+            () => {
+              host.viewModel.toggleHideDone();
+            },
+            { title: `Show completed subtasks (${k('agenda.toggleHideDone')})` },
+          ),
+        );
+      }
       emptyWrap.appendChild(
         host.button(
           'Add subtask',
@@ -609,7 +632,7 @@ export function renderTaskCard(
   const isArrangeMode = Boolean(reorder.arrangeMode);
   const isMarked = Boolean(reorder.isMarked);
   const showMarkToggle = isArrangeMode || Boolean(reorder.hasAnyMarked);
-  const isDragLocked = slot.anchored || (isDone && Boolean(slot.task.completedAt));
+  const isDragLocked = slot.anchored || isPinnedDoneTask(slot.task);
   const isEditing =
     !host.laterDrawerOpen &&
     (host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id);
@@ -1002,7 +1025,8 @@ export function renderTaskCard(
       'data-ignore-swipe': 'true',
     });
     titleBtn.type = 'button';
-    titleBtn.title = `Open ${slot.task.id}.md (${k('task.openEdit', 2)})`;
+    const fileDisplay = slot.task.externalPath ?? `${slot.task.id}.md`;
+    titleBtn.title = `Open ${fileDisplay} (${k('task.openEdit', 2)})`;
     titleBtn.addEventListener('click', (ev: DomEvent) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1673,6 +1697,7 @@ export function renderTaskCard(
             }
           });
         } else {
+          host.selectedSlotKey = `task:${slot.task.id}`;
           host.runAsync(async () => {
             const moved = await host.viewModel.reorderLiquidToSlot(
               slot.task.id,

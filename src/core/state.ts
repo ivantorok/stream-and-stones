@@ -727,10 +727,10 @@ export class CoreStateMachine {
     const next = cloneState(this.current);
     const reopen = options?.reopen ?? true;
     if (reopen && existing.status === 'done') {
-      next.tasks[taskId] = {
-        ...cloneTaskNode(existing),
-        status: 'todo',
-      };
+      const reopened = cloneTaskNode(existing);
+      reopened.status = 'todo';
+      delete reopened.completedAt;
+      next.tasks[taskId] = reopened;
       syncReferencingBodyCheckboxes(next.tasks, taskId);
     }
 
@@ -935,10 +935,10 @@ export class CoreStateMachine {
 
     const next = cloneState(this.current);
     if (reopen && child.status === 'done') {
-      next.tasks[childTaskId] = {
-        ...cloneTaskNode(child),
-        status: 'todo',
-      };
+      const reopened = cloneTaskNode(child);
+      reopened.status = 'todo';
+      delete reopened.completedAt;
+      next.tasks[childTaskId] = reopened;
       syncReferencingBodyCheckboxes(next.tasks, childTaskId);
     }
 
@@ -2005,7 +2005,12 @@ export class CoreStateMachine {
     }
     const target = this.current.tasks[taskId];
     const totalSteps = Math.abs(Math.trunc(delta));
-    if (!target || target.anchored || totalSteps === 0) {
+    if (
+      !target ||
+      target.anchored ||
+      (target.status === 'done' && Boolean(target.completedAt)) ||
+      totalSteps === 0
+    ) {
       return this.current;
     }
 

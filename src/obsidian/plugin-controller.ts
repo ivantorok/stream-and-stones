@@ -462,7 +462,8 @@ export class StreamAndStonesPluginController {
         ? joinVaultPath(this._settings.exportFolder, defaultFilename)
         : defaultFilename;
     const targetPath = vaultPath?.trim() || defaultPath;
-    const count = snapshot.timeline.filter((s) => s.kind === 'task').length;
+    const count =
+      snapshot.timeline.filter((s) => s.kind === 'task').length + snapshot.hiddenDoneCount;
     const markdown = this.viewModel.exportAgendaMarkdown(title);
     const writtenPath = await this.repository.writeMarkdownFile(targetPath, markdown);
     const translate = createTranslator(undefined, this._engine?.timeOptions.locale);

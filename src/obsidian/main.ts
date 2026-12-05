@@ -12,6 +12,7 @@ import {
 } from 'obsidian';
 import {
   buildVaultPathIndex,
+  createTranslator,
   DEFAULT_KEYBINDINGS,
   formatKeybindingList,
   formatLinkFileLoadStatus,
@@ -875,7 +876,8 @@ export default class StreamAndStonesPlugin extends Plugin {
       name: 'Export Agenda to standalone Markdown file',
       callback: async () => {
         const { path, count } = await this.controller.exportAgendaToFile();
-        new Notice(`Exported Agenda (${count} task(s)) to ${path}`);
+        const tr = createTranslator(undefined, this.controller.settings.locale);
+        new Notice(tr('status.exportedAgenda', { count, path }));
       },
     });
 
@@ -1227,13 +1229,15 @@ export default class StreamAndStonesPlugin extends Plugin {
   }
 
   private async loadFileAndNotify(file: TFile, targetPhase: 'triage' | 'agenda'): Promise<void> {
-    const phaseLabel = targetPhase === 'triage' ? 'Triage' : 'Agenda';
+    const tr = createTranslator(undefined, this.controller.settings.locale);
+    const phaseLabel = targetPhase === 'triage' ? tr('phase.triage') : tr('phase.agenda');
     try {
       const result = await this.controller.loadInputFile(file.path, targetPhase);
       await this.activateView();
       const status = formatLinkFileLoadStatus(result, {
         source: result.sourceTitle ?? file.name,
         phase: phaseLabel,
+        translate: tr,
       });
       new Notice(status.message, status.level === 'warning' ? 8000 : undefined);
     } catch (err) {

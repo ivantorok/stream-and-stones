@@ -3060,39 +3060,56 @@ ${block}`;
     }
     return translate("status.appendedTriage", { title });
   }
+  function isPinnedDoneTask(task) {
+    return Boolean(task) && task.status === "done" && Boolean(task.completedAt) && !Number.isNaN(new Date(task.completedAt).getTime());
+  }
   function getLiquidReorderTargetIndex(state, taskId, delta) {
     const target = state.tasks[taskId];
-    if (!target || target.anchored) {
+    if (!target || target.anchored || isPinnedDoneTask(target)) {
       return null;
     }
     const currentIdx = state.nowOrder.indexOf(taskId);
     if (currentIdx === -1) {
       return null;
     }
-    const targetIdx = currentIdx + delta;
-    if (targetIdx < 0 || targetIdx >= state.nowOrder.length) {
-      return null;
+    let targetIdx = currentIdx + delta;
+    while (targetIdx >= 0 && targetIdx < state.nowOrder.length) {
+      const neighbor = state.tasks[state.nowOrder[targetIdx]];
+      if (!isPinnedDoneTask(neighbor)) {
+        return targetIdx;
+      }
+      targetIdx += delta;
     }
-    return targetIdx;
+    return null;
   }
   function canReorderLiquidTask(state, taskId, delta) {
     return getLiquidReorderTargetIndex(state, taskId, delta) !== null;
   }
-  function canReorderSubAgendaLiquidTask(state, parentTaskId, taskId, delta) {
+  function getSubAgendaLiquidReorderSteps(state, parentTaskId, taskId, delta) {
     const parent = state.tasks[parentTaskId];
     const target = state.tasks[taskId];
-    if (!parent || !target || target.anchored) {
-      return false;
+    if (!parent || !target || target.anchored || isPinnedDoneTask(target)) {
+      return null;
     }
     const directIds = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
       includeDone: true
     });
     const currentPos = directIds.indexOf(taskId);
     if (currentPos === -1) {
-      return false;
+      return null;
     }
-    const nextPos = currentPos + delta;
-    return nextPos >= 0 && nextPos < directIds.length;
+    let nextPos = currentPos + delta;
+    while (nextPos >= 0 && nextPos < directIds.length) {
+      const neighbor = state.tasks[directIds[nextPos]];
+      if (!isPinnedDoneTask(neighbor)) {
+        return nextPos - currentPos;
+      }
+      nextPos += delta;
+    }
+    return null;
+  }
+  function canReorderSubAgendaLiquidTask(state, parentTaskId, taskId, delta) {
+    return getSubAgendaLiquidReorderSteps(state, parentTaskId, taskId, delta) !== null;
   }
   function computeLiquidDropTargetIndex(timelineSlots, nowOrder, draggedTaskId, dropBeforeSlotIndex) {
     const currentIdx = nowOrder.indexOf(draggedTaskId);
@@ -4518,10 +4535,10 @@ ${block}`;
       const next = cloneState(this.current);
       const reopen = options?.reopen ?? true;
       if (reopen && existing.status === "done") {
-        next.tasks[taskId] = {
-          ...cloneTaskNode(existing),
-          status: "todo"
-        };
+        const reopened = cloneTaskNode(existing);
+        reopened.status = "todo";
+        delete reopened.completedAt;
+        next.tasks[taskId] = reopened;
         syncReferencingBodyCheckboxes(next.tasks, taskId);
       }
       const prevNowIdx = this.current.nowOrder.indexOf(taskId);
@@ -4684,10 +4701,10 @@ ${block}`;
       }
       const next = cloneState(this.current);
       if (reopen && child.status === "done") {
-        next.tasks[childTaskId] = {
-          ...cloneTaskNode(child),
-          status: "todo"
-        };
+        const reopened = cloneTaskNode(child);
+        reopened.status = "todo";
+        delete reopened.completedAt;
+        next.tasks[childTaskId] = reopened;
         syncReferencingBodyCheckboxes(next.tasks, childTaskId);
       }
       if (alreadyLinked) {
@@ -5604,7 +5621,7 @@ ${block}`;
       }
       const target = this.current.tasks[taskId];
       const totalSteps = Math.abs(Math.trunc(delta));
-      if (!target || target.anchored || totalSteps === 0) {
+      if (!target || target.anchored || target.status === "done" && Boolean(target.completedAt) || totalSteps === 0) {
         return this.current;
       }
       const stepDir = delta < 0 ? -1 : 1;
@@ -8351,16 +8368,21 @@ ${block}`;
         );
         return;
       }
+      if (isPinnedDoneTask(target)) {
+        this.setTransientStatus("Completed task is pinned at completion time.");
+        return;
+      }
       const subParentId = this.activeSubAgendaParentId;
       if (subParentId) {
-        if (!canReorderSubAgendaLiquidTask(state, subParentId, taskId, delta)) {
+        const steps = getSubAgendaLiquidReorderSteps(state, subParentId, taskId, delta);
+        if (steps === null) {
           this.setTransientStatus(
             delta < 0 ? "Already at top of sub-agenda." : "Already at bottom of sub-agenda."
           );
           return;
         }
         let emitted2 = false;
-        await this.engine.reorderSubtaskInParent(subParentId, taskId, delta, () => {
+        await this.engine.reorderSubtaskInParent(subParentId, taskId, steps, () => {
           emitted2 = true;
           this.setStatus(`Moved "${target.title}" ${delta > 0 ? "down" : "up"}.`);
           this.emit();
@@ -8776,7 +8798,7 @@ ${block}`;
     async reorderLiquidToSlot(taskId, dropBeforeSlotIndex) {
       const state = this.engine.state;
       const target = state.tasks[taskId];
-      if (!target || target.anchored || target.status === "done" && Boolean(target.completedAt)) {
+      if (!target || target.anchored || isPinnedDoneTask(target)) {
         return false;
       }
       const snap = this.getSnapshot();
@@ -10358,8 +10380,9 @@ ${block}`;
       });
       bar.appendChild(backBtn);
       const trail = host.el("div", "sns-sub-agenda-trail");
+      const tr = createTranslator(void 0, host.viewModel.timeOptions.locale);
       const rootCrumb = host.button(
-        "Agenda",
+        tr("phase.agenda"),
         "sns-breadcrumb-btn",
         "sub-agenda-root",
         () => {
@@ -10398,7 +10421,26 @@ ${block}`;
     if (snapshot.timeline.length === 0) {
       const emptyWrap = host.el("div", "sns-empty-state");
       if (snapshot.activeSubAgendaParentId) {
-        emptyWrap.appendChild(host.el("div", "sns-empty", "No linked subtasks yet."));
+        emptyWrap.appendChild(
+          host.el(
+            "div",
+            "sns-empty",
+            snapshot.hiddenDoneCount > 0 ? `All ${snapshot.hiddenDoneCount} completed subtask(s) hidden.` : "No linked subtasks yet."
+          )
+        );
+        if (snapshot.hiddenDoneCount > 0) {
+          emptyWrap.appendChild(
+            host.button(
+              `Show done (${snapshot.hiddenDoneCount})`,
+              "sns-ghost-btn is-accent",
+              "agenda-show-done",
+              () => {
+                host.viewModel.toggleHideDone();
+              },
+              { title: `Show completed subtasks (${k("agenda.toggleHideDone")})` }
+            )
+          );
+        }
         emptyWrap.appendChild(
           host.button(
             "Add subtask",
@@ -10724,7 +10766,7 @@ ${block}`;
     const isArrangeMode = Boolean(reorder.arrangeMode);
     const isMarked = Boolean(reorder.isMarked);
     const showMarkToggle = isArrangeMode || Boolean(reorder.hasAnyMarked);
-    const isDragLocked = slot.anchored || isDone && Boolean(slot.task.completedAt);
+    const isDragLocked = slot.anchored || isPinnedDoneTask(slot.task);
     const isEditing = !host.laterDrawerOpen && (host.anchoringTaskId === slot.task.id || host.renamingTaskId === slot.task.id);
     const isSearchMatch = host.searchQuery.length > 0 && slot.task.title.toLowerCase().includes(host.searchQuery.toLowerCase());
     const classes = [
@@ -11065,7 +11107,8 @@ ${block}`;
         "data-ignore-swipe": "true"
       });
       titleBtn.type = "button";
-      titleBtn.title = `Open ${slot.task.id}.md (${k("task.openEdit", 2)})`;
+      const fileDisplay = slot.task.externalPath ?? `${slot.task.id}.md`;
+      titleBtn.title = `Open ${fileDisplay} (${k("task.openEdit", 2)})`;
       titleBtn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -11669,6 +11712,7 @@ ${block}`;
               }
             });
           } else {
+            host.selectedSlotKey = `task:${slot.task.id}`;
             host.runAsync(async () => {
               const moved = await host.viewModel.reorderLiquidToSlot(
                 slot.task.id,
@@ -12125,6 +12169,8 @@ ${block}`;
     let matches = [];
     let itemEls = [];
     let selectedIdx = 0;
+    let cachedVaultIndex;
+    let vaultIndexLoaded = false;
     const updateSelection = (newIdx) => {
       const total = 1 + matches.length;
       selectedIdx = Math.max(0, Math.min(total - 1, newIdx));
@@ -12157,7 +12203,11 @@ ${block}`;
         match: m,
         score: m.score
       }));
-      const vaultIndex = host.getExternalVaultIndex?.();
+      if (!vaultIndexLoaded) {
+        vaultIndexLoaded = true;
+        cachedVaultIndex = host.getExternalVaultIndex?.();
+      }
+      const vaultIndex = cachedVaultIndex;
       if (vaultIndex && vaultIndex.length > 0) {
         const existingExtPaths = /* @__PURE__ */ new Set();
         for (const t2 of allTasks) {
@@ -14607,8 +14657,8 @@ ${block}`;
         },
         {
           id: "toggle-hide-done",
-          label: this.viewModel.getSnapshot().hideDone ? "Show done tasks" : "Hide done tasks",
-          icon: this.viewModel.getSnapshot().hideDone ? "eye" : "eye-off",
+          label: liveSnap.hideDone ? "Show done tasks" : "Hide done tasks",
+          icon: liveSnap.hideDone ? "eye" : "eye-off",
           action: () => {
             this.clearInlineEditors();
             this.pendingFocusTarget = "root";
@@ -14617,7 +14667,7 @@ ${block}`;
         },
         {
           id: "toggle-arrange-mode",
-          label: this.viewModel.getSnapshot().arrangeMode ? "Exit Arrange mode" : "Arrange mode (drag & drop)",
+          label: liveSnap.arrangeMode ? "Exit Arrange mode" : "Arrange mode (drag & drop)",
           icon: "grip-vertical",
           action: () => {
             this.clearInlineEditors();
@@ -15630,7 +15680,7 @@ ${block}`;
       });
       const demoRendererOptions = {
         onOpenTask: (taskId) => {
-          selectedFilePath = repo.getTaskPath(taskId);
+          selectedFilePath = engine.state.tasks[taskId]?.externalPath ?? repo.getTaskPath(taskId);
           renderVaultInspector(true);
         },
         onOpenFile: (vaultPath) => {
@@ -15647,7 +15697,7 @@ ${block}`;
           const snapshot = viewModel.getSnapshot();
           const subTitle = snapshot.subAgendaTrail.length > 0 ? snapshot.subAgendaTrail[snapshot.subAgendaTrail.length - 1].title : null;
           const filename = buildAgendaExportFilename(viewModel.getNow(), subTitle, viewModel.timeOptions);
-          const count = snapshot.timeline.filter((s) => s.kind === "task").length;
+          const count = snapshot.timeline.filter((s) => s.kind === "task").length + snapshot.hiddenDoneCount;
           const writtenPath = await repo.writeMarkdownFile(filename, viewModel.exportAgendaMarkdown());
           selectedFilePath = writtenPath;
           const tr = createTranslator(void 0, viewModel.timeOptions.locale);

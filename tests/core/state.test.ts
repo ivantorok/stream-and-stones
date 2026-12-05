@@ -587,4 +587,35 @@ describe('CoreStateMachine — 3-phase workflow, Undo/Redo & Ghost materializati
     expect(ghostTask.id).toBe('2026-11-22-0600-same-id-4');
     expect(Object.keys(machine.state.tasks)).toHaveLength(4);
   });
+
+  it('clears completedAt when reopening completed tasks via readdExistingTask and addExistingSubtaskToParent', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({ idGenerator: () => `readd-done-${++seq}` });
+    const a = machine.captureThought('Alpha', at(9, 0));
+    const b = machine.captureThought('Beta', at(9, 1));
+    const parent = machine.captureThought('Parent', at(9, 2));
+    machine.finishDump();
+    machine.acceptAllTriage();
+
+    const completedTime = at(10, 15);
+    machine.setStatus(a.id, 'done', completedTime);
+    machine.setStatus(b.id, 'done', completedTime);
+    expect(machine.state.tasks[a.id]?.completedAt).toBe(completedTime.toISOString());
+    expect(machine.state.tasks[b.id]?.completedAt).toBe(completedTime.toISOString());
+
+    // 1. Re-adding with reopen: false preserves done status & completedAt
+    machine.readdExistingTask(a.id, { target: 'now-after' }, { reopen: false });
+    expect(machine.state.tasks[a.id]?.status).toBe('done');
+    expect(machine.state.tasks[a.id]?.completedAt).toBe(completedTime.toISOString());
+
+    // 2. Re-adding with default reopen: true clears completedAt cleanly
+    machine.readdExistingTask(a.id, { target: 'now-after' });
+    expect(machine.state.tasks[a.id]?.status).toBe('todo');
+    expect(machine.state.tasks[a.id]?.completedAt).toBeUndefined();
+
+    // 3. Linking a completed task into a sub-agenda with default reopen: true clears completedAt cleanly
+    machine.addExistingSubtaskToParent(parent.id, b.id);
+    expect(machine.state.tasks[b.id]?.status).toBe('todo');
+    expect(machine.state.tasks[b.id]?.completedAt).toBeUndefined();
+  });
 });

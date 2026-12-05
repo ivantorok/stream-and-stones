@@ -1084,8 +1084,8 @@ export class StreamAndStonesViewRenderer {
       },
       {
         id: 'toggle-hide-done',
-        label: this.viewModel.getSnapshot().hideDone ? 'Show done tasks' : 'Hide done tasks',
-        icon: this.viewModel.getSnapshot().hideDone ? 'eye' : 'eye-off',
+        label: liveSnap.hideDone ? 'Show done tasks' : 'Hide done tasks',
+        icon: liveSnap.hideDone ? 'eye' : 'eye-off',
         action: () => {
           this.clearInlineEditors();
           this.pendingFocusTarget = 'root';
@@ -1094,7 +1094,7 @@ export class StreamAndStonesViewRenderer {
       },
       {
         id: 'toggle-arrange-mode',
-        label: this.viewModel.getSnapshot().arrangeMode ? 'Exit Arrange mode' : 'Arrange mode (drag & drop)',
+        label: liveSnap.arrangeMode ? 'Exit Arrange mode' : 'Arrange mode (drag & drop)',
         icon: 'grip-vertical',
         action: () => {
           this.clearInlineEditors();

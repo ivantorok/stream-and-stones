@@ -18,7 +18,9 @@ import {
   formatDurationBadge,
   formatQuickAddStatus,
   getLiquidReorderTargetIndex,
+  getSubAgendaLiquidReorderSteps,
   insertAtCursor,
+  isPinnedDoneTask,
   moveCursorWordLeft,
   moveCursorWordRight,
   resolveContextualQuickAdd,
@@ -165,6 +167,62 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
 
     expect(formatDurationBadge(30, 30, 0)).toBe('30m');
     expect(formatDurationBadge(20, 50, 2)).toBe('50m (20m + 2)');
+  });
+
+  it('refuses reordering pinned done tasks and skips pinned done neighbors in root Agenda and Sub-Agenda', () => {
+    let seq = 0;
+    const machine = new CoreStateMachine({ idGenerator: () => `pin-${++seq}` });
+    const doneTop = machine.captureThought('Done Top');
+    const liq1 = machine.captureThought('Liquid 1');
+    const doneMid = machine.captureThought('Done Mid');
+    const liq2 = machine.captureThought('Liquid 2');
+    machine.finishDump();
+    machine.acceptAllTriage();
+
+    const completedAt = new Date(2026, 10, 19, 9, 15, 0, 0);
+    machine.setStatus(doneTop.id, 'done', completedAt);
+    machine.setStatus(doneMid.id, 'done', completedAt);
+
+    expect(isPinnedDoneTask(machine.state.tasks[doneTop.id])).toBe(true);
+    expect(isPinnedDoneTask(machine.state.tasks[liq1.id])).toBe(false);
+    expect(isPinnedDoneTask({ status: 'done' })).toBe(false);
+
+    // Pinned done tasks cannot be reordered themselves
+    expect(canReorderLiquidTask(machine.state, doneTop.id, 1)).toBe(false);
+    expect(canReorderLiquidTask(machine.state, doneMid.id, -1)).toBe(false);
+
+    // liq1 has only pinned doneTop above it -> cannot move up; moving down skips doneMid straight to liq2 (index 3)
+    expect(canReorderLiquidTask(machine.state, liq1.id, -1)).toBe(false);
+    expect(getLiquidReorderTargetIndex(machine.state, liq1.id, 1)).toBe(3);
+
+    // liq2 moving up skips doneMid straight to liq1 (index 1)
+    expect(getLiquidReorderTargetIndex(machine.state, liq2.id, -1)).toBe(1);
+    expect(canReorderLiquidTask(machine.state, liq2.id, 1)).toBe(false);
+
+    // Sub-agenda parity: liquid subtasks skip pinned done subtasks in 1 atomic step
+    const parent = machine.captureThought('Parent');
+    const subDoneTop = machine.addSubtaskToParent(parent.id, 'Sub Done Top');
+    const subA = machine.addSubtaskToParent(parent.id, 'Sub A');
+    const subDoneMid = machine.addSubtaskToParent(parent.id, 'Sub Done Mid');
+    const subB = machine.addSubtaskToParent(parent.id, 'Sub B');
+    machine.setStatus(subDoneTop.id, 'done', completedAt);
+    machine.setStatus(subDoneMid.id, 'done', completedAt);
+
+    expect(canReorderSubAgendaLiquidTask(machine.state, parent.id, subDoneMid.id, 1)).toBe(false);
+    expect(canReorderSubAgendaLiquidTask(machine.state, parent.id, subA.id, -1)).toBe(false);
+    expect(getSubAgendaLiquidReorderSteps(machine.state, parent.id, subA.id, 1)).toBe(2);
+    expect(getSubAgendaLiquidReorderSteps(machine.state, parent.id, subB.id, -1)).toBe(-2);
+
+    const beforeSubOrder = machine.getSubAgendaTimeline(parent.id, new Date(2026, 10, 19, 10, 0, 0, 0))
+      .filter((s) => s.kind === 'task' && s.task.status === 'todo')
+      .map((s) => (s.kind === 'task' ? s.task.id : ''));
+    expect(beforeSubOrder).toEqual([subA.id, subB.id]);
+
+    machine.reorderSubtaskInParent(parent.id, subA.id, 2);
+    const afterSubOrder = machine.getSubAgendaTimeline(parent.id, new Date(2026, 10, 19, 10, 0, 0, 0))
+      .filter((s) => s.kind === 'task' && s.task.status === 'todo')
+      .map((s) => (s.kind === 'task' ? s.task.id : ''));
+    expect(afterSubOrder).toEqual([subB.id, subA.id]);
   });
 
   it('supports mid-line text cursor editing and width-bounded horizontal windowing', () => {

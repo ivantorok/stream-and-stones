@@ -275,7 +275,7 @@ async function bootstrap(): Promise<void> {
 
     const demoRendererOptions = {
       onOpenTask: (taskId: string) => {
-        selectedFilePath = repo.getTaskPath(taskId);
+        selectedFilePath = engine.state.tasks[taskId]?.externalPath ?? repo.getTaskPath(taskId);
         renderVaultInspector(true);
       },
       onOpenFile: (vaultPath: string) => {
@@ -296,7 +296,8 @@ async function bootstrap(): Promise<void> {
             ? snapshot.subAgendaTrail[snapshot.subAgendaTrail.length - 1]!.title
             : null;
         const filename = buildAgendaExportFilename(viewModel.getNow(), subTitle, viewModel.timeOptions);
-        const count = snapshot.timeline.filter((s) => s.kind === 'task').length;
+        const count =
+          snapshot.timeline.filter((s) => s.kind === 'task').length + snapshot.hiddenDoneCount;
         const writtenPath = await repo.writeMarkdownFile(filename, viewModel.exportAgendaMarkdown());
         selectedFilePath = writtenPath;
         const tr = createTranslator(undefined, viewModel.timeOptions.locale);

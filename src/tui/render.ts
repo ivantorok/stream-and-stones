@@ -8,6 +8,7 @@ import {
   formatDurationBadge,
   formatKeySpecCompact,
   fuzzySearchTasks,
+  getDirectLinkedTaskIds,
   sliceVisibleInputWindow,
   stringDisplayWidth,
   toTaskMap,
@@ -514,8 +515,9 @@ function renderTaskInspector(
   const doneInfo =
     task.status === 'done' ? ` · Done (0m in Agenda; saved ${formatDuration(savedRollup)})` : '';
 
+  const fileLabel = task.externalPath ? `${task.externalPath} (read-only)` : `${task.id}.md`;
   lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(`Inspector — ${task.title}`, cols)}${ANSI.reset}`);
-  lines.push(`${ANSI.gray}${truncate(`File: ${task.id}.md`, cols)}${ANSI.reset}`);
+  lines.push(`${ANSI.gray}${truncate(`File: ${fileLabel}`, cols)}${ANSI.reset}`);
   lines.push(
     `${ANSI.gray}${truncate(`Duration: own ${formatDuration(task.duration)} + ${formatDuration(childSum)} children = ${formatDuration(savedRollup)} rollup${stoneInfo}${doneInfo}`, cols)}${ANSI.reset}`,
   );
@@ -674,6 +676,7 @@ function renderAgendaPhase(
   timeOptions?: TimeFormatOptions,
 ): string[] {
   const k = (action: ControlActionId): string => formatActionKeyLabel(keybindings, action, 1);
+  const tr = createTranslator(undefined, timeOptions?.locale);
   const backKey = k('subAgenda.back');
   const markedSet = new Set(ui.selectedTaskIds);
   const lines: string[] = [];
@@ -685,7 +688,7 @@ function renderAgendaPhase(
       .join(' › ');
     const backHint = `(${backKey}: back)`;
     lines.push(
-      `${ANSI.cyan}${ANSI.bold}${truncate(`Agenda › ${trail}${markedBadge}`, Math.max(10, cols - backHint.length - 3))}${ANSI.reset}  ${ANSI.gray}${backHint}${ANSI.reset}`,
+      `${ANSI.cyan}${ANSI.bold}${truncate(`${tr('phase.agenda')} › ${trail}${markedBadge}`, Math.max(10, cols - backHint.length - 3))}${ANSI.reset}  ${ANSI.gray}${backHint}${ANSI.reset}`,
     );
   } else if (ui.selectedTaskIds.length > 0) {
     const hint = `${ui.selectedTaskIds.length} marked · ${k('task.group')}: group · Esc: clear`;
@@ -695,9 +698,21 @@ function renderAgendaPhase(
   }
 
   if (slots.length === 0) {
+    let subHasHiddenDone = false;
+    if (ui.subAgendaStack.length > 0 && ui.hideDone) {
+      const parentId = ui.subAgendaStack[ui.subAgendaStack.length - 1]!;
+      const parent = state.tasks[parentId];
+      if (parent) {
+        subHasHiddenDone = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+          includeDone: true,
+        }).some((id) => state.tasks[id]?.status === 'done');
+      }
+    }
     const emptyMsg =
       ui.subAgendaStack.length > 0
-        ? `No linked subtasks yet. [${k('task.quickAdd')}] Add subtask · [${backKey}] Back to parent`
+        ? subHasHiddenDone
+          ? `No active subtasks (completed subtasks hidden). [${k('agenda.toggleHideDone')}] Show done · [${k('task.quickAdd')}] Add subtask · [${backKey}] Back`
+          : `No linked subtasks yet. [${k('task.quickAdd')}] Add subtask · [${backKey}] Back to parent`
         : ui.hideDone
           ? `No active tasks (completed tasks hidden). [${k('agenda.toggleHideDone')}] Show done · [${k('task.quickAdd')}] Append`
           : `Stream is clear. [${k('phase.dump')}] Dump · [${k('task.quickAdd')}] Append · [${k('agenda.loadFile')}] Load .md · [${k('drawer.later')}] Later`;
@@ -813,12 +828,14 @@ function renderLaterDrawer(
   ui: TuiUiState,
   cols: number,
   bodyBudget: number,
+  timeOptions?: TimeFormatOptions,
 ): string[] {
   const laterIds = getActiveLaterTaskIds(state);
+  const laterLabel = createTranslator(undefined, timeOptions?.locale)('phase.later');
   const lines: string[] =
     bodyBudget < 3 || (ui.showInspector && bodyBudget < 10)
-      ? [`${ANSI.bold}${ANSI.magenta}Later (${laterIds.length})${ANSI.reset}`]
-      : [`${ANSI.bold}${ANSI.magenta}Later (${laterIds.length})${ANSI.reset}`, ''];
+      ? [`${ANSI.bold}${ANSI.magenta}${laterLabel} (${laterIds.length})${ANSI.reset}`]
+      : [`${ANSI.bold}${ANSI.magenta}${laterLabel} (${laterIds.length})${ANSI.reset}`, ''];
 
   if (laterIds.length === 0) {
     lines.push(`${ANSI.gray}Nothing deferred.${ANSI.reset}`);
@@ -1698,7 +1715,7 @@ export function renderTui(
   } else if (ui.inputMode.kind === 'group-tasks') {
     body = renderGroupTasksOverlay(state, ui.inputMode, cols, bodyBudget);
   } else if (ui.showLater) {
-    body = renderLaterDrawer(state, ui, cols, bodyBudget);
+    body = renderLaterDrawer(state, ui, cols, bodyBudget, timeOptions);
   } else if (state.phase === 'dump') {
     body = renderDumpPhase(state, ui, cols, bodyBudget, keybindings);
   } else if (state.phase === 'triage') {

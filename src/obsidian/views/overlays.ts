@@ -12,6 +12,7 @@ import {
   type FuzzyTaskMatch,
   type GroupParentCandidate,
   type TaskNode,
+  type VaultPathIndexEntry,
   type VaultPathSearchMatch,
 } from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
@@ -219,6 +220,8 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
   let matches: QuickAddCandidate[] = [];
   let itemEls: DomElement[] = [];
   let selectedIdx = 0; // 0 = Create new, 1..k = matches
+  let cachedVaultIndex: readonly VaultPathIndexEntry[] | undefined;
+  let vaultIndexLoaded = false;
 
   const updateSelection = (newIdx: number): void => {
     const total = 1 + matches.length;
@@ -255,7 +258,11 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
       score: m.score,
     }));
 
-    const vaultIndex = host.getExternalVaultIndex?.();
+    if (!vaultIndexLoaded) {
+      vaultIndexLoaded = true;
+      cachedVaultIndex = host.getExternalVaultIndex?.();
+    }
+    const vaultIndex = cachedVaultIndex;
     if (vaultIndex && vaultIndex.length > 0) {
       const existingExtPaths = new Set<string>();
       for (const t of allTasks) {

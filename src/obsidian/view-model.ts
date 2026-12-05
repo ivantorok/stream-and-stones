@@ -1,5 +1,4 @@
 import {
-  canReorderSubAgendaLiquidTask,
   computeLiquidDropTargetIndex,
   computeSubAgendaLiquidDropSteps,
   createTranslator,
@@ -10,7 +9,9 @@ import {
   formatQuickAddStatus,
   getDirectLinkedTaskIds,
   getLiquidReorderTargetIndex,
+  getSubAgendaLiquidReorderSteps,
   isExternalTask,
+  isPinnedDoneTask,
   parseDueInput,
   parseTimestampInTimeZone,
   type ElevateTasksResult,
@@ -884,16 +885,21 @@ export class ObsidianViewModel {
       );
       return;
     }
+    if (isPinnedDoneTask(target)) {
+      this.setTransientStatus('Completed task is pinned at completion time.');
+      return;
+    }
     const subParentId = this.activeSubAgendaParentId;
     if (subParentId) {
-      if (!canReorderSubAgendaLiquidTask(state, subParentId, taskId, delta)) {
+      const steps = getSubAgendaLiquidReorderSteps(state, subParentId, taskId, delta);
+      if (steps === null) {
         this.setTransientStatus(
           delta < 0 ? 'Already at top of sub-agenda.' : 'Already at bottom of sub-agenda.',
         );
         return;
       }
       let emitted = false;
-      await this.engine.reorderSubtaskInParent(subParentId, taskId, delta, () => {
+      await this.engine.reorderSubtaskInParent(subParentId, taskId, steps, () => {
         emitted = true;
         this.setStatus(`Moved "${target.title}" ${delta > 0 ? 'down' : 'up'}.`);
         this.emit();
@@ -1379,7 +1385,7 @@ export class ObsidianViewModel {
   async reorderLiquidToSlot(taskId: string, dropBeforeSlotIndex: number): Promise<boolean> {
     const state = this.engine.state;
     const target = state.tasks[taskId];
-    if (!target || target.anchored || (target.status === 'done' && Boolean(target.completedAt))) {
+    if (!target || target.anchored || isPinnedDoneTask(target)) {
       return false;
     }
     const snap = this.getSnapshot();

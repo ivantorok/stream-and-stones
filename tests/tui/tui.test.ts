@@ -2661,4 +2661,116 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await press(controller, { sequence: 'x' });
     expect(engine.state.tasks[tLater.id]?.completedAt).toBe(fixedClock.toISOString());
   });
+
+  it('inherits and syncs locale, counts hidden done tasks on export, handles hideDone sub-agendas, skips pinned done on J/K, and shows externalPath in inspector', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, { locale: 'hu' });
+    const now = at(10, 0);
+
+    // 1. TuiController inherits engine.locale when settings.locale is omitted, and pushes explicit locale to engine
+    const inherited = new TuiController(engine, tempDir, () => now);
+    expect(inherited.settings.locale).toBe('hu');
+    const explicitDe = new TuiController(engine, tempDir, () => now, { settings: { locale: 'de' } });
+    expect(explicitDe.settings.locale).toBe('de');
+    expect(engine.locale).toBe('de');
+    engine.setLocale('hu');
+
+    const controller = new TuiController(engine, tempDir, () => now, { settings: { locale: 'hu' } });
+    const t1 = await engine.captureThought('First Active', at(9, 0));
+    const tDone = await engine.captureThought('Completed Mid', at(9, 1));
+    const t2 = await engine.captureThought('Second Active', at(9, 2));
+    const tLater = await engine.captureThought('Deferred Item', at(9, 3));
+    await engine.finishDump();
+    await engine.triageNext('now');
+    await engine.triageNext('now');
+    await engine.triageNext('now');
+    await engine.triageNext('later');
+    await engine.setStatus(tDone.id, 'done', undefined, at(9, 15));
+
+    // 2. Localized Later drawer heading in Hungarian
+    await press(controller, { sequence: 'L' });
+    const laterFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 24 },
+        controller.settings.keybindings,
+        controller.timeOptions,
+      ),
+    );
+    expect(laterFrame).toContain('Később (1)');
+    await press(controller, { name: 'escape' });
+
+    // 3. Pressing J on pinned completed task reports pinned status without mutating nowOrder
+    controller.ui.selectedIndex = 0; // tDone is pinned at 09:15 (slot 0)
+    const orderBeforePinned = [...engine.state.nowOrder];
+    await press(controller, { sequence: 'J' });
+    expect(controller.ui.statusMessage).toBe('Completed task is pinned at completion time.');
+    expect(engine.state.nowOrder).toEqual(orderBeforePinned);
+
+    // 4. Pressing J on First Active skips intervening pinned tDone in 1 step -> Second Active moves ahead of First Active
+    controller.ui.selectedIndex = 1; // t1
+    await press(controller, { sequence: 'J' });
+    const todoIdsAfterMove = controller
+      .getTimeline()
+      .filter((s) => s.kind === 'task' && s.task.status === 'todo')
+      .map((s) => (s.kind === 'task' ? s.task.id : ''));
+    expect(todoIdsAfterMove).toEqual([t2.id, t1.id]);
+
+    // 5. Export Agenda while hideDone (H) is active still reports all 3 exported tasks (2 todo + 1 done)
+    await press(controller, { sequence: 'H' });
+    expect(controller.ui.hideDone).toBe(true);
+    await press(controller, { sequence: 'E' });
+    await press(controller, { name: 'return' });
+    expect(controller.ui.statusMessage).toContain('3 feladat');
+
+    // 6. Sub-agenda with only completed subtasks + hideDone shows hidden-subtasks message & localized breadcrumb
+    const subDone = await engine.addSubtaskToParent(t1.id, 'Finished Subtask', {}, at(9, 5));
+    await engine.setStatus(subDone.id, 'done', undefined, at(9, 20));
+    await controller.openTaskAsSubAgenda(t1.id);
+    const subHiddenFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 24 },
+        controller.settings.keybindings,
+        controller.timeOptions,
+      ),
+    );
+    expect(subHiddenFrame).toContain('Napirend › First Active');
+    expect(subHiddenFrame).toContain('No active subtasks (completed subtasks hidden)');
+    controller.closeSubAgenda();
+
+    // 7. External note inspector displays externalPath (read-only) instead of synthetic ext-...md
+    const ext = await engine.addExternalNote('Projects/Spec.md', {
+      placement: { target: 'now-after' },
+    });
+    const slots = controller.getTimeline();
+    controller.ui.selectedIndex = slots.findIndex((s) => s.kind === 'task' && s.task.id === ext.id);
+    controller.ui.showInspector = true;
+    const extFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        slots,
+        controller.getNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 24 },
+        controller.settings.keybindings,
+        controller.timeOptions,
+      ),
+    );
+    expect(extFrame).toContain('File: Projects/Spec.md (read-only)');
+    expect(extFrame).not.toContain(`${ext.id}.md`);
+    expect(tLater.id).toBeTruthy();
+  });
 });

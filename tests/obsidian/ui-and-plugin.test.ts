@@ -3876,4 +3876,104 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
 
     controller.unload();
   });
+
+  it('reports truthful export counts with hideDone, renders sub-agenda hidden-done state, skips pinned done on reorder, shows externalPath tooltips, and caches Quick-Add vault index per session', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let indexFetchCount = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => at(10, 0),
+      getExternalVaultIndex: () => {
+        indexFetchCount++;
+        return [
+          {
+            path: 'Projects/Roadmap.md',
+            lowerPath: 'projects/roadmap.md',
+            stem: 'Roadmap',
+            lowerStem: 'roadmap',
+            folder: 'Projects',
+          },
+        ];
+      },
+    });
+    await controller.load();
+    await controller.viewModel.setPhase('agenda');
+
+    const t1 = (await controller.viewModel.appendThought('First Liquid', { target: 'now-after' }))!;
+    const tDone = (await controller.viewModel.appendThought('Done Middle', { target: 'now-after' }))!;
+    const t2 = (await controller.viewModel.appendThought('Second Liquid', { target: 'now-after' }))!;
+    await controller.viewModel.setTaskStatus(tDone.id, 'done');
+    const mounted = controller.mountView(container, doc);
+
+    // 1. Pinned done task has disabled ↑/↓ buttons and reorderLiquid reports pinned message
+    const doneUpBtn = container.queryOne(
+      (el) => el.getAttribute('data-action') === 'move-up' && el.getAttribute('data-task-id') === tDone.id,
+    );
+    const doneDownBtn = container.queryOne(
+      (el) => el.getAttribute('data-action') === 'move-down' && el.getAttribute('data-task-id') === tDone.id,
+    );
+    expect(doneUpBtn?.disabled).toBe(true);
+    expect(doneDownBtn?.disabled).toBe(true);
+    await controller.viewModel.reorderLiquid(tDone.id, 1);
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Completed task is pinned at completion time.',
+    );
+
+    // 2. Moving t1 down skips pinned tDone in 1 step -> t2 moves ahead of t1
+    await controller.viewModel.reorderLiquid(t1.id, 1);
+    const todoOrder = controller.viewModel
+      .getSnapshot()
+      .timeline.filter((s) => s.kind === 'task' && s.task.status === 'todo')
+      .map((s) => (s.kind === 'task' ? s.task.id : ''));
+    expect(todoOrder).toEqual([t2.id, t1.id]);
+
+    // 3. Export while hideDone is enabled reports all 3 exported tasks (2 visible + 1 hidden done)
+    controller.viewModel.toggleHideDone();
+    const exported = await controller.exportAgendaToFile();
+    expect(exported.count).toBe(3);
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain('(3 task(s))');
+
+    // 4. Sub-agenda with only completed subtasks + hideDone renders hidden-subtasks message & Show done button
+    const subDone = await controller.engine.addSubtaskToParent(t1.id, 'Finished Sub', {}, at(9, 10));
+    await controller.viewModel.setTaskStatus(subDone.id, 'done');
+    await controller.viewModel.openSubAgenda(t1.id);
+    const emptyText = container.queryOne((el) => el.classList.contains('sns-empty'))?.textContent;
+    expect(emptyText).toBe('All 1 completed subtask(s) hidden.');
+    const showDoneBtn = container.queryOne(
+      (el) => el.getAttribute('data-action') === 'agenda-show-done',
+    );
+    expect(showDoneBtn?.textContent).toBe('Show done (1)');
+    showDoneBtn!.dispatch('click');
+    expect(controller.viewModel.getSnapshot().hideDone).toBe(false);
+    controller.viewModel.closeSubAgenda();
+
+    // 5. External note tooltip uses externalPath instead of synthetic ext-...md
+    const ext = await controller.viewModel.addExternalNote('Projects/Roadmap.md', {
+      target: 'now-after',
+    });
+    const extTitleBtn = container.queryOne(
+      (el) => el.getAttribute('data-role') === 'slot-title' && el.getAttribute('data-task-id') === ext.id,
+    );
+    expect(extTitleBtn?.title).toContain('Open Projects/Roadmap.md');
+    expect(extTitleBtn?.title).not.toContain(`${ext.id}.md`);
+
+    // 6. Quick-Add caches getExternalVaultIndex() once per open session across multiple keystrokes
+    indexFetchCount = 0;
+    container.dispatch('keydown', { key: 'a', target: container });
+    const appendInput = container.byRole('append-input');
+    for (const q of ['r', 'ro', 'roa', 'road', 'roadm']) {
+      appendInput.value = q;
+      appendInput.dispatch('input');
+    }
+    expect(indexFetchCount).toBe(1);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

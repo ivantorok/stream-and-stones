@@ -469,6 +469,8 @@ describe('Obsidian Agenda Arrange mode UI & drag-and-drop (130)', () => {
     const activeLiquidIds = () =>
       controller.engine.state.nowOrder.filter((id) => id !== s1.id && id !== d1.id);
     expect(activeLiquidIds()).toEqual([t3.id, t1.id, t2.id]);
+    // Selection follows the dragged card to its new position
+    expect(controller.getSelectedTaskId()).toBe(t3.id);
 
     // 5. Left-side handle drag DOWN: grab top edge of t3 (startY = top + 5) and drag past t2
     //    FakeElement.getBoundingClientRect() applies CSS transform, verifying self-collision is avoided!
