@@ -5,6 +5,7 @@ import {
   type TaskCollection,
   type TaskLinkIndex,
 } from './graph.js';
+import { getExternalNoteLinkTarget } from './types.js';
 import { createTranslator, t, type Translator } from './i18n.js';
 import {
   extractWikilinks,
@@ -1277,7 +1278,8 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
         exportedLinkIds.push(slot.task.id);
       }
       const check = slot.task.status === 'done' ? '- [x] ' : '- [ ] ';
-      const wikilink = `[[${slot.task.id}|${sanitizeWikilinkAlias(slot.task.title)}]]`;
+      const target = getExternalNoteLinkTarget(slot.task) ?? slot.task.id;
+      const wikilink = `[[${target}|${sanitizeWikilinkAlias(slot.task.title)}]]`;
       if (includeScheduleInfo) {
         const range = `${formatHHMM(slot.start, timeOptions)}–${formatHHMM(slot.end, timeOptions)}`;
         const donePrefix = slot.task.status === 'done' ? `${doneTag} ` : '';
@@ -1298,7 +1300,8 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
         exportedLinkIds.push(task.id);
       }
       const check = task.status === 'done' ? '- [x] ' : '- [ ] ';
-      const wikilink = `[[${task.id}|${sanitizeWikilinkAlias(task.title)}]]`;
+      const target = getExternalNoteLinkTarget(task) ?? task.id;
+      const wikilink = `[[${target}|${sanitizeWikilinkAlias(task.title)}]]`;
       if (includeScheduleInfo) {
         const donePrefix = task.status === 'done' ? `${translate('timeline.doneTag')} ` : '';
         const stonePrefix = task.anchored ? `${translate('timeline.stoneTag')} ` : '';

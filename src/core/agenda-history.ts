@@ -358,7 +358,9 @@ export function deriveAgendaHistoryEvents(
           detail: wasInSub ? 'sub-agenda → agenda' : '→ agenda',
         });
       }
-    } else if (!isInNow) {
+    } else {
+      // Handles both !wasInNow && !isInNow AND tasks present in root nowOrder (wasInNow && isInNow)
+      // that are linked into or unlinked from Sub-Agendas.
       if (!wasInSub && isInSub) {
         events.push({
           timestamp,

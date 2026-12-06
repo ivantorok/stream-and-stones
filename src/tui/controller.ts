@@ -2679,12 +2679,22 @@ export class TuiController {
       const isLeft = key.name === 'left' || seq === 'h';
       const isEnter = key.name === 'return' || key.name === 'enter';
 
-      if (
-        (isRight || isEnter) &&
-        this.ui.selectedTaskIds.length > 0 &&
-        selected?.kind === 'task' &&
-        !this.ui.selectedTaskIds.includes(selected.task.id)
-      ) {
+      if ((isRight || isEnter) && this.ui.selectedTaskIds.length > 0) {
+        const groupKey = formatActionKeyLabel(this.keybindings, 'task.group', 1);
+        if (selected?.kind !== 'task') {
+          this.setStatus(
+            `Move cursor to an unmarked task to group, or press ${groupKey}.`,
+            'error',
+          );
+          return 'continue';
+        }
+        if (this.ui.selectedTaskIds.includes(selected.task.id)) {
+          this.setStatus(
+            `Cannot group into a marked task — move to another task or press ${groupKey}.`,
+            'error',
+          );
+          return 'continue';
+        }
         try {
           const sourceParentId = this.getActiveSubAgendaParentId();
           const result = await this.engine.groupTasksIntoParent(

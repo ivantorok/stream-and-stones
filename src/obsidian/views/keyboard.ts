@@ -685,13 +685,23 @@ function handleAgendaKeyDown(
     const isLeft = key === 'ArrowLeft' || key === 'h';
     const isEnter = key === 'Enter';
 
-    if (
-      (isRight || isEnter) &&
-      snapshot.selectedTaskIds.length > 0 &&
-      selected?.kind === 'task' &&
-      !snapshot.selectedTaskIds.includes(selected.task.id)
-    ) {
+    if ((isRight || isEnter) && snapshot.selectedTaskIds.length > 0) {
       ev.preventDefault();
+      const groupKey = formatActionKeyLabel(host.keybindings, 'task.group', 1);
+      if (selected?.kind !== 'task') {
+        host.viewModel.setTransientStatus(
+          `Move cursor to an unmarked task to group, or press ${groupKey}.`,
+          'error',
+        );
+        return;
+      }
+      if (snapshot.selectedTaskIds.includes(selected.task.id)) {
+        host.viewModel.setTransientStatus(
+          `Cannot group into a marked task — move to another task or press ${groupKey}.`,
+          'error',
+        );
+        return;
+      }
       host.selectedSlotKey = `task:${selected.task.id}`;
       host.pendingFocusTarget = 'root';
       host.runAsync(() =>

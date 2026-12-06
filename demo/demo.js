@@ -433,6 +433,19 @@
   function isExternalTask(task) {
     return Boolean(task.readOnly || task.externalPath !== void 0);
   }
+  function normalizeExternalNotePath(externalPath) {
+    return externalPath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  }
+  function getExternalNoteLinkTarget(task) {
+    if (!isExternalTask(task) || !task.externalPath) {
+      return void 0;
+    }
+    const clean = normalizeExternalNotePath(task.externalPath).replace(/\.md$/i, "");
+    if (!clean || /[|\[\]\r\n]/.test(clean)) {
+      return void 0;
+    }
+    return clean;
+  }
   function buildExternalTaskId(externalPath) {
     const normalized = externalPath.replace(/\\/g, "/").replace(/^[\s/]+/, "").trimEnd();
     let hash = 2166136261;
@@ -557,24 +570,37 @@
     }
     return map;
   }
+  function normalizeExternalLinkKey(raw) {
+    return normalizeExternalNotePath(raw).replace(/\.md$/i, "");
+  }
+  function upsertIndexedTaskEntry(map, key, task, order) {
+    const existing = map.get(key);
+    if (!existing || existing.task.status !== "todo" && task.status === "todo") {
+      map.set(key, { task, order });
+    }
+  }
   function buildTaskLinkIndex(taskMap) {
+    const byExactExternalPath = /* @__PURE__ */ new Map();
+    const byLowerExternalPath = /* @__PURE__ */ new Map();
     const byExactTitle = /* @__PURE__ */ new Map();
     const byLowerTitle = /* @__PURE__ */ new Map();
     let order = 0;
     for (const task of taskMap.values()) {
       const idx = order++;
-      const existingExact = byExactTitle.get(task.title);
-      if (!existingExact || existingExact.task.status !== "todo" && task.status === "todo") {
-        byExactTitle.set(task.title, { task, order: idx });
+      if (isExternalTask(task) && task.externalPath) {
+        const extKey = normalizeExternalLinkKey(task.externalPath);
+        if (extKey.length > 0) {
+          upsertIndexedTaskEntry(byExactExternalPath, extKey, task, idx);
+          upsertIndexedTaskEntry(byLowerExternalPath, extKey.toLowerCase(), task, idx);
+        }
       }
-      const lowerTitle = task.title.toLowerCase();
-      const existingLower = byLowerTitle.get(lowerTitle);
-      if (!existingLower || existingLower.task.status !== "todo" && task.status === "todo") {
-        byLowerTitle.set(lowerTitle, { task, order: idx });
-      }
+      upsertIndexedTaskEntry(byExactTitle, task.title, task, idx);
+      upsertIndexedTaskEntry(byLowerTitle, task.title.toLowerCase(), task, idx);
     }
     return {
       byId: taskMap,
+      byExactExternalPath,
+      byLowerExternalPath,
       byExactTitle,
       byLowerTitle
     };
@@ -588,6 +614,9 @@
       return aTodo > bTodo ? a.task : b.task;
     }
     return a.order <= b.order ? a.task : b.task;
+  }
+  function scoreFallbackMatch(exactMatch, status) {
+    return (exactMatch ? 2 : 0) + (status === "todo" ? 1 : 0) + 1;
   }
   function resolveLinkedTask(link, taskMap, linkIndex) {
     const direct = taskMap.get(link);
@@ -608,11 +637,23 @@
         return byStrippedId;
       }
     }
+    const normalizedExtQuery = normalizeExternalLinkKey(link);
+    const lowerExtQuery = normalizedExtQuery.toLowerCase();
     const trimmedLink = link.trim();
     const trimmedCandidate = candidate.trim();
     const lowerLink = trimmedLink.toLowerCase();
     const lowerCandidate = trimmedCandidate.toLowerCase();
     if (linkIndex) {
+      if (normalizedExtQuery.length > 0) {
+        const exactExt = linkIndex.byExactExternalPath.get(normalizedExtQuery);
+        if (exactExt) {
+          return exactExt.task;
+        }
+        const ciExt = linkIndex.byLowerExternalPath.get(lowerExtQuery);
+        if (ciExt) {
+          return ciExt.task;
+        }
+      }
       const exactA = trimmedLink.length > 0 ? linkIndex.byExactTitle.get(trimmedLink) : void 0;
       const exactB = trimmedCandidate.length > 0 && trimmedCandidate !== trimmedLink ? linkIndex.byExactTitle.get(trimmedCandidate) : void 0;
       const exactMatch = pickHigherScoredCandidate(exactA, exactB);
@@ -623,27 +664,46 @@
       const ciB = lowerCandidate.length > 0 && lowerCandidate !== lowerLink ? linkIndex.byLowerTitle.get(lowerCandidate) : void 0;
       return pickHigherScoredCandidate(ciA, ciB);
     }
-    if (lowerLink.length > 0 || lowerCandidate.length > 0) {
-      let bestTask;
-      let bestScore = 0;
+    if (normalizedExtQuery.length > 0 || lowerLink.length > 0 || lowerCandidate.length > 0) {
+      let bestExtTask;
+      let bestExtScore = 0;
+      let bestTitleTask;
+      let bestTitleScore = 0;
       for (const task of taskMap.values()) {
+        if (normalizedExtQuery.length > 0 && isExternalTask(task) && task.externalPath) {
+          const extKey = normalizeExternalLinkKey(task.externalPath);
+          if (extKey.length > 0) {
+            const exactExtMatch = extKey === normalizedExtQuery;
+            const ciExtMatch = extKey.toLowerCase() === lowerExtQuery;
+            if (exactExtMatch || ciExtMatch) {
+              const extScore = scoreFallbackMatch(exactExtMatch, task.status);
+              if (extScore > bestExtScore) {
+                bestExtScore = extScore;
+                bestExtTask = task;
+                if (bestExtScore === 4) {
+                  return bestExtTask;
+                }
+              }
+            }
+          }
+        }
         const exactMatch = task.title === trimmedLink || trimmedCandidate.length > 0 && task.title === trimmedCandidate;
         const lowerTitle = task.title.toLowerCase();
         const ciMatch = lowerTitle === lowerLink || lowerCandidate.length > 0 && lowerTitle === lowerCandidate;
         if (!exactMatch && !ciMatch) {
           continue;
         }
-        const score = (exactMatch ? 2 : 0) + (task.status === "todo" ? 1 : 0) + 1;
-        if (score > bestScore) {
-          bestScore = score;
-          bestTask = task;
-          if (bestScore === 4) {
-            return bestTask;
-          }
+        const score = scoreFallbackMatch(exactMatch, task.status);
+        if (score > bestTitleScore) {
+          bestTitleScore = score;
+          bestTitleTask = task;
         }
       }
-      if (bestTask) {
-        return bestTask;
+      if (bestExtTask) {
+        return bestExtTask;
+      }
+      if (bestTitleTask) {
+        return bestTitleTask;
       }
     }
     return void 0;
@@ -2165,7 +2225,8 @@
           exportedLinkIds.push(slot.task.id);
         }
         const check = slot.task.status === "done" ? "- [x] " : "- [ ] ";
-        const wikilink = `[[${slot.task.id}|${sanitizeWikilinkAlias(slot.task.title)}]]`;
+        const target = getExternalNoteLinkTarget(slot.task) ?? slot.task.id;
+        const wikilink = `[[${target}|${sanitizeWikilinkAlias(slot.task.title)}]]`;
         if (includeScheduleInfo) {
           const range = `${formatHHMM(slot.start, timeOptions)}\u2013${formatHHMM(slot.end, timeOptions)}`;
           const donePrefix = slot.task.status === "done" ? `${doneTag} ` : "";
@@ -2186,7 +2247,8 @@
           exportedLinkIds.push(task.id);
         }
         const check = task.status === "done" ? "- [x] " : "- [ ] ";
-        const wikilink = `[[${task.id}|${sanitizeWikilinkAlias(task.title)}]]`;
+        const target = getExternalNoteLinkTarget(task) ?? task.id;
+        const wikilink = `[[${target}|${sanitizeWikilinkAlias(task.title)}]]`;
         if (includeScheduleInfo) {
           const donePrefix = task.status === "done" ? `${translate("timeline.doneTag")} ` : "";
           const stonePrefix = task.anchored ? `${translate("timeline.stoneTag")} ` : "";
@@ -2480,7 +2542,7 @@
             detail: wasInSub ? "sub-agenda \u2192 agenda" : "\u2192 agenda"
           });
         }
-      } else if (!isInNow) {
+      } else {
         if (!wasInSub && isInSub) {
           events.push({
             timestamp,
@@ -10706,8 +10768,23 @@ ${block}`;
       const isRight = key === "ArrowRight" || key === "l";
       const isLeft = key === "ArrowLeft" || key === "h";
       const isEnter = key === "Enter";
-      if ((isRight || isEnter) && snapshot.selectedTaskIds.length > 0 && selected?.kind === "task" && !snapshot.selectedTaskIds.includes(selected.task.id)) {
+      if ((isRight || isEnter) && snapshot.selectedTaskIds.length > 0) {
         ev.preventDefault();
+        const groupKey = formatActionKeyLabel(host.keybindings, "task.group", 1);
+        if (selected?.kind !== "task") {
+          host.viewModel.setTransientStatus(
+            `Move cursor to an unmarked task to group, or press ${groupKey}.`,
+            "error"
+          );
+          return;
+        }
+        if (snapshot.selectedTaskIds.includes(selected.task.id)) {
+          host.viewModel.setTransientStatus(
+            `Cannot group into a marked task \u2014 move to another task or press ${groupKey}.`,
+            "error"
+          );
+          return;
+        }
         host.selectedSlotKey = `task:${selected.task.id}`;
         host.pendingFocusTarget = "root";
         host.runAsync(

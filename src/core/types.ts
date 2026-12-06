@@ -37,6 +37,30 @@ export function isExternalTask(task: Pick<TaskNode, 'externalPath' | 'readOnly'>
 }
 
 /**
+ * Normalizes a Vault-relative external note path (forward slashes, trimmed, no leading `/`).
+ */
+export function normalizeExternalNotePath(externalPath: string): string {
+  return externalPath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+}
+
+/**
+ * Returns the wikilink target path (without leading `/` or `.md`) for a read-only external Vault note,
+ * or `undefined` if not an external note or if the path contains wikilink-unsafe characters.
+ */
+export function getExternalNoteLinkTarget(
+  task: Pick<TaskNode, 'externalPath' | 'readOnly'>,
+): string | undefined {
+  if (!isExternalTask(task) || !task.externalPath) {
+    return undefined;
+  }
+  const clean = normalizeExternalNotePath(task.externalPath).replace(/\.md$/i, '');
+  if (!clean || /[|\[\]\r\n]/.test(clean)) {
+    return undefined;
+  }
+  return clean;
+}
+
+/**
  * Computes a deterministic, wikilink-safe opaque task ID (`ext-<hash>-<slug>`) for an external Vault path.
  * Avoids raw `#`, `|`, `[`, `]` characters from filenames inside `stream-and-stones.md` wikilinks.
  */

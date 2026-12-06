@@ -1,4 +1,9 @@
-import { normalizeDuration, type TaskNode } from './types.js';
+import {
+  isExternalTask,
+  normalizeDuration,
+  normalizeExternalNotePath,
+  type TaskNode,
+} from './types.js';
 
 export type TaskCollection = ReadonlyMap<string, TaskNode> | readonly TaskNode[];
 
@@ -26,34 +31,56 @@ interface IndexedTaskEntry {
 
 export interface TaskLinkIndex {
   readonly byId: ReadonlyMap<string, TaskNode>;
+  readonly byExactExternalPath: ReadonlyMap<string, IndexedTaskEntry>;
+  readonly byLowerExternalPath: ReadonlyMap<string, IndexedTaskEntry>;
   readonly byExactTitle: ReadonlyMap<string, IndexedTaskEntry>;
   readonly byLowerTitle: ReadonlyMap<string, IndexedTaskEntry>;
 }
 
+function normalizeExternalLinkKey(raw: string): string {
+  return normalizeExternalNotePath(raw).replace(/\.md$/i, '');
+}
+
+function upsertIndexedTaskEntry(
+  map: Map<string, IndexedTaskEntry>,
+  key: string,
+  task: TaskNode,
+  order: number,
+): void {
+  const existing = map.get(key);
+  if (!existing || (existing.task.status !== 'todo' && task.status === 'todo')) {
+    map.set(key, { task, order });
+  }
+}
+
 /**
  * Builds an O(N) lookup index for `resolveLinkedTask`, avoiding O(N²) linear scans
- * when resolving title-based links or encountering unresolved Obsidian prose wikilinks.
+ * when resolving external paths, title-based links, or unresolved Obsidian prose wikilinks.
  */
 export function buildTaskLinkIndex(taskMap: ReadonlyMap<string, TaskNode>): TaskLinkIndex {
+  const byExactExternalPath = new Map<string, IndexedTaskEntry>();
+  const byLowerExternalPath = new Map<string, IndexedTaskEntry>();
   const byExactTitle = new Map<string, IndexedTaskEntry>();
   const byLowerTitle = new Map<string, IndexedTaskEntry>();
   let order = 0;
 
   for (const task of taskMap.values()) {
     const idx = order++;
-    const existingExact = byExactTitle.get(task.title);
-    if (!existingExact || (existingExact.task.status !== 'todo' && task.status === 'todo')) {
-      byExactTitle.set(task.title, { task, order: idx });
+    if (isExternalTask(task) && task.externalPath) {
+      const extKey = normalizeExternalLinkKey(task.externalPath);
+      if (extKey.length > 0) {
+        upsertIndexedTaskEntry(byExactExternalPath, extKey, task, idx);
+        upsertIndexedTaskEntry(byLowerExternalPath, extKey.toLowerCase(), task, idx);
+      }
     }
-    const lowerTitle = task.title.toLowerCase();
-    const existingLower = byLowerTitle.get(lowerTitle);
-    if (!existingLower || (existingLower.task.status !== 'todo' && task.status === 'todo')) {
-      byLowerTitle.set(lowerTitle, { task, order: idx });
-    }
+    upsertIndexedTaskEntry(byExactTitle, task.title, task, idx);
+    upsertIndexedTaskEntry(byLowerTitle, task.title.toLowerCase(), task, idx);
   }
 
   return {
     byId: taskMap,
+    byExactExternalPath,
+    byLowerExternalPath,
     byExactTitle,
     byLowerTitle,
   };
@@ -71,6 +98,10 @@ function pickHigherScoredCandidate(
     return aTodo > bTodo ? a.task : b.task;
   }
   return a.order <= b.order ? a.task : b.task;
+}
+
+function scoreFallbackMatch(exactMatch: boolean, status: TaskNode['status']): number {
+  return (exactMatch ? 2 : 0) + (status === 'todo' ? 1 : 0) + 1;
 }
 
 export function resolveLinkedTask(
@@ -96,13 +127,26 @@ export function resolveLinkedTask(
       return byStrippedId;
     }
   }
-  // Fallback: match by exact task title, preferring exact case and active 'todo' tasks
+  // Fallback: match external Vault paths first, then exact/case-insensitive task title
+  const normalizedExtQuery = normalizeExternalLinkKey(link);
+  const lowerExtQuery = normalizedExtQuery.toLowerCase();
   const trimmedLink = link.trim();
   const trimmedCandidate = candidate.trim();
   const lowerLink = trimmedLink.toLowerCase();
   const lowerCandidate = trimmedCandidate.toLowerCase();
 
   if (linkIndex) {
+    if (normalizedExtQuery.length > 0) {
+      const exactExt = linkIndex.byExactExternalPath.get(normalizedExtQuery);
+      if (exactExt) {
+        return exactExt.task;
+      }
+      const ciExt = linkIndex.byLowerExternalPath.get(lowerExtQuery);
+      if (ciExt) {
+        return ciExt.task;
+      }
+    }
+
     const exactA = trimmedLink.length > 0 ? linkIndex.byExactTitle.get(trimmedLink) : undefined;
     const exactB =
       trimmedCandidate.length > 0 && trimmedCandidate !== trimmedLink
@@ -121,10 +165,30 @@ export function resolveLinkedTask(
     return pickHigherScoredCandidate(ciA, ciB);
   }
 
-  if (lowerLink.length > 0 || lowerCandidate.length > 0) {
-    let bestTask: TaskNode | undefined;
-    let bestScore = 0;
+  if (normalizedExtQuery.length > 0 || lowerLink.length > 0 || lowerCandidate.length > 0) {
+    let bestExtTask: TaskNode | undefined;
+    let bestExtScore = 0;
+    let bestTitleTask: TaskNode | undefined;
+    let bestTitleScore = 0;
     for (const task of taskMap.values()) {
+      if (normalizedExtQuery.length > 0 && isExternalTask(task) && task.externalPath) {
+        const extKey = normalizeExternalLinkKey(task.externalPath);
+        if (extKey.length > 0) {
+          const exactExtMatch = extKey === normalizedExtQuery;
+          const ciExtMatch = extKey.toLowerCase() === lowerExtQuery;
+          if (exactExtMatch || ciExtMatch) {
+            const extScore = scoreFallbackMatch(exactExtMatch, task.status);
+            if (extScore > bestExtScore) {
+              bestExtScore = extScore;
+              bestExtTask = task;
+              if (bestExtScore === 4) {
+                return bestExtTask;
+              }
+            }
+          }
+        }
+      }
+
       const exactMatch =
         task.title === trimmedLink ||
         (trimmedCandidate.length > 0 && task.title === trimmedCandidate);
@@ -134,17 +198,17 @@ export function resolveLinkedTask(
       if (!exactMatch && !ciMatch) {
         continue;
       }
-      const score = (exactMatch ? 2 : 0) + (task.status === 'todo' ? 1 : 0) + 1;
-      if (score > bestScore) {
-        bestScore = score;
-        bestTask = task;
-        if (bestScore === 4) {
-          return bestTask;
-        }
+      const score = scoreFallbackMatch(exactMatch, task.status);
+      if (score > bestTitleScore) {
+        bestTitleScore = score;
+        bestTitleTask = task;
       }
     }
-    if (bestTask) {
-      return bestTask;
+    if (bestExtTask) {
+      return bestExtTask;
+    }
+    if (bestTitleTask) {
+      return bestTitleTask;
     }
   }
   return undefined;

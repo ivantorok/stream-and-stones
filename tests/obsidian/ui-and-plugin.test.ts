@@ -4383,4 +4383,108 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('guards Enter/ArrowRight on marked or ghost slots in Obsidian Arrange mode instead of falling through to openEdit (163)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const openedVaultPaths: string[] = [];
+    const simClock = new Date('2026-12-06T09:00:00.000Z');
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () =>
+        sanitizeObsidianSettings({
+          tasksFolder: 'Tasks',
+          timeZone: 'UTC',
+        }),
+      saveSettings: async () => {},
+      openTaskFile: async (vaultPath) => {
+        openedVaultPaths.push(vaultPath);
+      },
+      nowFn: () => simClock,
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const tA = (await controller.viewModel.submitDumpLine('Alpha ~15m'))!;
+    const tStone = (await controller.viewModel.submitDumpLine('Stone Meeting ~15m'))!;
+    await controller.viewModel.anchorStone(tStone.id, '09:45');
+    const tTarget = (await controller.viewModel.submitDumpLine('Beta Target ~30m'))!;
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await flushMicrotasks();
+
+    const press = async (key: string): Promise<void> => {
+      container.dispatch('keydown', { key, target: container });
+      await flushMicrotasks();
+    };
+
+    // Enable Arrange mode (M) and mark tA (v, auto-advancing cursor onto ghost gap at slot 1)
+    mounted.selectedSlotKey = `task:${tA.id}`;
+    await press('M');
+    await press('v');
+    expect(controller.viewModel.getSnapshot().arrangeMode).toBe(true);
+    expect(controller.viewModel.getSnapshot().selectedTaskIds).toEqual([tA.id]);
+
+    // 1. On ghost gap (slot 1 after auto-advance), Enter / ArrowRight MUST NOT materialize ghost
+    expect(mounted.selectedSlotKey?.startsWith('ghost:')).toBe(true);
+    const taskCountBefore = Object.keys(controller.engine.state.tasks).length;
+    await press('Enter');
+    expect(Object.keys(controller.engine.state.tasks)).toHaveLength(taskCountBefore);
+    expect(openedVaultPaths).toEqual([]);
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Move cursor to an unmarked task to group, or press p.',
+    );
+    expect(controller.viewModel.getSnapshot().statusTone).toBe('error');
+    await press('ArrowRight');
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Move cursor to an unmarked task to group, or press p.',
+    );
+
+    // 2. Move back onto marked tA -> Enter / ArrowRight / l MUST NOT open file note or indent
+    await press('ArrowUp');
+    expect(mounted.selectedSlotKey).toBe(`task:${tA.id}`);
+    await press('Enter');
+    expect(openedVaultPaths).toEqual([]);
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Cannot group into a marked task — move to another task or press p.',
+    );
+    expect(controller.viewModel.getSnapshot().statusTone).toBe('error');
+    expect(controller.viewModel.getSnapshot().selectedTaskIds).toEqual([tA.id]);
+
+    await press('ArrowRight');
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Cannot group into a marked task — move to another task or press p.',
+    );
+    await press('l');
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Cannot group into a marked task — move to another task or press p.',
+    );
+
+    // 3. Move past ghost & Stone to unmarked Beta Target and press Enter -> groups tA into Beta Target!
+    await press('ArrowDown'); // ghost
+    await press('ArrowDown'); // Stone
+    await press('ArrowDown'); // Beta Target
+    expect(mounted.selectedSlotKey).toBe(`task:${tTarget.id}`);
+    await press('Enter');
+    expect(openedVaultPaths).toEqual([]);
+    expect(controller.viewModel.getSnapshot().selectedTaskIds).toEqual([]);
+    expect(controller.engine.state.tasks[tTarget.id]?.links).toContain(tA.id);
+
+    // 4. Custom `task.group` binding interpolates into error status
+    await controller.updateSettings({ keybindings: { 'task.group': ['b'] } });
+    mounted.selectedSlotKey = `task:${tStone.id}`;
+    await press('v');
+    mounted.selectedSlotKey = `task:${tStone.id}`;
+    await press('Enter');
+    expect(openedVaultPaths).toEqual([]);
+    expect(controller.viewModel.getSnapshot().statusMessage).toBe(
+      'Cannot group into a marked task — move to another task or press b.',
+    );
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

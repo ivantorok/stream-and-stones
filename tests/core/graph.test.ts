@@ -261,6 +261,44 @@ describe('src/core/graph.ts — BFS Graph Walker, Link Resolution & O(N) Indexin
         expect(indexed?.id, `Query "${query}" should resolve identically`).toBe(unindexed?.id);
       }
     });
+
+    it('resolves external read-only Vault paths across rename, disambiguation, case fallback, and index parity (163)', () => {
+      const extDocsReadme = makeTask({
+        id: 'ext-docs-readme',
+        title: 'README',
+        externalPath: 'Docs/README.md',
+        readOnly: true,
+      });
+      const extApiReadme = makeTask({
+        id: 'ext-api-readme',
+        title: 'API Overview',
+        externalPath: 'API/README.md',
+        readOnly: true,
+      });
+      const extDoneCi = makeTask({
+        id: 'ext-done-ci',
+        title: 'Old Label',
+        externalPath: 'Notes/Meeting.md',
+        readOnly: true,
+        status: 'done',
+      });
+      const map = toTaskMap([extDocsReadme, extApiReadme, extDoneCi]);
+      const idx = buildTaskLinkIndex(map);
+
+      for (const [query, expectedId] of [
+        ['ext-api-readme', 'ext-api-readme'],
+        ['API/README', 'ext-api-readme'],
+        ['API/README.md', 'ext-api-readme'],
+        ['/API\\README.md', 'ext-api-readme'],
+        ['Docs/README', 'ext-docs-readme'],
+        ['notes/meeting', 'ext-done-ci'],
+        ['Notes/Meeting.md', 'ext-done-ci'],
+        ['API Overview', 'ext-api-readme'],
+      ] as const) {
+        expect(resolveLinkedTask(query, map)?.id, `unindexed ${query}`).toBe(expectedId);
+        expect(resolveLinkedTask(query, map, idx)?.id, `indexed ${query}`).toBe(expectedId);
+      }
+    });
   });
 
   describe('calculateRollupSummary & cycle / normalization invariants', () => {

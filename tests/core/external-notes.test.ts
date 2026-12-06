@@ -4,7 +4,10 @@ import {
   buildExternalTaskId,
   buildVaultPathIndex,
   CoreStateMachine,
+  exportAgendaMarkdown,
   fastSearchVaultIndex,
+  getExternalNoteLinkTarget,
+  isAgendaExportMarkdown,
   isExternalTask,
   isPathInQuickAddScope,
   parseWorkspaceMetaMarkdown,
@@ -369,5 +372,40 @@ describe('External Vault notes & Quick-Add scope (Card 117)', () => {
     );
     expect(parsedInvalidDue?.externalTasks?.[0]?.anchored).toBe(false);
     expect(parsedInvalidDue?.externalTasks?.[0]?.due).toBeUndefined();
+  });
+
+  it('exports external Vault notes with clickable vault-relative wikilinks and round-trips through loadFromLinkFile after local rename (163)', async () => {
+    const repo = createSpyMemoryRepository();
+    const { engine } = await PersistentEngine.open(repo);
+
+    const ext = await engine.addExternalNote('Projects/Q4 Plan.md', {
+      placement: { target: 'now-after' },
+      duration: 45,
+    });
+    await engine.updateTaskTitle(ext.id, 'Sprint Label');
+    const unsafeExt = await engine.addExternalNote('Projects/Q4 [Draft] | Notes.md', {
+      placement: { target: 'now-after' },
+    });
+
+    expect(getExternalNoteLinkTarget(ext)).toBe('Projects/Q4 Plan');
+    expect(getExternalNoteLinkTarget(unsafeExt)).toBeUndefined();
+
+    const exportTime = new Date(2026, 11, 6, 10, 0, 0);
+    const md = engine.exportAgendaMarkdown(exportTime, { title: 'Daily Focus' });
+    expect(isAgendaExportMarkdown(md)).toBe(true);
+    expect(md).toContain('[[Projects/Q4 Plan|Sprint Label]]');
+    expect(md).not.toContain(`[[${ext.id}|`);
+    // Unsafe characters fall back cleanly to wikilink-safe ext-* ID
+    expect(md).toContain(`[[${unsafeExt.id}|`);
+
+    // Round-trip re-import into Triage & Agenda resolves renamed external note back to its exact ext-* node without touching disk
+    const res = await engine.loadFromLinkFile(md, 'triage');
+    expect(res.applied).toBe(true);
+    expect(res.taskIds).toEqual([ext.id, unsafeExt.id]);
+    expect(engine.state.triageQueue).toEqual([ext.id, unsafeExt.id]);
+    expect(engine.state.tasks[ext.id]?.readOnly).toBe(true);
+    expect(engine.state.tasks[ext.id]?.externalPath).toBe('Projects/Q4 Plan.md');
+    expect(repo.savedTasks).toHaveLength(0);
+    expect(repo.deletedTaskIds).toHaveLength(0);
   });
 });

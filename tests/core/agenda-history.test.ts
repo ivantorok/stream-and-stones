@@ -569,4 +569,50 @@ describe('agenda-history core & persistence', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('records Sub-Agenda links/unlinks for tasks also sitting in root nowOrder (163)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sns-agenda-history-now-sub-'));
+    const now = new Date('2026-12-06T15:10:00.000Z');
+    try {
+      const repo = new FsTaskRepository(dir);
+      const { engine } = await PersistentEngine.open(repo, {
+        recordAgendaHistory: true,
+        timeZone: 'UTC',
+        nowFn: () => now,
+      });
+
+      const parentA = await engine.captureThought('Parent A', now);
+      const parentB = await engine.captureThought('Parent B', now);
+      const shared = await engine.captureThought('Shared Focus', now);
+      await engine.finishDump();
+      await engine.acceptAllTriage();
+      expect(engine.state.nowOrder).toEqual([parentA.id, parentB.id, shared.id]);
+
+      // Link shared into parentA & parentB while remaining in root nowOrder
+      await engine.addExistingSubtaskToParent(parentA.id, shared.id);
+      await engine.addExistingSubtaskToParent(parentB.id, shared.id);
+      expect(engine.state.nowOrder).toContain(shared.id);
+
+      // Unlink from parentB and parentA while remaining in root nowOrder
+      await engine.removeFromAgenda(shared.id, parentB.id);
+      await engine.removeFromAgenda(shared.id, parentA.id);
+      expect(engine.state.nowOrder).toContain(shared.id);
+      await engine.flush();
+
+      const historyDoc = readFileSync(join(dir, AGENDA_HISTORY_FILENAME), 'utf8');
+      const addedSubMatches = historyDoc.match(
+        new RegExp(`\\*\\*added\\*\\* \\[\\[${shared.id}\\|Shared Focus\\]\\] → sub-agenda`, 'g'),
+      );
+      const removedSubMatches = historyDoc.match(
+        new RegExp(
+          `\\*\\*removed\\*\\* \\[\\[${shared.id}\\|Shared Focus\\]\\] from sub-agenda`,
+          'g',
+        ),
+      );
+      expect(addedSubMatches).toHaveLength(2);
+      expect(removedSubMatches).toHaveLength(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

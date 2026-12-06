@@ -3525,4 +3525,118 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(engine.state.tasks[tActive.id]?.anchored).toBe(false);
     expect(controller.ui.statusMessage).toContain('Done task');
   });
+
+  it('guards Enter/Right on marked or ghost slots in Arrange mode and round-trips external notes on export/load (163)', async () => {
+    const vaultRoot = join(tempDir, 'Vault163');
+    const tasksDir = join(vaultRoot, 'Tasks');
+    const projectsDir = join(vaultRoot, 'Projects');
+    await mkdir(join(vaultRoot, '.obsidian'), { recursive: true });
+    await mkdir(tasksDir, { recursive: true });
+    await mkdir(projectsDir, { recursive: true });
+    await writeFile(join(projectsDir, 'Q4 Plan.md'), '# Q4 Plan\n', 'utf8');
+
+    const now = new Date(2026, 11, 6, 9, 0, 0, 0);
+    const repo = new FsTaskRepository(tasksDir);
+    const { engine } = await PersistentEngine.open(repo, { nowFn: () => now });
+    const tA = await engine.captureThought('Alpha ~15m', now);
+    const tStone = await engine.captureThought('Fixed Sync ~15m', now);
+    await engine.setAnchored(tStone.id, true, '2026-12-06T09:45:00');
+    const tTarget = await engine.captureThought('Beta Target ~30m', now);
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    const ext = await engine.addExternalNote('Projects/Q4 Plan.md', {
+      placement: { target: 'now-after' },
+    });
+    await engine.updateTaskTitle(ext.id, 'Roadmap Alias');
+
+    const openedEditorPaths: string[] = [];
+    const controller = new TuiController(engine, tasksDir, () => now, {
+      onOpenTaskFile: (p) => {
+        openedEditorPaths.push(p);
+      },
+    });
+
+    // Cursor sits on tA (index 0); enter Arrange mode (`M`) and mark tA (`v`, which advances to the ghost gap at slot 1)
+    await press(controller, { sequence: 'M' });
+    await press(controller, { sequence: 'v' });
+    expect(controller.ui.arrangeMode).toBe(true);
+    expect(controller.ui.selectedTaskIds).toEqual([tA.id]);
+
+    // 1. On ghost gap (slot 1 after auto-advance), Enter / Right MUST NOT materialize ghost
+    expect(controller.getTimeline()[controller.ui.selectedIndex]?.kind).toBe('ghost');
+    const taskCountBeforeGhost = Object.keys(engine.state.tasks).length;
+    await press(controller, { name: 'return' });
+    expect(Object.keys(engine.state.tasks)).toHaveLength(taskCountBeforeGhost);
+    expect(openedEditorPaths).toEqual([]);
+    expect(controller.ui.statusMessage).toBe(
+      'Move cursor to an unmarked task to group, or press p.',
+    );
+    expect(controller.ui.statusTone).toBe('error');
+    await press(controller, { name: 'right' });
+    expect(controller.ui.statusMessage).toBe(
+      'Move cursor to an unmarked task to group, or press p.',
+    );
+
+    // 2. Move back up onto the marked task tA -> Enter / Right / l MUST NOT open $EDITOR or indent
+    await press(controller, { name: 'up' });
+    expect(controller.getTimeline()[controller.ui.selectedIndex]?.kind).toBe('task');
+    await press(controller, { name: 'return' });
+    expect(openedEditorPaths).toEqual([]);
+    expect(controller.ui.statusMessage).toBe(
+      'Cannot group into a marked task — move to another task or press p.',
+    );
+    expect(controller.ui.statusTone).toBe('error');
+    expect(controller.ui.selectedTaskIds).toEqual([tA.id]);
+
+    await press(controller, { name: 'right' });
+    expect(controller.ui.statusMessage).toBe(
+      'Cannot group into a marked task — move to another task or press p.',
+    );
+    await press(controller, { sequence: 'l' });
+    expect(controller.ui.statusMessage).toBe(
+      'Cannot group into a marked task — move to another task or press p.',
+    );
+
+    // 3. Move down past ghost & Stone to unmarked Beta Target (slot 3) and press Enter -> groups tA into Beta Target!
+    await press(controller, { name: 'down' }); // ghost (slot 1)
+    await press(controller, { name: 'down' }); // Stone (slot 2)
+    await press(controller, { name: 'down' }); // Beta Target (slot 3)
+    await press(controller, { name: 'return' });
+    expect(openedEditorPaths).toEqual([]);
+    expect(controller.ui.selectedTaskIds).toEqual([]);
+    expect(engine.state.tasks[tTarget.id]?.links).toContain(tA.id);
+    expect(controller.ui.statusMessage).toContain('Grouped 1 task(s) into "Beta Target');
+
+    // 4. Custom keybinding for `task.group` (`b`) reflects dynamically in the error hint
+    const customCtrl = new TuiController(engine, tasksDir, () => now, {
+      settings: {
+        ...DEFAULT_CORE_SETTINGS,
+        homeFolder: tasksDir,
+        keybindings: { 'task.group': ['b'] },
+      },
+      onOpenTaskFile: (p) => {
+        openedEditorPaths.push(p);
+      },
+    });
+    // Move to a real task slot (beyond slot-0 ghost gap before Stone) before marking
+    await press(customCtrl, { sequence: 'M' });
+    while (customCtrl.getTimeline()[customCtrl.ui.selectedIndex]?.kind !== 'task') {
+      await press(customCtrl, { name: 'down' });
+    }
+    await press(customCtrl, { sequence: 'v' }); // marks Stone (or task), advances to next
+    await press(customCtrl, { name: 'up' }); // back onto marked task
+    await press(customCtrl, { name: 'return' });
+    expect(openedEditorPaths).toEqual([]);
+    expect(customCtrl.ui.statusMessage).toBe(
+      'Cannot group into a marked task — move to another task or press b.',
+    );
+
+    // 5. Agenda export writes `[[Projects/Q4 Plan|Roadmap Alias]]` and round-trips via loadFromLinkFile
+    const exportedMd = engine.exportAgendaMarkdown(now);
+    expect(exportedMd).toContain('[[Projects/Q4 Plan|Roadmap Alias]]');
+    const roundTrip = await engine.loadFromLinkFile(exportedMd, 'agenda', undefined, undefined, now);
+    expect(roundTrip.applied).toBe(true);
+    expect(engine.state.nowOrder).toContain(ext.id);
+    expect(await readFile(join(projectsDir, 'Q4 Plan.md'), 'utf8')).toBe('# Q4 Plan\n');
+  });
 });
