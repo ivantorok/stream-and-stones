@@ -4202,4 +4202,37 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('keeps Mobile Arrange/Mark selected cards aligned in a row, wraps Replace/Append prompt actions with destructive styling, and compacts 360px phone headers for HU/DE locales', async () => {
+    const css = await readFile(resolve(process.cwd(), 'obsidian/styles.css'), 'utf8');
+
+    // 1. Mobile & coarse-touch selected cards use flex-row wrap with positive flex-basis on .sns-slot-main
+    // so ≡ drag handle & ○ mark stay beside .sns-slot-main while .sns-slot-actions ALWAYS wraps onto row 2
+    expect(css).toMatch(
+      /body\.is-mobile\s+\.sns-slot-card\.is-selected\s*\{[\s\S]*?flex-direction:\s*row;[\s\S]*?flex-wrap:\s*wrap;/,
+    );
+    expect(css).toMatch(
+      /body\.is-mobile\s+\.sns-slot-card\.is-selected\s+\.sns-slot-main\s*\{[\s\S]*?flex:\s*1 1 [1-9]\d*px;[\s\S]*?min-width:\s*0;/,
+    );
+    expect(css).toMatch(
+      /body\.is-mobile\s+\.sns-slot-card\.is-selected\s+\.sns-slot-actions\s*\{[\s\S]*?flex:\s*1 0 100%;[\s\S]*?width:\s*100%;/,
+    );
+    expect(css).toMatch(
+      /@media\s*\(hover:\s*none\)\s*and\s*\(pointer:\s*coarse\)\s*\{\s*\.sns-slot-card\.is-selected\s*\{[\s\S]*?flex-direction:\s*row;[\s\S]*?flex-wrap:\s*wrap;/,
+    );
+    expect(css).toMatch(
+      /body\.is-mobile\s+\.sns-root\s+button\.sns-drag-handle\s*\{[\s\S]*?min-height:\s*38px;/,
+    );
+
+    // 2. Replace-vs-Append prompt buttons wrap cleanly on 360px viewports and style destructive buttons visibly
+    expect(css).toMatch(/\.sns-triage-prompt-actions\s*\{[\s\S]*?flex-wrap:\s*wrap;/);
+    expect(css).toMatch(
+      /\.sns-root\s+button\.sns-ghost-btn\.is-destructive\s*\{[\s\S]*?color:\s*var\(--text-error/,
+    );
+
+    // 3. Narrow phone container query compacts header chrome so Hungarian/German labels stay single-row without overflow
+    expect(css).toMatch(
+      /@container\s+sns-root\s*\(max-width:\s*400px\)\s*\{[\s\S]*?\.sns-header[\s\S]*?\.sns-root\s+button\.sns-tab[\s\S]*?\.sns-clock/,
+    );
+  });
 });

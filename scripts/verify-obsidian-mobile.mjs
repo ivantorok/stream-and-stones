@@ -932,7 +932,216 @@ try {
     `body.scrollTop=${mobileScrollAudit.bodyScrollTop}px, header/footer shift=0px, footerBottom (${mobileScrollAudit.footerBottom}px) <= navbarTop (${mobileScrollAudit.navbarTop}px)`,
   );
 
-  // 8. Mobile Performance Stress Test under 4x CPU Throttling + Simulated 10ms Capacitor Flash Storage Latency
+  // 8. Mobile 360x800 Arrange Mode selected-card alignment + live touch drag reorder & drop-to-group,
+  //    Replace/Append banner wrap & destructive styling, Hide Done, and HU/DE single-row header fit (122–133)
+  await setPhoneViewport(360, 800, 3, true);
+  const arrangeSetup = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    // Ensure Arrange Mode is on and inspect selected card geometry
+    if (!vm.getSnapshot().arrangeMode) {
+      vm.toggleArrangeMode();
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    const cards = [...document.querySelectorAll('.sns-root .sns-slot-card')];
+    const selCard = cards.find((c) => c.classList.contains('is-selected')) ?? cards[0];
+    const rOf = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), r: Math.round(r.right), b: Math.round(r.bottom) };
+    };
+    const selHandle = selCard?.querySelector('.sns-drag-handle');
+    const selMark = selCard?.querySelector('.sns-mark-btn');
+    const selMain = selCard?.querySelector('.sns-slot-main');
+    const selActions = selCard?.querySelector('.sns-slot-actions');
+    const handles = [...document.querySelectorAll('.sns-root [data-role="drag-handle"]')];
+    const liquidCards = cards.filter((c) => c.querySelector('[data-role="drag-handle"]'));
+    const h0 = handles[0]?.getBoundingClientRect();
+    const lastLiquidCard = liquidCards[liquidCards.length - 1]?.getBoundingClientRect();
+    const orderBefore = vm.getSnapshot().timeline.filter((s) => s.kind === 'task').map((s) => s.task.id);
+    return JSON.stringify({
+      flexDir: selCard ? getComputedStyle(selCard).flexDirection : '',
+      overflowX: selCard ? selCard.scrollWidth > selCard.clientWidth + 1 : true,
+      handle: rOf(selHandle),
+      mark: rOf(selMark),
+      main: rOf(selMain),
+      actions: rOf(selActions),
+      orderBefore,
+      dragReorder: h0 && lastLiquidCard ? {
+        sx: Math.round(h0.left + h0.width / 2),
+        sy: Math.round(h0.top + h0.height / 2),
+        ex: Math.round(h0.left + h0.width / 2),
+        ey: Math.round(lastLiquidCard.bottom - 3),
+      } : null,
+    });
+  `);
+  assert(
+    arrangeSetup.flexDir === 'row' &&
+      !arrangeSetup.overflowX &&
+      arrangeSetup.handle &&
+      arrangeSetup.mark &&
+      arrangeSetup.main &&
+      arrangeSetup.actions &&
+      arrangeSetup.handle.w >= 44 &&
+      arrangeSetup.handle.h >= 38 &&
+      arrangeSetup.handle.x < arrangeSetup.mark.x &&
+      arrangeSetup.mark.x < arrangeSetup.main.x &&
+      arrangeSetup.actions.y >= arrangeSetup.main.b - 2 &&
+      arrangeSetup.dragReorder !== null,
+    `Mobile 360x800 Arrange selected-card row geometry failed: ${JSON.stringify(arrangeSetup)}`,
+  );
+
+  // 8a. Real CDP touch drag reorder via ≡ handle
+  await dispatchTouchSwipe(
+    arrangeSetup.dragReorder.sx,
+    arrangeSetup.dragReorder.sy,
+    arrangeSetup.dragReorder.ex,
+    arrangeSetup.dragReorder.ey,
+    3,
+  );
+  await sleep(160);
+  const afterArrangeReorder = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    const orderAfter = vm.getSnapshot().timeline.filter((s) => s.kind === 'task').map((s) => s.task.id);
+    const handles = [...document.querySelectorAll('.sns-root [data-role="drag-handle"]')];
+    const cards = [...document.querySelectorAll('.sns-root .sns-slot-card')];
+    const h0 = handles[0]?.getBoundingClientRect();
+    const targetCard = cards[1]?.getBoundingClientRect();
+    return JSON.stringify({
+      orderAfter,
+      dragGroup: h0 && targetCard ? {
+        sx: Math.round(h0.left + h0.width / 2),
+        sy: Math.round(h0.top + h0.height / 2),
+        ex: Math.round(targetCard.left + targetCard.width / 2),
+        ey: Math.round(targetCard.top + targetCard.height / 2),
+      } : null,
+    });
+  `);
+  assert(
+    afterArrangeReorder.orderAfter[0] !== arrangeSetup.orderBefore[0] &&
+      afterArrangeReorder.orderAfter.length === arrangeSetup.orderBefore.length &&
+      afterArrangeReorder.dragGroup !== null,
+    `Mobile CDP touch drag reorder failed: before=${JSON.stringify(arrangeSetup.orderBefore)}, after=${JSON.stringify(afterArrangeReorder.orderAfter)}`,
+  );
+
+  // 8b. Real CDP touch drag onto card middle to group into Sub-Agenda
+  await dispatchTouchSwipe(
+    afterArrangeReorder.dragGroup.sx,
+    afterArrangeReorder.dragGroup.sy,
+    afterArrangeReorder.dragGroup.ex,
+    afterArrangeReorder.dragGroup.ey,
+    3,
+  );
+  await sleep(180);
+  const afterTouchGroupAndPrompt = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    const groupedCount = vm.getSnapshot().timeline.filter((s) => s.kind === 'task').length;
+    const groupStatus = vm.getSnapshot().statusMessage;
+    // Undo touch-group and touch-reorder, and exit Arrange mode
+    await vm.undo();
+    await new Promise((r) => setTimeout(r, 80));
+    await vm.undo();
+    await new Promise((r) => setTimeout(r, 80));
+    if (vm.getSnapshot().arrangeMode) {
+      vm.toggleArrangeMode();
+      await new Promise((r) => setTimeout(r, 80));
+    }
+
+    // 8c. Hide Done (H) toggle on mobile
+    const firstId = vm.engine.state.nowOrder[0];
+    await vm.setTaskStatus(firstId, 'done');
+    vm.toggleHideDone();
+    await new Promise((r) => setTimeout(r, 80));
+    const hiddenDoneCount = vm.getSnapshot().hiddenDoneCount;
+    const visibleDoneCards = document.querySelectorAll('.sns-root .sns-slot-card[data-status="done"]').length;
+    vm.toggleHideDone();
+    await vm.undo();
+    await new Promise((r) => setTimeout(r, 80));
+
+    // 8d. Replace/Append prompt wrap & destructive button styling at 360px
+    await vm.submitDumpLine('Mobile prompt wrap item');
+    await vm.setPhase('triage');
+    await vm.acceptAllTriage();
+    await new Promise((r) => setTimeout(r, 100));
+    const promptBtns = [...document.querySelectorAll('.sns-root .sns-triage-prompt-banner button')].map((b) => {
+      const r = b.getBoundingClientRect();
+      return {
+        cls: b.className,
+        right: Math.round(r.right),
+        color: getComputedStyle(b).color,
+      };
+    });
+    const neutralColor = getComputedStyle(document.querySelector('.sns-root [data-action="undo"]')).color;
+    await vm.commitTriageChoice('append');
+    await new Promise((r) => setTimeout(r, 160));
+    await vm.undo();
+    await new Promise((r) => setTimeout(r, 140));
+    await vm.undo();
+    await new Promise((r) => setTimeout(r, 140));
+
+    // 8e. HU & DE single-row header fit at 360x800 (with Later count visible)
+    const prevLocale = plugin.controller.settings.locale;
+    const localeHeaders = {};
+    try {
+      for (const loc of ['hu', 'de']) {
+        await plugin.controller.updateSettings({ locale: loc });
+        await new Promise((r) => setTimeout(r, 90));
+        const header = document.querySelector('.sns-root .sns-header');
+        const tabs = document.querySelector('.sns-root .sns-tabs');
+        const toolbar = document.querySelector('.sns-root .sns-toolbar');
+        const hr = header.getBoundingClientRect();
+        const tr = tabs.getBoundingClientRect();
+        const tbr = toolbar.getBoundingClientRect();
+        localeHeaders[loc] = {
+          height: Math.round(hr.height),
+          scrollWidth: header.scrollWidth,
+          clientWidth: header.clientWidth,
+          overflowX: header.scrollWidth > header.clientWidth + 1,
+          overlap: tr.right > tbr.left + 1,
+        };
+      }
+    } finally {
+      await plugin.controller.updateSettings({ locale: prevLocale });
+      await new Promise((r) => setTimeout(r, 80));
+    }
+
+    return JSON.stringify({
+      groupedCount,
+      groupStatus,
+      hiddenDoneCount,
+      visibleDoneCards,
+      promptBtns,
+      neutralColor,
+      localeHeaders,
+    });
+  `);
+  await setPhoneViewport(390, 844, 3, true);
+  assert(
+    afterTouchGroupAndPrompt.groupedCount === arrangeSetup.orderBefore.length - 1 &&
+      afterTouchGroupAndPrompt.groupStatus.includes('Grouped') &&
+      afterTouchGroupAndPrompt.hiddenDoneCount === 1 &&
+      afterTouchGroupAndPrompt.visibleDoneCards === 0 &&
+      afterTouchGroupAndPrompt.promptBtns.length === 3 &&
+      afterTouchGroupAndPrompt.promptBtns.every((b) => b.right <= 360) &&
+      afterTouchGroupAndPrompt.promptBtns
+        .filter((b) => b.cls.includes('is-destructive'))
+        .every((b) => b.color && b.color !== afterTouchGroupAndPrompt.neutralColor) &&
+      !afterTouchGroupAndPrompt.localeHeaders.hu.overflowX &&
+      !afterTouchGroupAndPrompt.localeHeaders.hu.overlap &&
+      afterTouchGroupAndPrompt.localeHeaders.hu.height <= 48 &&
+      !afterTouchGroupAndPrompt.localeHeaders.de.overflowX &&
+      !afterTouchGroupAndPrompt.localeHeaders.de.overlap &&
+      afterTouchGroupAndPrompt.localeHeaders.de.height <= 48,
+    `Mobile 360x800 Arrange/Group/Prompt/HideDone/Locale audit failed: ${JSON.stringify(afterTouchGroupAndPrompt)}`,
+  );
+  pass(
+    '8. Mobile 360x800 Arrange Touch Drag Reorder & Drop-to-Group, Prompt Wrap, Hide Done & HU/DE Headers',
+    `handle=${arrangeSetup.handle.w}x${arrangeSetup.handle.h}px inline, touch reorder+group OK, prompt maxRight=${Math.max(...afterTouchGroupAndPrompt.promptBtns.map((b) => b.right))}px <= 360px, hu/de 0 overflow`,
+  );
+
+  // 9. Mobile Performance Stress Test under 4x CPU Throttling + Simulated 15ms Capacitor Flash Storage Latency
   cdp('Emulation.setCPUThrottlingRate', { rate: 4 });
   cdp('Performance.enable');
 
@@ -1012,7 +1221,7 @@ try {
     `Mobile 4x CPU + 15ms Flash I/O performance stress check failed: ${JSON.stringify(perfStress)}`,
   );
   pass(
-    '8. 4x CPU Throttling + 15ms Flash Storage Stress Test',
+    '9. 4x CPU Throttling + 15ms Flash Storage Stress Test',
     `optimistic UI update=${perfStress.addOptimisticUiMs}ms while 2 parallel flash writes settled in ${perfStress.addSettleMs}ms; echoHit=true`,
   );
 
@@ -1020,7 +1229,7 @@ try {
     obs(['dev:screenshot', `path=${resolve(opts.screenshotsDir, 'mobile-03-agenda.png')}`]);
   }
 
-  // 9. Run built-in On-Device Mobile Benchmark & Diagnostics command (runMobileBenchmarkAndExport)
+  // 10. Run built-in On-Device Mobile Benchmark & Diagnostics command (runMobileBenchmarkAndExport)
   const benchOut = evalObs(`
     const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
     const { path, report } = await plugin.controller.runMobileBenchmarkAndExport();
@@ -1043,11 +1252,11 @@ try {
     `In-app mobile benchmark command failed: ${JSON.stringify(benchOut)}`,
   );
   pass(
-    '9. In-App Mobile Benchmark Report exported to Vault',
+    '10. In-App Mobile Benchmark Report exported to Vault',
     `${benchOut.path} (PASS, dumpUI=${benchOut.optimisticDumpMs}ms, warmLoad=${benchOut.warmLoadMs}ms, echoCached=true)`,
   );
 
-  // 10. Zero runtime errors in Obsidian console
+  // 11. Zero runtime errors in Obsidian console
   const errorsOut = obs(['dev:errors']);
   const unexpectedErrors = errorsOut
     .split(/\r?\n/)
@@ -1066,9 +1275,9 @@ try {
     unexpectedErrors.length === 0,
     `Obsidian Mobile runtime errors captured:\n${unexpectedErrors.join('\n')}`,
   );
-  pass('10. Zero Obsidian Mobile runtime errors', 'dev:errors clean');
+  pass('11. Zero Obsidian Mobile runtime errors', 'dev:errors clean');
 
-  process.stdout.write('\nALL 10/10 LIVE OBSIDIAN MOBILE + CDP VERIFICATION CHECKS PASSED!\n');
+  process.stdout.write('\nALL 11/11 LIVE OBSIDIAN MOBILE + CDP VERIFICATION CHECKS PASSED!\n');
 } finally {
   try {
     cdp('Emulation.setCPUThrottlingRate', { rate: 1 });

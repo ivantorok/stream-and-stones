@@ -807,7 +807,182 @@ try {
   assert(filesAfterUndo.length === 5, `Expected 5 .md files after Undo, got ${filesAfterUndo.length}`);
   pass('8. 1-Click Ghost materialization + Undo sync', '5 → 6 → 5 flat .md files, Ghost restored');
 
-  // 9. Verify zero runtime errors in Obsidian console
+  // 9. Verify 122–133 features live: completedAt pinning, Hide Done (H), agenda-history.md,
+  //    Arrange Mode (M), Grouping/Elevation/Ungrouping, Replace/Append destructive styling +
+  //    timestamped snapshot (agenda-YYYY-MM-DD-HH-mm-ss.md), Vault-scoped external Quick-Add, and HU/DE locales
+  const decFeaturesCheck = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    const prevRecordHistory = plugin.controller.settings.recordAgendaHistory;
+    const prevLocale = plugin.controller.settings.locale;
+    const prevQuickAddScope = plugin.controller.settings.quickAddScope;
+    const prevQuickAddFolders = [...(plugin.controller.settings.quickAddFolders ?? [])];
+
+    try {
+      // 9a. completedAt pinning (123), Hide Done (H, 129), and agenda-history.md audit log (129)
+      await plugin.controller.updateSettings({ recordAgendaHistory: true });
+      await new Promise((r) => setTimeout(r, 80));
+      const firstId = vm.engine.state.nowOrder[0];
+      await vm.setTaskStatus(firstId, 'done');
+      await new Promise((r) => setTimeout(r, 120));
+      const doneTask = vm.engine.state.tasks[firstId];
+      const hasCompletedAt = typeof doneTask?.completedAt === 'string' && doneTask.completedAt.length >= 16;
+
+      document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'H', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 80));
+      const hiddenDoneCount = vm.getSnapshot().hiddenDoneCount;
+      const doneCardsWhenHidden = document.querySelectorAll('.sns-root .sns-slot-card[data-status="done"]').length;
+      document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'H', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 80));
+      const doneCardsWhenShown = document.querySelectorAll('.sns-root .sns-slot-card[data-status="done"]').length;
+
+      const historyPath = ${JSON.stringify(`${tempFolder}/agenda-history.md`)};
+      const historyFile = app.vault.getAbstractFileByPath(historyPath);
+      const historyContent = historyFile ? await app.vault.read(historyFile) : '';
+      await vm.undo();
+      await new Promise((r) => setTimeout(r, 80));
+
+      // 9b. Arrange Mode (M, 130) + Multi-select, Group into new 0m Sub-Agenda, Elevate, Ungroup (133)
+      document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'M', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 80));
+      const arrangeHandleCount = document.querySelectorAll('.sns-root [data-role="drag-handle"]').length;
+      const markBtnCount = document.querySelectorAll('.sns-root [data-role="mark-toggle"]').length;
+      const liquidIds = vm.engine.state.nowOrder.filter((id) => {
+        const t = vm.engine.state.tasks[id];
+        return t && !t.anchored && t.status === 'todo';
+      });
+      const groupTargetIds = liquidIds.slice(0, 2);
+      const groupRes = await vm.groupTasksIntoNewParent(groupTargetIds, 'Live Grouped Wrapper');
+      await new Promise((r) => setTimeout(r, 100));
+      const wrapperId = groupRes?.parentTaskId;
+      const wrapperNode = wrapperId ? vm.engine.state.tasks[wrapperId] : null;
+      await vm.openSubAgenda(wrapperId);
+      await new Promise((r) => setTimeout(r, 80));
+      const subChildCountBeforeElevate = vm.getSnapshot().timeline.filter((s) => s.kind === 'task').length;
+      await vm.elevateTasksUpOneLevel([groupTargetIds[0]]);
+      await new Promise((r) => setTimeout(r, 100));
+      const subChildCountAfterElevate = vm.getSnapshot().timeline.filter((s) => s.kind === 'task').length;
+      vm.closeSubAgenda();
+      await new Promise((r) => setTimeout(r, 80));
+      await vm.ungroupParentTask(wrapperId);
+      await new Promise((r) => setTimeout(r, 140));
+      // Undo ungroup, elevate, and groupTasksIntoNewParent so workspace returns to baseline
+      await vm.undo();
+      await vm.undo();
+      await new Promise((r) => setTimeout(r, 140));
+      await vm.undo();
+      await new Promise((r) => setTimeout(r, 140));
+      if (vm.getSnapshot().arrangeMode) {
+        vm.toggleArrangeMode();
+        await new Promise((r) => setTimeout(r, 60));
+      }
+
+      // 9c. Replace/Append prompt destructive styling (122) + second-precision snapshot (131)
+      await vm.submitDumpLine('Temporary triage replace check');
+      await vm.setPhase('triage');
+      await vm.acceptAllTriage();
+      await new Promise((r) => setTimeout(r, 100));
+      const destructiveBtn = document.querySelector('.sns-root [data-action="triage-prompt-replace"]');
+      const destructiveColor = destructiveBtn ? getComputedStyle(destructiveBtn).color : '';
+      const neutralBtn = document.querySelector('.sns-root [data-action="undo"]');
+      const neutralColor = neutralBtn ? getComputedStyle(neutralBtn).color : '';
+      await vm.commitTriageChoice('replace');
+      await new Promise((r) => setTimeout(r, 180));
+      const snapshotFiles = app.vault
+        .getFiles()
+        .map((f) => f.path)
+        .filter((p) => p.startsWith(${JSON.stringify(`${tempFolder}/agenda-`)}) && /agenda-\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}\\.md$/.test(p));
+      // Restore previous agenda via Undo (replace + submitDumpLine)
+      await vm.undo();
+      await new Promise((r) => setTimeout(r, 140));
+      await vm.undo();
+      await new Promise((r) => setTimeout(r, 140));
+
+      // 9d. Vault-scoped read-only external Quick-Add (126)
+      const extFolder = ${JSON.stringify(`${tempFolder}/_ext`)};
+      const extPath = extFolder + '/Readonly Reference.md';
+      const extRaw = '# Readonly Reference\\n\\nUntouched body text.\\n';
+      await app.vault.adapter.mkdir(extFolder).catch(() => {});
+      await app.vault.create(extPath, extRaw);
+      await new Promise((r) => setTimeout(r, 80));
+      await plugin.controller.updateSettings({
+        quickAddScope: 'folders',
+        quickAddFolders: [extFolder],
+      });
+      const extAdded = await vm.addExternalNote(extPath, 'Readonly Reference', { target: 'now-after', afterTaskId: null });
+      await new Promise((r) => setTimeout(r, 100));
+      const extFileAfter = await app.vault.adapter.read(extPath);
+      const metaPath = ${JSON.stringify(`${tempFolder}/stream-and-stones.md`)};
+      await vm.flush();
+      const metaText = await app.vault.adapter.read(metaPath);
+      await vm.undo();
+      await new Promise((r) => setTimeout(r, 80));
+
+      // 9e. Live HU & DE locale switching (127)
+      await plugin.controller.updateSettings({ locale: 'hu' });
+      await new Promise((r) => setTimeout(r, 80));
+      const huTabs = [...document.querySelectorAll('.sns-root .sns-tab')].map((el) => el.textContent);
+      await plugin.controller.updateSettings({ locale: 'de' });
+      await new Promise((r) => setTimeout(r, 80));
+      const deTabs = [...document.querySelectorAll('.sns-root .sns-tab')].map((el) => el.textContent);
+
+      return JSON.stringify({
+        hasCompletedAt,
+        hiddenDoneCount,
+        doneCardsWhenHidden,
+        doneCardsWhenShown,
+        historyLogged: historyContent.includes('done'),
+        arrangeHandleCount,
+        markBtnCount,
+        wrapperOwnDuration: wrapperNode?.duration ?? -1,
+        subChildCountBeforeElevate,
+        subChildCountAfterElevate,
+        destructiveColor,
+        neutralColor,
+        snapshotCount: snapshotFiles.length,
+        extAddedReadOnly: Boolean(extAdded?.readOnly),
+        extFileUntouched: extFileAfter === extRaw,
+        metaHasExternalSection: metaText.includes('## External'),
+        huTabs,
+        deTabs,
+      });
+    } finally {
+      await plugin.controller.updateSettings({
+        recordAgendaHistory: prevRecordHistory,
+        locale: prevLocale,
+        quickAddScope: prevQuickAddScope,
+        quickAddFolders: prevQuickAddFolders,
+      });
+      await new Promise((r) => setTimeout(r, 80));
+    }
+  `);
+  assert(
+    decFeaturesCheck.hasCompletedAt &&
+      decFeaturesCheck.hiddenDoneCount === 1 &&
+      decFeaturesCheck.doneCardsWhenHidden === 0 &&
+      decFeaturesCheck.doneCardsWhenShown === 1 &&
+      decFeaturesCheck.historyLogged &&
+      decFeaturesCheck.arrangeHandleCount >= 2 &&
+      decFeaturesCheck.markBtnCount >= 2 &&
+      decFeaturesCheck.wrapperOwnDuration === 0 &&
+      decFeaturesCheck.subChildCountBeforeElevate === 2 &&
+      decFeaturesCheck.subChildCountAfterElevate === 1 &&
+      decFeaturesCheck.destructiveColor &&
+      decFeaturesCheck.destructiveColor !== decFeaturesCheck.neutralColor &&
+      decFeaturesCheck.snapshotCount >= 1 &&
+      decFeaturesCheck.extAddedReadOnly &&
+      decFeaturesCheck.extFileUntouched &&
+      decFeaturesCheck.metaHasExternalSection &&
+      decFeaturesCheck.huTabs.some((t) => t.includes('Napirend')) &&
+      decFeaturesCheck.deTabs.some((t) => t.includes('Sammeln')),
+    `122–133 live Desktop feature check failed: ${JSON.stringify(decFeaturesCheck)}`,
+  );
+  pass(
+    '9. Arrange, Grouping/Elevate, Hide Done/History, Replace Snapshot, External Quick-Add & HU/DE Locales',
+    `handles=${decFeaturesCheck.arrangeHandleCount}, 0m-group+elevate OK, snapshots=${decFeaturesCheck.snapshotCount}, extReadOnly=true, hu/de OK`,
+  );
+
+  // 10. Verify zero runtime errors in Obsidian console
   const errorsOut = obs(['dev:errors']);
   const unexpectedErrors = errorsOut
     .split(/\r?\n/)
@@ -825,9 +1000,9 @@ try {
     unexpectedErrors.length === 0,
     `Obsidian runtime errors captured:\n${unexpectedErrors.join('\n')}`,
   );
-  pass('9. Zero Obsidian runtime errors', 'dev:errors clean');
+  pass('10. Zero Obsidian runtime errors', 'dev:errors clean');
 
-  process.stdout.write('\nALL 9/9 LIVE OBSIDIAN CLI VERIFICATION CHECKS PASSED!\n');
+  process.stdout.write('\nALL 10/10 LIVE OBSIDIAN CLI VERIFICATION CHECKS PASSED!\n');
 } finally {
   // Always restore user settings (with retries), detach temporary test tab, and delete isolated temp folder
   if (previousSettings) {

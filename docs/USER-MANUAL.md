@@ -253,7 +253,6 @@ links:
 - Stream & Stones walks all reachable linked tasks with `status: todo` and dynamically sums their durations (`20m own + 15m + 15m = 50m`).
 - The calculated rollup is **never written back into the YAML** (your own `duration: 20` stays clean).
 - Circular links (`A → B → A`) are automatically detected and ignored without infinite loops.
-- When a subtask is marked `status: done`, its minutes immediately drop out of the parent's rollup!
 
 ---
 

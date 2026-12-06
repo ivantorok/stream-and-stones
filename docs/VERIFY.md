@@ -76,7 +76,7 @@ If you have Obsidian running with the **Obsidian CLI** (`obsidian`) enabled:
 # Build, install, enable, and live-reload into your active vault
 npm run obsidian:deploy -- --open
 
-# Run automated 9-check E2E verification inside the real Obsidian app
+# Run automated 10-check E2E verification inside the real Obsidian app
 # (uses an isolated temporary folder and cleans up automatically)
 npm run verify:obsidian
 ```

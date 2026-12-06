@@ -28,7 +28,7 @@ We evaluated four candidate approaches against the hardware and OS constraints o
 |---|---|---|---|---|
 | **1. Standalone Headless Chrome (`demo/index.html`)** | Low (no Obsidian `app.css`, no `.mobile-navbar`, no `body.is-phone`) | Low (0 ms memory I/O, desktop CPU) | ~120 MiB | **Keep for README GIFs & quick visual playground only.** Insufficient for mobile QA. |
 | **2. Local Android OS Emulator (QEMU/KVM AVD or Waydroid)** | Exact Android APK | Medium (x86_64 translating ARM or heavy QEMU overhead) | **3.2 – 4.5 GiB RAM**, 2 full cores (causes swap thrashing on 8 GiB host); Waydroid requires root `binderfs` + Wayland (`x11` active) | **Impractical on this 8 GB X11 machine.** Running Android System WebView + QEMU alongside Linux Mint + Obsidian Desktop exhausts physical RAM. |
-| **3. Real Obsidian `dev:mobile on` + CDP Hardware/Touch/CPU/Flash-Latency Harness (`npm run verify:mobile`)** | **High** (real Obsidian `1.15.1` `app.css`, real `app.isMobile`, real `body.is-phone`, real `.mobile-navbar`, real `390x844` / `360x640` / `390x440` IME viewports, real CDP compositor touch events) | **High** (`4x` CDP CPU throttling + injected `10 ms` Capacitor flash bridge latency + CDP `Performance.getMetrics`) | **0 MiB extra RAM** (reuses running Obsidian process) | **Primary Automated Local Mobile Gate (`npm run verify:mobile`).** Runs 10 end-to-end checks in ~12 seconds. |
+| **3. Real Obsidian `dev:mobile on` + CDP Hardware/Touch/CPU/Flash-Latency Harness (`npm run verify:mobile`)** | **High** (real Obsidian `1.15.1` `app.css`, real `app.isMobile`, real `body.is-phone`, real `.mobile-navbar`, real `390x844` / `360x800` / `360x640` / `390x440` IME viewports, real CDP compositor touch swipes & Arrange drags) | **High** (`4x` CDP CPU throttling + injected `15 ms` Capacitor flash bridge latency + CDP `Performance.getMetrics`) | **0 MiB extra RAM** (reuses running Obsidian process) | **Primary Automated Local Mobile Gate (`npm run verify:mobile`).** Runs 11 end-to-end checks. |
 | **4. BRAT Release Pipeline + In-App On-Device Mobile Benchmark (`npm run release:brat` + `run-mobile-benchmark`)** | **100% Real Android Phone Hardware** | **100% Real Android CPU, WebView, Gboard IME & Flash Storage** | **0 MiB on laptop** (runs directly on user's phones) | **Primary Physical Device Verification Loop.** 1 command publishes to BRAT; 1 tap on phone exports `StreamAndStones-Mobile-Report.md` to the Vault. |
 
 ---
@@ -80,7 +80,7 @@ When we switched the live Obsidian instance into phone emulation (`390x844` @ `3
 npm test                     # Unit & integration test suite (Vitest)
 npm run verify               # End-to-end verification of US-01..US-10 on real flat .md files
 npm run verify:obsidian      # Live Obsidian Desktop E2E verification (9 checks via Obsidian CLI)
-npm run verify:mobile        # Live Obsidian Mobile + CDP Touch/Viewport/CPU/Flash-I/O verification (10 checks)
+npm run verify:mobile        # Live Obsidian Mobile + CDP Touch/Viewport/CPU/Flash-I/O verification (11 checks)
 npm run release:brat         # Bump patch version, build, validate & publish GitHub Release for BRAT
 npm run release:brat:dry     # Build & validate BRAT release assets without pushing
 ```

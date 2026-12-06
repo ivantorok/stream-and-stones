@@ -157,6 +157,16 @@
   background-color: transparent;
 }
 
+.sns-root button.sns-ghost-btn.is-destructive {
+  color: var(--text-error, #e05252);
+  background-color: transparent;
+}
+
+.sns-root button.sns-ghost-btn.is-destructive:hover:not(:disabled) {
+  color: var(--text-error, #e05252);
+  background-color: color-mix(in srgb, var(--text-error, #e05252) 12%, transparent);
+}
+
 .sns-root button.sns-ghost-icon,
 .sns-root button.sns-icon-btn {
   padding: 3px 6px;
@@ -527,6 +537,8 @@
 
 .sns-triage-prompt-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
@@ -846,6 +858,7 @@ body.is-mobile .sns-root .sns-drag-handle,
 body.is-mobile .sns-root button.sns-drag-handle {
   width: 48px;
   min-width: 48px;
+  min-height: 38px;
 }
 
 @media (hover: none) and (pointer: coarse) {
@@ -853,6 +866,7 @@ body.is-mobile .sns-root button.sns-drag-handle {
   .sns-root button.sns-drag-handle {
     width: 48px;
     min-width: 48px;
+    min-height: 38px;
   }
 }
 
@@ -1143,12 +1157,22 @@ body.is-mobile .sns-root button.sns-drag-handle {
    the task title and stay comfortably tappable */
 @media (hover: none) and (pointer: coarse) {
   .sns-slot-card.is-selected {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 6px;
+    column-gap: 0;
+  }
+
+  .sns-slot-card.is-selected .sns-slot-main {
+    flex: 1 1 1px;
+    min-width: 0;
   }
 
   .sns-slot-card.is-selected .sns-slot-actions {
+    flex: 1 0 100%;
+    width: 100%;
+    margin-left: 0;
     position: static;
     transform: none;
     opacity: 1;
@@ -1194,12 +1218,22 @@ body.is-mobile .sns-root button.sns-drag-handle {
 }
 
 body.is-mobile .sns-slot-card.is-selected {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 6px;
+  column-gap: 0;
+}
+
+body.is-mobile .sns-slot-card.is-selected .sns-slot-main {
+  flex: 1 1 1px;
+  min-width: 0;
 }
 
 body.is-mobile .sns-slot-card.is-selected .sns-slot-actions {
+  flex: 1 0 100%;
+  width: 100%;
+  margin-left: 0;
   position: static;
   transform: none;
   opacity: 1;
@@ -1790,6 +1824,51 @@ body.is-phone:not(.is-hidden-nav) .sns-help-backdrop {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+}
+
+/* Keep single-row header overflow-free on 360px phones across longer localized labels (hu/de),
+   even when Triage count, Later count, and Redo button are all simultaneously visible */
+@container sns-root (max-width: 400px) {
+  .sns-header {
+    gap: 2px;
+  }
+
+  .sns-tabs {
+    gap: 3px;
+  }
+
+  .sns-toolbar {
+    gap: 0;
+  }
+
+  .sns-root button.sns-tab {
+    font-size: 0.72em;
+    padding: 3px 0 5px;
+    gap: 2px;
+  }
+
+  .sns-tab-count {
+    font-size: 0.68em;
+    padding: 0 2.5px;
+  }
+
+  .sns-root button.sns-ghost-btn {
+    padding: 2px 2px;
+    font-size: 0.72em;
+  }
+
+  .sns-root button.sns-ghost-icon {
+    padding: 2px 1px;
+    min-width: 18px;
+    font-size: 0.75em;
+  }
+
+  .sns-clock {
+    padding-left: 2px;
+    margin-left: 1px;
+    border-left: none;
+    font-size: 0.7em;
   }
 }
 
