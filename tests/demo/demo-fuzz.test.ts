@@ -617,6 +617,19 @@ describe('Fuzz: src/demo/ (BrowserMemoryVault, scenarios, parseLocalIso & bootst
       await handle.loadScenario('showcase');
       await flushAsync();
 
+      // 3c. Simulated Demo clock propagates into PersistentEngine & agenda-history.md (161)
+      handle.setClockIso('2026-11-21T17:42:00');
+      const demoEngine = handle.getViewModel().engine;
+      demoEngine.setRecordAgendaHistory(true);
+      await handle.getViewModel().appendThought('Simulated History Check', { target: 'now-after' });
+      await demoEngine.flush();
+      const demoHistory = handle.getVault().readRaw(`StreamAndStones/${AGENDA_HISTORY_FILENAME}`) ?? '';
+      expect(demoHistory).toContain('## 2026-11-21');
+      expect(demoHistory).toContain('`17:42`');
+      expect(demoHistory).toContain('Simulated History Check');
+      await handle.loadScenario('showcase');
+      await flushAsync();
+
       // 4. Randomized interactive fuzz loop across Demo controls, Vault Inspector, Task Menu & Renderer
       for (let step = 0; step < 60; step++) {
         const act = randInt(rng, 0, 10);

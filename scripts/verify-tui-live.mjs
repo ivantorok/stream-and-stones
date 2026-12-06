@@ -825,6 +825,28 @@ async function run() {
           { label: 'Check 9 reserved export guard' },
         );
 
+        // Press `E`, enter `Exports/agenda-live` -> shared-vault export writes `<vault>/Exports/agenda-live.md` (161)
+        extSession.send('E\x15Exports/agenda-live\r');
+        await extSession.waitForFrame(
+          (f) => f.text.includes('Exported Agenda') && f.text.includes('agenda-live.md'),
+          { label: 'Check 9 shared-vault folder export' },
+        );
+
+        // Press `f` -> shared-vault Load .md lists both `Exports/agenda-live.md` and `Projects/Q4-Roadmap.md` (161)
+        extSession.send('f');
+        const sharedLoadFrame = await extSession.waitForFrame(
+          (f) =>
+            f.text.includes('Exports/agenda-live.md') &&
+            f.text.includes('Projects/Q4-Roadmap.md'),
+          { label: 'Check 9 shared-vault Load .md candidates' },
+        );
+        assert(
+          !sharedLoadFrame.text.includes('StreamAndStones/'),
+          'Shared-vault Load .md must not duplicate StreamAndStones/ entries',
+        );
+        extSession.send('\x1b');
+        await sleep(100);
+
         extSession.send('q');
         await extSession.waitForFrame((f) => f.text.includes('[y/N]'), { label: 'Check 9 quit confirm' });
         extSession.send('y');
@@ -836,6 +858,14 @@ async function run() {
           (await readFile(roadmapFile, 'utf8')) === roadmapOriginal,
           'External read-only note must never be modified on disk',
         );
+        const exportedVaultRaw = await readFile(
+          join(vaultRoot, 'Exports', 'agenda-live.md'),
+          'utf8',
+        );
+        assert(
+          exportedVaultRaw.includes('Seed task'),
+          'Expected shared-vault export written under <vault>/Exports/agenda-live.md',
+        );
         const metaRaw = await readFile(join(tasksDir, WORKSPACE_META_FILENAME), 'utf8');
         assert(
           metaRaw.includes('Projects/Q4-Roadmap.md'),
@@ -843,10 +873,11 @@ async function run() {
         );
         const tasksDirFiles = await readdir(tasksDir);
         assert(
-          !tasksDirFiles.some((f) => f.toLowerCase().includes('q4-roadmap')),
-          `Must not create proxy .md file in tasks folder: ${tasksDirFiles.join(', ')}`,
+          !tasksDirFiles.some((f) => f.toLowerCase().includes('q4-roadmap')) &&
+            !tasksDirFiles.includes('Exports'),
+          `Must not create proxy .md or Exports subfolder in tasks folder: ${tasksDirFiles.join(', ')}`,
         );
-        return 'Projects/Q4-Roadmap.md added via [Note] (Archive excluded), 0 external writes, persisted in stream-and-stones.md';
+        return 'Projects/Q4-Roadmap.md added via [Note], shared-vault Exports/agenda-live.md exported & listed in Load .md, 0 tasksFolder leaks';
       } finally {
         await extSession.kill();
       }

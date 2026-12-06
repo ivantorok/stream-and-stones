@@ -636,7 +636,9 @@ export async function bootstrapDemoApp(): Promise<DemoHandle> {
     }
 
     const nextRepo = new ObsidianVaultRepository(vault, DEMO_TASKS_FOLDER);
-    const { engine, warnings } = await PersistentEngine.open(nextRepo);
+    const { engine, warnings } = await PersistentEngine.open(nextRepo, {
+      nowFn: () => simulatedNow,
+    });
     if (disposed || seq !== loadSeq) {
       await engine.flush().catch(() => {});
       return;

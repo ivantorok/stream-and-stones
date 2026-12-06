@@ -2101,7 +2101,7 @@
   }
   function getDirectLinkedTaskIds(parentTask, tasks, options = {}) {
     const taskMap = toTaskMap(tasks);
-    const linkIndex = buildTaskLinkIndex(taskMap);
+    const linkIndex = options.linkIndex ?? buildTaskLinkIndex(taskMap);
     const seen = /* @__PURE__ */ new Set([parentTask.id]);
     const ids = [];
     const tryAdd = (rawTarget) => {
@@ -2290,6 +2290,41 @@
     }
     return best ? { id: best.id, fromIndex: best.fromIndex, toIndex: best.toIndex } : null;
   }
+  function hasPotentialSubtaskLinks(task) {
+    return task.links.length > 0 || task.body !== void 0 && task.body.includes("[");
+  }
+  function collectSubAgendaMembership(state) {
+    const tasksList = Object.values(state.tasks);
+    if (!tasksList.some(hasPotentialSubtaskLinks)) {
+      return { parentsByChild: /* @__PURE__ */ new Map(), childrenByParent: /* @__PURE__ */ new Map() };
+    }
+    const taskMap = toTaskMap(tasksList);
+    const linkIndex = buildTaskLinkIndex(taskMap);
+    const parentsByChild = /* @__PURE__ */ new Map();
+    const childrenByParent = /* @__PURE__ */ new Map();
+    for (const parent of tasksList) {
+      if (!hasPotentialSubtaskLinks(parent)) {
+        continue;
+      }
+      const directIds = getDirectLinkedTaskIds(parent, taskMap, {
+        includeDone: true,
+        linkIndex
+      });
+      if (directIds.length === 0) {
+        continue;
+      }
+      childrenByParent.set(parent.id, directIds);
+      for (const childId of directIds) {
+        let set = parentsByChild.get(childId);
+        if (!set) {
+          set = /* @__PURE__ */ new Set();
+          parentsByChild.set(childId, set);
+        }
+        set.add(parent.id);
+      }
+    }
+    return { parentsByChild, childrenByParent };
+  }
   function deriveAgendaHistoryEvents(prev, next, timestamp = /* @__PURE__ */ new Date()) {
     if (prev === next) {
       return [];
@@ -2301,11 +2336,13 @@
     const nextLater = new Set(next.laterOrder);
     const prevTriage = new Set(prev.triageQueue);
     const nextTriage = new Set(next.triageQueue);
+    const prevSub = collectSubAgendaMembership(prev);
+    const nextSub = collectSubAgendaMembership(next);
     for (const [id, task] of Object.entries(next.tasks)) {
       if (getOwnTask(prev.tasks, id)) {
         continue;
       }
-      const bucket = nextNow.has(id) ? "agenda" : nextLater.has(id) ? "later" : nextTriage.has(id) ? "triage" : "dump";
+      const bucket = nextNow.has(id) ? "agenda" : nextLater.has(id) ? "later" : nextTriage.has(id) ? "triage" : nextSub.parentsByChild.has(id) ? "sub-agenda" : "dump";
       const linkTarget = getHistoryLinkTarget(task);
       events.push({
         timestamp,
@@ -2320,7 +2357,7 @@
       if (getOwnTask(next.tasks, id)) {
         continue;
       }
-      const detail = prevNow.has(id) ? "from agenda" : prevLater.has(id) ? "from later" : prevTriage.has(id) ? "from triage" : void 0;
+      const detail = prevNow.has(id) ? "from agenda" : prevLater.has(id) ? "from later" : prevTriage.has(id) ? "from triage" : prevSub.parentsByChild.has(id) ? "from sub-agenda" : void 0;
       const linkTarget = getHistoryLinkTarget(prevTask);
       events.push({
         timestamp,
@@ -2388,6 +2425,12 @@
       }
       const wasInNow = prevNow.has(id);
       const isInNow = nextNow.has(id);
+      const prevParents = prevSub.parentsByChild.get(id);
+      const nextParents = nextSub.parentsByChild.get(id);
+      const wasInSub = (prevParents?.size ?? 0) > 0;
+      const isInSub = (nextParents?.size ?? 0) > 0;
+      const gainedParent = isInSub && [...nextParents].some((parentId) => !prevParents?.has(parentId));
+      const lostParent = wasInSub && [...prevParents].some((parentId) => !nextParents?.has(parentId));
       if (wasInNow && !isInNow) {
         if (nextLater.has(id)) {
           events.push({
@@ -2405,7 +2448,7 @@
             taskId: id,
             title: nextTask.title,
             ...targetField,
-            detail: "from agenda"
+            detail: isInSub ? "agenda \u2192 sub-agenda" : "from agenda"
           });
         }
       } else if (!wasInNow && isInNow) {
@@ -2434,7 +2477,54 @@
             taskId: id,
             title: nextTask.title,
             ...targetField,
-            detail: "\u2192 agenda"
+            detail: wasInSub ? "sub-agenda \u2192 agenda" : "\u2192 agenda"
+          });
+        }
+      } else if (!isInNow) {
+        if (!wasInSub && isInSub) {
+          events.push({
+            timestamp,
+            action: "added",
+            taskId: id,
+            title: nextTask.title,
+            ...targetField,
+            detail: prevLater.has(id) ? "later \u2192 sub-agenda" : prevTriage.has(id) ? "triage \u2192 sub-agenda" : "\u2192 sub-agenda"
+          });
+        } else if (wasInSub && !isInSub) {
+          events.push({
+            timestamp,
+            action: "removed",
+            taskId: id,
+            title: nextTask.title,
+            ...targetField,
+            detail: "from sub-agenda"
+          });
+        } else if (gainedParent && lostParent) {
+          events.push({
+            timestamp,
+            action: "added",
+            taskId: id,
+            title: nextTask.title,
+            ...targetField,
+            detail: "sub-agenda \u2192 sub-agenda"
+          });
+        } else if (gainedParent) {
+          events.push({
+            timestamp,
+            action: "added",
+            taskId: id,
+            title: nextTask.title,
+            ...targetField,
+            detail: "\u2192 sub-agenda"
+          });
+        } else if (lostParent) {
+          events.push({
+            timestamp,
+            action: "removed",
+            taskId: id,
+            title: nextTask.title,
+            ...targetField,
+            detail: "from sub-agenda"
           });
         }
       }
@@ -2452,6 +2542,29 @@
           ...linkTarget ? { linkTarget } : {},
           detail: `pos ${moved.fromIndex + 1} \u2192 ${moved.toIndex + 1}`
         });
+      }
+    } else if (prevSub.childrenByParent.size > 0 && nextSub.childrenByParent.size > 0) {
+      for (const [parentId, nextChildren] of nextSub.childrenByParent.entries()) {
+        const prevChildren = prevSub.childrenByParent.get(parentId);
+        if (!prevChildren) {
+          continue;
+        }
+        const subMoved = findPrimaryMovedTask(prevChildren, nextChildren);
+        if (subMoved) {
+          const task = getOwnTask(next.tasks, subMoved.id);
+          if (task) {
+            const linkTarget = getHistoryLinkTarget(task);
+            events.push({
+              timestamp,
+              action: "moved",
+              taskId: subMoved.id,
+              title: task.title,
+              ...linkTarget ? { linkTarget } : {},
+              detail: `sub-agenda pos ${subMoved.fromIndex + 1} \u2192 ${subMoved.toIndex + 1}`
+            });
+            break;
+          }
+        }
       }
     }
     return events;
@@ -6835,6 +6948,7 @@ ${block}`;
         this.metaDebounceMs > 0 ? 1e3 : 0
       );
       this.recordAgendaHistory = options.recordAgendaHistory ?? false;
+      this.nowFn = options.nowFn;
     }
     repository;
     writeQueue = Promise.resolve();
@@ -6849,6 +6963,7 @@ ${block}`;
     metaMaxWaitTimer = null;
     pendingMetaToWrite = null;
     recordAgendaHistory;
+    nowFn;
     historyCache = void 0;
     pendingHistoryEvents = [];
     /**
@@ -6856,6 +6971,24 @@ ${block}`;
      * restores their pre-adoption content instead of unlinking the user's original note.
      */
     adoptedTaskOriginals = /* @__PURE__ */ new Map();
+    /**
+     * Configures or updates the clock provider used for default timestamps and `agenda-history.md` entries.
+     */
+    setNowFn(nowFn) {
+      this.nowFn = nowFn;
+    }
+    resolveNowDate(explicit) {
+      if (explicit instanceof Date && Number.isFinite(explicit.getTime())) {
+        return explicit;
+      }
+      if (this.nowFn) {
+        const candidate = this.nowFn();
+        if (candidate instanceof Date && Number.isFinite(candidate.getTime())) {
+          return candidate;
+        }
+      }
+      return /* @__PURE__ */ new Date();
+    }
     setRecordAgendaHistory(enabled) {
       if (this.recordAgendaHistory !== enabled) {
         this.recordAgendaHistory = enabled;
@@ -7159,14 +7292,15 @@ ${block}`;
       }
       await this.writeQueue;
     }
-    async run(mutate, onMutated, historyTimestamp = /* @__PURE__ */ new Date()) {
+    async run(mutate, onMutated, historyTimestamp) {
+      const resolvedTimestamp = this.resolveNowDate(historyTimestamp);
       const prev = this.machine.state;
       const result = mutate();
       const next = this.machine.state;
       if (prev !== next) {
         this.mutationGeneration++;
         if (this.recordAgendaHistory && this.repository.saveAgendaHistory) {
-          const events = deriveAgendaHistoryEvents(prev, next, historyTimestamp);
+          const events = deriveAgendaHistoryEvents(prev, next, resolvedTimestamp);
           if (events.length > 0) {
             this.pendingHistoryEvents.push(...events);
           }
@@ -7177,21 +7311,24 @@ ${block}`;
       await persistPromise;
       return result;
     }
-    async captureThought(rawTitle, timestamp = /* @__PURE__ */ new Date(), onMutated) {
-      return this.run(() => this.machine.captureThought(rawTitle, timestamp), onMutated, timestamp);
+    async captureThought(rawTitle, timestamp, onMutated) {
+      const ts = this.resolveNowDate(timestamp);
+      return this.run(() => this.machine.captureThought(rawTitle, ts), onMutated, ts);
     }
-    async insertThought(rawTitle, placement, timestamp = /* @__PURE__ */ new Date(), onMutated) {
+    async insertThought(rawTitle, placement, timestamp, onMutated) {
+      const ts = this.resolveNowDate(timestamp);
       return this.run(
-        () => this.machine.insertThought(rawTitle, placement, timestamp),
+        () => this.machine.insertThought(rawTitle, placement, ts),
         onMutated,
-        timestamp
+        ts
       );
     }
-    async appendThought(rawTitle, timestamp = /* @__PURE__ */ new Date(), placement = { target: "triage-next" }, onMutated) {
+    async appendThought(rawTitle, timestamp, placement = { target: "triage-next" }, onMutated) {
+      const ts = this.resolveNowDate(timestamp);
       return this.run(
-        () => this.machine.appendThought(rawTitle, timestamp, placement),
+        () => this.machine.appendThought(rawTitle, ts, placement),
         onMutated,
-        timestamp
+        ts
       );
     }
     async readdExistingTask(taskId, placement = { target: "triage-next" }, options, onMutated) {
@@ -7253,18 +7390,20 @@ ${block}`;
         currentTime
       );
     }
-    async addSubtaskToParent(parentTaskId, rawTitle, options = {}, timestamp = /* @__PURE__ */ new Date(), onMutated) {
+    async addSubtaskToParent(parentTaskId, rawTitle, options = {}, timestamp, onMutated) {
+      const ts = this.resolveNowDate(timestamp);
       return this.run(
-        () => this.machine.addSubtaskToParent(parentTaskId, rawTitle, options, timestamp),
+        () => this.machine.addSubtaskToParent(parentTaskId, rawTitle, options, ts),
         onMutated,
-        timestamp
+        ts
       );
     }
-    async materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp = /* @__PURE__ */ new Date(), onMutated) {
+    async materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp, onMutated) {
+      const ts = this.resolveNowDate(timestamp);
       return this.run(
-        () => this.machine.materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp),
+        () => this.machine.materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, ts),
         onMutated,
-        timestamp
+        ts
       );
     }
     async reorderSubtaskInParent(parentTaskId, taskId, delta, onMutated) {
@@ -7280,10 +7419,14 @@ ${block}`;
       );
     }
     async groupTasksIntoNewParent(childTaskIds, rawParentTitle, options, onMutated) {
+      const ts = this.resolveNowDate(options?.timestamp);
       return this.run(
-        () => this.machine.groupTasksIntoNewParent(childTaskIds, rawParentTitle, options),
+        () => this.machine.groupTasksIntoNewParent(childTaskIds, rawParentTitle, {
+          ...options,
+          timestamp: ts
+        }),
         onMutated,
-        options?.timestamp
+        ts
       );
     }
     async elevateTasksFromSubAgenda(taskIds, sourceParentId, destination, onMutated) {
@@ -7302,7 +7445,8 @@ ${block}`;
       return this.machine.exportSubAgendaMarkdown(parentTaskId, currentTime, options);
     }
     async setStatus(taskId, status, onMutated, timestamp) {
-      return this.run(() => this.machine.setStatus(taskId, status, timestamp), onMutated, timestamp);
+      const ts = this.resolveNowDate(timestamp);
+      return this.run(() => this.machine.setStatus(taskId, status, ts), onMutated, ts);
     }
     async clearDoneFromAgenda(parentTaskId, onMutated) {
       return this.run(() => this.machine.clearDoneFromAgenda(parentTaskId), onMutated);
@@ -7313,15 +7457,16 @@ ${block}`;
     async replaceAgenda(taskIds, onMutated) {
       return this.run(() => this.machine.replaceAgenda(taskIds), onMutated);
     }
-    async createAgendaSnapshot(currentTime = /* @__PURE__ */ new Date(), taskIds, _options) {
+    async createAgendaSnapshot(currentTime, taskIds, _options) {
+      const resolvedTime = this.resolveNowDate(currentTime);
       const idsToSnapshot = taskIds ?? this.state.nowOrder;
       if (idsToSnapshot.length === 0) {
         return null;
       }
       const repoWithFiles = this.repository;
       const existingNames = repoWithFiles.listMarkdownFileNames ? await repoWithFiles.listMarkdownFileNames().catch(() => []) : [];
-      const filename = buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
-      const markdown = this.exportAgendaMarkdown(currentTime, {
+      const filename = buildAgendaSnapshotFilename(resolvedTime, existingNames, this.timeOptions);
+      const markdown = this.exportAgendaMarkdown(resolvedTime, {
         taskIds: idsToSnapshot,
         includeDone: true
       });
@@ -7331,12 +7476,15 @@ ${block}`;
       }
       return filename;
     }
-    async replaceAgendaWithSnapshot(taskIds, currentTime = /* @__PURE__ */ new Date(), onMutated, options) {
+    async replaceAgendaWithSnapshot(taskIds, currentTime, onMutated, options) {
+      const resolvedTime = this.resolveNowDate(currentTime);
       let snapshotPath = null;
       if (this.state.nowOrder.length > 0) {
-        snapshotPath = await this.createAgendaSnapshot(currentTime, void 0, options).catch(() => null);
+        snapshotPath = await this.createAgendaSnapshot(resolvedTime, void 0, options).catch(
+          () => null
+        );
       }
-      await this.replaceAgenda(taskIds, onMutated);
+      await this.run(() => this.machine.replaceAgenda(taskIds), onMutated, resolvedTime);
       return snapshotPath;
     }
     async updateTaskTitle(taskId, rawTitle, onMutated) {
@@ -7345,11 +7493,12 @@ ${block}`;
     async updateTaskBody(taskId, body, onMutated) {
       return this.run(() => this.machine.updateTaskBody(taskId, body), onMutated);
     }
-    async materializeGhost(ghost, rawTitle, timestamp = /* @__PURE__ */ new Date(), onMutated) {
+    async materializeGhost(ghost, rawTitle, timestamp, onMutated) {
+      const ts = this.resolveNowDate(timestamp);
       return this.run(
-        () => this.machine.materializeGhost(ghost, rawTitle, timestamp),
+        () => this.machine.materializeGhost(ghost, rawTitle, ts),
         onMutated,
-        timestamp
+        ts
       );
     }
     bindAdoptedTaskPaths(adoptedTaskPaths, semiPreparedFiles) {
@@ -7441,7 +7590,8 @@ ${block}`;
      * - Adopts existing semi-prepared `.md` files or creates new task `.md` files for uncreated subtask links
      * - Updates and persists `links: [...]` in the parent `.md` file's YAML frontmatter head.
      */
-    async digestSubAgenda(parentTaskId, currentTime = /* @__PURE__ */ new Date(), onMutated) {
+    async digestSubAgenda(parentTaskId, currentTime, onMutated) {
+      const resolvedTime = this.resolveNowDate(currentTime);
       while (true) {
         await this.writeQueue;
         const gen = this.mutationGeneration;
@@ -7478,12 +7628,18 @@ ${block}`;
         const result = this.machine.digestSubAgenda(parentTaskId, {
           freshMarkdown,
           semiPreparedFiles,
-          timestamp: currentTime
+          timestamp: resolvedTime
         });
         this.bindAdoptedTaskPaths(result.adoptedTaskPaths, semiPreparedFiles);
         const next = this.machine.state;
         if (prev !== next) {
           this.mutationGeneration++;
+          if (!result.externalSyncOnly && this.recordAgendaHistory && this.repository.saveAgendaHistory) {
+            const events = deriveAgendaHistoryEvents(prev, next, resolvedTime);
+            if (events.length > 0) {
+              this.pendingHistoryEvents.push(...events);
+            }
+          }
         }
         if (result.externalSyncOnly) {
           const syncedParent = getOwnTask4(this.state.tasks, parentTaskId);
@@ -7499,17 +7655,19 @@ ${block}`;
         return result;
       }
     }
-    async loadTaskIdsIntoPhase(taskIds, targetPhase, options, onMutated, currentTime = /* @__PURE__ */ new Date()) {
+    async loadTaskIdsIntoPhase(taskIds, targetPhase, options, onMutated, currentTime) {
+      const resolvedTime = this.resolveNowDate(currentTime);
       if (targetPhase === "agenda" && this.state.nowOrder.length > 0) {
-        await this.createAgendaSnapshot(currentTime).catch(() => null);
+        await this.createAgendaSnapshot(resolvedTime).catch(() => null);
       }
       return this.run(
         () => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase, options),
         onMutated,
-        currentTime
+        resolvedTime
       );
     }
-    async loadFromLinkFile(markdown, targetPhase, options, onMutated, currentTime = /* @__PURE__ */ new Date()) {
+    async loadFromLinkFile(markdown, targetPhase, options, onMutated, currentTime) {
+      const resolvedTime = this.resolveNowDate(currentTime);
       if (isWorkspaceMetaMarkdown(markdown) || isAgendaHistoryMarkdown(markdown)) {
         const empty = this.machine.loadFromLinkFile(markdown, targetPhase, options);
         onMutated?.(empty);
@@ -7520,10 +7678,10 @@ ${block}`;
       const effectiveOptions = {
         ...options,
         semiPreparedFiles,
-        timestamp: options?.timestamp ?? currentTime
+        timestamp: options?.timestamp ?? resolvedTime
       };
       if (targetPhase === "agenda" && options?.mode !== "append" && this.state.nowOrder.length > 0 && this.machine.previewLinkFile(markdown, targetPhase, effectiveOptions).taskIds.length > 0) {
-        await this.createAgendaSnapshot(currentTime).catch(() => null);
+        await this.createAgendaSnapshot(resolvedTime).catch(() => null);
       }
       const result = await this.run(
         () => {
@@ -8222,6 +8380,9 @@ ${block}`;
     constructor(engine, options = {}) {
       this.engine = engine;
       this.nowFn = options.nowFn ?? (() => /* @__PURE__ */ new Date());
+      if (options.nowFn && typeof this.engine.setNowFn === "function") {
+        this.engine.setNowFn(() => this.getSafeNowDate());
+      }
       this.warnings = options.initialWarnings ?? [];
       if (this.warnings.length > 0) {
         this.statusMessage = `Loaded with ${this.warnings.length} skipped file(s).`;
@@ -13624,7 +13785,7 @@ ${block}`;
       host.dom.keyhintsEl.appendChild(pair);
     }
   }
-  var STATUS_MD_LINK_RE = /"([^"\n]+\.md)"|([^\s"'()<>]+\.md)/gi;
+  var STATUS_MD_LINK_RE = /"([^"\n]+\.md)"|(→\s+)([^\n"'<>]+?\.md)|(\(\s*snapshot saved to\s+)([^\n"'<>()]+?\.md)(?=\))|([^\s"'()<>]+\.md)/gi;
   function renderStatusElement(host, snapshot) {
     if (!snapshot.statusMessage) {
       return null;
@@ -13641,17 +13802,48 @@ ${block}`;
     let match;
     while ((match = STATUS_MD_LINK_RE.exec(message)) !== null) {
       const quotedPath = match[1];
-      const barePath = match[2];
-      const path = quotedPath ?? barePath;
-      if (!path) {
+      if (quotedPath !== void 0) {
+        if (quotedPath) {
+          matches.push({
+            start: match.index,
+            end: match.index + match[0].length,
+            path: quotedPath,
+            quoted: true
+          });
+        }
         continue;
       }
-      matches.push({
-        start: match.index,
-        end: match.index + match[0].length,
-        path,
-        quoted: quotedPath !== void 0
-      });
+      const arrowPrefix = match[2];
+      const arrowPath = match[3];
+      if (arrowPrefix !== void 0 && arrowPath !== void 0) {
+        matches.push({
+          start: match.index + arrowPrefix.length,
+          end: match.index + match[0].length,
+          path: arrowPath,
+          quoted: false
+        });
+        continue;
+      }
+      const snapshotPrefix = match[4];
+      const snapshotPath = match[5];
+      if (snapshotPrefix !== void 0 && snapshotPath !== void 0) {
+        matches.push({
+          start: match.index + snapshotPrefix.length,
+          end: match.index + match[0].length,
+          path: snapshotPath,
+          quoted: false
+        });
+        continue;
+      }
+      const barePath = match[6];
+      if (barePath) {
+        matches.push({
+          start: match.index,
+          end: match.index + match[0].length,
+          path: barePath,
+          quoted: false
+        });
+      }
     }
     if (matches.length === 0) {
       return host.el("span", `sns-status ${toneClass}`, message, {
@@ -16700,7 +16892,9 @@ ${block}`;
         return;
       }
       const nextRepo = new ObsidianVaultRepository(vault, DEMO_TASKS_FOLDER);
-      const { engine, warnings } = await PersistentEngine.open(nextRepo);
+      const { engine, warnings } = await PersistentEngine.open(nextRepo, {
+        nowFn: () => simulatedNow
+      });
       if (disposed || seq !== loadSeq) {
         await engine.flush().catch(() => {
         });

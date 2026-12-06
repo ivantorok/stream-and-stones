@@ -53,6 +53,8 @@ export interface PersistentEngineOptions
   readonly metaMaxWaitMs?: number;
   /** Record timestamped agenda actions to `agenda-history.md` (default: false). */
   readonly recordAgendaHistory?: boolean;
+  /** Optional clock provider used for default action timestamps and `agenda-history.md` entries. */
+  readonly nowFn?: () => Date;
 }
 
 export interface OpenPersistentEngineResult {
@@ -152,6 +154,7 @@ export class PersistentEngine {
   private metaMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingMetaToWrite: WorkspaceMeta | null = null;
   private recordAgendaHistory: boolean;
+  private nowFn?: () => Date;
   private historyCache: string | null | undefined = undefined;
   private pendingHistoryEvents: AgendaHistoryEvent[] = [];
   /**
@@ -178,6 +181,27 @@ export class PersistentEngine {
       this.metaDebounceMs > 0 ? 1_000 : 0,
     );
     this.recordAgendaHistory = options.recordAgendaHistory ?? false;
+    this.nowFn = options.nowFn;
+  }
+
+  /**
+   * Configures or updates the clock provider used for default timestamps and `agenda-history.md` entries.
+   */
+  setNowFn(nowFn?: () => Date): void {
+    this.nowFn = nowFn;
+  }
+
+  private resolveNowDate(explicit?: Date): Date {
+    if (explicit instanceof Date && Number.isFinite(explicit.getTime())) {
+      return explicit;
+    }
+    if (this.nowFn) {
+      const candidate = this.nowFn();
+      if (candidate instanceof Date && Number.isFinite(candidate.getTime())) {
+        return candidate;
+      }
+    }
+    return new Date();
   }
 
   setRecordAgendaHistory(enabled: boolean): void {
@@ -559,15 +583,16 @@ export class PersistentEngine {
   private async run<T>(
     mutate: () => T,
     onMutated?: (result: T) => void,
-    historyTimestamp: Date = new Date(),
+    historyTimestamp?: Date,
   ): Promise<T> {
+    const resolvedTimestamp = this.resolveNowDate(historyTimestamp);
     const prev = this.machine.state;
     const result = mutate();
     const next = this.machine.state;
     if (prev !== next) {
       this.mutationGeneration++;
       if (this.recordAgendaHistory && this.repository.saveAgendaHistory) {
-        const events = deriveAgendaHistoryEvents(prev, next, historyTimestamp);
+        const events = deriveAgendaHistoryEvents(prev, next, resolvedTimestamp);
         if (events.length > 0) {
           this.pendingHistoryEvents.push(...events);
         }
@@ -581,35 +606,38 @@ export class PersistentEngine {
 
   async captureThought(
     rawTitle: string,
-    timestamp: Date = new Date(),
+    timestamp?: Date,
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
-    return this.run(() => this.machine.captureThought(rawTitle, timestamp), onMutated, timestamp);
+    const ts = this.resolveNowDate(timestamp);
+    return this.run(() => this.machine.captureThought(rawTitle, ts), onMutated, ts);
   }
 
   async insertThought(
     rawTitle: string,
     placement: QuickAddPlacement,
-    timestamp: Date = new Date(),
+    timestamp?: Date,
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
+    const ts = this.resolveNowDate(timestamp);
     return this.run(
-      () => this.machine.insertThought(rawTitle, placement, timestamp),
+      () => this.machine.insertThought(rawTitle, placement, ts),
       onMutated,
-      timestamp,
+      ts,
     );
   }
 
   async appendThought(
     rawTitle: string,
-    timestamp: Date = new Date(),
+    timestamp?: Date,
     placement: QuickAddPlacement = { target: 'triage-next' },
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
+    const ts = this.resolveNowDate(timestamp);
     return this.run(
-      () => this.machine.appendThought(rawTitle, timestamp, placement),
+      () => this.machine.appendThought(rawTitle, ts, placement),
       onMutated,
-      timestamp,
+      ts,
     );
   }
 
@@ -763,13 +791,14 @@ export class PersistentEngine {
       readonly beforeTaskId?: string | null;
       readonly duration?: number;
     } = {},
-    timestamp: Date = new Date(),
+    timestamp?: Date,
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
+    const ts = this.resolveNowDate(timestamp);
     return this.run(
-      () => this.machine.addSubtaskToParent(parentTaskId, rawTitle, options, timestamp),
+      () => this.machine.addSubtaskToParent(parentTaskId, rawTitle, options, ts),
       onMutated,
-      timestamp,
+      ts,
     );
   }
 
@@ -777,13 +806,14 @@ export class PersistentEngine {
     parentTaskId: string,
     ghost: GhostSlot,
     rawTitle: string,
-    timestamp: Date = new Date(),
+    timestamp?: Date,
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
+    const ts = this.resolveNowDate(timestamp);
     return this.run(
-      () => this.machine.materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp),
+      () => this.machine.materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, ts),
       onMutated,
-      timestamp,
+      ts,
     );
   }
 
@@ -824,10 +854,15 @@ export class PersistentEngine {
     },
     onMutated?: (result: GroupTasksResult) => void,
   ): Promise<GroupTasksResult> {
+    const ts = this.resolveNowDate(options?.timestamp);
     return this.run(
-      () => this.machine.groupTasksIntoNewParent(childTaskIds, rawParentTitle, options),
+      () =>
+        this.machine.groupTasksIntoNewParent(childTaskIds, rawParentTitle, {
+          ...options,
+          timestamp: ts,
+        }),
       onMutated,
-      options?.timestamp,
+      ts,
     );
   }
 
@@ -868,7 +903,8 @@ export class PersistentEngine {
     onMutated?: (state: EngineState) => void,
     timestamp?: Date,
   ): Promise<EngineState> {
-    return this.run(() => this.machine.setStatus(taskId, status, timestamp), onMutated, timestamp);
+    const ts = this.resolveNowDate(timestamp);
+    return this.run(() => this.machine.setStatus(taskId, status, ts), onMutated, ts);
   }
 
   async clearDoneFromAgenda(
@@ -894,10 +930,11 @@ export class PersistentEngine {
   }
 
   async createAgendaSnapshot(
-    currentTime: Date = new Date(),
+    currentTime?: Date,
     taskIds?: readonly string[],
     _options?: { timestamped?: boolean },
   ): Promise<string | null> {
+    const resolvedTime = this.resolveNowDate(currentTime);
     const idsToSnapshot = taskIds ?? this.state.nowOrder;
     if (idsToSnapshot.length === 0) {
       return null;
@@ -908,8 +945,8 @@ export class PersistentEngine {
     const existingNames = repoWithFiles.listMarkdownFileNames
       ? await repoWithFiles.listMarkdownFileNames().catch(() => [])
       : [];
-    const filename = buildAgendaSnapshotFilename(currentTime, existingNames, this.timeOptions);
-    const markdown = this.exportAgendaMarkdown(currentTime, {
+    const filename = buildAgendaSnapshotFilename(resolvedTime, existingNames, this.timeOptions);
+    const markdown = this.exportAgendaMarkdown(resolvedTime, {
       taskIds: idsToSnapshot,
       includeDone: true,
     });
@@ -924,15 +961,18 @@ export class PersistentEngine {
 
   async replaceAgendaWithSnapshot(
     taskIds: readonly string[],
-    currentTime: Date = new Date(),
+    currentTime?: Date,
     onMutated?: (state: EngineState) => void,
     options?: { timestamped?: boolean },
   ): Promise<string | null> {
+    const resolvedTime = this.resolveNowDate(currentTime);
     let snapshotPath: string | null = null;
     if (this.state.nowOrder.length > 0) {
-      snapshotPath = await this.createAgendaSnapshot(currentTime, undefined, options).catch(() => null);
+      snapshotPath = await this.createAgendaSnapshot(resolvedTime, undefined, options).catch(
+        () => null,
+      );
     }
-    await this.replaceAgenda(taskIds, onMutated);
+    await this.run(() => this.machine.replaceAgenda(taskIds), onMutated, resolvedTime);
     return snapshotPath;
   }
 
@@ -955,13 +995,14 @@ export class PersistentEngine {
   async materializeGhost(
     ghost: GhostSlot,
     rawTitle: string,
-    timestamp: Date = new Date(),
+    timestamp?: Date,
     onMutated?: (task: TaskNode) => void,
   ): Promise<TaskNode> {
+    const ts = this.resolveNowDate(timestamp);
     return this.run(
-      () => this.machine.materializeGhost(ghost, rawTitle, timestamp),
+      () => this.machine.materializeGhost(ghost, rawTitle, ts),
       onMutated,
-      timestamp,
+      ts,
     );
   }
 
@@ -1097,9 +1138,10 @@ export class PersistentEngine {
    */
   async digestSubAgenda(
     parentTaskId: string,
-    currentTime: Date = new Date(),
+    currentTime?: Date,
     onMutated?: (result: DigestSubAgendaResult) => void,
   ): Promise<DigestSubAgendaResult> {
+    const resolvedTime = this.resolveNowDate(currentTime);
     while (true) {
       // Wait for any in-flight local writes before inspecting disk/Vault so recent edits are never clobbered
       await this.writeQueue;
@@ -1152,13 +1194,23 @@ export class PersistentEngine {
       const result = this.machine.digestSubAgenda(parentTaskId, {
         freshMarkdown,
         semiPreparedFiles,
-        timestamp: currentTime,
+        timestamp: resolvedTime,
       });
       this.bindAdoptedTaskPaths(result.adoptedTaskPaths, semiPreparedFiles);
 
       const next = this.machine.state;
       if (prev !== next) {
         this.mutationGeneration++;
+        if (
+          !result.externalSyncOnly &&
+          this.recordAgendaHistory &&
+          this.repository.saveAgendaHistory
+        ) {
+          const events = deriveAgendaHistoryEvents(prev, next, resolvedTime);
+          if (events.length > 0) {
+            this.pendingHistoryEvents.push(...events);
+          }
+        }
       }
 
       if (result.externalSyncOnly) {
@@ -1183,15 +1235,16 @@ export class PersistentEngine {
     targetPhase: 'triage' | 'agenda',
     options?: { readonly includeDone?: boolean },
     onMutated?: (state: EngineState) => void,
-    currentTime: Date = new Date(),
+    currentTime?: Date,
   ): Promise<EngineState> {
+    const resolvedTime = this.resolveNowDate(currentTime);
     if (targetPhase === 'agenda' && this.state.nowOrder.length > 0) {
-      await this.createAgendaSnapshot(currentTime).catch(() => null);
+      await this.createAgendaSnapshot(resolvedTime).catch(() => null);
     }
     return this.run(
       () => this.machine.loadTaskIdsIntoPhase(taskIds, targetPhase, options),
       onMutated,
-      currentTime,
+      resolvedTime,
     );
   }
 
@@ -1200,8 +1253,9 @@ export class PersistentEngine {
     targetPhase: 'triage' | 'agenda',
     options?: LoadFromLinkFileOptions & { readonly sourcePath?: string },
     onMutated?: (result: SingleLayerLinkResult) => void,
-    currentTime: Date = new Date(),
+    currentTime?: Date,
   ): Promise<SingleLayerLinkResult> {
+    const resolvedTime = this.resolveNowDate(currentTime);
     if (isWorkspaceMetaMarkdown(markdown) || isAgendaHistoryMarkdown(markdown)) {
       const empty = this.machine.loadFromLinkFile(markdown, targetPhase, options);
       onMutated?.(empty);
@@ -1220,7 +1274,7 @@ export class PersistentEngine {
     const effectiveOptions: LoadFromLinkFileOptions = {
       ...options,
       semiPreparedFiles,
-      timestamp: options?.timestamp ?? currentTime,
+      timestamp: options?.timestamp ?? resolvedTime,
     };
 
     if (
@@ -1229,7 +1283,7 @@ export class PersistentEngine {
       this.state.nowOrder.length > 0 &&
       this.machine.previewLinkFile(markdown, targetPhase, effectiveOptions).taskIds.length > 0
     ) {
-      await this.createAgendaSnapshot(currentTime).catch(() => null);
+      await this.createAgendaSnapshot(resolvedTime).catch(() => null);
     }
 
     const result = await this.run(

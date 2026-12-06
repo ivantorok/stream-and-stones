@@ -211,6 +211,7 @@ export class StreamAndStonesPluginController {
         timeZone: this._settings.timeZone,
         locale: this._settings.locale,
         recordAgendaHistory: this._settings.recordAgendaHistory,
+        nowFn: this.options.nowFn,
         metaDebounceMs: 350,
         metaMaxWaitMs: 1_000,
       });
@@ -400,7 +401,9 @@ export class StreamAndStonesPluginController {
       mouse: this._settings.mouse,
       mobile: this._settings.mobile,
       onOpenTask: (taskId) => this.openTask(taskId),
-      onOpenFile: this.options.openTaskFile,
+      onOpenFile: this.options.openTaskFile
+        ? (vaultPath) => this.openVaultFile(vaultPath)
+        : undefined,
       onExportAgenda: () => this.exportAgendaToFile(),
       onShowTaskMenu: this.options.onShowTaskMenu,
       onLoadFile: this.options.onLoadFile,
@@ -450,6 +453,30 @@ export class StreamAndStonesPluginController {
       return extPath;
     }
     return this.repository.getTaskPath(taskId);
+  }
+
+  resolveVaultFilePath(vaultPath: string): string {
+    const clean = vaultPath.trim().replace(/^\/+/, '');
+    if (
+      clean.length > 0 &&
+      !clean.includes('/') &&
+      this._repository !== null &&
+      this._repository.tasksFolder.length > 0 &&
+      !this.options.vault.getAbstractFileByPath(clean)
+    ) {
+      const inTasksFolder = joinVaultPath(this._repository.tasksFolder, clean);
+      if (this.options.vault.getAbstractFileByPath(inTasksFolder)) {
+        return inTasksFolder;
+      }
+    }
+    return vaultPath;
+  }
+
+  async openVaultFile(vaultPath: string): Promise<void> {
+    if (!this.options.openTaskFile) {
+      return;
+    }
+    await this.options.openTaskFile(this.resolveVaultFilePath(vaultPath));
   }
 
   async openTask(taskId: string): Promise<void> {

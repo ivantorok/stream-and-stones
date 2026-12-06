@@ -428,4 +428,145 @@ describe('agenda-history core & persistence', () => {
     expect(deriveAgendaHistoryEvents(emptyState, protoState, ts).map((e) => e.action)).toContain('added');
     expect(deriveAgendaHistoryEvents(protoState, emptyState, ts).map((e) => e.action)).toContain('removed');
   });
+
+  it('tracks Sub-Agenda curation transitions (create, link, multi-parent DAG, reorder, group, elevate, ungroup, remove, digest) and propagates PersistentEngine/ViewModel nowFn clocks (161)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sns-history-subagenda-161-'));
+    let clockMs = Date.parse('2026-12-06T14:05:00.000Z');
+    const stepClock = (mins = 1): Date => {
+      clockMs += mins * 60_000;
+      return new Date(clockMs);
+    };
+
+    try {
+      const repo = new FsTaskRepository(dir);
+      const { engine } = await PersistentEngine.open(repo, {
+        recordAgendaHistory: true,
+        timeZone: 'UTC',
+        nowFn: () => new Date(clockMs),
+      });
+
+      // Parameterless mutations use engine nowFn (14:05 .. 14:xx UTC, never host wall-clock)
+      const parentA = await engine.captureThought('Parent Alpha');
+      const existingLater = await engine.captureThought('Later Candidate');
+      const leafOne = await engine.captureThought('Leaf One');
+      const leafTwo = await engine.captureThought('Leaf Two');
+      await engine.finishDump();
+      stepClock(); // 14:06
+      await engine.triageNext('now'); // parentA -> agenda
+      await engine.triageNext('later'); // existingLater -> later
+      await engine.triageNext('now'); // leafOne -> agenda
+      await engine.triageNext('now'); // leafTwo -> agenda
+
+      // 1. Direct subtask creation inside Sub-Agenda logs "→ sub-agenda" (never "→ dump")
+      stepClock(); // 14:07
+      const sub1 = await engine.addSubtaskToParent(parentA.id, 'Subtask One');
+      const sub2 = await engine.addSubtaskToParent(parentA.id, 'Subtask Two');
+
+      // 2. Linking an existing Later task into Sub-Agenda logs "later → sub-agenda"
+      stepClock(); // 14:08
+      await engine.addExistingSubtaskToParent(parentA.id, existingLater.id);
+
+      // 3. Reordering subtasks inside Sub-Agenda logs "moved" with "sub-agenda pos X → Y"
+      stepClock(); // 14:09
+      await engine.reorderSubtaskInParent(parentA.id, existingLater.id, -2);
+
+      // 4. Grouping root Agenda tasks into a new 0m parent logs "agenda → sub-agenda"
+      stepClock(); // 14:10
+      const grouped = await engine.groupTasksIntoNewParent([leafOne.id, leafTwo.id], 'Leaf Bundle');
+
+      // 5. Multi-parent shared DAG: linking sub1 into grouped.parentTaskId while still in parentA logs "→ sub-agenda",
+      //    and unlinking it from grouped.parentTaskId logs "from sub-agenda"
+      stepClock(); // 14:11
+      await engine.addExistingSubtaskToParent(grouped.parentTaskId, sub1.id);
+      stepClock(); // 14:12
+      await engine.removeFromAgenda(sub1.id, grouped.parentTaskId);
+
+      // 6. Elevating leafOne from Leaf Bundle into Parent Alpha logs "sub-agenda → sub-agenda",
+      //    then elevating leafOne from Parent Alpha to root Agenda logs "sub-agenda → agenda"
+      stepClock(); // 14:13
+      await engine.elevateTasksFromSubAgenda([leafOne.id], grouped.parentTaskId, {
+        target: 'parent',
+        targetParentId: parentA.id,
+      });
+      await engine.elevateTasksFromSubAgenda([leafOne.id], parentA.id, {
+        target: 'root',
+      });
+
+      // 7. Ungrouping Leaf Bundle elevates leafTwo ("sub-agenda → agenda") and deletes wrapper
+      stepClock(); // 14:14
+      await engine.ungroupParentTask(grouped.parentTaskId);
+
+      // 8. Removing sub2 from parentA logs "from sub-agenda"
+      stepClock(); // 14:15
+      await engine.removeFromAgenda(sub2.id, parentA.id);
+
+      // 9. digestSubAgenda materializes plain checkbox subtask into history; externalSyncOnly emits nothing
+      const parentPath = join(dir, `${parentA.id}.md`);
+      const parentRaw = readFileSync(parentPath, 'utf8');
+      writeFileSync(parentPath, `${parentRaw.trimEnd()}\n- [ ] Digested Subtask\n`, 'utf8');
+      stepClock(); // 14:16
+      const dig1 = await engine.digestSubAgenda(parentA.id);
+      expect(dig1.externalSyncOnly).toBe(false);
+      await engine.flush();
+
+      const historyBeforeExternalSyncDigest = readFileSync(join(dir, AGENDA_HISTORY_FILENAME), 'utf8');
+      const syncedParentRaw = readFileSync(parentPath, 'utf8').replace('duration: 30', 'duration: 45');
+      writeFileSync(parentPath, syncedParentRaw, 'utf8');
+      stepClock(); // 14:17
+      const dig2 = await engine.digestSubAgenda(parentA.id);
+      await engine.flush();
+      expect(dig2.externalSyncOnly).toBe(true);
+      expect(readFileSync(join(dir, AGENDA_HISTORY_FILENAME), 'utf8')).toBe(
+        historyBeforeExternalSyncDigest,
+      );
+
+      // 10. NaN nowFn fallback in PersistentEngine & ObsidianViewModel binding
+      engine.setNowFn(() => new Date(NaN));
+      await engine.stepTaskDuration(parentA.id, 'up'); // falls back safely without throwing Invalid time value
+      const vmClock = new Date('2026-12-07T08:30:00.000Z');
+      const vm = new ObsidianViewModel(engine, { nowFn: () => vmClock });
+      await vm.deferToLater(leafOne.id);
+      await engine.flush();
+
+      const historyDoc = readFileSync(join(dir, AGENDA_HISTORY_FILENAME), 'utf8');
+      expect(historyDoc).toContain('## 2026-12-06');
+      expect(historyDoc).toContain(
+        `- \`14:07\` **added** [[${sub1.id}|Subtask One]] (30m) → sub-agenda`,
+      );
+      expect(historyDoc).not.toContain(`[[${sub1.id}|Subtask One]] (30m) → dump`);
+      expect(historyDoc).toContain(
+        `- \`14:08\` **added** [[${existingLater.id}|Later Candidate]] later → sub-agenda`,
+      );
+      expect(historyDoc).toContain(
+        `- \`14:09\` **moved** [[${existingLater.id}|Later Candidate]] sub-agenda pos 3 → 1`,
+      );
+      expect(historyDoc).toContain(
+        `- \`14:10\` **removed** [[${leafOne.id}|Leaf One]] agenda → sub-agenda`,
+      );
+      expect(historyDoc).toContain(`- \`14:11\` **added** [[${sub1.id}|Subtask One]] → sub-agenda`);
+      expect(historyDoc).toContain(
+        `- \`14:12\` **removed** [[${sub1.id}|Subtask One]] from sub-agenda`,
+      );
+      expect(historyDoc).toContain(
+        `- \`14:13\` **added** [[${leafOne.id}|Leaf One]] sub-agenda → sub-agenda`,
+      );
+      expect(historyDoc).toContain(
+        `- \`14:13\` **added** [[${leafOne.id}|Leaf One]] sub-agenda → agenda`,
+      );
+      expect(historyDoc).toContain(
+        `- \`14:14\` **added** [[${leafTwo.id}|Leaf Two]] sub-agenda → agenda`,
+      );
+      expect(historyDoc).toContain(
+        `- \`14:15\` **removed** [[${sub2.id}|Subtask Two]] from sub-agenda`,
+      );
+      expect(historyDoc).toContain('Digested Subtask]] (30m) → sub-agenda');
+      // ObsidianViewModel injected clock (2026-12-07 08:30 UTC) was propagated to PersistentEngine
+      expect(historyDoc).toContain('## 2026-12-07');
+      expect(historyDoc).toContain(
+        `- \`08:30\` **deferred** [[${leafOne.id}|Leaf One]] agenda → later`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

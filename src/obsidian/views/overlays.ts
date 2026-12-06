@@ -1254,7 +1254,8 @@ export function refreshKeyhintsInPlace(
   }
 }
 
-const STATUS_MD_LINK_RE = /"([^"\n]+\.md)"|([^\s"'()<>]+\.md)/gi;
+const STATUS_MD_LINK_RE =
+  /"([^"\n]+\.md)"|(→\s+)([^\n"'<>]+?\.md)|(\(\s*snapshot saved to\s+)([^\n"'<>()]+?\.md)(?=\))|([^\s"'()<>]+\.md)/gi;
 
 export function renderStatusElement(
   host: RendererHost,
@@ -1276,17 +1277,48 @@ export function renderStatusElement(
   let match: RegExpExecArray | null;
   while ((match = STATUS_MD_LINK_RE.exec(message)) !== null) {
     const quotedPath = match[1];
-    const barePath = match[2];
-    const path = quotedPath ?? barePath;
-    if (!path) {
+    if (quotedPath !== undefined) {
+      if (quotedPath) {
+        matches.push({
+          start: match.index,
+          end: match.index + match[0].length,
+          path: quotedPath,
+          quoted: true,
+        });
+      }
       continue;
     }
-    matches.push({
-      start: match.index,
-      end: match.index + match[0].length,
-      path,
-      quoted: quotedPath !== undefined,
-    });
+    const arrowPrefix = match[2];
+    const arrowPath = match[3];
+    if (arrowPrefix !== undefined && arrowPath !== undefined) {
+      matches.push({
+        start: match.index + arrowPrefix.length,
+        end: match.index + match[0].length,
+        path: arrowPath,
+        quoted: false,
+      });
+      continue;
+    }
+    const snapshotPrefix = match[4];
+    const snapshotPath = match[5];
+    if (snapshotPrefix !== undefined && snapshotPath !== undefined) {
+      matches.push({
+        start: match.index + snapshotPrefix.length,
+        end: match.index + match[0].length,
+        path: snapshotPath,
+        quoted: false,
+      });
+      continue;
+    }
+    const barePath = match[6];
+    if (barePath) {
+      matches.push({
+        start: match.index,
+        end: match.index + match[0].length,
+        path: barePath,
+        quoted: false,
+      });
+    }
   }
 
   if (matches.length === 0) {

@@ -1,4 +1,6 @@
+import { buildTaskLinkIndex, toTaskMap } from './graph.js';
 import { formatDuration } from './interactions.js';
+import { getDirectLinkedTaskIds } from './list-file.js';
 import { sanitizeWikilinkAlias as sanitizeCoreWikilinkAlias } from './parser.js';
 import type { EngineState } from './state.js';
 import { formatHHMM, formatLocalIsoDate, type TimeFormatOptions } from './time.js';
@@ -123,6 +125,46 @@ function findPrimaryMovedTask(
   return best ? { id: best.id, fromIndex: best.fromIndex, toIndex: best.toIndex } : null;
 }
 
+function hasPotentialSubtaskLinks(task: TaskNode): boolean {
+  return task.links.length > 0 || (task.body !== undefined && task.body.includes('['));
+}
+
+function collectSubAgendaMembership(state: EngineState): {
+  readonly parentsByChild: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly childrenByParent: ReadonlyMap<string, readonly string[]>;
+} {
+  const tasksList = Object.values(state.tasks);
+  if (!tasksList.some(hasPotentialSubtaskLinks)) {
+    return { parentsByChild: new Map(), childrenByParent: new Map() };
+  }
+  const taskMap = toTaskMap(tasksList);
+  const linkIndex = buildTaskLinkIndex(taskMap);
+  const parentsByChild = new Map<string, Set<string>>();
+  const childrenByParent = new Map<string, readonly string[]>();
+  for (const parent of tasksList) {
+    if (!hasPotentialSubtaskLinks(parent)) {
+      continue;
+    }
+    const directIds = getDirectLinkedTaskIds(parent, taskMap, {
+      includeDone: true,
+      linkIndex,
+    });
+    if (directIds.length === 0) {
+      continue;
+    }
+    childrenByParent.set(parent.id, directIds);
+    for (const childId of directIds) {
+      let set = parentsByChild.get(childId);
+      if (!set) {
+        set = new Set<string>();
+        parentsByChild.set(childId, set);
+      }
+      set.add(parent.id);
+    }
+  }
+  return { parentsByChild, childrenByParent };
+}
+
 /**
  * Derives concise, human- and AI-readable history events from a state transition.
  */
@@ -142,6 +184,8 @@ export function deriveAgendaHistoryEvents(
   const nextLater = new Set(next.laterOrder);
   const prevTriage = new Set(prev.triageQueue);
   const nextTriage = new Set(next.triageQueue);
+  const prevSub = collectSubAgendaMembership(prev);
+  const nextSub = collectSubAgendaMembership(next);
 
   // 1. Newly created tasks
   for (const [id, task] of Object.entries(next.tasks)) {
@@ -154,7 +198,9 @@ export function deriveAgendaHistoryEvents(
         ? 'later'
         : nextTriage.has(id)
           ? 'triage'
-          : 'dump';
+          : nextSub.parentsByChild.has(id)
+            ? 'sub-agenda'
+            : 'dump';
     const linkTarget = getHistoryLinkTarget(task);
     events.push({
       timestamp,
@@ -177,7 +223,9 @@ export function deriveAgendaHistoryEvents(
         ? 'from later'
         : prevTriage.has(id)
           ? 'from triage'
-          : undefined;
+          : prevSub.parentsByChild.has(id)
+            ? 'from sub-agenda'
+            : undefined;
     const linkTarget = getHistoryLinkTarget(prevTask);
     events.push({
       timestamp,
@@ -253,6 +301,14 @@ export function deriveAgendaHistoryEvents(
 
     const wasInNow = prevNow.has(id);
     const isInNow = nextNow.has(id);
+    const prevParents = prevSub.parentsByChild.get(id);
+    const nextParents = nextSub.parentsByChild.get(id);
+    const wasInSub = (prevParents?.size ?? 0) > 0;
+    const isInSub = (nextParents?.size ?? 0) > 0;
+    const gainedParent =
+      isInSub && [...nextParents!].some((parentId) => !prevParents?.has(parentId));
+    const lostParent =
+      wasInSub && [...prevParents!].some((parentId) => !nextParents?.has(parentId));
     if (wasInNow && !isInNow) {
       if (nextLater.has(id)) {
         events.push({
@@ -270,7 +326,7 @@ export function deriveAgendaHistoryEvents(
           taskId: id,
           title: nextTask.title,
           ...targetField,
-          detail: 'from agenda',
+          detail: isInSub ? 'agenda → sub-agenda' : 'from agenda',
         });
       }
     } else if (!wasInNow && isInNow) {
@@ -299,13 +355,64 @@ export function deriveAgendaHistoryEvents(
           taskId: id,
           title: nextTask.title,
           ...targetField,
-          detail: '→ agenda',
+          detail: wasInSub ? 'sub-agenda → agenda' : '→ agenda',
+        });
+      }
+    } else if (!isInNow) {
+      if (!wasInSub && isInSub) {
+        events.push({
+          timestamp,
+          action: 'added',
+          taskId: id,
+          title: nextTask.title,
+          ...targetField,
+          detail: prevLater.has(id)
+            ? 'later → sub-agenda'
+            : prevTriage.has(id)
+              ? 'triage → sub-agenda'
+              : '→ sub-agenda',
+        });
+      } else if (wasInSub && !isInSub) {
+        events.push({
+          timestamp,
+          action: 'removed',
+          taskId: id,
+          title: nextTask.title,
+          ...targetField,
+          detail: 'from sub-agenda',
+        });
+      } else if (gainedParent && lostParent) {
+        events.push({
+          timestamp,
+          action: 'added',
+          taskId: id,
+          title: nextTask.title,
+          ...targetField,
+          detail: 'sub-agenda → sub-agenda',
+        });
+      } else if (gainedParent) {
+        events.push({
+          timestamp,
+          action: 'added',
+          taskId: id,
+          title: nextTask.title,
+          ...targetField,
+          detail: '→ sub-agenda',
+        });
+      } else if (lostParent) {
+        events.push({
+          timestamp,
+          action: 'removed',
+          taskId: id,
+          title: nextTask.title,
+          ...targetField,
+          detail: 'from sub-agenda',
         });
       }
     }
   }
 
-  // 4. Agenda ordering changes among tasks remaining in nowOrder
+  // 4. Agenda ordering changes among tasks remaining in nowOrder (or within a Sub-Agenda)
   const moved = findPrimaryMovedTask(prev.nowOrder, next.nowOrder);
   if (moved) {
     const task = getOwnTask(next.tasks, moved.id);
@@ -319,6 +426,29 @@ export function deriveAgendaHistoryEvents(
         ...(linkTarget ? { linkTarget } : {}),
         detail: `pos ${moved.fromIndex + 1} → ${moved.toIndex + 1}`,
       });
+    }
+  } else if (prevSub.childrenByParent.size > 0 && nextSub.childrenByParent.size > 0) {
+    for (const [parentId, nextChildren] of nextSub.childrenByParent.entries()) {
+      const prevChildren = prevSub.childrenByParent.get(parentId);
+      if (!prevChildren) {
+        continue;
+      }
+      const subMoved = findPrimaryMovedTask(prevChildren, nextChildren);
+      if (subMoved) {
+        const task = getOwnTask(next.tasks, subMoved.id);
+        if (task) {
+          const linkTarget = getHistoryLinkTarget(task);
+          events.push({
+            timestamp,
+            action: 'moved',
+            taskId: subMoved.id,
+            title: task.title,
+            ...(linkTarget ? { linkTarget } : {}),
+            detail: `sub-agenda pos ${subMoved.fromIndex + 1} → ${subMoved.toIndex + 1}`,
+          });
+          break;
+        }
+      }
     }
   }
 

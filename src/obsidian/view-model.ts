@@ -190,6 +190,9 @@ export class ObsidianViewModel {
     } = {},
   ) {
     this.nowFn = options.nowFn ?? (() => new Date());
+    if (options.nowFn && typeof (this.engine as { setNowFn?: unknown }).setNowFn === 'function') {
+      this.engine.setNowFn(() => this.getSafeNowDate());
+    }
     this.warnings = options.initialWarnings ?? [];
     if (this.warnings.length > 0) {
       this.statusMessage = `Loaded with ${this.warnings.length} skipped file(s).`;

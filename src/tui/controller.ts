@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   ALL_CONTROL_ACTION_IDS,
   buildVaultPathIndex,
@@ -579,7 +579,7 @@ export class TuiController {
   constructor(
     public readonly engine: PersistentEngine,
     workspaceDir: string,
-    nowFn: () => Date = () => new Date(),
+    nowFn?: () => Date,
     options: TuiControllerOptions = {},
   ) {
     this.ui = createInitialUiState(workspaceDir);
@@ -596,7 +596,10 @@ export class TuiController {
       this.engine.setLocale(this.settings.locale);
     }
     this.keybindings = this.settings.keybindings;
-    this.nowFn = nowFn;
+    this.nowFn = nowFn ?? (() => new Date());
+    if (nowFn && typeof (this.engine as { setNowFn?: unknown }).setNowFn === 'function') {
+      this.engine.setNowFn(() => this.getSafeNowDate());
+    }
     this.externalBaseDir = options.externalBaseDir
       ? resolve(expandHomePath(options.externalBaseDir))
       : (detectObsidianVaultRoot(workspaceDir) ?? resolve(expandHomePath(workspaceDir)));
@@ -620,8 +623,13 @@ export class TuiController {
     return matchesControlAction(normalizeTuiKeyEvent(key), this.keybindings, action);
   }
 
+  private getSafeNowDate(): Date {
+    const raw = this.nowFn();
+    return raw instanceof Date && Number.isFinite(raw.getTime()) ? raw : new Date();
+  }
+
   getNow(): Date {
-    return floorToMinute(this.nowFn(), this.timeOptions);
+    return floorToMinute(this.getSafeNowDate(), this.timeOptions);
   }
 
   getActiveSubAgendaParentId(): string | null {
@@ -847,7 +855,7 @@ export class TuiController {
     const subParentId = this.getActiveSubAgendaParentId();
     const subTitle = subParentId ? this.engine.state.tasks[subParentId]?.title : null;
     const filename = buildAgendaExportFilename(this.getNow(), subTitle, this.timeOptions);
-    const folder = this.settings.exportFolder.trim();
+    const folder = this.settings.exportFolder.trim().replace(/^[/\\]+|[/\\]+$/g, '');
     const defaultName = folder.length > 0 ? join(folder, filename) : filename;
     this.ui.inputMode = {
       kind: 'export-agenda',
@@ -881,6 +889,47 @@ export class TuiController {
     return isAbsolute(expanded) ? resolve(expanded) : resolve(browseDir, expanded);
   }
 
+  private hasSharedVaultBaseDir(): boolean {
+    const workspaceResolved = resolve(expandHomePath(this.ui.workspaceDir));
+    return this.externalBaseDir !== workspaceResolved;
+  }
+
+  private resolveExportTargetPath(targetPath: string): string {
+    if (this.onWriteMarkdownFile || !this.hasSharedVaultBaseDir()) {
+      return targetPath;
+    }
+    const isHomeShorthand =
+      targetPath === '~' || targetPath.startsWith('~/') || targetPath.startsWith('~\\');
+    if (
+      isHomeShorthand ||
+      isAbsolute(targetPath) ||
+      isCrossPlatformAbsolutePath(targetPath) ||
+      targetPath.startsWith('./') ||
+      targetPath.startsWith('.\\')
+    ) {
+      return targetPath;
+    }
+    const cleanSegments = targetPath.replace(/\\/g, '/').split('/').filter(Boolean);
+    if (cleanSegments.length < 2 || cleanSegments.includes('..') || cleanSegments.includes('.')) {
+      return targetPath;
+    }
+    const workspaceResolved = resolve(expandHomePath(this.ui.workspaceDir));
+    if (existsSync(join(workspaceResolved, cleanSegments[0]!))) {
+      return targetPath;
+    }
+    const vaultCandidate = resolve(this.externalBaseDir, targetPath);
+    const relToVault = relative(this.externalBaseDir, vaultCandidate);
+    if (
+      relToVault.length === 0 ||
+      relToVault.startsWith('..') ||
+      isAbsolute(relToVault) ||
+      /^[a-zA-Z]:/.test(relToVault)
+    ) {
+      return targetPath;
+    }
+    return vaultCandidate;
+  }
+
   private resolveLoadTargetPath(rawTarget: string, browseDir: string): string {
     const isHomeShorthand =
       rawTarget === '~' || rawTarget.startsWith('~/') || rawTarget.startsWith('~\\');
@@ -888,7 +937,7 @@ export class TuiController {
       isHomeShorthand ||
       isAbsolute(rawTarget) ||
       isCrossPlatformAbsolutePath(rawTarget) ||
-      resolve(browseDir) === resolve(this.ui.workspaceDir)
+      resolve(browseDir) === resolve(expandHomePath(this.ui.workspaceDir))
     ) {
       return rawTarget;
     }
@@ -897,7 +946,8 @@ export class TuiController {
 
   private async listLoadFileCandidates(baseDir?: string): Promise<string[]> {
     try {
-      const isWorkspaceRoot = !baseDir || resolve(baseDir) === resolve(this.ui.workspaceDir);
+      const workspaceResolved = resolve(expandHomePath(this.ui.workspaceDir));
+      const isWorkspaceRoot = !baseDir || resolve(baseDir) === workspaceResolved;
       let rawEntries: readonly (string | MarkdownFileCandidate)[];
       if (this.onListMarkdownFiles && isWorkspaceRoot) {
         rawEntries = await this.onListMarkdownFiles();
@@ -909,7 +959,30 @@ export class TuiController {
           listMarkdownFileNames?: () => Promise<readonly string[]>;
         };
         if (typeof repo.listMarkdownFilesWithMeta === 'function') {
-          rawEntries = await repo.listMarkdownFilesWithMeta(baseDir ? { baseDir } : undefined);
+          if (isWorkspaceRoot && this.hasSharedVaultBaseDir()) {
+            const [wsEntries, vaultEntries] = await Promise.all([
+              repo.listMarkdownFilesWithMeta(),
+              repo.listMarkdownFilesWithMeta({ baseDir: this.externalBaseDir }),
+            ]);
+            const wsRel = relative(this.externalBaseDir, workspaceResolved).replace(/\\/g, '/');
+            const isInsideWs = (relPath: string): boolean =>
+              wsRel.length > 0 &&
+              !wsRel.startsWith('..') &&
+              !isAbsolute(wsRel) &&
+              !/^[a-zA-Z]:/.test(wsRel) &&
+              (relPath === wsRel || relPath.startsWith(`${wsRel}/`));
+            const seenNames = new Set<string>(wsEntries.map((e) => e.name));
+            const merged: MarkdownFileCandidate[] = [...wsEntries];
+            for (const entry of vaultEntries) {
+              if (!isInsideWs(entry.name) && !seenNames.has(entry.name)) {
+                seenNames.add(entry.name);
+                merged.push(entry);
+              }
+            }
+            rawEntries = merged;
+          } else {
+            rawEntries = await repo.listMarkdownFilesWithMeta(baseDir ? { baseDir } : undefined);
+          }
         } else if (isWorkspaceRoot && typeof repo.listMarkdownFileNames === 'function') {
           rawEntries = await repo.listMarkdownFileNames();
         } else {
@@ -949,7 +1022,7 @@ export class TuiController {
   }
 
   private async openLoadFilePrompt(targetPhase: 'triage' | 'agenda'): Promise<void> {
-    const browseDir = resolve(this.ui.workspaceDir);
+    const browseDir = resolve(expandHomePath(this.ui.workspaceDir));
     const hasParentDir = dirname(browseDir) !== browseDir;
     const [candidates, rootEntries] = await Promise.all([
       this.listLoadFileCandidates(browseDir),
@@ -1012,9 +1085,29 @@ export class TuiController {
     if (mode.pathPrefixDir === pathQuery.dirPrefix && mode.pathPrefixEntries !== undefined) {
       return mode;
     }
-    const browseDir = mode.browseDir ?? resolve(this.ui.workspaceDir);
+    const workspaceResolved = resolve(expandHomePath(this.ui.workspaceDir));
+    const browseDir = mode.browseDir ?? workspaceResolved;
     const targetDir = this.resolveDirectoryTarget(pathQuery.dirPrefix, browseDir);
-    const entries = await this.listDirectoryEntries(targetDir, '');
+    let entries = await this.listDirectoryEntries(targetDir, '');
+    if (
+      entries.length === 0 &&
+      !pathQuery.isExternalOrRoot &&
+      this.hasSharedVaultBaseDir() &&
+      resolve(browseDir) === workspaceResolved &&
+      !existsSync(targetDir) &&
+      !pathQuery.dirPrefix.replace(/\\/g, '/').split('/').includes('..')
+    ) {
+      const vaultDir = resolve(this.externalBaseDir, pathQuery.dirPrefix);
+      const relToVault = relative(this.externalBaseDir, vaultDir);
+      if (
+        relToVault.length > 0 &&
+        !relToVault.startsWith('..') &&
+        !isAbsolute(relToVault) &&
+        !/^[a-zA-Z]:/.test(relToVault)
+      ) {
+        entries = await this.listDirectoryEntries(vaultDir, '');
+      }
+    }
     return {
       ...mode,
       pathPrefixDir: pathQuery.dirPrefix,
@@ -1038,7 +1131,7 @@ export class TuiController {
     if (isExpanded && forceExpand) {
       return mode;
     }
-    const browseDir = mode.browseDir ?? resolve(this.ui.workspaceDir);
+    const browseDir = mode.browseDir ?? resolve(expandHomePath(this.ui.workspaceDir));
     const existingChildren = mode.treeChildrenByDir ?? {};
     let nextChildren = existingChildren;
     if (!hasOwn(existingChildren, dirRelPath)) {
@@ -1069,7 +1162,7 @@ export class TuiController {
         ...(shouldPromptReplaceOrAppend ? { mode: 'append' as const } : {}),
       },
       undefined,
-      this.nowFn(),
+      this.getSafeNowDate(),
     );
     if (result.applied !== false) {
       this.ui.subAgendaStack.length = 0;
@@ -1411,7 +1504,7 @@ export class TuiController {
         return 'continue';
       }
 
-      const task = await this.engine.captureThought(trimmed, this.nowFn());
+      const task = await this.engine.captureThought(trimmed, this.getSafeNowDate());
       this.ui.capturedThisSession.push(task.id);
       this.setStatus(`Captured "${task.title}" → ${task.id}.md`);
       return 'continue';
@@ -1544,7 +1637,7 @@ export class TuiController {
             seq === 'n'
               ? null
               : await this.engine
-                  .createAgendaSnapshot(this.nowFn(), mode.baselineNowIds)
+                  .createAgendaSnapshot(this.getSafeNowDate(), mode.baselineNowIds)
                   .catch(() => null);
           await this.engine.replaceAgenda(mode.newNowIds);
           this.triageBaselineNowIds = null;
@@ -1586,21 +1679,33 @@ export class TuiController {
     }
 
     if (mode.kind === 'append') {
+      const view = resolveAppendPickerView(this.engine.state, mode, this.ui.subAgendaStack);
+      const maxIdx = view.candidates.length;
       if (key.name === 'down' || (key.ctrl && (key.name === 'n' || key.sequence === '\x0e'))) {
-        const view = resolveAppendPickerView(this.engine.state, mode, this.ui.subAgendaStack);
-        const maxIdx = view.candidates.length;
-        const currentIdx = view.selectedIndex;
         this.ui.inputMode = {
           ...mode,
-          selectedMatchIndex: Math.min(maxIdx, currentIdx + 1),
+          selectedMatchIndex: Math.min(maxIdx, view.selectedIndex + 1),
         };
         return 'continue';
       }
       if (key.name === 'up' || (key.ctrl && (key.name === 'p' || key.sequence === '\x10'))) {
-        const currentIdx = mode.selectedMatchIndex ?? 0;
         this.ui.inputMode = {
           ...mode,
-          selectedMatchIndex: Math.max(0, currentIdx - 1),
+          selectedMatchIndex: Math.max(0, view.selectedIndex - 1),
+        };
+        return 'continue';
+      }
+      if (key.name === 'pagedown') {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.min(maxIdx, view.selectedIndex + HALF_PAGE_STEP),
+        };
+        return 'continue';
+      }
+      if (key.name === 'pageup') {
+        this.ui.inputMode = {
+          ...mode,
+          selectedMatchIndex: Math.max(0, view.selectedIndex - HALF_PAGE_STEP),
         };
         return 'continue';
       }
@@ -1914,12 +2019,16 @@ export class TuiController {
                 afterTaskId: placement.afterTaskId,
                 beforeTaskId: placement.beforeTaskId,
               },
-              this.nowFn(),
+              this.getSafeNowDate(),
             );
             this.followTaskInTimeline(child.id);
             this.setStatus(this.getTranslator()('status.addedSubtask', { title: child.title }));
           } else {
-            const task = await this.engine.insertThought(value, mode.placement, this.nowFn());
+            const task = await this.engine.insertThought(
+              value,
+              mode.placement,
+              this.getSafeNowDate(),
+            );
             if (mode.placement.target === 'now-after') {
               const nextSlots = this.getTimeline();
               const insertedIdx = nextSlots.findIndex(
@@ -1955,9 +2064,9 @@ export class TuiController {
                 subParentId,
                 ghostToMaterialize,
                 value,
-                this.nowFn(),
+                this.getSafeNowDate(),
               )
-            : await this.engine.materializeGhost(ghostToMaterialize, value, this.nowFn());
+            : await this.engine.materializeGhost(ghostToMaterialize, value, this.getSafeNowDate());
           this.followTaskInTimeline(task.id);
           this.setStatus(`Materialized Ghost (${formatDuration(task.duration)}) → "${task.title}".`);
         } else if (mode.kind === 'anchor') {
@@ -2019,12 +2128,13 @@ export class TuiController {
           const markdown = subParentId
             ? this.engine.exportSubAgendaMarkdown(subParentId, now)
             : this.engine.exportAgendaMarkdown(now);
-          const writtenPath = await this.writeMarkdownFile(targetPath, markdown);
+          const resolvedTargetPath = this.resolveExportTargetPath(targetPath);
+          const writtenPath = await this.writeMarkdownFile(resolvedTargetPath, markdown);
           this.setStatus(
             this.getTranslator()('status.exportedAgenda', { count: taskCount, path: writtenPath }),
           );
         } else if (mode.kind === 'load-file') {
-          const browseDir = mode.browseDir ?? resolve(this.ui.workspaceDir);
+          const browseDir = mode.browseDir ?? resolve(expandHomePath(this.ui.workspaceDir));
           const view = resolveLoadFilePickerView(mode);
 
           if (view.activeKind === 'tree') {
@@ -2084,7 +2194,7 @@ export class TuiController {
               chosen.title,
               {
                 sourceParentId: mode.sourceParentId,
-                timestamp: this.nowFn(),
+                timestamp: this.getSafeNowDate(),
               },
             );
             this.ui.selectedTaskIds = [];
@@ -2107,7 +2217,7 @@ export class TuiController {
           } else if (value.length > 0) {
             const result = await this.engine.groupTasksIntoNewParent(mode.childTaskIds, value, {
               sourceParentId: mode.sourceParentId,
-              timestamp: this.nowFn(),
+              timestamp: this.getSafeNowDate(),
             });
             this.ui.selectedTaskIds = [];
             this.followTaskInTimeline(result.parentTaskId);
@@ -2302,7 +2412,7 @@ export class TuiController {
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
         const title = this.engine.state.tasks[topId]?.title ?? topId;
-        await this.engine.setStatus(topId, 'done', undefined, this.nowFn());
+        await this.engine.setStatus(topId, 'done', undefined, this.getSafeNowDate());
         this.checkTriageFinishedPrompt();
         if (this.ui.inputMode.kind !== 'triage-finish') {
           this.setStatus(`Marked "${title}" done.`);
@@ -2872,7 +2982,7 @@ export class TuiController {
 
     if (this.matchesAction(key, 'task.done')) {
       const nextStatus = task.status === 'done' ? 'todo' : 'done';
-      await this.engine.setStatus(task.id, nextStatus, undefined, this.nowFn());
+      await this.engine.setStatus(task.id, nextStatus, undefined, this.getSafeNowDate());
       this.followTaskInTimeline(task.id);
       this.setStatus(
         nextStatus === 'done' ? `Marked "${task.title}" done.` : `Reopened "${task.title}".`,
@@ -3185,7 +3295,7 @@ export class TuiController {
 
     if (this.matchesAction(key, 'task.done')) {
       const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
-      await this.engine.setStatus(selectedId, 'done', undefined, this.nowFn());
+      await this.engine.setStatus(selectedId, 'done', undefined, this.getSafeNowDate());
       this.setStatus(`Marked "${title}" done.`);
       return 'continue';
     }

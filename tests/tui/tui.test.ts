@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -3324,5 +3324,145 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       expect(controller.ui.statusMessage, forbidden).toMatch(/Refusing (to overwrite reserved|unsafe)/);
     }
     expect(writtenExports).toEqual([]);
+  });
+
+  it('supports shared-vault Load/Export parity, clamps Quick-Add Up/PageUp/PageDown navigation, and guards NaN clocks while syncing history timestamps (161)', async () => {
+    const vaultRoot = join(tempDir, 'SharedVault161');
+    const tasksDir = join(vaultRoot, 'StreamAndStones');
+    const exportsDir = join(vaultRoot, 'Exports');
+    const projectsDir = join(vaultRoot, 'Projects');
+    const localSubDir = join(tasksDir, 'local-notes');
+    await mkdir(join(vaultRoot, '.obsidian'), { recursive: true });
+    await mkdir(tasksDir, { recursive: true });
+    await mkdir(exportsDir, { recursive: true });
+    await mkdir(projectsDir, { recursive: true });
+    await mkdir(localSubDir, { recursive: true });
+
+    await writeFile(
+      join(projectsDir, 'Sprint Plan.md'),
+      '# Sprint Plan\n- [ ] Ship shared vault task\n',
+      'utf8',
+    );
+    await writeFile(join(localSubDir, 'existing.md'), '# Local Sub\n', 'utf8');
+
+    let simTime = new Date('2026-12-06T16:40:00.000Z');
+    let returnNanClock = false;
+    const nowFn = () => (returnNanClock ? new Date(NaN) : simTime);
+
+    const repo = new FsTaskRepository(tasksDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      recordAgendaHistory: true,
+      timeZone: 'UTC',
+    });
+    const controller = new TuiController(engine, tasksDir, nowFn, {
+      settings: {
+        exportFolder: '/Exports/',
+        recordAgendaHistory: true,
+        timeZone: 'UTC',
+      },
+    });
+
+    // 1. Parameterless TuiController actions & NaN nowFn fallback never throw and stamp simulated clock into agenda-history.md
+    returnNanClock = true;
+    for (const ch of 'NaN Safe Task') {
+      await controller.handleKey({ sequence: ch });
+    }
+    await controller.handleKey({ name: 'return' });
+    expect(Object.values(engine.state.tasks).some((t) => t.title === 'NaN Safe Task')).toBe(true);
+
+    returnNanClock = false;
+    simTime = new Date('2026-12-06T16:45:00.000Z');
+    await controller.handleKey({ name: 'tab' }); // finishDump -> triage
+    await controller.handleKey({ sequence: 'l' }); // triageNext('now') — parameterless engine method!
+    await engine.flush();
+    const historyAfterTriage = await readFile(join(tasksDir, 'agenda-history.md'), 'utf8');
+    expect(historyAfterTriage).toContain('- `16:45` **added**');
+    expect(historyAfterTriage).toContain('triage → agenda');
+
+    // 2. Shared-vault Export (`E`) normalizes `/Exports/` -> `Exports/agenda-2026-12-06.md` and writes to `<vault>/Exports/`
+    await controller.handleKey({ sequence: 'E' });
+    expect(controller.ui.inputMode.kind).toBe('export-agenda');
+    if (controller.ui.inputMode.kind === 'export-agenda') {
+      expect(controller.ui.inputMode.buffer.replace(/\\/g, '/')).toBe(
+        'Exports/agenda-2026-12-06.md',
+      );
+    }
+    await controller.handleKey({ name: 'return' });
+    expect(await readFile(join(exportsDir, 'agenda-2026-12-06.md'), 'utf8')).toContain(
+      'NaN Safe Task',
+    );
+    // Must NOT create `<vault>/StreamAndStones/Exports/`
+    const tasksDirEntries = await readdir(tasksDir);
+    expect(tasksDirEntries).not.toContain('Exports');
+
+    // Existing workspace subfolder (`local-notes/...`) continues writing inside `tasksDir/local-notes/`
+    await controller.handleKey({ sequence: 'E' });
+    if (controller.ui.inputMode.kind === 'export-agenda') {
+      controller.ui.inputMode = {
+        ...controller.ui.inputMode,
+        buffer: 'local-notes/local-export.md',
+        cursor: 'local-notes/local-export.md'.length,
+      };
+    }
+    await controller.handleKey({ name: 'return' });
+    expect(await readFile(join(localSubDir, 'local-export.md'), 'utf8')).toContain(
+      'NaN Safe Task',
+    );
+
+    // 3. Shared-vault Load .md (`f`) discovers `<vault>/Exports/agenda-2026-12-06.md` & `<vault>/Projects/Sprint Plan.md`
+    //    in fuzzy mode AND resolves `Projects/` in live `[Path]` completion without duplicating `StreamAndStones/*`
+    await controller.handleKey({ sequence: 'f' });
+    expect(controller.ui.inputMode.kind).toBe('load-file');
+    if (controller.ui.inputMode.kind === 'load-file') {
+      expect(controller.ui.inputMode.candidates).toContain('Exports/agenda-2026-12-06.md');
+      expect(controller.ui.inputMode.candidates).toContain('Projects/Sprint Plan.md');
+      expect(
+        controller.ui.inputMode.candidates.some((c) => c.startsWith('StreamAndStones/')),
+      ).toBe(false);
+    }
+    for (const ch of 'Projects/') {
+      await controller.handleKey({ sequence: ch });
+    }
+    if (controller.ui.inputMode.kind === 'load-file') {
+      expect(controller.ui.inputMode.pathPrefixEntries?.map((e) => e.name)).toContain(
+        'Sprint Plan.md',
+      );
+    }
+    await controller.handleKey({ name: 'return' }); // loads Sprint Plan.md -> prompts Replace/Append
+    expect(controller.ui.inputMode.kind).toBe('triage-finish');
+    await controller.handleKey({ sequence: 'a' }); // Append into Agenda
+    expect(
+      Object.values(engine.state.tasks).some((t) => t.title === 'Ship shared vault task'),
+    ).toBe(true);
+
+    // 4. Quick-Add (`a`) clamps `Up` from `view.selectedIndex` after candidate shrinkage and supports `PageDown`/`PageUp`
+    for (let i = 1; i <= 8; i++) {
+      await engine.captureThought(`Candidate Item ${i}`, simTime);
+    }
+    await controller.handleKey({ sequence: 'a' });
+    for (const ch of 'Candidate Item') {
+      await controller.handleKey({ sequence: ch });
+    }
+    await controller.handleKey({ name: 'pagedown' });
+    expect(
+      controller.ui.inputMode.kind === 'append' && controller.ui.inputMode.selectedMatchIndex,
+    ).toBeGreaterThan(1);
+    await controller.handleKey({ name: 'pageup' });
+    expect(
+      controller.ui.inputMode.kind === 'append' && controller.ui.inputMode.selectedMatchIndex,
+    ).toBe(0);
+
+    // Jump to bottom via PageDown + PageDown, then narrow buffer so only 1 candidate remains -> single Up steps immediately to 0!
+    await controller.handleKey({ name: 'pagedown' });
+    await controller.handleKey({ name: 'pagedown' });
+    for (const ch of ' 8') {
+      await controller.handleKey({ sequence: ch });
+    }
+    // Before pressing Up, raw selectedMatchIndex was high, while clamped view.selectedIndex === 1 (the sole match)
+    await controller.handleKey({ name: 'up' });
+    expect(
+      controller.ui.inputMode.kind === 'append' ? controller.ui.inputMode.selectedMatchIndex : -1,
+    ).toBe(0);
+    await controller.handleKey({ name: 'escape' });
   });
 });

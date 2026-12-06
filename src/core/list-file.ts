@@ -3,6 +3,7 @@ import {
   resolveLinkedTask,
   toTaskMap,
   type TaskCollection,
+  type TaskLinkIndex,
 } from './graph.js';
 import { createTranslator, t, type Translator } from './i18n.js';
 import {
@@ -1196,10 +1197,10 @@ export function extractSingleLayerLinkedTaskIds(
 export function getDirectLinkedTaskIds(
   parentTask: TaskNode,
   tasks: TaskCollection,
-  options: { readonly includeDone?: boolean } = {},
+  options: { readonly includeDone?: boolean; readonly linkIndex?: TaskLinkIndex } = {},
 ): string[] {
   const taskMap = toTaskMap(tasks);
-  const linkIndex = buildTaskLinkIndex(taskMap);
+  const linkIndex = options.linkIndex ?? buildTaskLinkIndex(taskMap);
   const seen = new Set<string>([parentTask.id]);
   const ids: string[] = [];
 

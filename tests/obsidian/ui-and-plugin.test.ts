@@ -4297,4 +4297,90 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('renders full clickable status links for spaced folder paths across locales/snapshots, resolves bare capture .md links into tasksFolder, and stamps controller nowFn into agenda-history.md (161)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = doc.createElement('div');
+    const openedVaultPaths: string[] = [];
+    let simClock = new Date('2026-12-06T11:22:00.000Z');
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () =>
+        sanitizeObsidianSettings({
+          tasksFolder: 'My Tasks',
+          exportFolder: 'Daily Notes',
+          recordAgendaHistory: true,
+          timeZone: 'UTC',
+        }),
+      saveSettings: async () => {},
+      openTaskFile: async (vaultPath) => {
+        openedVaultPaths.push(vaultPath);
+      },
+      nowFn: () => simClock,
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // 1. Capture thought in Brain Dump -> bare `<id>.md` status link resolves to `My Tasks/<id>.md` on click
+    const captured = await controller.viewModel.submitDumpLine('Buy coffee beans');
+    await flushMicrotasks();
+    const captureLink = container.queryOne((el) => el.classList.contains('sns-status-link'));
+    expect(captureLink.textContent).toBe(`${captured!.id}.md`);
+    captureLink.dispatch('click');
+    await flushMicrotasks();
+    expect(openedVaultPaths).toEqual([`My Tasks/${captured!.id}.md`]);
+
+    // 2. Triage to Agenda -> export to spaced folder `Daily Notes` across `en`, `hu`, `de` -> full spaced path is clickable
+    simClock = new Date('2026-12-06T11:25:00.000Z');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.triageDecision('now');
+    for (const loc of ['en', 'hu', 'de'] as const) {
+      await controller.updateSettings({ locale: loc });
+      openedVaultPaths.length = 0;
+      const exported = await controller.exportAgendaToFile();
+      await flushMicrotasks();
+      expect(exported.path).toBe('Daily Notes/agenda-2026-12-06.md');
+      const exportLink = container.queryOne((el) => el.classList.contains('sns-status-link'));
+      expect(exportLink.textContent, `locale=${loc}`).toBe('Daily Notes/agenda-2026-12-06.md');
+      exportLink.dispatch('click');
+      await flushMicrotasks();
+      expect(openedVaultPaths, `locale=${loc}`).toEqual(['Daily Notes/agenda-2026-12-06.md']);
+    }
+    await controller.updateSettings({ locale: 'en' });
+
+    // 3. Replace Agenda with snapshot inside spaced `My Tasks/` -> `(snapshot saved to My Tasks/agenda-...)` renders full link
+    simClock = new Date('2026-12-06T11:30:45.000Z');
+    await controller.viewModel.submitDumpLine('Fresh focus item');
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await controller.viewModel.commitTriageChoice('replace');
+    await flushMicrotasks();
+    const snapshotLink = container.queryOne((el) => el.classList.contains('sns-status-link'));
+    expect(snapshotLink.textContent).toBe('My Tasks/agenda-2026-12-06-11-30-45.md');
+    openedVaultPaths.length = 0;
+    snapshotLink.dispatch('click');
+    await flushMicrotasks();
+    expect(openedVaultPaths).toEqual(['My Tasks/agenda-2026-12-06-11-30-45.md']);
+
+    // 4. Mobile benchmark status into spaced folder `My Reports/` renders full clickable link
+    await controller.updateSettings({ exportFolder: 'My Reports' });
+    const benchRes = await controller.runMobileBenchmarkAndExport(undefined, doc);
+    await flushMicrotasks();
+    expect(benchRes.path).toBe('My Reports/StreamAndStones-Mobile-Report.md');
+    const benchLink = container.queryOne((el) => el.classList.contains('sns-status-link'));
+    expect(benchLink.textContent).toBe('My Reports/StreamAndStones-Mobile-Report.md');
+
+    // 5. `My Tasks/agenda-history.md` used controller `nowFn` timestamps (11:22 / 11:25 / 11:30 UTC)
+    await controller.flush();
+    const historyMd = await controller.repository.loadAgendaHistory();
+    expect(historyMd).toContain('## 2026-12-06');
+    expect(historyMd).toContain('- `11:22` **added**');
+    expect(historyMd).toContain('- `11:25` **added**');
+    expect(historyMd).toContain('- `11:30` **added**');
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

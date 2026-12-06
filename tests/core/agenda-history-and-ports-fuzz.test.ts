@@ -605,6 +605,123 @@ describe('Fuzz: core/agenda-history invariants (seeded)', () => {
     ].join('\n');
     expect(() => parseTaskMarkdown(spoofedTask)).toThrow(/Frontmatter field "id" is required/i);
   });
+
+  it('deriveAgendaHistoryEvents maintains Sub-Agenda transition invariants across randomized grouping, linking, reordering, and ungrouping (161)', () => {
+    const r = rng(0x161a);
+
+    for (let trial = 0; trial < 40; trial++) {
+      let idSeq = 0;
+      const machine = new CoreStateMachine({
+        idGenerator: () => `sub-${trial}-${++idSeq}`,
+        timeZone: 'UTC',
+      });
+      const baseTime = new Date(Date.UTC(2026, 11, 6, 9, 0, 0));
+      let historyDoc: string | null = null;
+
+      // Seed initial root tasks
+      for (let k = 0; k < 4; k++) {
+        machine.appendThought(`Root ${k}`, baseTime, { target: 'now-after' });
+      }
+      machine.appendThought('Later Seed', baseTime, { target: 'later' });
+
+      for (let step = 0; step < 30; step++) {
+        const now = new Date(baseTime.getTime() + (step + 1) * 60_000);
+        const before = machine.state;
+        const allIds = Object.keys(before.tasks);
+        const nonExternalIds = allIds.filter((id) => !isExternalTask(before.tasks[id]!));
+        const op = Math.floor(r() * 9);
+
+        try {
+          if (op === 0 && nonExternalIds.length > 0) {
+            const parentId = pick(r, nonExternalIds);
+            const sub = machine.addSubtaskToParent(
+              parentId,
+              pick(r, HOSTILE_TITLES).trim() || 'Subtask',
+              {},
+              now,
+            );
+            const evs = deriveAgendaHistoryEvents(before, machine.state, now);
+            expect(
+              evs.some(
+                (e) =>
+                  e.action === 'added' &&
+                  e.taskId === sub.id &&
+                  e.detail?.endsWith('→ sub-agenda'),
+              ),
+            ).toBe(true);
+          } else if (op === 1 && nonExternalIds.length >= 2) {
+            const parentId = pick(r, nonExternalIds);
+            const childId = pick(
+              r,
+              allIds.filter((id) => id !== parentId),
+            );
+            machine.addExistingSubtaskToParent(parentId, childId);
+          } else if (op === 2 && nonExternalIds.length > 0) {
+            const parentId = pick(r, nonExternalIds);
+            const parent = before.tasks[parentId]!;
+            if (parent.links.length >= 2) {
+              const childId = pick(r, parent.links);
+              if (before.tasks[childId] && before.tasks[childId]!.status === 'todo') {
+                machine.reorderSubtaskInParent(parentId, childId, r() < 0.5 ? 1 : -1);
+              }
+            }
+          } else if (op === 3 && before.nowOrder.length >= 2) {
+            const picked = shuffle(r, before.nowOrder).slice(0, 2);
+            machine.groupTasksIntoNewParent(
+              picked,
+              pick(r, HOSTILE_TITLES).trim() || 'Group',
+              { timestamp: now },
+            );
+          } else if (op === 4 && nonExternalIds.length > 0) {
+            const parentId = pick(r, nonExternalIds);
+            const parent = before.tasks[parentId]!;
+            if (parent.links.length > 0) {
+              const childId = pick(r, parent.links);
+              if (before.tasks[childId]) {
+                const otherParents = nonExternalIds.filter((id) => id !== parentId && id !== childId);
+                const dest =
+                  r() < 0.5 && otherParents.length > 0
+                    ? ({ target: 'parent', targetParentId: pick(r, otherParents) } as const)
+                    : ({ target: 'root' } as const);
+                machine.elevateTasksFromSubAgenda([childId], parentId, dest);
+              }
+            }
+          } else if (op === 5 && before.nowOrder.length > 0) {
+            const parentId = pick(r, before.nowOrder);
+            if (before.tasks[parentId]?.links.length) {
+              machine.ungroupParentTask(parentId);
+            }
+          } else if (op === 6 && nonExternalIds.length > 0) {
+            const parentId = pick(r, nonExternalIds);
+            const parent = before.tasks[parentId]!;
+            if (parent.links.length > 0) {
+              const childId = pick(r, parent.links);
+              if (before.tasks[childId]) {
+                machine.removeFromAgenda(childId, parentId);
+              }
+            }
+          } else if (op === 7 && machine.canUndo) {
+            machine.undo();
+          } else if (op === 8 && machine.canRedo) {
+            machine.redo();
+          }
+        } catch {
+          // Validation errors (e.g. cycle guards) leave state untouched
+        }
+
+        const after = machine.state;
+        const events = deriveAgendaHistoryEvents(before, after, now);
+        for (const ev of events) {
+          const line = formatAgendaHistoryLine(ev, { timeZone: 'UTC' });
+          expect(line).not.toMatch(/[\r\n]/);
+        }
+        if (events.length > 0) {
+          historyDoc = appendAgendaHistoryEntries(historyDoc, events, { timeZone: 'UTC' });
+          expect(isAgendaHistoryMarkdown(historyDoc)).toBe(true);
+        }
+      }
+    }
+  });
 });
 
 describe('Fuzz: core/ports reconciliation, equality, diffing, and WorkspaceMeta round-trip (seeded)', () => {
