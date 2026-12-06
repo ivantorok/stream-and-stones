@@ -165,7 +165,9 @@ export function renderSwipeCard(
   if (task.links.length > 0) {
     const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
     const summary = calculateRollupSummary(task.id, taskMap);
-    durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
+    durLabel =
+      formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount) ||
+      formatDuration(task.duration);
   }
   const stoneSuffix = task.anchored ? '  ·  ◆' : '';
   card.appendChild(

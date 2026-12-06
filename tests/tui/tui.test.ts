@@ -3222,4 +3222,107 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     await controller.handleKey({ sequence: 'u' });
     expect(engine.state.tasks[baseTask.id]?.links).not.toContain(subExt!.id);
   });
+
+  it('renders clean 0m rollup & all-done subtask badges in Triage/Later and guards E against reserved/unsafe export paths (160)', async () => {
+    const fixedNow = () => new Date('2026-12-06T09:00:00.000Z');
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, { nowFn: fixedNow });
+    const writtenExports: string[] = [];
+    const controller = new TuiController(engine, tempDir, fixedNow, {
+      onWriteMarkdownFile: async (targetPath) => {
+        writtenExports.push(targetPath);
+        return targetPath;
+      },
+    });
+
+    // 1. Create a 0m Sub-Agenda wrapper with 2 subtasks (30m + 15m = 45m)
+    const c1 = await engine.captureThought('Subtask One', fixedNow());
+    const c2 = await engine.captureThought('Subtask Two', fixedNow());
+    for (let i = 0; i < 3; i++) {
+      await engine.stepTaskDuration(c2.id, 'down');
+    }
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+    const grouped = await engine.groupTasksIntoNewParent([c1.id, c2.id], 'Sprint Group', {
+      timestamp: fixedNow(),
+    });
+
+    // Defer 0m wrapper to Later -> Later Drawer shows "Sprint Group (45m (2 links))", never "(0m + 2)"
+    await engine.deferNowToLater(grouped.parentTaskId);
+    controller.ui.showLater = true;
+    controller.ui.laterSelectedIndex = 0;
+    const laterActiveFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        fixedNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(laterActiveFrame).toContain('Sprint Group (45m (2 links))');
+    expect(laterActiveFrame).not.toContain('(0m +');
+
+    // Mark both linked subtasks done -> 0m wrapper has rollup=0, linkedTodoCount=0 -> Later shows "(0m)", never "()"
+    await engine.setStatus(c1.id, 'done', undefined, fixedNow());
+    await engine.setStatus(c2.id, 'done', undefined, fixedNow());
+    const laterAllDoneFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        fixedNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(laterAllDoneFrame).toContain('Sprint Group (0m)');
+    expect(laterAllDoneFrame).not.toContain('Sprint Group ()');
+    controller.ui.showLater = false;
+
+    // Put the 0m wrapper with all-done subtasks into Triage -> Triage shows "1 / 1  ·  0m", never dangling "·  "
+    await engine.loadFromLinkFile(`- [[${grouped.parentTaskId}]]`, 'triage', undefined, undefined, fixedNow());
+    const triageAllDoneFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        fixedNow(),
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(triageAllDoneFrame).toContain('1 / 1  ·  0m');
+
+    // Move back to Agenda and verify `E` export refuses reserved workspace/audit filenames & unsafe paths
+    await engine.acceptAllTriage();
+    for (const forbidden of [
+      'stream-and-stones.md',
+      'stream-and-stones',
+      '.stream-and-stones.json',
+      'agenda-history.md',
+      'agenda-history',
+      'sub/stream-and-stones',
+      'exports/',
+      '..',
+    ]) {
+      await controller.handleKey({ sequence: 'E' });
+      expect(controller.ui.inputMode?.kind).toBe('export-agenda');
+      if (controller.ui.inputMode?.kind === 'export-agenda') {
+        controller.ui.inputMode = {
+          ...controller.ui.inputMode,
+          buffer: forbidden,
+          cursor: forbidden.length,
+        };
+      }
+      await controller.handleKey({ name: 'return' });
+      expect(controller.ui.statusTone, forbidden).toBe('error');
+      expect(controller.ui.statusMessage, forbidden).toMatch(/Refusing (to overwrite reserved|unsafe)/);
+    }
+    expect(writtenExports).toEqual([]);
+  });
 });

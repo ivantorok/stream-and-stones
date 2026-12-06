@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as barrelExports from '../../src/core/index.js';
 import * as directExports from '../../src/core/workspace-meta-file.js';
 import {
+  isReservedWorkspaceFilename,
   isWorkspaceMetaMarkdown,
   LEGACY_WORKSPACE_META_FILENAME,
   parseLegacyWorkspaceMetaJson,
@@ -20,6 +21,9 @@ describe('core/workspace-meta-file.ts', () => {
     );
     expect(barrelExports.WORKSPACE_META_FRONTMATTER_TYPE).toBe(
       directExports.WORKSPACE_META_FRONTMATTER_TYPE,
+    );
+    expect(barrelExports.isReservedWorkspaceFilename).toBe(
+      directExports.isReservedWorkspaceFilename,
     );
     expect(barrelExports.serializeWorkspaceMetaMarkdown).toBe(
       directExports.serializeWorkspaceMetaMarkdown,
@@ -394,5 +398,37 @@ describe('core/workspace-meta-file.ts', () => {
     expect(parsed).not.toBeNull();
     expect(parsed!.externalTasks).toHaveLength(1);
     expect(parsed!.externalTasks![0]!.completedAt).toBeUndefined();
+  });
+
+  it('identifies reserved workspace and audit filenames across stems, extensions, and paths (160)', () => {
+    for (const reserved of [
+      'stream-and-stones.md',
+      'STREAM-AND-STONES.MD',
+      'stream-and-stones',
+      'sub/stream-and-stones',
+      'C:\\Vault\\StreamAndStones\\stream-and-stones.md',
+      'agenda-history.md',
+      'AGENDA-HISTORY',
+      'nested/agenda-history',
+      '.stream-and-stones.json',
+      'tasks/.stream-and-stones.json',
+    ]) {
+      expect(isReservedWorkspaceFilename(reserved), reserved).toBe(true);
+    }
+
+    for (const allowed of [
+      '',
+      '   ',
+      '/',
+      'agenda-2026-12-06-08-55.md',
+      'my-agenda-history.md',
+      'stream-and-stones-backup.md',
+      'stream-and-stones.json',
+      '__proto__',
+      'constructor',
+    ]) {
+      expect(isReservedWorkspaceFilename(allowed), allowed).toBe(false);
+    }
+    expect(isReservedWorkspaceFilename(null as unknown as string)).toBe(false);
   });
 });

@@ -1036,10 +1036,30 @@ export class PersistentEngine {
     if (candidates.length === 0) {
       return undefined;
     }
+    const isSafeCandidateTarget = (raw: string): boolean => {
+      const trimmed = raw.trim();
+      if (
+        trimmed.length === 0 ||
+        trimmed.includes('\0') ||
+        trimmed === '~' ||
+        trimmed.startsWith('~/') ||
+        trimmed.startsWith('~\\') ||
+        trimmed.startsWith('/') ||
+        trimmed.startsWith('\\') ||
+        /^[a-zA-Z]:/.test(trimmed)
+      ) {
+        return false;
+      }
+      const segments = trimmed.replace(/\\/g, '/').split('/');
+      return !segments.some((seg) => seg === '..');
+    };
     const taskMap = toTaskMap(Object.values(this.state.tasks));
     const linkIndex = buildTaskLinkIndex(taskMap);
     const map = new Map<string, SemiPreparedFileInput>();
     for (const rawTarget of candidates) {
+      if (!isSafeCandidateTarget(rawTarget)) {
+        continue;
+      }
       if (resolveLinkedTask(rawTarget, taskMap, linkIndex)) {
         continue;
       }

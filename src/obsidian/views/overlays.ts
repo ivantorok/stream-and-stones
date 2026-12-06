@@ -1026,7 +1026,7 @@ export function renderLaterDrawer(
       });
       row.appendChild(titleBtn);
     }
-    let durLabel = formatDuration(task.duration);
+    let durLabel = formatDurationBadge(task.duration, task.duration, 0);
     if (taskMap && task.links.length > 0) {
       const summary = calculateRollupSummary(task.id, taskMap, linkIndex);
       durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);

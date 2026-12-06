@@ -576,4 +576,48 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
       'docs/Guide.md',
     ]);
   });
+
+  it('resolves shared-vault relative paths and shortest-path wikilinks in readMarkdownFile while rejecting traversal (160)', async () => {
+    const vaultRoot = join(tempDir, 'SharedVault160');
+    const tasksDir = join(vaultRoot, 'StreamAndStones');
+    await mkdir(join(vaultRoot, '.obsidian'), { recursive: true });
+    await mkdir(tasksDir, { recursive: true });
+    await mkdir(join(vaultRoot, 'Projects'), { recursive: true });
+    await mkdir(join(vaultRoot, 'Archive'), { recursive: true });
+
+    const outsideSecret = join(tempDir, 'outside-secret.md');
+    await writeFile(outsideSecret, '# Outside Secret\n', 'utf8');
+    await writeFile(join(tasksDir, 'stream-and-stones.md'), '# Meta\n', 'utf8');
+    await writeFile(join(tasksDir, 'agenda-history.md'), '# History\n', 'utf8');
+    await writeFile(join(tasksDir, 'local-note.md'), '# Managed Local Note\n', 'utf8');
+    await writeFile(join(vaultRoot, 'Projects', 'Local-Note.md'), '# External Shadow\n', 'utf8');
+    await writeFile(join(vaultRoot, 'Projects', 'Sprint Plan.md'), '# Sprint Plan\n- [ ] Ship\n', 'utf8');
+    await writeFile(join(vaultRoot, 'Projects', 'Spec Note.md'), '# Exact Spec\n', 'utf8');
+    await writeFile(join(vaultRoot, 'Archive', 'spec note.md'), '# Lowercase Spec\n', 'utf8');
+
+    const repo = new FsTaskRepository(tasksDir);
+
+    // 1. Vault-relative path resolution (with and without .md extension)
+    const sprintRead = await repo.readMarkdownFile('Projects/Sprint Plan');
+    expect(sprintRead.resolvedPath).toBe(join(vaultRoot, 'Projects', 'Sprint Plan.md'));
+    expect(sprintRead.content).toContain('# Sprint Plan');
+
+    // 2. Vault-relative `fromPath` sibling resolution
+    const siblingRead = await repo.readMarkdownFile('Spec Note', 'Projects/Sprint Plan.md');
+    expect(siblingRead.resolvedPath).toBe(join(vaultRoot, 'Projects', 'Spec Note.md'));
+    expect(siblingRead.content).toBe('# Exact Spec\n');
+
+    // 3. Bare stem shortest-path wikilink fallback across shared vault (exact beats case-insensitive)
+    const bareVaultRead = await repo.readMarkdownFile('Spec Note');
+    expect(bareVaultRead.resolvedPath).toBe(join(vaultRoot, 'Projects', 'Spec Note.md'));
+    expect(bareVaultRead.content).toBe('# Exact Spec\n');
+
+    // 4. Managed rootDir (+2 inFolder bonus) wins over external vault file even on case-insensitive stem match
+    const inFolderWins = await repo.readMarkdownFile('Local-Note');
+    expect(inFolderWins.resolvedPath).toBe(join(tasksDir, 'local-note.md'));
+    expect(inFolderWins.content).toBe('# Managed Local Note\n');
+
+    // 5. `..` traversal from vaultRoot (`../outside-secret` misses tasksDir and must not escape vaultRoot)
+    await expect(repo.readMarkdownFile('../outside-secret')).rejects.toThrow();
+  });
 });

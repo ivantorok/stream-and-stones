@@ -1174,6 +1174,7 @@ describe('Core fuzzy, interactions, i18n, time & types — seeded fuzz invariant
       } else {
         expect(badge).not.toBe('');
         expect(badge).not.toBe('0m');
+        expect(badge).not.toContain('(0m +');
       }
     }
   });

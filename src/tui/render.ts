@@ -449,7 +449,8 @@ function renderTriagePhase(
       : null;
   const durLabel =
     task && summary
-      ? formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount)
+      ? formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount) ||
+        formatDuration(task.duration)
       : formatDuration(task?.duration ?? 30);
   const stoneTag = createTranslator(undefined, timeOptions?.locale)('timeline.stoneTag');
   const stoneLabel = task?.anchored ? `  ·  ${stoneTag}` : '';
@@ -1047,7 +1048,7 @@ function renderLaterDrawer(
               selectedLaterTask.duration,
               selectedLaterSummary.rollupMinutes,
               selectedLaterSummary.linkedTodoCount,
-            )
+            ) || formatDuration(selectedLaterTask.duration)
           : formatDuration(selectedLaterTask.duration);
         return wrapSelectedAgendaLine(
           stonePrefix,
@@ -1081,7 +1082,9 @@ function renderLaterDrawer(
         id === selectedLaterId && selectedLaterSummary
           ? selectedLaterSummary
           : calculateRollupSummary(task.id, taskMap);
-      durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
+      durLabel =
+        formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount) ||
+        formatDuration(task.duration);
     }
     const rawLine = sanitizeTerminalText(`${stoneTag}${task.title} (${durLabel})`);
     const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);

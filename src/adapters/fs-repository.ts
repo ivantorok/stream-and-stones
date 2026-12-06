@@ -66,7 +66,7 @@ function expandHomePath(rawPath: string): string {
  * Returns the nearest vault root path, or `null` when `startDir` is not inside an Obsidian vault.
  */
 export function detectObsidianVaultRoot(startDir: string): string | null {
-  if (!startDir || startDir.includes('\0')) {
+  if (typeof startDir !== 'string' || !startDir || startDir.includes('\0')) {
     return null;
   }
   let cur = resolve(expandHomePath(startDir));
@@ -174,8 +174,16 @@ export class FsTaskRepository implements TaskRepository {
   private lastHistoryRaw: string | null = null;
   private legacyMetaCleaned = false;
   private writeCounter = 0;
+  private cachedVaultRoot: string | null | undefined = undefined;
 
   constructor(public readonly rootDir: string) {}
+
+  private getDetectedVaultRoot(): string | null {
+    if (this.cachedVaultRoot === undefined) {
+      this.cachedVaultRoot = detectObsidianVaultRoot(this.rootDir);
+    }
+    return this.cachedVaultRoot;
+  }
 
   isSelfWrite(filename: string): boolean {
     return (this.activeWrites.get(normalizeWatchKey(filename)) ?? 0) > 0;
@@ -532,7 +540,7 @@ export class FsTaskRepository implements TaskRepository {
 
     const baseDir = options.baseDir
       ? resolve(expandHomePath(options.baseDir))
-      : (detectObsidianVaultRoot(this.rootDir) ?? resolve(this.rootDir));
+      : (this.getDetectedVaultRoot() ?? resolve(this.rootDir));
     const tasksFolder =
       options.tasksFolder !== undefined
         ? normalizeRelativeFolder(options.tasksFolder)
@@ -926,16 +934,53 @@ export class FsTaskRepository implements TaskRepository {
     };
 
     const expandedPath = expandHomePath(filePath);
+    const vaultRoot = this.getDetectedVaultRoot();
+    const hasSharedVaultRoot =
+      vaultRoot !== null && resolve(vaultRoot) !== resolve(this.rootDir);
+    const normalizedSegments = expandedPath.replace(/\\/g, '/').split('/');
+    const hasDotDotTraversal = normalizedSegments.includes('..');
+
     if (isAbsolute(expandedPath)) {
       pushWithOptionalExt(expandedPath);
     } else {
       if (fromPath) {
+        const expandedFrom = expandHomePath(fromPath);
         const fromDir = dirname(
-          isAbsolute(fromPath) ? fromPath : resolve(this.rootDir, expandHomePath(fromPath)),
+          isAbsolute(expandedFrom) ? expandedFrom : resolve(this.rootDir, expandedFrom),
         );
         pushWithOptionalExt(resolve(fromDir, expandedPath));
+        if (
+          hasSharedVaultRoot &&
+          !isAbsolute(expandedFrom) &&
+          !hasDotDotTraversal &&
+          !expandedFrom.replace(/\\/g, '/').split('/').includes('..')
+        ) {
+          const vaultFromDir = dirname(resolve(vaultRoot, expandedFrom));
+          const vaultSibling = resolve(vaultFromDir, expandedPath);
+          const relSibling = relative(vaultRoot, vaultSibling);
+          if (
+            relSibling.length > 0 &&
+            !relSibling.startsWith('..') &&
+            !isAbsolute(relSibling) &&
+            !/^[a-zA-Z]:/.test(relSibling)
+          ) {
+            pushWithOptionalExt(vaultSibling);
+          }
+        }
       }
       pushWithOptionalExt(resolve(this.rootDir, expandedPath));
+      if (hasSharedVaultRoot && !hasDotDotTraversal) {
+        const vaultCandidate = resolve(vaultRoot, expandedPath);
+        const relToVault = relative(vaultRoot, vaultCandidate);
+        if (
+          relToVault.length > 0 &&
+          !relToVault.startsWith('..') &&
+          !isAbsolute(relToVault) &&
+          !/^[a-zA-Z]:/.test(relToVault)
+        ) {
+          pushWithOptionalExt(vaultCandidate);
+        }
+      }
     }
 
     let lastErr: unknown;
@@ -951,6 +996,88 @@ export class FsTaskRepository implements TaskRepository {
         }
       }
     }
+
+    // Bare-stem fallback: case-insensitive rootDir match (+2 inFolder bonus) and shared Obsidian Vault
+    // shortest-path wikilink fallback (e.g. `[[Spec Note]]` -> `<vault>/Projects/Spec Note.md`).
+    const trimmedBare = expandedPath.trim();
+    if (
+      trimmedBare.length > 0 &&
+      !isAbsolute(trimmedBare) &&
+      !hasDotDotTraversal &&
+      !trimmedBare.includes('/') &&
+      !trimmedBare.includes('\\')
+    ) {
+      const targetStem = trimmedBare.toLowerCase().endsWith('.md')
+        ? trimmedBare.slice(0, -3)
+        : trimmedBare;
+      const lowerStem = targetStem.toLowerCase();
+      if (targetStem.length > 0) {
+        let bestAbsPath: string | null = null;
+        let bestTieKey = '';
+        let bestScore = 0;
+
+        const considerCandidate = (absPath: string, tieKey: string, baseName: string, inFolder: boolean): void => {
+          const lowerBase = baseName.toLowerCase();
+          if (
+            baseName.startsWith('.') ||
+            !lowerBase.endsWith('.md') ||
+            lowerBase === WORKSPACE_META_FILENAME ||
+            lowerBase === AGENDA_HISTORY_FILENAME ||
+            lowerBase === LEGACY_WORKSPACE_META_FILENAME
+          ) {
+            return;
+          }
+          const stem = baseName.slice(0, -3);
+          const exact = stem === targetStem;
+          const ci = !exact && stem.toLowerCase() === lowerStem;
+          if (!exact && !ci) {
+            return;
+          }
+          const score = (inFolder ? 2 : 0) + (exact ? 2 : 1);
+          if (score > bestScore || (score === bestScore && tieKey.localeCompare(bestTieKey) < 0)) {
+            bestScore = score;
+            bestAbsPath = absPath;
+            bestTieKey = tieKey;
+          }
+        };
+
+        try {
+          const rootEntries = await readdir(this.rootDir, { withFileTypes: true });
+          for (const entry of rootEntries) {
+            if (entry.isFile()) {
+              considerCandidate(join(this.rootDir, entry.name), entry.name, entry.name, true);
+            }
+          }
+        } catch {
+          // Ignore missing/unreadable rootDir during fallback scan
+        }
+
+        if (hasSharedVaultRoot) {
+          const externalPaths = await this.listExternalQuickAddPaths({
+            scope: 'vault',
+            baseDir: vaultRoot,
+          });
+          for (const relPath of externalPaths) {
+            const baseName = relPath.split('/').pop() ?? relPath;
+            considerCandidate(resolve(vaultRoot, relPath), relPath, baseName, false);
+          }
+        }
+
+        if (bestAbsPath !== null) {
+          try {
+            const content = await readFile(bestAbsPath, 'utf8');
+            return { resolvedPath: bestAbsPath, content };
+          } catch (err) {
+            lastErr = err;
+            const code = (err as NodeJS.ErrnoException).code;
+            if (!code || !CANDIDATE_MISS_ERROR_CODES.has(code)) {
+              throw err;
+            }
+          }
+        }
+      }
+    }
+
     throw lastErr ?? new Error(`Markdown file not found: "${filePath}".`);
   }
 

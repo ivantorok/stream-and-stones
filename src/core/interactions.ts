@@ -1011,11 +1011,17 @@ export function formatDurationBadge(
   if (!Number.isFinite(rollupDurationMinutes) || Math.round(rollupDurationMinutes) <= 0) {
     return '';
   }
-  if (
-    linkedTodoCount > 0 &&
-    Math.round(rollupDurationMinutes) !== Math.round(Math.max(0, Number.isFinite(ownDurationMinutes) ? ownDurationMinutes : 0))
-  ) {
-    return `${formatDuration(rollupDurationMinutes)} (${formatDuration(ownDurationMinutes)} + ${linkedTodoCount})`;
+  const safeOwn = Math.round(
+    Math.max(0, Number.isFinite(ownDurationMinutes) ? ownDurationMinutes : 0),
+  );
+  const safeLinked = Number.isFinite(linkedTodoCount)
+    ? Math.max(0, Math.floor(linkedTodoCount))
+    : 0;
+  if (safeLinked > 0 && Math.round(rollupDurationMinutes) !== safeOwn) {
+    if (safeOwn === 0) {
+      return `${formatDuration(rollupDurationMinutes)} (${safeLinked} ${safeLinked === 1 ? 'link' : 'links'})`;
+    }
+    return `${formatDuration(rollupDurationMinutes)} (${formatDuration(safeOwn)} + ${safeLinked})`;
   }
   return formatDuration(rollupDurationMinutes);
 }

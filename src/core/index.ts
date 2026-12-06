@@ -234,6 +234,7 @@ export {
 } from './agenda-history.js';
 
 export {
+  isReservedWorkspaceFilename,
   isWorkspaceMetaMarkdown,
   LEGACY_WORKSPACE_META_FILENAME,
   parseLegacyWorkspaceMetaJson,

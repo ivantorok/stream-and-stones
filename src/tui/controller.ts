@@ -26,6 +26,7 @@ import {
   insertAtCursor,
   isExternalTask,
   isPinnedDoneTask,
+  isReservedWorkspaceFilename,
   matchesControlAction,
   moveCursorWordLeft,
   moveCursorWordRight,
@@ -1985,7 +1986,32 @@ export class TuiController {
             this.setStatus('Export path cannot be empty.', 'error');
             return 'continue';
           }
+          const rawBasename = value.replace(/\\/g, '/').split('/').pop() ?? '';
+          if (
+            value.includes('\0') ||
+            value.endsWith('/') ||
+            value.endsWith('\\') ||
+            rawBasename === '.' ||
+            rawBasename === '..'
+          ) {
+            this.setStatus(`Refusing unsafe export path "${value}".`, 'error');
+            return 'continue';
+          }
+          if (isReservedWorkspaceFilename(value)) {
+            this.setStatus(
+              `Refusing to overwrite reserved workspace file "${value}" with an export.`,
+              'error',
+            );
+            return 'continue';
+          }
           const targetPath = value.toLowerCase().endsWith('.md') ? value : `${value}.md`;
+          if (isReservedWorkspaceFilename(targetPath)) {
+            this.setStatus(
+              `Refusing to overwrite reserved workspace file "${targetPath}" with an export.`,
+              'error',
+            );
+            return 'continue';
+          }
           const now = this.getNow();
           const slots = this.getRawTimeline();
           const taskCount = slots.filter((s) => s.kind === 'task').length;

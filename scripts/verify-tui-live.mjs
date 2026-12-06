@@ -817,6 +817,14 @@ async function run() {
         await extSession.waitForFrame((f) => f.text.includes('Q4-Roadmap'), {
           label: 'Check 9 redo external add',
         });
+
+        // Press `E`, enter bare `stream-and-stones` -> reserved-file export guard refuses overwrite (160)
+        extSession.send('E\x15stream-and-stones\r');
+        await extSession.waitForFrame(
+          (f) => f.text.includes('Refusing to overwrite reserved workspace file'),
+          { label: 'Check 9 reserved export guard' },
+        );
+
         extSession.send('q');
         await extSession.waitForFrame((f) => f.text.includes('[y/N]'), { label: 'Check 9 quit confirm' });
         extSession.send('y');

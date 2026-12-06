@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -455,6 +455,62 @@ describe('TUI CLI binary (dist/tui/cli.js) — End-to-End', () => {
       const res = await runCli([tempDir, '--export-agenda']);
       expect(res.code).toBe(1);
       expect(res.stderr).toContain('Option --export-agenda requires an output file path.');
+    });
+
+    it('normalizes missing .md extension and refuses reserved workspace/audit filenames on --export-agenda (160)', async () => {
+      await runCli([tempDir, '--add', 'Keep Meta Safe']);
+      const metaPath = join(tempDir, 'stream-and-stones.md');
+      const metaBefore = await readFile(metaPath, 'utf8');
+
+      // Auto-appends `.md` when omitted
+      const bareOut = join(tempDir, 'daily-export');
+      const okRes = await runCli([tempDir, '--export-agenda', bareOut]);
+      expect(okRes.code).toBe(0);
+      expect(okRes.stdout).toContain(`Exported Agenda → ${bareOut}.md`);
+      expect(await readFile(`${bareOut}.md`, 'utf8')).toContain('type: stream-and-stones-agenda');
+
+      // Refuses reserved workspace/audit files (both bare stems and explicit extensions) & unsafe trailing slash
+      for (const badTarget of [
+        join(tempDir, 'stream-and-stones.md'),
+        join(tempDir, 'stream-and-stones'),
+        join(tempDir, '.stream-and-stones.json'),
+        join(tempDir, 'agenda-history.md'),
+        join(tempDir, 'agenda-history'),
+        'stream-and-stones',
+        'agenda-history',
+        `${tempDir}/`,
+      ]) {
+        const badRes = await runCli([tempDir, '--export-agenda', badTarget], { cwd: tempDir });
+        expect(badRes.code, badTarget).toBe(1);
+        expect(badRes.stderr, badTarget).toMatch(/Refusing (to overwrite reserved|unsafe)/);
+      }
+
+      // Metadata file was never overwritten
+      expect(await readFile(metaPath, 'utf8')).toBe(metaBefore);
+    });
+
+    it('resolves vault-relative and shortest-path --input files inside a shared Obsidian vault (160)', async () => {
+      const vaultRoot = join(tempDir, 'SharedVaultCli');
+      const tasksDir = join(vaultRoot, 'StreamAndStones');
+      await mkdir(join(vaultRoot, '.obsidian'), { recursive: true });
+      await mkdir(tasksDir, { recursive: true });
+      await mkdir(join(vaultRoot, 'Projects'), { recursive: true });
+
+      await writeFile(
+        join(vaultRoot, 'Projects', 'Sprint Plan.md'),
+        '# Sprint Plan\n\n- [ ] Ship shared vault CLI parity\n- [ ] [[Spec Note]]\n',
+        'utf8',
+      );
+      await writeFile(
+        join(vaultRoot, 'Projects', 'Spec Note.md'),
+        '---\ntitle: "Vault Spec Note"\nduration: 25\n---\n\n# Vault Spec Note\n',
+        'utf8',
+      );
+
+      const res = await runCli([tasksDir, '--input', 'Projects/Sprint Plan', '--dump-timeline']);
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain('Ship shared vault CLI parity');
+      expect(res.stdout).toContain('Vault Spec Note (25m)');
     });
   });
 

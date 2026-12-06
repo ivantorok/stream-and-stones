@@ -396,5 +396,9 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
     expect(formatDurationBadge(0, -5, 0)).toBe('');
     expect(formatDurationBadge(0, Number.NaN, 0)).toBe('');
     expect(formatDurationBadge(0, 0.2, 0)).toBe('');
+    expect(formatDurationBadge(0, 30, 1)).toBe('30m (1 link)');
+    expect(formatDurationBadge(0, 45, 2)).toBe('45m (2 links)');
+    expect(formatDurationBadge(-10, 60, 1)).toBe('60m (1 link)');
+    expect(formatDurationBadge(30, 60, Number.NaN)).toBe('60m');
   });
 });

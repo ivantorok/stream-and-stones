@@ -7,6 +7,7 @@ import {
   DEFAULT_CORE_SETTINGS,
   formatLinkFileLoadStatus,
   formatTimeline,
+  isReservedWorkspaceFilename,
 } from '../core/index.js';
 import { runTuiApp } from './app.js';
 import { expandHomePath } from './platform.js';
@@ -272,6 +273,33 @@ async function main(): Promise<void> {
   }
 
   if (exportAgendaPath !== undefined) {
+    const expandedExportPath = expandHomePath(exportAgendaPath.trim());
+    const rawBasename = expandedExportPath.replace(/\\/g, '/').split('/').pop() ?? '';
+    if (
+      expandedExportPath.includes('\0') ||
+      expandedExportPath.endsWith('/') ||
+      expandedExportPath.endsWith('\\') ||
+      rawBasename === '.' ||
+      rawBasename === '..'
+    ) {
+      throw new Error(`Refusing unsafe export path "${exportAgendaPath}".`);
+    }
+    if (isReservedWorkspaceFilename(expandedExportPath)) {
+      throw new Error(
+        `Refusing to overwrite reserved workspace file "${exportAgendaPath}" with an export.`,
+      );
+    }
+    const withMdExt = expandedExportPath.toLowerCase().endsWith('.md')
+      ? expandedExportPath
+      : `${expandedExportPath}.md`;
+    const resolvedExportPath = isAbsolute(withMdExt)
+      ? withMdExt
+      : resolve(process.cwd(), withMdExt);
+    if (isReservedWorkspaceFilename(resolvedExportPath)) {
+      throw new Error(
+        `Refusing to overwrite reserved workspace file "${resolvedExportPath}" with an export.`,
+      );
+    }
     const repo = new FsTaskRepository(workspaceDir);
     const { engine, warnings } = await PersistentEngine.open(repo, engineOptions);
     for (const warning of warnings) {
@@ -282,10 +310,6 @@ async function main(): Promise<void> {
     }
     const now = floorToMinute(new Date(), engine.timeOptions);
     const markdown = engine.exportAgendaMarkdown(now);
-    const expandedExportPath = expandHomePath(exportAgendaPath);
-    const resolvedExportPath = isAbsolute(expandedExportPath)
-      ? expandedExportPath
-      : resolve(process.cwd(), expandedExportPath);
     const writtenPath = await repo.writeMarkdownFile(resolvedExportPath, markdown);
     process.stdout.write(`Exported Agenda → ${writtenPath}\n`);
     return;

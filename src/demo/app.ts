@@ -1,5 +1,13 @@
 import { PersistentEngine } from '../adapters/persistent-engine.js';
-import { buildAgendaExportFilename, createTranslator, formatHHMM } from '../core/index.js';
+import {
+  buildAgendaExportFilename,
+  createTranslator,
+  extractDigestCandidateTargets,
+  formatHHMM,
+  fuzzyScore,
+  isAgendaExportMarkdown,
+  isLinkListMarkdown,
+} from '../core/index.js';
 import {
   ObsidianVaultRepository,
   ObsidianViewModel,
@@ -138,6 +146,8 @@ export async function bootstrapDemoApp(): Promise<DemoHandle> {
   let lastLoadedEditorContent = '';
   let activeDemoMenuEl: HTMLDivElement | null = null;
   let activeDemoMenuCleanup: (() => void) | null = null;
+  let activeDemoPickerEl: HTMLDivElement | null = null;
+  let activeDemoPickerCleanup: (() => void) | null = null;
 
   const dismissDemoMenu = (): void => {
     if (activeDemoMenuCleanup) {
@@ -150,11 +160,30 @@ export async function bootstrapDemoApp(): Promise<DemoHandle> {
     }
   };
 
+  const dismissDemoPicker = (restoreFocus = false): void => {
+    if (activeDemoPickerCleanup) {
+      activeDemoPickerCleanup();
+      activeDemoPickerCleanup = null;
+    }
+    if (activeDemoPickerEl) {
+      activeDemoPickerEl.remove();
+      activeDemoPickerEl = null;
+    }
+    if (restoreFocus && !disposed) {
+      pluginMount.focus();
+    }
+  };
+
+  const dismissDemoOverlays = (): void => {
+    dismissDemoMenu();
+    dismissDemoPicker(false);
+  };
+
   const showDemoTaskMenu = (
     pos?: { x: number; y: number },
     actions?: readonly TaskMenuAction[],
   ): void => {
-    dismissDemoMenu();
+    dismissDemoOverlays();
     if (disposed || !actions || actions.length === 0) {
       return;
     }
@@ -311,11 +340,289 @@ export async function bootstrapDemoApp(): Promise<DemoHandle> {
     }
   });
 
+  const showDemoLoadFilePicker = (
+    targetPhase: 'triage' | 'agenda',
+    seqAtOpen: number,
+  ): void => {
+    dismissDemoOverlays();
+    if (disposed || seqAtOpen !== loadSeq) {
+      return;
+    }
+    const sortedFiles = sortMarkdownFilesForLoadPicker(vault.getMarkdownFiles());
+    if (sortedFiles.length === 0) {
+      viewModel.setTransientStatus('No Markdown (.md) files in demo vault to load.', 'error');
+      return;
+    }
+
+    const tasksByFilename = new Map<string, string>();
+    for (const [id, task] of Object.entries(viewModel.engine.state.tasks)) {
+      tasksByFilename.set(`${id}.md`, task.title);
+    }
+
+    interface DemoLoadCandidate {
+      readonly path: string;
+      readonly name: string;
+      readonly title: string;
+      readonly badge: 'snapshot' | 'links' | 'task';
+      readonly tier: number;
+      readonly baseOrder: number;
+    }
+
+    const allItems: DemoLoadCandidate[] = sortedFiles.map((file, idx) => {
+      const raw = vault.readRaw(file.path) ?? '';
+      const isSnapshot = /^agenda-/i.test(file.basename || file.name) || isAgendaExportMarkdown(raw);
+      const hasLinksOrTodos =
+        isSnapshot ||
+        isLinkListMarkdown(raw) ||
+        extractDigestCandidateTargets(raw).length > 0 ||
+        /^[ \t]*(?:[-*+]|\d+\.)\s+\[[ xX]\]\s+\S/m.test(raw);
+      const headingMatch = /^#\s+(.+)$/m.exec(raw);
+      const taskTitle = tasksByFilename.get(file.name) ?? headingMatch?.[1]?.trim() ?? '';
+      const badge: 'snapshot' | 'links' | 'task' = isSnapshot
+        ? 'snapshot'
+        : hasLinksOrTodos
+          ? 'links'
+          : 'task';
+      const tier = isSnapshot ? 0 : hasLinksOrTodos ? 1 : 2;
+      return {
+        path: file.path,
+        name: file.name,
+        title: taskTitle || file.basename || file.name,
+        badge,
+        tier,
+        baseOrder: idx,
+      };
+    });
+
+    allItems.sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : a.baseOrder - b.baseOrder));
+
+    let query = '';
+    let selectedIdx = 0;
+    let filteredItems: DemoLoadCandidate[] = allItems;
+
+    const commitPath = (chosenPath: string): void => {
+      dismissDemoPicker(false);
+      void (async () => {
+        try {
+          if (disposed || seqAtOpen !== loadSeq) {
+            return;
+          }
+          const { vaultPath, content } = await repo.readMarkdownFile(chosenPath);
+          if (disposed || seqAtOpen !== loadSeq) {
+            return;
+          }
+          await viewModel.loadFromLinkFile(content, targetPhase, vaultPath);
+          if (disposed || seqAtOpen !== loadSeq) {
+            return;
+          }
+          selectedFilePath = vaultPath;
+          renderVaultInspector(true);
+          pluginMount.focus();
+        } catch (err) {
+          if (!disposed && seqAtOpen === loadSeq) {
+            viewModel.setTransientStatus(
+              `Could not load "${chosenPath}": ${err instanceof Error ? err.message : String(err)}`,
+              'error',
+            );
+            pluginMount.focus();
+          }
+        }
+      })();
+    };
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'sns-demo-picker-backdrop';
+    backdrop.setAttribute('data-role', 'demo-load-picker');
+    backdrop.addEventListener('click', () => {
+      dismissDemoPicker(true);
+    });
+
+    const dialog = document.createElement('div');
+    dialog.className = 'sns-demo-picker-dialog';
+    dialog.setAttribute('data-role', 'demo-load-picker-dialog');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+    });
+
+    const header = document.createElement('div');
+    header.className = 'sns-demo-picker-header';
+    const tr = createTranslator(undefined, viewModel.timeOptions.locale);
+    const phaseLabel = targetPhase === 'triage' ? tr('phase.triage') : tr('phase.agenda');
+    const titleEl = document.createElement('span');
+    titleEl.className = 'sns-demo-picker-heading';
+    titleEl.textContent = `Load Markdown file into ${phaseLabel}…`;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'sns-demo-picker-close';
+    closeBtn.setAttribute('data-action', 'demo-picker-close');
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => {
+      dismissDemoPicker(true);
+    });
+    header.appendChild(titleEl);
+    header.appendChild(closeBtn);
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'sns-demo-picker-input';
+    input.setAttribute('data-role', 'demo-load-picker-input');
+    const placeholder = `Select Markdown file to load into ${phaseLabel}…`;
+    input.placeholder = placeholder;
+    input.setAttribute('placeholder', placeholder);
+
+    const listEl = document.createElement('div');
+    listEl.className = 'sns-demo-picker-list';
+    listEl.setAttribute('data-role', 'demo-load-picker-list');
+
+    const hintEl = document.createElement('div');
+    hintEl.className = 'sns-demo-picker-hint';
+    hintEl.textContent = '↑/↓ navigate · Enter load · Esc cancel';
+
+    const recomputeAndRenderList = (): void => {
+      const trimmed = query.trim();
+      if (trimmed.length === 0) {
+        filteredItems = allItems;
+      } else {
+        const scored: Array<{ item: DemoLoadCandidate; score: number }> = [];
+        for (const item of allItems) {
+          const score = Math.max(
+            fuzzyScore(item.name, trimmed).score,
+            fuzzyScore(item.path, trimmed).score,
+            fuzzyScore(item.title, trimmed).score,
+          );
+          if (score > 0) {
+            scored.push({ item, score });
+          }
+        }
+        scored.sort((a, b) =>
+          b.score !== a.score
+            ? b.score - a.score
+            : a.item.tier !== b.item.tier
+              ? a.item.tier - b.item.tier
+              : a.item.baseOrder - b.item.baseOrder,
+        );
+        filteredItems = scored.map((s) => s.item);
+      }
+
+      if (selectedIdx >= filteredItems.length) {
+        selectedIdx = Math.max(0, filteredItems.length - 1);
+      }
+      if (selectedIdx < 0) {
+        selectedIdx = 0;
+      }
+
+      listEl.innerHTML = '';
+      if (filteredItems.length === 0) {
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'sns-demo-picker-empty';
+        emptyEl.textContent = 'No matching Markdown (.md) files.';
+        listEl.appendChild(emptyEl);
+        return;
+      }
+
+      filteredItems.forEach((item, idx) => {
+        const rowBtn = document.createElement('button');
+        rowBtn.type = 'button';
+        rowBtn.className = `sns-demo-picker-item${idx === selectedIdx ? ' is-selected' : ''}`;
+        rowBtn.setAttribute('data-role', 'demo-load-picker-item');
+        rowBtn.setAttribute('data-path', item.path);
+
+        const topRow = document.createElement('div');
+        topRow.className = 'sns-demo-picker-item-top';
+        const itemTitle = document.createElement('span');
+        itemTitle.className = 'sns-demo-picker-item-title';
+        itemTitle.textContent = item.title;
+        const itemBadge = document.createElement('span');
+        itemBadge.className = `sns-demo-picker-badge is-${item.badge}`;
+        itemBadge.textContent = item.badge;
+        topRow.appendChild(itemTitle);
+        topRow.appendChild(itemBadge);
+
+        const pathRow = document.createElement('code');
+        pathRow.className = 'sns-demo-picker-item-path';
+        pathRow.textContent = item.path;
+
+        rowBtn.appendChild(topRow);
+        rowBtn.appendChild(pathRow);
+        rowBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          commitPath(item.path);
+        });
+        listEl.appendChild(rowBtn);
+      });
+    };
+
+    input.addEventListener('input', () => {
+      query = input.value ?? '';
+      selectedIdx = 0;
+      recomputeAndRenderList();
+    });
+
+    input.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev.key === 'ArrowDown' || (ev.ctrlKey && ev.key === 'n')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (filteredItems.length > 0) {
+          selectedIdx = (selectedIdx + 1) % filteredItems.length;
+          recomputeAndRenderList();
+        }
+        return;
+      }
+      if (ev.key === 'ArrowUp' || (ev.ctrlKey && ev.key === 'p')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (filteredItems.length > 0) {
+          selectedIdx = (selectedIdx - 1 + filteredItems.length) % filteredItems.length;
+          recomputeAndRenderList();
+        }
+        return;
+      }
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const chosen = filteredItems[selectedIdx];
+        if (chosen) {
+          commitPath(chosen.path);
+        }
+        return;
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        dismissDemoPicker(true);
+      }
+    });
+
+    dialog.appendChild(header);
+    dialog.appendChild(input);
+    dialog.appendChild(listEl);
+    dialog.appendChild(hintEl);
+    backdrop.appendChild(dialog);
+    document.body.appendChild(backdrop);
+    activeDemoPickerEl = backdrop;
+
+    const onDocEscape = (ev: KeyboardEvent): void => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        dismissDemoPicker(true);
+      }
+    };
+    activeDemoPickerCleanup = (): void => {
+      document.removeEventListener('keydown', onDocEscape, true);
+    };
+    document.addEventListener('keydown', onDocEscape, true);
+
+    recomputeAndRenderList();
+    input.focus();
+  };
+
   const runLoadScenario = async (id: DemoScenarioId, seq: number): Promise<void> => {
     if (disposed || seq !== loadSeq) {
       return;
     }
-    dismissDemoMenu();
+    dismissDemoOverlays();
     const scenario = getDemoScenario(id);
     currentScenarioId = scenario.id;
     simulatedNow = parseLocalIso(scenario.initialClockIso);
@@ -374,20 +681,8 @@ export async function bootstrapDemoApp(): Promise<DemoHandle> {
         viewModel.setTransientStatus(tr('status.exportedAgenda', { count, path: writtenPath }));
         renderVaultInspector(true);
       },
-      onLoadFile: async (targetPhase: 'triage' | 'agenda') => {
-        const candidates = sortMarkdownFilesForLoadPicker(vault.getMarkdownFiles());
-        const chosenPath =
-          selectedFilePath && candidates.some((f) => f.path === selectedFilePath)
-            ? selectedFilePath
-            : candidates[0]?.path;
-        if (!chosenPath) {
-          viewModel.setTransientStatus('No Markdown (.md) files in demo vault to load.', 'error');
-          return;
-        }
-        const { vaultPath, content } = await repo.readMarkdownFile(chosenPath);
-        await viewModel.loadFromLinkFile(content, targetPhase, vaultPath);
-        selectedFilePath = vaultPath;
-        renderVaultInspector(true);
+      onLoadFile: (targetPhase: 'triage' | 'agenda') => {
+        showDemoLoadFilePicker(targetPhase, seq);
       },
     };
 
@@ -590,7 +885,7 @@ export async function bootstrapDemoApp(): Promise<DemoHandle> {
       disposed = true;
       loadSeq++;
       stopLiveClock();
-      dismissDemoMenu();
+      dismissDemoOverlays();
       for (const cleanup of domCleanups.splice(0)) {
         cleanup();
       }

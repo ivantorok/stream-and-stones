@@ -745,4 +745,38 @@ describe('PersistentEngine — in-memory repository lifecycle & mutations', () =
     expect(engine.state.tasks['p1']?.duration).toBe(45);
     expect(engine.state.tasks['s1']?.title).toBe('Sibling Updated');
   });
+
+  it('blocks traversal, tilde, and absolute wikilink targets in collectSemiPreparedFiles before probing repository (160)', async () => {
+    const repo = new InMemoryTaskRepository();
+    const probedTargets: string[] = [];
+    (repo as unknown as {
+      readMarkdownFile: (target: string) => Promise<{ resolvedPath: string; content: string }>;
+    }).readMarkdownFile = async (target: string) => {
+      probedTargets.push(target);
+      if (target === 'Projects/Valid Spec') {
+        return {
+          resolvedPath: 'Projects/Valid Spec.md',
+          content: '---\ntitle: "Valid Spec"\nduration: 20\n---\n# Valid Spec\n',
+        };
+      }
+      throw new Error('ENOENT');
+    };
+
+    const { engine } = await PersistentEngine.open(repo, { nowFn: fixedNow });
+    const md = [
+      '# Unsafe Plan',
+      '- [ ] [[../secret]]',
+      '- [ ] [[../../etc/passwd]]',
+      '- [ ] [[~/private-note]]',
+      '- [ ] [[/tmp/abs-note]]',
+      '- [ ] [[C:\\Windows\\win.ini]]',
+      '- [ ] [[Projects/Valid Spec]]',
+    ].join('\n');
+
+    const res = await engine.loadFromLinkFile(md, 'agenda', { sourcePath: 'plan.md' }, undefined, fixedNow());
+    expect(res.applied).toBe(true);
+    expect(probedTargets).toEqual(['Projects/Valid Spec']);
+    const validTask = Object.values(engine.state.tasks).find((t) => t.title === 'Valid Spec');
+    expect(validTask?.duration).toBe(20);
+  });
 });

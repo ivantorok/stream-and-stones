@@ -1,3 +1,4 @@
+import { AGENDA_HISTORY_FILENAME } from './agenda-history.js';
 import type { WorkflowPhase } from './state.js';
 import type { ExternalTaskMeta, WorkspaceMeta } from './ports.js';
 import { isValidIsoTimestamp } from './time.js';
@@ -5,6 +6,35 @@ import { isValidIsoTimestamp } from './time.js';
 export const WORKSPACE_META_FILENAME = 'stream-and-stones.md';
 export const LEGACY_WORKSPACE_META_FILENAME = '.stream-and-stones.json';
 export const WORKSPACE_META_FRONTMATTER_TYPE = 'stream-and-stones-workspace';
+
+/**
+ * Returns true when `pathOrName` resolves to a reserved internal workspace metadata or audit
+ * filename (`stream-and-stones.md`, `.stream-and-stones.json`, or `agenda-history.md`),
+ * including bare stems before `.md` extension normalization (e.g. `"stream-and-stones"`).
+ */
+export function isReservedWorkspaceFilename(pathOrName: string): boolean {
+  if (typeof pathOrName !== 'string') {
+    return false;
+  }
+  const normalized = pathOrName.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (normalized.length === 0) {
+    return false;
+  }
+  const basename = (normalized.split('/').pop() ?? '').trim().toLowerCase();
+  if (basename.length === 0) {
+    return false;
+  }
+  if (
+    basename === WORKSPACE_META_FILENAME ||
+    basename === LEGACY_WORKSPACE_META_FILENAME ||
+    basename === AGENDA_HISTORY_FILENAME
+  ) {
+    return true;
+  }
+  const withMd =
+    basename.endsWith('.md') || basename.endsWith('.json') ? basename : `${basename}.md`;
+  return withMd === WORKSPACE_META_FILENAME || withMd === AGENDA_HISTORY_FILENAME;
+}
 
 function unquoteScalar(raw: string): string {
   const trimmed = raw.trim();

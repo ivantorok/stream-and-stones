@@ -578,6 +578,45 @@ describe('Fuzz: src/demo/ (BrowserMemoryVault, scenarios, parseLocalIso & bootst
         expect(clockReadout.textContent).not.toContain('NaN');
       }
 
+      // 3b. Interactive Load .md picker (`f` / button): opens modal, ranks link-bearing/snapshot files first,
+      // supports fuzzy filtering + keyboard nav + Enter load (never silently failing on leaf `clean-up-backlog.md`), and Escape dismiss
+      pluginMount.dispatch('keydown', { key: 'f', target: pluginMount });
+      await flushAsync();
+      let picker = doc.body.queryAll((el) => el.getAttribute('data-role') === 'demo-load-picker')[0];
+      expect(picker).toBeDefined();
+      const pickerItems = picker!.queryAll(
+        (el) => el.getAttribute('data-role') === 'demo-load-picker-item',
+      );
+      expect(pickerItems.length).toBe(showcaseScenario.tasks.length);
+      // Top item in Showcase before any snapshot export is `Ship v1 announcement` (which has 2 wikilinks)
+      expect(pickerItems[0]!.getAttribute('data-path')).toContain('ship-v1-announcement.md');
+
+      // Escape dismisses cleanly
+      const pickerInput = picker!.queryAll(
+        (el) => el.getAttribute('data-role') === 'demo-load-picker-input',
+      )[0]!;
+      pickerInput.dispatch('keydown', { key: 'Escape' });
+      expect(
+        doc.body.queryAll((el) => el.getAttribute('data-role') === 'demo-load-picker'),
+      ).toHaveLength(0);
+
+      // Reopen, filter by "Ship v1", and press Enter -> loads linked subtasks and opens Replace/Append banner!
+      pluginMount.dispatch('keydown', { key: 'f', target: pluginMount });
+      picker = doc.body.queryAll((el) => el.getAttribute('data-role') === 'demo-load-picker')[0]!;
+      const pickerInput2 = picker.queryAll(
+        (el) => el.getAttribute('data-role') === 'demo-load-picker-input',
+      )[0]!;
+      pickerInput2.value = 'Ship v1';
+      pickerInput2.dispatch('input');
+      pickerInput2.dispatch('keydown', { key: 'Enter' });
+      await flushAsync();
+      expect(
+        doc.body.queryAll((el) => el.getAttribute('data-role') === 'demo-load-picker'),
+      ).toHaveLength(0);
+      expect(handle.getViewModel().getSnapshot().pendingTriagePrompt).not.toBeNull();
+      await handle.loadScenario('showcase');
+      await flushAsync();
+
       // 4. Randomized interactive fuzz loop across Demo controls, Vault Inspector, Task Menu & Renderer
       for (let step = 0; step < 60; step++) {
         const act = randInt(rng, 0, 10);

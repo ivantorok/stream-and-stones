@@ -856,6 +856,9 @@ try {
       await new Promise((r) => setTimeout(r, 100));
       const wrapperId = groupRes?.parentTaskId;
       const wrapperNode = wrapperId ? vm.engine.state.tasks[wrapperId] : null;
+      const wrapperBadge = wrapperId
+        ? document.querySelector('.sns-root .sns-slot-card[data-task-id="' + wrapperId + '"] [data-role="slot-duration"]')?.textContent ?? ''
+        : '';
       await vm.openSubAgenda(wrapperId);
       await new Promise((r) => setTimeout(r, 80));
       const subChildCountBeforeElevate = vm.getSnapshot().timeline.filter((s) => s.kind === 'task').length;
@@ -935,6 +938,7 @@ try {
         arrangeHandleCount,
         markBtnCount,
         wrapperOwnDuration: wrapperNode?.duration ?? -1,
+        wrapperBadge,
         subChildCountBeforeElevate,
         subChildCountAfterElevate,
         destructiveColor,
@@ -965,6 +969,8 @@ try {
       decFeaturesCheck.arrangeHandleCount >= 2 &&
       decFeaturesCheck.markBtnCount >= 2 &&
       decFeaturesCheck.wrapperOwnDuration === 0 &&
+      /\(\d+ links?\)$/.test(decFeaturesCheck.wrapperBadge) &&
+      !decFeaturesCheck.wrapperBadge.includes('0m +') &&
       decFeaturesCheck.subChildCountBeforeElevate === 2 &&
       decFeaturesCheck.subChildCountAfterElevate === 1 &&
       decFeaturesCheck.destructiveColor &&

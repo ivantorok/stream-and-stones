@@ -2,6 +2,7 @@ import {
   AGENDA_HISTORY_FILENAME,
   buildAgendaExportFilename,
   createTranslator,
+  isReservedWorkspaceFilename,
   mergeKeybindings,
   WORKSPACE_META_FILENAME,
   type SingleLayerLinkResult,
@@ -488,7 +489,9 @@ export class StreamAndStonesPluginController {
       resolvedLower === this.repository.getMetaPath().toLowerCase() ||
       resolvedLower === this.repository.getHistoryPath().toLowerCase() ||
       basenameLower === WORKSPACE_META_FILENAME ||
-      basenameLower === AGENDA_HISTORY_FILENAME
+      basenameLower === AGENDA_HISTORY_FILENAME ||
+      isReservedWorkspaceFilename(targetPath) ||
+      isReservedWorkspaceFilename(resolvedTarget)
     ) {
       throw new Error(
         `Refusing to overwrite reserved workspace file "${resolvedTarget}" with an export.`,

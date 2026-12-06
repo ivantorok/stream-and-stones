@@ -4235,4 +4235,66 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       /@container\s+sns-root\s*\(max-width:\s*400px\)\s*\{[\s\S]*?\.sns-header[\s\S]*?\.sns-root\s+button\.sns-tab[\s\S]*?\.sns-clock/,
     );
   });
+
+  it('formats 0m Sub-Agenda rollup badges cleanly and avoids dangling Triage separators or inconsistent Later 0m pills (160)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = doc.createElement('div');
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => sanitizeObsidianSettings(undefined),
+      saveSettings: async () => {},
+      nowFn: () => at(10, 0),
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // Default captured duration is 30m; step Child Beta down 3 steps (30 -> 25 -> 20 -> 15m) => 45m rollup
+    const t1 = await controller.viewModel.submitDumpLine('Child Alpha');
+    const t2 = await controller.viewModel.submitDumpLine('Child Beta');
+    for (let i = 0; i < 3; i++) {
+      await controller.viewModel.stepDuration(t2!.id, 'down');
+    }
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+
+    const grouped = await controller.viewModel.groupTasksIntoNewParent([t1!.id, t2!.id], 'Sprint Wrapper');
+    await flushMicrotasks();
+
+    // Agenda card displays "45m (2 links)" (never "45m (0m + 2)")
+    const agendaDur = container.byRole('slot-duration').textContent;
+    expect(agendaDur).toBe('45m (2 links)');
+
+    // Defer 0m wrapper to Later -> Later Drawer shows "45m (2 links)"
+    await controller.viewModel.deferToLater(grouped!.parentTaskId);
+    container.dispatch('keydown', { key: 'L', target: container });
+    await flushMicrotasks();
+    expect(container.byRole('later-duration').textContent).toBe('45m (2 links)');
+
+    // Complete both linked children -> 0m wrapper in Later hides 0m badge (''), matching leaf 0m tasks
+    await controller.viewModel.setTaskStatus(t1!.id, 'done');
+    await controller.viewModel.setTaskStatus(t2!.id, 'done');
+    const leafZero = await controller.viewModel.submitDumpLine('Zero Leaf');
+    for (let i = 0; i < 8; i++) {
+      await controller.viewModel.stepDuration(leafZero!.id, 'down');
+    }
+    await controller.viewModel.triageDecision('later');
+    await flushMicrotasks();
+    const laterDurations = container
+      .queryAll((el) => el.getAttribute('data-role') === 'later-duration')
+      .map((el) => el.textContent);
+    expect(laterDurations).toEqual(['', '']);
+
+    // Load 0m wrapper with all-done subtasks into Triage -> meta shows "1 / 1  ·  0m" (no dangling separator)
+    container.dispatch('keydown', { key: 'L', target: container });
+    await controller.viewModel.loadFromLinkFile(`- [[${grouped!.parentTaskId}]]`, 'triage');
+    await flushMicrotasks();
+    expect(container.queryOne((el) => el.classList.contains('sns-triage-meta')).textContent).toBe(
+      '1 / 1  ·  0m',
+    );
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });
