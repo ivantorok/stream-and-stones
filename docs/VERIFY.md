@@ -66,6 +66,14 @@ Quick checks inside the TUI:
 - [ ] Press `L` to open the **Later** drawer and `l` to promote a task to Now.
 - [ ] Press `?` to view the full keybinding help screen, then `q` to quit.
 
+Or run the automated **8-check live PTY E2E suite** against the compiled TUI binary (`dist/tui/cli.js`):
+
+```bash
+npm run verify:tui
+```
+
+Verifies Brain Dump, fast `Esc` Vim chords, Triage, Stone/Ghost + disk-synced Undo/Redo, `completedAt` pinning, Hide Done, Arrange Mode (`M`), Mark/Group/Sub-Agenda/Elevate (`v`/`p`/`U`), Load File fuzzy/`^t` folder tree + Replace snapshot, unclipped `80×24` footers, `fs.watch` live reload, and `hu`/`de` locales at `80×24` and `40×14`.
+
 ---
 
 ## 4. Real Obsidian Plugin Check (via Obsidian CLI — 10 seconds)
@@ -104,7 +112,7 @@ npm run build:obsidian
 ## 5. Full Engineering Test Suite
 
 ```bash
-npm run typecheck && npm test && npm run build && npm run build:obsidian && npm run build:demo && npm run verify
+npm run typecheck && npm test && npm run build && npm run build:obsidian && npm run build:demo && npm run verify && npm run verify:tui
 ```
 
 All TypeScript checks, unit/integration tests (Core purity, Timeline, Graph BFS, Parser, State Machine, FS Adapter, Vim TUI, Obsidian Adapter/UI/Plugin, Browser Demo), bundles, and end-to-end User Story checks should pass with exit code `0`.

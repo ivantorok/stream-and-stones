@@ -19,6 +19,7 @@
     "demo": "npm run build:demo && node scripts/serve-demo.mjs",
     "seed-demo": "npm run build && node scripts/seed-demo.mjs",
     "verify": "npm run build && node scripts/verify-product.mjs",
+    "verify:tui": "npm run build && node scripts/verify-tui-live.mjs",
     "verify:obsidian": "node scripts/verify-obsidian-live.mjs",
     "verify:mobile": "node scripts/verify-obsidian-mobile.mjs",
     "release:brat": "node scripts/release-brat.mjs",

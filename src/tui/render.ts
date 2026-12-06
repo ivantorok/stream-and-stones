@@ -9,6 +9,7 @@ import {
   formatKeySpecCompact,
   fuzzySearchTasks,
   getDirectLinkedTaskIds,
+  isPinnedDoneTask,
   sliceVisibleInputWindow,
   stringDisplayWidth,
   toTaskMap,
@@ -420,6 +421,7 @@ function renderTriagePhase(
   cols: number,
   bodyBudget: number,
   keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
+  timeOptions?: TimeFormatOptions,
 ): string[] {
   const queue = state.triageQueue;
   const lines: string[] = ui.showInspector && bodyBudget < 13 ? [] : [''];
@@ -448,7 +450,8 @@ function renderTriagePhase(
     task && summary
       ? formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount)
       : formatDuration(task?.duration ?? 30);
-  const stoneLabel = task?.anchored ? '  ·  [STONE]' : '';
+  const stoneTag = createTranslator(undefined, timeOptions?.locale)('timeline.stoneTag');
+  const stoneLabel = task?.anchored ? `  ·  ${stoneTag}` : '';
   lines.push(`${ANSI.gray}${truncate(`1 / ${queue.length}  ·  ${durLabel}${stoneLabel}`, cols)}${ANSI.reset}`);
   const inspectorLines =
     ui.showInspector && task && taskMap
@@ -634,19 +637,83 @@ function renderInspector(
   return renderTaskInspector(taskMap, slot.task, slot.durationMinutes, cols);
 }
 
+interface LocalizedTimelineTags {
+  readonly task: string;
+  readonly stone: string;
+  readonly done: string;
+  readonly ghost: string;
+  readonly ghostGap: string;
+  readonly rawStone: string;
+}
+
+function getLocalizedTimelineTags(timeOptions?: TimeFormatOptions): LocalizedTimelineTags {
+  const tr = createTranslator(undefined, timeOptions?.locale);
+  const rawTask = tr('timeline.taskTag');
+  const rawStone = tr('timeline.stoneTag');
+  const rawDone = tr('timeline.doneTag');
+  const rawGhost = tr('timeline.ghostTag');
+  const maxWidth = Math.max(
+    stringDisplayWidth(rawTask),
+    stringDisplayWidth(rawStone),
+    stringDisplayWidth(rawDone),
+    stringDisplayWidth(rawGhost),
+  );
+  const padTag = (tag: string): string => {
+    const w = stringDisplayWidth(tag);
+    return w < maxWidth ? `${tag}${' '.repeat(maxWidth - w)}` : tag;
+  };
+  return {
+    task: padTag(rawTask),
+    stone: padTag(rawStone),
+    done: padTag(rawDone),
+    ghost: padTag(rawGhost),
+    ghostGap: tr('timeline.ghostGap'),
+    rawStone,
+  };
+}
+
+function countHiddenDoneTasks(state: EngineState, ui: TuiUiState): number {
+  if (!ui.hideDone) {
+    return 0;
+  }
+  if (ui.subAgendaStack.length > 0) {
+    const parentId = ui.subAgendaStack[ui.subAgendaStack.length - 1]!;
+    const parent = getOwnTask(state, parentId);
+    if (!parent) {
+      return 0;
+    }
+    return getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+      includeDone: true,
+    }).filter((id) => getOwnTask(state, id)?.status === 'done').length;
+  }
+  let count = 0;
+  for (const id of state.nowOrder) {
+    if (getOwnTask(state, id)?.status === 'done') {
+      count++;
+    }
+  }
+  return count;
+}
+
 function buildAgendaTaskParts(
   slot: Extract<TimelineSlot, { kind: 'task' }>,
   timeOptions?: TimeFormatOptions,
+  tags?: LocalizedTimelineTags,
 ): { prefix: string; titleAndDur: string; isDone: boolean } {
+  const resolvedTags = tags ?? getLocalizedTimelineTags(timeOptions);
   const startTime = formatHHMM(slot.start, timeOptions);
   const isDone = slot.task.status === 'done';
   const linkedCount = slot.linkedTodoCount ?? 0;
   const durLabel = isDone ? '0m' : formatDuration(slot.durationMinutes);
-  const extraRollup =
-    !isDone && slot.durationMinutes > slot.task.duration && linkedCount > 0
-      ? ` · +${formatDuration(slot.durationMinutes - slot.task.duration)} (${linkedCount} links)`
-      : '';
-  const tag = isDone ? '[DONE] ' : slot.anchored ? '[STONE]' : '[TASK] ';
+  let extraRollup = '';
+  if (!isDone && slot.durationMinutes > slot.task.duration && linkedCount > 0) {
+    const linkWord = linkedCount === 1 ? 'link' : 'links';
+    extraRollup =
+      slot.task.duration > 0
+        ? ` · ${formatDuration(slot.task.duration)} + ${linkedCount} ${linkWord}`
+        : ` · ${linkedCount} ${linkWord}`;
+  }
+  const tag = isDone ? resolvedTags.done : slot.anchored ? resolvedTags.stone : resolvedTags.task;
   return {
     prefix: `${startTime} ${tag} `,
     titleAndDur: `${slot.task.title} (${durLabel}${extraRollup})`,
@@ -762,17 +829,24 @@ function renderAgendaPhase(
 ): string[] {
   const k = (action: ControlActionId): string => formatActionKeyLabel(keybindings, action, 1);
   const tr = createTranslator(undefined, timeOptions?.locale);
+  const tags = getLocalizedTimelineTags(timeOptions);
   const backKey = k('subAgenda.back');
   const markedSet = new Set(ui.selectedTaskIds);
+  const hiddenDoneCount = countHiddenDoneTasks(state, ui);
   const lines: string[] = [];
+  const arrangeBadge = ui.arrangeMode ? ' [ARRANGE]' : '';
   const markedBadge =
     ui.selectedTaskIds.length > 0 ? ` [${ui.selectedTaskIds.length} marked]` : '';
+  const hiddenBadge =
+    hiddenDoneCount > 0
+      ? ` [${hiddenDoneCount} done hidden · ${k('agenda.toggleHideDone')}: show]`
+      : '';
   if (ui.subAgendaStack.length > 0) {
     const trail = ui.subAgendaStack
       .map((id) => sanitizeTerminalText(getOwnTask(state, id)?.title ?? id))
       .join(' › ');
     const backHint = `(${backKey}: back)`;
-    const breadcrumbPlain = `${tr('phase.agenda')} › ${trail}${markedBadge}`;
+    const breadcrumbPlain = `${tr('phase.agenda')} › ${trail}${arrangeBadge}${markedBadge}${hiddenBadge}`;
     const availableForTrail = cols - stringDisplayWidth(backHint) - 2;
     if (availableForTrail >= 6) {
       lines.push(
@@ -782,23 +856,21 @@ function renderAgendaPhase(
       lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(breadcrumbPlain, cols)}${ANSI.reset}`);
     }
   } else if (ui.selectedTaskIds.length > 0) {
-    const hint = `${ui.selectedTaskIds.length} marked · ${k('task.group')}: group · Esc: clear`;
+    const prefix = ui.arrangeMode ? '[ARRANGE] ' : '';
+    const hint = `${prefix}${ui.selectedTaskIds.length} marked · ${k('task.group')}: group · Esc: clear${hiddenBadge}`;
     lines.push(`${ANSI.yellow}${ANSI.bold}${truncate(hint, cols)}${ANSI.reset}`);
+  } else if (ui.arrangeMode && slots.length > 0) {
+    const hint = `[ARRANGE] ${k('nav.down')}/${k('nav.up')}: move · →: nest · ${k('agenda.toggleSelect')}: mark · ${k('task.group')}: group · ${k('agenda.toggleArrangeMode')}/Esc: done${hiddenBadge}`;
+    lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(hint, cols)}${ANSI.reset}`);
+  } else if (hiddenDoneCount > 0 && slots.length > 0) {
+    const hint = `${hiddenDoneCount} done hidden · ${k('agenda.toggleHideDone')}: show`;
+    lines.push(`${ANSI.gray}${truncate(hint, cols)}${ANSI.reset}`);
   } else if (bodyBudget >= 2 && !(ui.showInspector && bodyBudget < 10)) {
     lines.push('');
   }
 
   if (slots.length === 0) {
-    let subHasHiddenDone = false;
-    if (ui.subAgendaStack.length > 0 && ui.hideDone) {
-      const parentId = ui.subAgendaStack[ui.subAgendaStack.length - 1]!;
-      const parent = getOwnTask(state, parentId);
-      if (parent) {
-        subHasHiddenDone = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
-          includeDone: true,
-        }).some((id) => getOwnTask(state, id)?.status === 'done');
-      }
-    }
+    const subHasHiddenDone = ui.subAgendaStack.length > 0 && hiddenDoneCount > 0;
     const emptyMsg =
       ui.subAgendaStack.length > 0
         ? subHasHiddenDone
@@ -821,10 +893,12 @@ function renderAgendaPhase(
   const selectedWrapped =
     selectedSlot && selectedSlot.kind === 'task'
       ? (() => {
-          const parts = buildAgendaTaskParts(selectedSlot, timeOptions);
+          const parts = buildAgendaTaskParts(selectedSlot, timeOptions, tags);
+          const isLocked = selectedSlot.anchored || isPinnedDoneTask(selectedSlot.task);
+          const arrangePrefix = ui.arrangeMode ? (isLocked ? '· ' : '≡ ') : '';
           const markPrefix = markedSet.has(selectedSlot.task.id) ? '[●] ' : '';
           return wrapSelectedAgendaLine(
-            `${markPrefix}${parts.prefix}`,
+            `${arrangePrefix}${markPrefix}${parts.prefix}`,
             parts.titleAndDur,
             maxTextWidth,
             listBudget,
@@ -850,8 +924,11 @@ function renderAgendaPhase(
     const startTime = formatHHMM(slot.start, timeOptions);
 
     if (slot.kind === 'ghost') {
-      const label = `${startTime} [GHOST] Ghost gap (${formatDuration(slot.durationMinutes)})`;
-      const isGhostMatch = needle.length > 0 && 'ghost gap'.includes(needle);
+      const arrangePad = ui.arrangeMode ? '  ' : '';
+      const label = `${arrangePad}${startTime} ${tags.ghost} ${tags.ghostGap} (${formatDuration(slot.durationMinutes)})`;
+      const isGhostMatch =
+        needle.length > 0 &&
+        (tags.ghostGap.toLowerCase().includes(needle) || 'ghost gap'.includes(needle));
       const formatted = isSelected
         ? `${pointer} ${ANSI.inverse}${ANSI.yellow}${truncate(label, maxTextWidth)}${ANSI.reset}`
         : isGhostMatch
@@ -861,10 +938,12 @@ function renderAgendaPhase(
       continue;
     }
 
-    const { prefix, titleAndDur, isDone } = buildAgendaTaskParts(slot, timeOptions);
+    const { prefix, titleAndDur, isDone } = buildAgendaTaskParts(slot, timeOptions, tags);
+    const isLocked = slot.anchored || isPinnedDoneTask(slot.task);
+    const arrangePrefix = ui.arrangeMode ? (isLocked ? '· ' : '≡ ') : '';
     const isMarked = markedSet.has(slot.task.id);
     const markPrefix = isMarked ? '[●] ' : '';
-    const rawLine = sanitizeTerminalText(`${markPrefix}${prefix}${titleAndDur}`);
+    const rawLine = sanitizeTerminalText(`${arrangePrefix}${markPrefix}${prefix}${titleAndDur}`);
     const isMatch = needle.length > 0 && slot.task.title.toLowerCase().includes(needle);
 
     if (isSelected) {
@@ -922,7 +1001,9 @@ function renderLaterDrawer(
   timeOptions?: TimeFormatOptions,
 ): string[] {
   const laterIds = getActiveLaterTaskIds(state);
-  const laterLabel = createTranslator(undefined, timeOptions?.locale)('phase.later');
+  const tr = createTranslator(undefined, timeOptions?.locale);
+  const laterLabel = tr('phase.later');
+  const stoneTagText = tr('timeline.stoneTag');
   const laterHeader = `${ANSI.bold}${ANSI.magenta}${truncate(`${laterLabel} (${laterIds.length})`, cols)}${ANSI.reset}`;
   const lines: string[] =
     bodyBudget < 3 || (ui.showInspector && bodyBudget < 10)
@@ -959,7 +1040,7 @@ function renderLaterDrawer(
   const maxTextWidth = Math.max(10, cols - 4);
   const selectedWrapped = selectedLaterTask
     ? (() => {
-        const stonePrefix = selectedLaterTask.anchored ? '[STONE] ' : '';
+        const stonePrefix = selectedLaterTask.anchored ? `${stoneTagText} ` : '';
         const durLabel = selectedLaterSummary
           ? formatDurationBadge(
               selectedLaterTask.duration,
@@ -992,7 +1073,7 @@ function renderLaterDrawer(
     const task = state.tasks[id]!;
     const isSelected = i === ui.laterSelectedIndex;
     const pointer = isSelected ? `${ANSI.magenta}▸${ANSI.reset}` : ' ';
-    const stoneTag = task.anchored ? '[STONE] ' : '';
+    const stoneTag = task.anchored ? `${stoneTagText} ` : '';
     let durLabel = formatDuration(task.duration);
     if (taskMap && task.links.length > 0) {
       const summary =
@@ -1699,7 +1780,7 @@ function renderFooter(
   let hints: string;
   if (ui.inputMode.kind === 'triage-finish') {
     const undoLabel = ui.inputMode.sourceLabel ? 'undo load' : 'undo triage';
-    hints = `r: replace (timestamped snapshot) · n: no export · a/Enter: append · ${k('history.undo')}: ${undoLabel}`;
+    hints = `r: replace (snapshot) · n: no export · a/Enter: append · ${k('history.undo')}: ${undoLabel}`;
   } else if (ui.inputMode.kind === 'confirm-quit') {
     hints = 'y: quit · n/Esc: cancel · ^c: immediate quit';
   } else if (ui.inputMode.kind === 'group-tasks') {
@@ -1707,22 +1788,22 @@ function renderFooter(
       groupView && groupView.totalCount > 0
         ? `[${groupView.selectedIndex + 1}/${groupView.totalCount}] `
         : '';
-    hints = `${pos}↓/↑ or ^n/^p: choose · type new title or filter · Enter: group · Esc: cancel`;
+    hints = `${pos}↓/↑: pick · type to filter/create · Enter: group · Esc: cancel`;
   } else if (ui.inputMode.kind === 'load-file') {
     if (loadFileView?.activeKind === 'tree') {
       const pos =
         loadFileView.totalCount > 0
           ? `[${loadFileView.selectedIndex + 1}/${loadFileView.totalCount}] `
           : '';
-      hints = `${pos}↓/↑: nav · Enter/→: open/expand · ←/Bksp: collapse/up · Tab: fill · ^t: fuzzy · Esc: cancel`;
+      hints = `${pos}↓/↑: nav · →/Enter: open · ←: up · Tab: fill · ^t: fuzzy · Esc: cancel`;
     } else if (loadFileView?.activeKind === 'path') {
       const pos =
         loadFileView.totalCount > 0
           ? `[${loadFileView.selectedIndex + 1}/${loadFileView.totalCount}] `
           : '';
-      hints = `${pos}↓/↑: choose · Tab: complete · Enter: open/load · ^t: tree · Esc: cancel`;
+      hints = `${pos}↓/↑: pick · Tab: complete · Enter: open · ^t: tree · Esc: cancel`;
     } else if (loadFileView && loadFileView.totalCount > 0) {
-      hints = `[${loadFileView.selectedIndex + 1}/${loadFileView.totalCount}] ↓/↑ or ^n/^p: choose · Tab: fill · ^t: tree · Enter: load · Esc: cancel`;
+      hints = `[${loadFileView.selectedIndex + 1}/${loadFileView.totalCount}] ↓/↑: pick · Tab: fill · ^t: tree · Enter: load · Esc: cancel`;
     } else {
       hints = 'Type .md path · ^t: folder tree · Enter: load · Esc: cancel';
     }
@@ -1733,10 +1814,16 @@ function renderFooter(
     const totalChoices = 1 + matches.length;
     if (matches.length > 0) {
       const chosenMatch = selectedIdx > 0 ? matches[selectedIdx - 1] : undefined;
-      const choiceLabel = chosenMatch
-        ? `Re-add: "${truncate(chosenMatch.task.title, 20)}" (${chosenMatch.task.status})`
-        : `Create new: "${truncate(q, 20)}"`;
-      hints = `[${selectedIdx + 1}/${totalChoices}] ${choiceLabel} · ↓/↑ or ^n/^p: choose · Enter: confirm · Esc: cancel`;
+      const posPrefix = `[${selectedIdx + 1}/${totalChoices}] `;
+      const ctrlSuffix = ' · ↓/↑: pick · Enter: ok · Esc: cancel';
+      const maxLabelCols = Math.max(
+        10,
+        cols - stringDisplayWidth(posPrefix) - stringDisplayWidth(ctrlSuffix),
+      );
+      const rawChoice = chosenMatch
+        ? `Re-add: "${chosenMatch.task.title}" (${chosenMatch.task.status})`
+        : `Create new: "${q}"`;
+      hints = `${posPrefix}${truncate(rawChoice, maxLabelCols)}${ctrlSuffix}`;
     } else {
       hints = 'Enter: create · ^w/^u: edit · Esc: cancel';
     }
@@ -1764,9 +1851,13 @@ function renderFooter(
       const elevKey = k('task.elevate');
       const topKey = k('task.elevateToRoot');
       if (ui.selectedTaskIds.length > 0) {
-        hints = `[ARRANGE · ${ui.selectedTaskIds.length} marked] ${navPair}: target · Enter/→: group here · ${groupKey}: new/pick${ui.subAgendaStack.length > 0 ? ` · ←/${elevKey}: up · ${topKey}: top` : ''} · Esc: clear`;
+        hints = ui.subAgendaStack.length > 0
+          ? `[ARRANGE · ${ui.selectedTaskIds.length}] ${navPair}: target · Enter/→: group · ←/${elevKey}: up · ${topKey}: top · Esc: clear`
+          : `[ARRANGE · ${ui.selectedTaskIds.length}] ${navPair}: target · Enter/→: group · ${groupKey}: pick · Esc: clear`;
       } else {
-        hints = `[ARRANGE] ${navPair}: move · →: nest above · ${markKey}: mark · ${groupKey}: group${ui.subAgendaStack.length > 0 ? ` · ←/${elevKey}: elevate · ${topKey}: top` : ` · ${elevKey}: ungroup`} · ${k('agenda.toggleArrangeMode')}/Esc: done`;
+        hints = ui.subAgendaStack.length > 0
+          ? `[ARRANGE] ${navPair}: move · →: nest · ${markKey}: mark · ←/${elevKey}: up · ${topKey}: top · ${k('agenda.toggleArrangeMode')}/Esc: done`
+          : `[ARRANGE] ${navPair}: move · →: nest · ${markKey}: mark · ${groupKey}: group · ${elevKey}: ungroup · ${k('agenda.toggleArrangeMode')}/Esc: done`;
       }
     } else if (selected?.kind === 'ghost') {
       hints = `${k('ghost.materialize', 2)}: fill gap · ${navPair}: nav · ${k('view.search')}: find · ${k('task.quickAdd')}: add · ${k('history.undo')}: undo · ${k('overlay.help')}: keys · ${k('app.quit')}: quit`;
@@ -1774,10 +1865,14 @@ function renderFooter(
       hints = ui.subAgendaStack.length > 0
         ? `${navPair}: nav · ${durPair}: dur · ${k('task.setStoneTime')}: time · ${subOpenKey}: sub · ${subBackKey}: back · ${k('task.openEdit')}: edit · ${k('task.done')}: ${doneLabel} · ${k('overlay.help')}: keys`
         : `${navPair}: nav · ${durPair}: dur · ${k('task.setStoneTime')}: time · ${k('task.toggleStone')}: liquid · ${subOpenKey}: sub · ${k('task.openEdit')}: edit · ${k('task.done')}: ${doneLabel} · ${k('overlay.help')}: keys`;
-    } else {
+    } else if (cols >= 84) {
       hints = ui.subAgendaStack.length > 0
         ? `${navPair}: nav · ${movePair}: move · ${k('task.quickAdd')}: sub · ${subOpenKey}: open sub · ${subBackKey}: back · ${k('task.openEdit')}: edit · ${k('task.done')}: ${doneLabel} · ${k('overlay.help')}: keys`
         : `${navPair}: nav · ${movePair}: move · ${durPair}: dur · ${k('task.toggleStone')}: stone · ${subOpenKey}: sub · ${k('task.openEdit')}: edit · ${k('task.done')}: ${doneLabel} · ${k('overlay.help')}: keys`;
+    } else {
+      hints = ui.subAgendaStack.length > 0
+        ? `${navPair}: nav · ${movePair}: move · ${k('task.quickAdd')}: sub · ${subOpenKey}: sub · ${subBackKey}: back · ${k('task.done')}: ${doneLabel} · ${k('overlay.help')}: keys`
+        : `${navPair}: nav · ${movePair}: move · ${durPair}: dur · ${k('task.toggleStone')}: stone · ${subOpenKey}: sub · ${k('task.done')}: ${doneLabel} · ${k('overlay.help')}: keys`;
     }
   }
 
@@ -1824,7 +1919,7 @@ export function renderTui(
   } else if (state.phase === 'dump') {
     body = renderDumpPhase(state, ui, cols, bodyBudget, keybindings);
   } else if (state.phase === 'triage') {
-    body = renderTriagePhase(state, ui, cols, bodyBudget, keybindings);
+    body = renderTriagePhase(state, ui, cols, bodyBudget, keybindings, timeOptions);
   } else {
     body = renderAgendaPhase(state, ui, slots, cols, bodyBudget, keybindings, timeOptions);
   }

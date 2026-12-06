@@ -9,7 +9,7 @@ import {
   type TaskNode,
   type TimelineSlot,
 } from '../../src/core/index.js';
-import { runTuiApp } from '../../src/tui/app.js';
+import { runTuiApp, TUI_ESCAPE_CODE_TIMEOUT_MS } from '../../src/tui/app.js';
 import {
   canonicalizeTuiKeyEvent,
   normalizeTuiKeyEvent,
@@ -96,6 +96,8 @@ describe('TUI Units & Barrel Parity', () => {
       expect(tuiBarrel.normalizeTuiKeyEvent).toBe(normalizeTuiKeyEvent);
       expect(tuiBarrel.TuiController).toBe(TuiController);
       expect(tuiBarrel.runTuiApp).toBe(runTuiApp);
+      expect(tuiBarrel.TUI_ESCAPE_CODE_TIMEOUT_MS).toBe(TUI_ESCAPE_CODE_TIMEOUT_MS);
+      expect(TUI_ESCAPE_CODE_TIMEOUT_MS).toBe(50);
 
       // Cross-platform helpers
       expect(tuiBarrel.expandHomePath).toBe(expandHomePath);

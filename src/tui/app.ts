@@ -12,6 +12,8 @@ import {
 } from './platform.js';
 import { renderTui } from './render.js';
 
+export const TUI_ESCAPE_CODE_TIMEOUT_MS = 50;
+
 export interface RunTuiOptions {
   workspaceDir: string;
   settings?: Partial<CoreSettings>;
@@ -333,7 +335,12 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
     }
 
     try {
-      readline.emitKeypressEvents(stdin);
+      // Use a snappy Vim-grade escape timeout (50 ms vs Node's 500 ms default) so fast
+      // `Esc` + key sequences (e.g. Esc→q, Esc→2, Esc→j) are never swallowed into Alt+<key>,
+      // while atomic terminal CSI sequences and Alt+1/2/3 still decode cleanly.
+      readline.emitKeypressEvents(stdin, {
+        escapeCodeTimeout: TUI_ESCAPE_CODE_TIMEOUT_MS,
+      } as unknown as readline.Interface);
       if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
         stdin.setRawMode(true);
       }

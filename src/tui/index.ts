@@ -1,4 +1,8 @@
-export { runTuiApp, type RunTuiOptions } from './app.js';
+export {
+  runTuiApp,
+  TUI_ESCAPE_CODE_TIMEOUT_MS,
+  type RunTuiOptions,
+} from './app.js';
 export {
   canonicalizeTuiKeyEvent,
   normalizeTuiKeyEvent,

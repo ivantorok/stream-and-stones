@@ -2416,9 +2416,19 @@ export class TuiController {
     if (this.matchesAction(key, 'nav.down')) {
       if (this.ui.arrangeMode && this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
         if (selected.anchored) {
-          this.setStatus('Stones are anchored to due time (unanchor to move).');
+          if (this.ui.selectedIndex < slots.length - 1) {
+            this.ui.selectedIndex++;
+            this.setStatus('Skipped anchored Stone (unanchor to move).');
+          } else {
+            this.setStatus('Stones are anchored to due time (unanchor to move).');
+          }
         } else if (isPinnedDoneTask(selected.task)) {
-          this.setStatus('Completed task is pinned at completion time.');
+          if (this.ui.selectedIndex < slots.length - 1) {
+            this.ui.selectedIndex++;
+            this.setStatus('Skipped pinned completed task.');
+          } else {
+            this.setStatus('Completed task is pinned at completion time.');
+          }
         } else {
           await this.reorderLiquidRelative(selected.task.id, 1);
         }
@@ -2432,9 +2442,19 @@ export class TuiController {
     if (this.matchesAction(key, 'nav.up')) {
       if (this.ui.arrangeMode && this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
         if (selected.anchored) {
-          this.setStatus('Stones are anchored to due time (unanchor to move).');
+          if (this.ui.selectedIndex > 0) {
+            this.ui.selectedIndex--;
+            this.setStatus('Skipped anchored Stone (unanchor to move).');
+          } else {
+            this.setStatus('Stones are anchored to due time (unanchor to move).');
+          }
         } else if (isPinnedDoneTask(selected.task)) {
-          this.setStatus('Completed task is pinned at completion time.');
+          if (this.ui.selectedIndex > 0) {
+            this.ui.selectedIndex--;
+            this.setStatus('Skipped pinned completed task.');
+          } else {
+            this.setStatus('Completed task is pinned at completion time.');
+          }
         } else {
           await this.reorderLiquidRelative(selected.task.id, -1);
         }

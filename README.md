@@ -12,6 +12,7 @@ A calm, deterministic daily planner powered by plain flat Markdown (`.md`) files
 |---|---|
 | **Try visually in your browser (zero Obsidian setup)** | `npm install && npm run demo` → open `http://127.0.0.1:4173/` (or open [demo/index.html](demo/index.html)) |
 | **Verify all 10 user stories automatically (10 sec)** | `npm run verify` |
+| **Live-verify the compiled interactive TUI in a real PTY (`80×24` & `40×14`)** | `npm run verify:tui` |
 | **Deploy & live-verify in real Obsidian Desktop via Obsidian CLI** | `npm run obsidian:deploy -- --open` and `npm run verify:obsidian` |
 | **Live-verify Obsidian Mobile + CDP touch, viewports, 4x CPU & flash I/O** | `npm run verify:mobile` (see [docs/MOBILE-TESTING-EVALUATION.md](docs/MOBILE-TESTING-EVALUATION.md)) |
 | **Publish new version to GitHub Releases for Obsidian BRAT (mobile phones)** | `npm run release:brat` |
@@ -69,6 +70,7 @@ npm install
 npm test                   # Run unit & integration test suite
 npm run typecheck          # Strict TypeScript check
 npm run verify             # End-to-end verification of all 10 User Stories on real .md files
+npm run verify:tui         # End-to-end live PTY verification of the compiled Vim TUI (8 checks, 80x24 & 40x14)
 npm run build              # Compile TypeScript to dist/
 npm run build:obsidian     # Build installable Obsidian plugin to dist/obsidian-plugin/
 npm run obsidian:deploy    # Build, install, enable & hot-reload in active Obsidian vault via Obsidian CLI

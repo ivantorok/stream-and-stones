@@ -16,6 +16,7 @@ import {
   renderTui,
   runTuiApp,
   stripAnsi,
+  TUI_ESCAPE_CODE_TIMEOUT_MS,
   TuiController,
   type KeyEvent,
 } from '../../src/tui/index.js';
@@ -2822,5 +2823,303 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     const deSlots = controller.getTimeline();
     expect(deSlots).not.toBe(enSlots); // invalidated on locale change
     expect(controller.timeOptions.locale).toBe('de');
+  });
+
+  it('fixes 0m rollup labels, localizes hu/de timeline tags, shows Arrange/Hide-Done indicators, skips locked slots in Arrange, fits 80x24 footers, and handles fast Esc chords in runTuiApp (158)', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo);
+    const now = at(9, 0);
+
+    const tDone = await engine.captureThought('Finished early', now);
+    const tStone = await engine.captureThought('Standup Stone', now);
+    const tLiquid1 = await engine.captureThought('Alpha work', now);
+    const tLiquid2 = await engine.captureThought('Beta work', now);
+    const tLater = await engine.captureThought('Deferred Stone', now);
+    await engine.finishDump();
+    await engine.triageNext('now');
+    await engine.triageNext('now');
+    await engine.triageNext('now');
+    await engine.triageNext('now');
+    await engine.triageNext('later');
+    await engine.setAnchored(tStone.id, true, '2026-11-19T09:45:00');
+    await engine.setAnchored(tLater.id, true, '2026-11-19T12:00:00');
+    await engine.setStatus(tDone.id, 'done', undefined, now);
+
+    const controller = new TuiController(engine, tempDir, () => now);
+
+    // 1. 0m grouped parent renders "(30m · 1 link)" (no misleading "+30m (1 links)"), positive-own renders "(50m · 20m + 2 links)"
+    const grouped = await engine.groupTasksIntoNewParent([tLiquid1.id], 'Sprint Group', {
+      timestamp: now,
+    });
+    const frameGroup1 = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        now,
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 24 },
+      ),
+    );
+    expect(frameGroup1).toContain('Sprint Group (30m · 1 link)');
+    expect(frameGroup1).not.toContain('+30m');
+    expect(frameGroup1).not.toContain('1 links');
+
+    await engine.groupTasksIntoParent([tLiquid2.id], grouped.parentTaskId, {});
+    for (let i = 0; i < 5; i++) {
+      await engine.stepTaskDuration(grouped.parentTaskId, 'up'); // 0 -> 1 -> 2 -> 5 -> 10 -> 15m
+    }
+    const frameGroup2 = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        now,
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 100, rows: 24 },
+      ),
+    );
+    expect(frameGroup2).toContain('Sprint Group (1h 15m · 15m + 2 links)');
+    for (let i = 0; i < 7; i++) {
+      await engine.undo();
+    }
+
+    // 2. Hungarian and German timeline tags localize across Agenda, Ghost, and Later with aligned tags
+    for (const [locale, expected, stoneTag] of [
+      ['hu', ['[KÉSZ]', '[SZELLEM]', 'Szellemrés', '[KŐ]', '[FELADAT]'], '[KŐ]'],
+      ['de', ['[ERLEDIGT]', '[GEIST]', 'Geisterlücke', '[STEIN]', '[AUFGABE]'], '[STEIN]'],
+    ] as const) {
+      engine.setLocale(locale);
+      const locFrame = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          now,
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 100, rows: 24 },
+          controller.settings.keybindings,
+          controller.timeOptions,
+        ),
+      );
+      for (const token of expected) {
+        expect(locFrame).toContain(token);
+      }
+      controller.ui.showLater = true;
+      const locLater = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          now,
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 100, rows: 24 },
+          controller.settings.keybindings,
+          controller.timeOptions,
+        ),
+      );
+      expect(locLater).toContain(stoneTag);
+      controller.ui.showLater = false;
+    }
+    engine.setLocale('en');
+
+    // 3. Hide Done (H) shows persistent top-line indicator when completed tasks are hidden alongside active tasks
+    await press(controller, { sequence: 'H' });
+    expect(controller.ui.hideDone).toBe(true);
+    controller.ui.statusMessage = null;
+    const hideDoneFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        now,
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(hideDoneFrame).toContain('1 done hidden · H: show');
+
+    // 4. Arrange Mode (M) shows [ARRANGE] body banner + ≡/· handles and skips locked Stones/Pinned Done on j/k
+    await press(controller, { sequence: 'H' }); // show done again so slot 0 is pinned done, slot 2 is Stone
+    await press(controller, { sequence: 'M' });
+    expect(controller.ui.arrangeMode).toBe(true);
+    controller.ui.selectedIndex = 0; // pinned done task
+    const arrangeFrame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        now,
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(arrangeFrame).toContain('[ARRANGE] j/k: move');
+    expect(arrangeFrame).toContain('· 09:00 [DONE]');
+    expect(arrangeFrame).toContain('· 09:45 [STONE]');
+    expect(arrangeFrame).toContain('≡ 10:15 [TASK]');
+
+    // Pressing j on pinned done task skips cursor forward instead of trapping user
+    await press(controller, { sequence: 'j' });
+    expect(controller.ui.selectedIndex).toBe(1);
+    expect(controller.ui.statusMessage).toBe('Skipped pinned completed task.');
+    // Move to Stone (slot 2) and press j -> skips cursor to slot 3 (first liquid task)
+    controller.ui.selectedIndex = 2;
+    await press(controller, { sequence: 'j' });
+    expect(controller.ui.selectedIndex).toBe(3);
+    expect(controller.ui.statusMessage).toBe('Skipped anchored Stone (unanchor to move).');
+
+    // 5. Standard 80x24 footers never clip exit/help keys across all core modes
+    const footerChecks: Array<[string, () => void, string]> = [
+      [
+        'agenda-default',
+        () => {
+          controller.ui.arrangeMode = false;
+          controller.ui.selectedTaskIds = [];
+          controller.ui.inputMode = { kind: 'none' };
+          controller.ui.selectedIndex = 3;
+        },
+        '?: keys',
+      ],
+      [
+        'agenda-arrange',
+        () => {
+          controller.ui.arrangeMode = true;
+          controller.ui.selectedTaskIds = [];
+          controller.ui.inputMode = { kind: 'none' };
+        },
+        'M/Esc: done',
+      ],
+      [
+        'agenda-arrange-marked',
+        () => {
+          controller.ui.arrangeMode = true;
+          controller.ui.selectedTaskIds = [tLiquid2.id];
+          controller.ui.inputMode = { kind: 'none' };
+        },
+        'Esc: clear',
+      ],
+      [
+        'group-tasks',
+        () => {
+          controller.ui.inputMode = {
+            kind: 'group-tasks',
+            childTaskIds: [tLiquid2.id],
+            sourceParentId: null,
+            buffer: '',
+            cursor: 0,
+            selectedMatchIndex: 0,
+          };
+        },
+        'Esc: cancel',
+      ],
+      [
+        'load-file-tree',
+        () => {
+          controller.ui.inputMode = {
+            kind: 'load-file',
+            targetPhase: 'agenda',
+            buffer: '',
+            cursor: 0,
+            candidates: ['agenda-2026-11-19.md'],
+            selectedMatchIndex: 0,
+            viewMode: 'tree',
+            browseDir: tempDir,
+            browseDirLabel: '.',
+            hasParentDir: true,
+            treeChildrenByDir: {
+              '': [{ kind: 'file', name: 'agenda-2026-11-19.md', path: 'agenda-2026-11-19.md' }],
+            },
+            expandedDirs: [],
+          };
+        },
+        'Esc: cancel',
+      ],
+      [
+        'triage-finish',
+        () => {
+          controller.ui.inputMode = {
+            kind: 'triage-finish',
+            baselineNowIds: [tLiquid2.id],
+            newNowIds: [grouped.parentTaskId],
+            sourceLabel: 'plan.md',
+          };
+        },
+        'u: undo load',
+      ],
+      [
+        'append-matches',
+        () => {
+          controller.ui.inputMode = {
+            kind: 'append',
+            placement: { target: 'now-after' },
+            promptLabel: 'Add below cursor',
+            buffer: 'Beta work long query',
+            cursor: 20,
+            selectedMatchIndex: 0,
+          };
+        },
+        'Esc: cancel',
+      ],
+    ];
+    for (const [label, setup, requiredHint] of footerChecks) {
+      setup();
+      const lines = stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          now,
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 80, rows: 24 },
+        ),
+      ).split('\n');
+      const footerLine = lines[lines.length - 1]!;
+      expect(footerLine.endsWith('…'), `${label} footer clipped at 80 cols: ${footerLine}`).toBe(false);
+      expect(footerLine, `${label} missing ${requiredHint}`).toContain(requiredHint);
+    }
+
+    // 6. runTuiApp uses 50ms Escape timeout so fast Esc -> q -> y (< 200ms) exits cleanly instead of swallowing Esc as Alt+q
+    expect(TUI_ESCAPE_CODE_TIMEOUT_MS).toBe(50);
+    const stdin = new PassThrough() as unknown as NodeJS.ReadStream & PassThrough & {
+      rawModeStates: boolean[];
+    };
+    const stdout = new PassThrough() as unknown as NodeJS.WriteStream & PassThrough;
+    Object.assign(stdin, {
+      isTTY: true,
+      rawModeStates: [] as boolean[],
+      setRawMode(flag: boolean) {
+        this.rawModeStates.push(flag);
+        return this;
+      },
+    });
+    Object.assign(stdout, { isTTY: true, columns: 80, rows: 24 });
+
+    let renderedOut = '';
+    stdout.on('data', (chunk) => {
+      renderedOut += chunk.toString('utf8');
+    });
+
+    const appPromise = runTuiApp({ workspaceDir: tempDir, stdin, stdout, tickMs: 10_000 });
+    await new Promise((r) => setTimeout(r, 80));
+    stdin.write('?'); // open Help
+    await new Promise((r) => setTimeout(r, 40));
+    stdin.write('\x1b'); // standalone Esc to close Help
+    await new Promise((r) => setTimeout(r, 120)); // < 500ms Node default, > 50ms TUI timeout
+    stdin.write('q'); // open quit prompt
+    await new Promise((r) => setTimeout(r, 40));
+    stdin.write('y'); // confirm quit
+
+    await appPromise;
+    expect(renderedOut).toContain('\x1b[?1049h');
+    expect(renderedOut).toContain('\x1b[?1049l');
+    expect(stdin.rawModeStates[stdin.rawModeStates.length - 1]).toBe(false);
   });
 });
