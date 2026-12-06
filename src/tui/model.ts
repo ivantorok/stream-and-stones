@@ -16,6 +16,17 @@ import {
   type TimelineSlot,
 } from '../core/index.js';
 
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function clampNonNegInt(value: number | undefined, maxInclusive: number): number {
+  if (maxInclusive <= 0 || value === undefined || !Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(Math.floor(value), maxInclusive));
+}
+
 export type LoadFilePickerMode = 'fuzzy' | 'tree';
 
 export type LoadFileInputMode = {
@@ -79,10 +90,7 @@ export function resolveLoadFilePickerView(mode: LoadFileInputMode): LoadFilePick
         { limit: 200 },
       );
       const totalCount = pathMatches.length;
-      const selectedIndex =
-        totalCount === 0
-          ? 0
-          : Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, totalCount - 1));
+      const selectedIndex = clampNonNegInt(mode.selectedMatchIndex, totalCount - 1);
       return {
         activeKind: 'path',
         pathQuery,
@@ -100,10 +108,7 @@ export function resolveLoadFilePickerView(mode: LoadFileInputMode): LoadFilePick
       { includeParent: Boolean(mode.hasParentDir) },
     );
     const totalCount = treeRows.length;
-    const selectedIndex =
-      totalCount === 0
-        ? 0
-        : Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, totalCount - 1));
+    const selectedIndex = clampNonNegInt(mode.selectedMatchIndex, totalCount - 1);
     return {
       activeKind: 'tree',
       treeRows,
@@ -125,10 +130,7 @@ export function resolveLoadFilePickerView(mode: LoadFileInputMode): LoadFilePick
 
   const fuzzyMatches = fuzzySearchMarkdownFiles(mode.candidates ?? [], mode.buffer, { limit: 200 });
   const totalCount = fuzzyMatches.length;
-  const selectedIndex =
-    totalCount === 0
-      ? 0
-      : Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, totalCount - 1));
+  const selectedIndex = clampNonNegInt(mode.selectedMatchIndex, totalCount - 1);
   return {
     activeKind: 'fuzzy',
     fuzzyMatches,
@@ -177,10 +179,7 @@ export function resolveGroupTasksPickerView(
     rows.push({ kind: 'existing', candidate });
   }
   const totalCount = rows.length;
-  const selectedIndex =
-    totalCount === 0
-      ? 0
-      : Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, totalCount - 1));
+  const selectedIndex = clampNonNegInt(mode.selectedMatchIndex, totalCount - 1);
   return {
     rows,
     totalCount,
@@ -284,11 +283,7 @@ export function clampUiSelection(
   state: EngineState,
   slots: readonly TimelineSlot[],
 ): void {
-  if (slots.length === 0) {
-    ui.selectedIndex = 0;
-  } else {
-    ui.selectedIndex = Math.max(0, Math.min(ui.selectedIndex, slots.length - 1));
-  }
+  ui.selectedIndex = clampNonNegInt(ui.selectedIndex, slots.length - 1);
 
   if (ui.selectedTaskIds.length > 0) {
     const visibleTaskIds = new Set<string>();
@@ -297,22 +292,31 @@ export function clampUiSelection(
         visibleTaskIds.add(slot.task.id);
       }
     }
-    const filtered = ui.selectedTaskIds.filter((id) => visibleTaskIds.has(id));
-    if (filtered.length !== ui.selectedTaskIds.length) {
+    const seen = new Set<string>();
+    const filtered: string[] = [];
+    for (const id of ui.selectedTaskIds) {
+      if (visibleTaskIds.has(id) && !seen.has(id)) {
+        seen.add(id);
+        filtered.push(id);
+      }
+    }
+    if (
+      filtered.length !== ui.selectedTaskIds.length ||
+      filtered.some((id, idx) => id !== ui.selectedTaskIds[idx])
+    ) {
       ui.selectedTaskIds = filtered;
     }
   }
 
   const activeLaterCount = getActiveLaterTaskIds(state).length;
-  if (activeLaterCount === 0) {
-    ui.laterSelectedIndex = 0;
-  } else {
-    ui.laterSelectedIndex = Math.max(0, Math.min(ui.laterSelectedIndex, activeLaterCount - 1));
-  }
+  ui.laterSelectedIndex = clampNonNegInt(ui.laterSelectedIndex, activeLaterCount - 1);
 }
 
 export function getActiveLaterTaskIds(state: EngineState): string[] {
   return state.laterOrder.filter((id) => {
+    if (!hasOwn(state.tasks, id)) {
+      return false;
+    }
     const task = state.tasks[id];
     return task !== undefined && task.status === 'todo';
   });

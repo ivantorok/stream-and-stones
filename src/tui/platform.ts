@@ -253,8 +253,9 @@ export function resolveExternalEditorInvocation(
   const defaultEditor = platform === 'win32' ? 'notepad' : 'vi';
   const rawCmd = (env.VISUAL?.trim() || env.EDITOR?.trim() || defaultEditor).trim();
   const parsed = parseEditorCommand(rawCmd, platform);
-  const bin = parsed[0] || defaultEditor;
-  const editorArgs = [...parsed.slice(1), filePath];
+  const hasParsedBin = Boolean(parsed[0] && parsed[0].trim().length > 0);
+  const bin = hasParsedBin ? parsed[0]! : defaultEditor;
+  const editorArgs = hasParsedBin ? [...parsed.slice(1), filePath] : [filePath];
 
   if (platform === 'win32') {
     const isBatchWrapper = /\.(?:cmd|bat)$/i.test(bin);
@@ -348,7 +349,7 @@ export function normalizeWatchFilename(
   if (raw.length === 0) {
     return null;
   }
-  const normalized = raw.normalize('NFC').replace(/\\/g, '/').replace(/^\.\//, '');
+  const normalized = raw.normalize('NFC').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
   return normalized.length > 0 ? normalized : null;
 }
 

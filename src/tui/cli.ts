@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { access } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { FsTaskRepository, PersistentEngine } from '../adapters/index.js';
 import {
@@ -44,27 +44,30 @@ function printHelp(): void {
   );
 }
 
+async function isExistingFile(filePath: string): Promise<boolean> {
+  try {
+    return (await stat(filePath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 async function resolveCliInputPath(inputFile: string): Promise<string> {
   const expanded = expandHomePath(inputFile);
   if (isAbsolute(expanded)) {
     return expanded;
   }
   const cwdCandidate = resolve(process.cwd(), expanded);
-  try {
-    await access(cwdCandidate);
+  if (await isExistingFile(cwdCandidate)) {
     return cwdCandidate;
-  } catch {
-    if (!expanded.toLowerCase().endsWith('.md')) {
-      const cwdWithExt = `${cwdCandidate}.md`;
-      try {
-        await access(cwdWithExt);
-        return cwdWithExt;
-      } catch {
-        // Fall through to workspace-relative lookup
-      }
-    }
-    return expanded;
   }
+  if (!expanded.toLowerCase().endsWith('.md')) {
+    const cwdWithExt = `${cwdCandidate}.md`;
+    if (await isExistingFile(cwdWithExt)) {
+      return cwdWithExt;
+    }
+  }
+  return expanded;
 }
 
 async function loadInputFileForCli(
@@ -191,7 +194,12 @@ async function main(): Promise<void> {
     }
     if (arg === '--init-settings') {
       const next = args[i + 1];
-      if (next !== undefined && !next.startsWith('-') && !knownFlags.has(next)) {
+      if (
+        next !== undefined &&
+        next.trim().length > 0 &&
+        !next.startsWith('-') &&
+        !knownFlags.has(next)
+      ) {
         initSettingsTarget = next;
         i++;
       } else {

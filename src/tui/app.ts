@@ -36,7 +36,11 @@ function formatSynchronizedFrame(frame: string): string {
 export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   const stdin = options.stdin ?? process.stdin;
   const stdout = options.stdout ?? process.stdout;
-  const tickMs = options.tickMs ?? options.settings?.tickIntervalMs ?? 5_000;
+  const rawTickMs = options.tickMs ?? options.settings?.tickIntervalMs ?? 5_000;
+  const tickMs =
+    Number.isFinite(rawTickMs) && rawTickMs > 0
+      ? Math.max(100, Math.min(Math.floor(rawTickMs), 60_000))
+      : 5_000;
 
   if (!stdin.isTTY || !stdout.isTTY) {
     throw new Error(
@@ -160,7 +164,7 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
   let processing = Promise.resolve();
   const shutdownSignals = getProcessShutdownSignals();
 
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolve, reject) => {
     const cleanup = (waitForProcessing = false): void => {
       if (closed) {
         return;
@@ -328,16 +332,23 @@ export async function runTuiApp(options: RunTuiOptions): Promise<void> {
       // fs.watch may be unavailable on some virtual filesystems; manual R reload still works.
     }
 
-    readline.emitKeypressEvents(stdin);
-    stdin.setRawMode(true);
-    stdin.resume();
-    stdin.on('keypress', onKeypress);
-    stdout.on('resize', onResize);
-    for (const sig of shutdownSignals) {
-      process.on(sig, onSignal);
-    }
+    try {
+      readline.emitKeypressEvents(stdin);
+      if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
+        stdin.setRawMode(true);
+      }
+      stdin.resume();
+      stdin.on('keypress', onKeypress);
+      stdout.on('resize', onResize);
+      for (const sig of shutdownSignals) {
+        process.on(sig, onSignal);
+      }
 
-    stdout.write(ENTER_ALT_SCREEN);
-    draw(true);
+      stdout.write(ENTER_ALT_SCREEN);
+      draw(true);
+    } catch (err) {
+      cleanup(false);
+      reject(err);
+    }
   });
 }

@@ -278,6 +278,15 @@ describe('core/settings.ts — direct pure unit tests', () => {
       expect(matchesKeySpec({ key: ' ' }, 'Space')).toBe(true);
       expect(matchesKeySpec({ key: 'Space' }, 'Space')).toBe(true);
     });
+
+    it('handles Object.prototype property names safely without crashing or returning functions', () => {
+      for (const protoKey of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+        expect(parseKeySpec(protoKey)?.key).toBe(protoKey);
+        expect(matchesKeySpec({ key: protoKey }, 'Ctrl+r')).toBe(false);
+        expect(matchesKeySpec({ key: protoKey, ctrl: true }, 'Ctrl+r')).toBe(false);
+        expect(matchesKeySpec({ key: protoKey }, protoKey)).toBe(true);
+      }
+    });
   });
 
   describe('matchesControlAction', () => {

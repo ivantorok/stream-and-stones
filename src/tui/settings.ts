@@ -18,13 +18,17 @@ export function getDefaultUserSettingsPath(options?: PlatformContext): string {
   return getDefaultUserSettingsPaths(options)[0]!;
 }
 
-async function tryReadJsonFile(filePath: string): Promise<unknown | null> {
+type ReadJsonResult =
+  | { readonly found: true; readonly value: unknown }
+  | { readonly found: false };
+
+async function tryReadJsonFile(filePath: string): Promise<ReadJsonResult> {
   try {
     const raw = await readFile(filePath, 'utf8');
-    return JSON.parse(raw);
+    return { found: true, value: JSON.parse(raw) };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return null;
+      return { found: false };
     }
     throw err;
   }
@@ -48,32 +52,32 @@ export async function loadTuiSettings(options: {
 } = {}): Promise<LoadTuiSettingsResult> {
   if (options.configPath) {
     const resolved = resolve(expandHomePath(options.configPath));
-    const raw = await tryReadJsonFile(resolved);
-    if (raw === null) {
+    const result = await tryReadJsonFile(resolved);
+    if (!result.found) {
       throw new Error(`Settings file not found: ${resolved}`);
     }
     return {
-      settings: sanitizeCoreSettings(raw, DEFAULT_CORE_SETTINGS),
+      settings: sanitizeCoreSettings(result.value, DEFAULT_CORE_SETTINGS),
       sourcePath: resolved,
     };
   }
 
   if (options.workspaceDir) {
     const localPath = join(resolve(expandHomePath(options.workspaceDir)), TUI_SETTINGS_FILENAME);
-    const localRaw = await tryReadJsonFile(localPath);
-    if (localRaw !== null) {
+    const localResult = await tryReadJsonFile(localPath);
+    if (localResult.found) {
       return {
-        settings: sanitizeCoreSettings(localRaw, DEFAULT_CORE_SETTINGS),
+        settings: sanitizeCoreSettings(localResult.value, DEFAULT_CORE_SETTINGS),
         sourcePath: localPath,
       };
     }
   }
 
   for (const userPath of getDefaultUserSettingsPaths()) {
-    const userRaw = await tryReadJsonFile(userPath);
-    if (userRaw !== null) {
+    const userResult = await tryReadJsonFile(userPath);
+    if (userResult.found) {
       return {
-        settings: sanitizeCoreSettings(userRaw, DEFAULT_CORE_SETTINGS),
+        settings: sanitizeCoreSettings(userResult.value, DEFAULT_CORE_SETTINGS),
         sourcePath: userPath,
       };
     }

@@ -45,6 +45,7 @@ import {
   type LocaleCode,
   type MarkdownFileCandidate,
   type NormalizedKeyInput,
+  type TaskNode,
   type TaskSlot,
   type TextCursorState,
   type TimeFormatOptions,
@@ -216,12 +217,21 @@ const CSI_FINAL_KEY_MAP: Readonly<Record<string, string>> = {
   S: 'f4',
 };
 
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function getOwnTask(state: EngineState, taskId: string): TaskNode | undefined {
+  return hasOwn(state.tasks, taskId) ? state.tasks[taskId] : undefined;
+}
+
 function decodeXtermModifierBits(mod: number): {
   readonly shift: boolean;
   readonly meta: boolean;
   readonly ctrl: boolean;
 } {
-  const bits = Math.max(0, mod - 1);
+  const safeMod = Number.isSafeInteger(mod) ? mod : 1;
+  const bits = Math.max(0, safeMod - 1);
   return {
     shift: Boolean(bits & 1),
     meta: Boolean((bits & 2) || (bits & 8)),
@@ -230,7 +240,7 @@ function decodeXtermModifierBits(mod: number): {
 }
 
 function decodeAnsiSequence(seq: string): KeyEvent | null {
-  const exact = ANSI_SEQUENCE_KEY_MAP[seq];
+  const exact = hasOwn(ANSI_SEQUENCE_KEY_MAP, seq) ? ANSI_SEQUENCE_KEY_MAP[seq] : undefined;
   if (exact) {
     return {
       name: exact.name,
@@ -281,7 +291,8 @@ function decodeAnsiSequence(seq: string): KeyEvent | null {
   // xterm modified CSI arrows/Home/End/F1-F4: \x1b[1;<mod><final>
   const csiFinalMatch = /^\x1b\[1;(\d+)([ABCDHFPQRS])$/.exec(seq);
   if (csiFinalMatch) {
-    const keyName = CSI_FINAL_KEY_MAP[csiFinalMatch[2]!];
+    const finalKey = csiFinalMatch[2]!;
+    const keyName = hasOwn(CSI_FINAL_KEY_MAP, finalKey) ? CSI_FINAL_KEY_MAP[finalKey] : undefined;
     if (keyName) {
       const mods = decodeXtermModifierBits(Number.parseInt(csiFinalMatch[1]!, 10));
       return { name: keyName, sequence: seq, ...mods };
@@ -291,7 +302,8 @@ function decodeAnsiSequence(seq: string): KeyEvent | null {
   // xterm modified CSI tilde keys (Delete, PageUp/Down, Home/End, F1-F12): \x1b[<code>;<mod>~
   const csiTildeMatch = /^\x1b\[(\d+);(\d+)~$/.exec(seq);
   if (csiTildeMatch) {
-    const keyName = CSI_TILDE_KEY_MAP[csiTildeMatch[1]!];
+    const codeKey = csiTildeMatch[1]!;
+    const keyName = hasOwn(CSI_TILDE_KEY_MAP, codeKey) ? CSI_TILDE_KEY_MAP[codeKey] : undefined;
     if (keyName) {
       const mods = decodeXtermModifierBits(Number.parseInt(csiTildeMatch[2]!, 10));
       return { name: keyName, sequence: seq, ...mods };
@@ -314,6 +326,9 @@ export function canonicalizeTuiKeyEvent(key: KeyEvent): KeyEvent {
   // Double-ESC sequences (\x1b\x1b[D, \x1b\x1b[C, etc.): macOS Terminal.app / tmux Option+Key
   if (seq && seq.startsWith('\x1b\x1b') && seq.length > 2) {
     const inner = decodeAnsiSequence(seq.slice(1));
+    if (inner && inner.name === undefined && inner.sequence === undefined) {
+      return inner;
+    }
     return {
       name: cleanName ?? inner?.name,
       sequence: seq,
@@ -326,6 +341,10 @@ export function canonicalizeTuiKeyEvent(key: KeyEvent): KeyEvent {
   if (seq) {
     const decoded = decodeAnsiSequence(seq);
     if (decoded) {
+      // CSI u key-release no-op must never inherit a raw key name or modifier flags
+      if (decoded.name === undefined && decoded.sequence === undefined) {
+        return decoded;
+      }
       return {
         name: cleanName ?? decoded.name,
         sequence: decoded.sequence,
@@ -367,7 +386,11 @@ export function normalizeTuiKeyEvent(rawKey: KeyEvent): NormalizedKeyInput {
     return { key: 'Tab', shift: true };
   }
   const key = canonicalizeTuiKeyEvent(rawKey);
-  const named = key.name ? TUI_NAMED_KEY_MAP[key.name.toLowerCase()] : undefined;
+  const lowerName = key.name ? key.name.toLowerCase() : undefined;
+  const named =
+    lowerName !== undefined && hasOwn(TUI_NAMED_KEY_MAP, lowerName)
+      ? TUI_NAMED_KEY_MAP[lowerName]
+      : undefined;
   if (named) {
     return {
       key: named,
@@ -402,6 +425,14 @@ export function normalizeTuiKeyEvent(rawKey: KeyEvent): NormalizedKeyInput {
 
 const HALF_PAGE_STEP = 10;
 
+function sanitizeSingleLineInput(raw: string): string {
+  return raw
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, '');
+}
+
 function isPrintableChar(key: KeyEvent): boolean {
   if (key.ctrl || key.meta) {
     return false;
@@ -410,9 +441,12 @@ function isPrintableChar(key: KeyEvent): boolean {
   if (!seq || seq.length === 0) {
     return false;
   }
-  // Ignore control characters (0x00 - 0x1F) and DEL (0x7F)
+  // Ignore leading C0 control characters (0x00 - 0x1F), DEL (0x7F), and C1 controls (0x80 - 0x9F)
   const code = seq.charCodeAt(0);
-  return code >= 0x20 && code !== 0x7f;
+  if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+    return false;
+  }
+  return sanitizeSingleLineInput(seq).length > 0;
 }
 
 function getAltPhaseShortcut(key: KeyEvent): WorkflowPhase | null {
@@ -493,7 +527,8 @@ function applyTextEditKey(
     return deleteAtCursor(text, pos);
   }
   if (isPrintableChar(key)) {
-    return insertAtCursor(text, pos, key.sequence!);
+    const clean = sanitizeSingleLineInput(key.sequence!);
+    return clean.length > 0 ? insertAtCursor(text, pos, clean) : null;
   }
   return null;
 }
@@ -568,14 +603,7 @@ export class TuiController {
   }
 
   getActiveSubAgendaParentId(): string | null {
-    const tasks = this.engine.state.tasks;
-    // Prune any stack entries whose tasks were deleted on disk/undo
-    while (
-      this.ui.subAgendaStack.length > 0 &&
-      !tasks[this.ui.subAgendaStack[this.ui.subAgendaStack.length - 1]!]
-    ) {
-      this.ui.subAgendaStack.pop();
-    }
+    this.reconcileSubAgendaStack();
     return this.ui.subAgendaStack.length > 0
       ? this.ui.subAgendaStack[this.ui.subAgendaStack.length - 1]!
       : null;
@@ -593,7 +621,7 @@ export class TuiController {
     }
     if (this.triageBaselineNowIds !== null) {
       const baselineNowIds = this.triageBaselineNowIds.filter((id) =>
-        Boolean(this.engine.state.tasks[id]),
+        Boolean(getOwnTask(this.engine.state, id)),
       );
       const baselineSet = new Set(baselineNowIds);
       const newNowIds = this.engine.state.nowOrder.filter((id) => !baselineSet.has(id));
@@ -610,7 +638,7 @@ export class TuiController {
   }
 
   async openTaskAsSubAgenda(taskId: string): Promise<void> {
-    const task = this.engine.state.tasks[taskId];
+    const task = getOwnTask(this.engine.state, taskId);
     if (!task) {
       return;
     }
@@ -625,8 +653,16 @@ export class TuiController {
     if (currentParent === taskId) {
       return;
     }
-    await this.engine.digestSubAgenda(taskId, this.getNow());
-    const freshTask = this.engine.state.tasks[taskId] ?? task;
+    try {
+      await this.engine.digestSubAgenda(taskId, this.getNow());
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+      return;
+    }
+    const freshTask = getOwnTask(this.engine.state, taskId);
+    if (!freshTask || isExternalTask(freshTask)) {
+      return;
+    }
     const existingIdx = this.ui.subAgendaStack.indexOf(taskId);
     if (existingIdx !== -1) {
       this.ui.subAgendaStack.splice(existingIdx + 1);
@@ -945,7 +981,7 @@ export class TuiController {
     const browseDir = mode.browseDir ?? resolve(this.ui.workspaceDir);
     const existingChildren = mode.treeChildrenByDir ?? {};
     let nextChildren = existingChildren;
-    if (!existingChildren[dirRelPath]) {
+    if (!hasOwn(existingChildren, dirRelPath)) {
       const loaded = await this.listDirectoryEntries(join(browseDir, dirRelPath), dirRelPath);
       nextChildren = { ...existingChildren, [dirRelPath]: loaded };
     }
@@ -1007,11 +1043,15 @@ export class TuiController {
       return;
     }
     const filePath = this.resolveTaskFilePath(taskId);
-    // Flush any debounced workspace meta writes before launching blocking $EDITOR so
-    // stream-and-stones.md is up-to-date on disk and reloadWorkspace() cannot overwrite external edits.
-    await this.engine.flush();
-    await this.onOpenTaskFile(filePath);
-    await this.reloadWorkspace();
+    try {
+      // Flush any debounced workspace meta writes before launching blocking $EDITOR so
+      // stream-and-stones.md is up-to-date on disk and reloadWorkspace() cannot overwrite external edits.
+      await this.engine.flush();
+      await this.onOpenTaskFile(filePath);
+      await this.reloadWorkspace();
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+    }
   }
 
   private findSearchMatches(query: string): number[] {
@@ -1102,7 +1142,10 @@ export class TuiController {
       this.ui.subAgendaStack.length = 0;
       return;
     }
-    const missingIdx = this.ui.subAgendaStack.findIndex((id) => !this.engine.state.tasks[id]);
+    const missingIdx = this.ui.subAgendaStack.findIndex((id) => {
+      const task = getOwnTask(this.engine.state, id);
+      return !task || isExternalTask(task);
+    });
     if (missingIdx !== -1) {
       this.ui.subAgendaStack.splice(missingIdx);
     }
@@ -1130,6 +1173,10 @@ export class TuiController {
     const prevPhase = this.engine.state.phase;
     await this.engine.undo();
     this.reconcileSubAgendaStack();
+    if (this.engine.state.phase !== 'agenda') {
+      this.ui.arrangeMode = false;
+      this.ui.selectedTaskIds = [];
+    }
     if (prevPhase !== 'dump' && this.engine.state.phase === 'dump') {
       this.ui.dumpEditing = true;
     }
@@ -1145,6 +1192,10 @@ export class TuiController {
     const prevPhase = this.engine.state.phase;
     await this.engine.redo();
     this.reconcileSubAgendaStack();
+    if (this.engine.state.phase !== 'agenda') {
+      this.ui.arrangeMode = false;
+      this.ui.selectedTaskIds = [];
+    }
     if (prevPhase !== 'dump' && this.engine.state.phase === 'dump') {
       this.ui.dumpEditing = true;
     }
@@ -1350,6 +1401,7 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'drawer.later')) {
       this.ui.showLater = true;
+      this.ui.searchQuery = '';
       this.setStatus('Opened Later list.');
       return 'continue';
     }
@@ -1425,19 +1477,23 @@ export class TuiController {
       const seq = (key.sequence ?? key.name ?? '').toLowerCase();
       if (seq === 'r' || seq === 't' || seq === 'n') {
         this.ui.inputMode = { kind: 'none' };
-        const snapshotPath =
-          seq === 'n'
-            ? null
-            : await this.engine
-                .createAgendaSnapshot(this.nowFn(), mode.baselineNowIds)
-                .catch(() => null);
-        await this.engine.replaceAgenda(mode.newNowIds);
-        this.triageBaselineNowIds = null;
-        this.setStatus(
-          snapshotPath
-            ? `Replaced Agenda with ${mode.newNowIds.length} item(s) (snapshot saved to ${snapshotPath}).`
-            : `Replaced Agenda with ${mode.newNowIds.length} item(s).`,
-        );
+        try {
+          const snapshotPath =
+            seq === 'n'
+              ? null
+              : await this.engine
+                  .createAgendaSnapshot(this.nowFn(), mode.baselineNowIds)
+                  .catch(() => null);
+          await this.engine.replaceAgenda(mode.newNowIds);
+          this.triageBaselineNowIds = null;
+          this.setStatus(
+            snapshotPath
+              ? `Replaced Agenda with ${mode.newNowIds.length} item(s) (snapshot saved to ${snapshotPath}).`
+              : `Replaced Agenda with ${mode.newNowIds.length} item(s).`,
+          );
+        } catch (err) {
+          this.setStatus(err instanceof Error ? err.message : String(err), 'error');
+        }
         return 'continue';
       }
       if (seq === 'a' || key.name === 'return' || key.name === 'enter' || key.name === 'escape') {
@@ -1847,7 +1903,7 @@ export class TuiController {
             this.setStatus('Export path cannot be empty.', 'error');
             return 'continue';
           }
-          const targetPath = value.endsWith('.md') ? value : `${value}.md`;
+          const targetPath = value.toLowerCase().endsWith('.md') ? value : `${value}.md`;
           const now = this.getNow();
           const slots = this.getRawTimeline();
           const taskCount = slots.filter((s) => s.kind === 'task').length;
@@ -2010,6 +2066,7 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'drawer.later')) {
       this.ui.showLater = true;
+      this.ui.searchQuery = '';
       this.setStatus('Opened Later list.');
       return 'continue';
     }
@@ -2809,9 +2866,13 @@ export class TuiController {
 
   reconcileUiAfterReload(changed = false): void {
     this.reconcileSubAgendaStack();
+    if (this.engine.state.phase !== 'agenda') {
+      this.ui.arrangeMode = false;
+      this.ui.selectedTaskIds = [];
+    }
     const mode = this.ui.inputMode;
     if (mode.kind === 'rename' || mode.kind === 'anchor') {
-      const task = this.engine.state.tasks[mode.taskId];
+      const task = getOwnTask(this.engine.state, mode.taskId);
       if (!task) {
         this.ui.inputMode = { kind: 'none' };
       }
@@ -2834,9 +2895,12 @@ export class TuiController {
         };
       }
     } else if (mode.kind === 'group-tasks') {
-      const tasks = this.engine.state.tasks;
-      const validChildIds = mode.childTaskIds.filter((id) => Boolean(tasks[id]));
-      const sourceMissing = Boolean(mode.sourceParentId && !tasks[mode.sourceParentId]);
+      const validChildIds = mode.childTaskIds.filter((id) =>
+        Boolean(getOwnTask(this.engine.state, id)),
+      );
+      const sourceMissing = Boolean(
+        mode.sourceParentId && !getOwnTask(this.engine.state, mode.sourceParentId),
+      );
       if (this.engine.state.phase !== 'agenda' || validChildIds.length === 0 || sourceMissing) {
         this.ui.inputMode = { kind: 'none' };
       } else {
@@ -2853,10 +2917,9 @@ export class TuiController {
         }
       }
     } else if (mode.kind === 'triage-finish') {
-      const tasks = this.engine.state.tasks;
       const missingReferencedTask =
-        mode.baselineNowIds.some((id) => !tasks[id]) ||
-        mode.newNowIds.some((id) => !tasks[id]);
+        mode.baselineNowIds.some((id) => !getOwnTask(this.engine.state, id)) ||
+        mode.newNowIds.some((id) => !getOwnTask(this.engine.state, id));
       if (changed || this.engine.state.phase !== 'agenda' || missingReferencedTask) {
         this.ui.inputMode = { kind: 'none' };
         this.triageBaselineNowIds = null;
@@ -2869,13 +2932,17 @@ export class TuiController {
   }
 
   private async reloadWorkspace(): Promise<void> {
-    const { warnings, changed } = await this.engine.reload();
-    this.reconcileUiAfterReload(changed);
-    if (warnings.length > 0) {
-      this.setStatus(`Reloaded from disk (${warnings.length} skipped file(s)).`, 'error');
-    } else {
-      const count = Object.keys(this.engine.state.tasks).length;
-      this.setStatus(`Reloaded ${count} task(s) from disk.`);
+    try {
+      const { warnings, changed } = await this.engine.reload();
+      this.reconcileUiAfterReload(changed);
+      if (warnings.length > 0) {
+        this.setStatus(`Reloaded from disk (${warnings.length} skipped file(s)).`, 'error');
+      } else {
+        const count = Object.keys(this.engine.state.tasks).length;
+        this.setStatus(`Reloaded ${count} task(s) from disk.`);
+      }
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err), 'error');
     }
   }
 

@@ -495,6 +495,21 @@ describe('TUI Units & Barrel Parity', () => {
         shift: false,
       });
     });
+
+    it('guards prototype-key names/sequences and CSI u release events with raw key names', () => {
+      for (const protoKey of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+        expect(typeof normalizeTuiKeyEvent({ name: protoKey }).key).toBe('string');
+        expect(typeof normalizeTuiKeyEvent({ sequence: protoKey }).key).toBe('string');
+      }
+
+      const releaseWithRawName = canonicalizeTuiKeyEvent({
+        name: 'return',
+        sequence: '\x1b[13;1:3u',
+      });
+      expect(releaseWithRawName.name).toBeUndefined();
+      expect(releaseWithRawName.sequence).toBeUndefined();
+      expect(normalizeTuiKeyEvent({ name: 'a', sequence: '\x1b[97;1:3u' }).key).toBe('');
+    });
   });
 
   describe('src/tui/settings.ts', () => {
@@ -587,6 +602,29 @@ describe('TUI Units & Barrel Parity', () => {
       expect(result.settings).toEqual(DEFAULT_CORE_SETTINGS);
     });
 
+    it('treats existing JSON null config files as present defaults instead of missing files', async () => {
+      const userConfigDir = join(tempDir, 'user-config-null');
+      process.env.XDG_CONFIG_HOME = userConfigDir;
+      await saveTuiSettings(join(userConfigDir, 'stream-and-stones', 'settings.json'), {
+        ...DEFAULT_CORE_SETTINGS,
+        defaultDurationMinutes: 60,
+      });
+
+      const explicitNull = join(tempDir, 'explicit-null.json');
+      await writeFile(explicitNull, 'null\n', 'utf8');
+      const explicitRes = await loadTuiSettings({ configPath: explicitNull });
+      expect(explicitRes.sourcePath).toBe(explicitNull);
+      expect(explicitRes.settings).toEqual(DEFAULT_CORE_SETTINGS);
+
+      const wsDir = join(tempDir, 'ws-null-local');
+      const localPath = join(wsDir, TUI_SETTINGS_FILENAME);
+      await saveTuiSettings(localPath, DEFAULT_CORE_SETTINGS);
+      await writeFile(localPath, 'null', 'utf8');
+      const localRes = await loadTuiSettings({ workspaceDir: wsDir });
+      expect(localRes.sourcePath).toBe(localPath);
+      expect(localRes.settings.defaultDurationMinutes).toBe(30);
+    });
+
     it('saveTuiSettings writes compact keybinding overrides by default and full map when requested', async () => {
       const compactPath = join(tempDir, 'compact.json');
       const customSettings = {
@@ -669,6 +707,35 @@ describe('TUI Units & Barrel Parity', () => {
       expect(strippedAgenda).toContain('Agenda (1)');
       expect(strippedAgenda).toContain('Task t1');
       expect(strippedAgenda).toContain('Task completed successfully');
+    });
+
+    it('bounds spaceless first-word dump lines, strips injected control chars, and handles NaN/Infinity viewports', () => {
+      const ui = createInitialUiState('/tmp/ws');
+      ui.dumpBuffer = 'https://example.com/' + 'x'.repeat(80) + '\n\x1b[31minjected\x1b[0m';
+      ui.dumpCursor = ui.dumpBuffer.length;
+      ui.helpScrollOffset = Number.NaN;
+      const now = new Date(2026, 11, 6, 10, 0);
+      const dumpState = makeEngineState({ phase: 'dump' });
+
+      const narrow = renderTui(dumpState, ui, [], now, false, false, { cols: 20, rows: 10 });
+      const lines = narrow.split('\n');
+      expect(lines).toHaveLength(10);
+      for (const line of lines) {
+        const plain = stripAnsi(line);
+        expect(/[\x00-\x1f\x7f-\x9f]/.test(plain)).toBe(false);
+        expect(plain.length).toBeLessThanOrEqual(20);
+      }
+
+      const nanViewport = renderTui(dumpState, ui, [], now, false, false, {
+        cols: Number.NaN,
+        rows: Number.POSITIVE_INFINITY,
+      });
+      expect(nanViewport.split('\n')).toHaveLength(30);
+      expect(ui.helpScrollOffset).toBe(0);
+
+      // Repeated ./ prefixes in watch filenames normalize cleanly
+      expect(normalizeWatchFilename('././agenda-history.md')).toBe('agenda-history.md');
+      expect(normalizeWatchFilename('././')).toBeNull();
     });
   });
 

@@ -55,6 +55,29 @@ const ANSI = {
 
 const ANSI_REGEX = /\x1b\[[0-9;]*m/g;
 
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function getOwnTask(state: EngineState, taskId: string): TaskNode | undefined {
+  return hasOwn(state.tasks, taskId) ? state.tasks[taskId] : undefined;
+}
+
+function clampNonNegInt(value: number | undefined, maxInclusive: number): number {
+  if (maxInclusive <= 0 || value === undefined || !Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(Math.floor(value), maxInclusive));
+}
+
+function sanitizeTerminalText(text: string): string {
+  return text
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, '');
+}
+
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_REGEX, '');
 }
@@ -104,7 +127,7 @@ function renderHeader(
   keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
   timeOptions?: TimeFormatOptions,
 ): string[] {
-  const activeNowCount = state.nowOrder.filter((id) => state.tasks[id]?.status === 'todo').length;
+  const activeNowCount = state.nowOrder.filter((id) => getOwnTask(state, id)?.status === 'todo').length;
   const activeLaterCount = getActiveLaterTaskIds(state).length;
   const triageCount = state.triageQueue.length;
 
@@ -174,13 +197,15 @@ function renderHeader(
     const chosenLeft = fullTabsFit ? tabs : compactTabs;
     const compactRight = fullTabsFitWithLater ? compactRightWithLater : clock;
     const remaining = cols - visibleLength(compactRight) - 1;
-    if (visibleLength(chosenLeft) <= remaining) {
+    if (remaining >= 1 && visibleLength(chosenLeft) <= remaining) {
       const compactGap = Math.max(1, cols - visibleLength(chosenLeft) - visibleLength(compactRight));
       titleLine = `${chosenLeft}${' '.repeat(compactGap)}${compactRight}`;
-    } else {
-      const clippedLeft = truncate(stripAnsi(chosenLeft), Math.max(1, remaining));
+    } else if (remaining >= 1) {
+      const clippedLeft = truncate(stripAnsi(chosenLeft), remaining);
       const compactGap = Math.max(1, cols - visibleLength(clippedLeft) - visibleLength(compactRight));
       titleLine = `${clippedLeft}${' '.repeat(compactGap)}${compactRight}`;
+    } else {
+      titleLine = truncate(stripAnsi(`${chosenLeft} ${compactRight}`), cols);
     }
   }
 
@@ -194,7 +219,12 @@ function centerLine(text: string, cols: number): string {
 }
 
 function renderTextWithCursor(text: string, cursor: number, maxWidth: number): string {
-  const { visible, cursorOffset } = sliceVisibleInputWindow(text, cursor, maxWidth);
+  const safeText = sanitizeTerminalText(text);
+  const safeCursor = Math.max(
+    0,
+    Math.min(Number.isFinite(cursor) ? Math.floor(cursor) : 0, safeText.length),
+  );
+  const { visible, cursorOffset } = sliceVisibleInputWindow(safeText, safeCursor, maxWidth);
   const before = visible.slice(0, cursorOffset);
   let atCursor = ' ';
   let after = '';
@@ -221,19 +251,37 @@ function renderTextWithCursorAtOffset(text: string, offset: number): string {
 }
 
 function wrapDumpBuffer(
-  text: string,
-  cursor: number,
+  rawText: string,
+  rawCursor: number,
   maxWidth: number,
   isEditing: boolean,
 ): string[] {
+  const text = sanitizeTerminalText(rawText);
+  const cursor = Math.max(
+    0,
+    Math.min(Number.isFinite(rawCursor) ? Math.floor(rawCursor) : 0, text.length),
+  );
+  const safeWidth = Math.max(2, maxWidth);
+
   if (text.length === 0) {
     if (isEditing) {
-      return [`${ANSI.gray}Write a thought…${ANSI.reset}${ANSI.inverse} ${ANSI.reset}`];
+      const placeholder = truncate('Write a thought…', Math.max(1, safeWidth - 1));
+      return [`${ANSI.gray}${placeholder}${ANSI.reset}${ANSI.inverse} ${ANSI.reset}`];
     }
-    return [`${ANSI.gray}(press i to write)${ANSI.reset}  ${ANSI.yellow}[NORMAL]${ANSI.reset}`];
+    const normalPrompt = '(press i to write)';
+    if (stringDisplayWidth(normalPrompt) + 10 <= safeWidth) {
+      return [`${ANSI.gray}${normalPrompt}${ANSI.reset}  ${ANSI.yellow}[NORMAL]${ANSI.reset}`];
+    }
+    return [
+      `${ANSI.gray}${truncate(normalPrompt, safeWidth)}${ANSI.reset}`,
+      `${ANSI.yellow}${truncate('[NORMAL]', safeWidth)}${ANSI.reset}`,
+    ];
   }
 
-  if (!isEditing && stringDisplayWidth(text) <= maxWidth - 10) {
+  // Reserve 1 column in insert mode so a trailing inverse-space cursor never overflows maxWidth
+  const lineLimit = isEditing ? Math.max(2, safeWidth - 1) : safeWidth;
+
+  if (!isEditing && stringDisplayWidth(text) <= safeWidth - 10) {
     return [`${text}  ${ANSI.yellow}[NORMAL]${ANSI.reset}`];
   }
 
@@ -254,17 +302,19 @@ function wrapDumpBuffer(
     charPos += token.length;
 
     const test = cur + token;
-    if (stringDisplayWidth(test) <= maxWidth || cur.length === 0) {
+    if (stringDisplayWidth(test) <= lineLimit) {
       if (cur.length === 0) {
         curStart = tokenStart;
       }
       cur = test;
     } else {
-      lines.push({ text: cur, start: curStart, end: tokenStart });
+      if (cur.length > 0) {
+        lines.push({ text: cur, start: curStart, end: tokenStart });
+      }
       let rem = token;
       let remStart = tokenStart;
-      while (stringDisplayWidth(rem) > maxWidth) {
-        const { head, tail } = takeByDisplayWidth(rem, maxWidth);
+      while (stringDisplayWidth(rem) > lineLimit) {
+        const { head, tail } = takeByDisplayWidth(rem, lineLimit);
         lines.push({ text: head, start: remStart, end: remStart + head.length });
         remStart += head.length;
         rem = tail;
@@ -296,10 +346,10 @@ function wrapDumpBuffer(
     const rendered = lines.map((l) => l.text);
     const lastIdx = rendered.length - 1;
     const badge = `  ${ANSI.yellow}[NORMAL]${ANSI.reset}`;
-    if (stringDisplayWidth(rendered[lastIdx]!) + 10 <= maxWidth) {
+    if (stringDisplayWidth(rendered[lastIdx]!) + 10 <= safeWidth) {
       rendered[lastIdx] += badge;
     } else {
-      rendered.push(badge.trimStart());
+      rendered.push(`${ANSI.yellow}${truncate('[NORMAL]', safeWidth)}${ANSI.reset}`);
     }
     return rendered;
   }
@@ -317,8 +367,6 @@ function renderDumpPhase(
   const maxContentWidth = Math.max(16, cols - sideMargin * 2);
   const maxDraftWidth = Math.max(10, maxContentWidth - 4);
 
-  const promptLines = wrapDumpBuffer(ui.dumpBuffer, ui.dumpCursor, maxDraftWidth, ui.dumpEditing);
-
   const ruleWidth = Math.min(44, maxContentWidth);
   const underline = `${ANSI.gray}${'─'.repeat(ruleWidth)}${ANSI.reset}`;
 
@@ -331,6 +379,24 @@ function renderDumpPhase(
     quietLine = `${ANSI.gray}${state.triageQueue.length} queued${ANSI.reset}`;
   } else {
     quietLine = '';
+  }
+
+  const allPromptLines = wrapDumpBuffer(ui.dumpBuffer, ui.dumpCursor, maxDraftWidth, ui.dumpEditing);
+  const chromeRows = quietLine.length > 0 ? 2 : 1;
+  const maxPromptLines = Math.max(1, bodyBudget - chromeRows);
+  let promptLines = allPromptLines;
+  if (allPromptLines.length > maxPromptLines) {
+    const cursorLineIdx = ui.dumpEditing
+      ? Math.max(
+          0,
+          allPromptLines.findIndex((line) => line.includes(ANSI.inverse)),
+        )
+      : allPromptLines.length - 1;
+    const start = Math.max(
+      0,
+      Math.min(cursorLineIdx - maxPromptLines + 1, allPromptLines.length - maxPromptLines),
+    );
+    promptLines = allPromptLines.slice(start, start + maxPromptLines);
   }
 
   const block = [
@@ -368,7 +434,7 @@ function renderTriagePhase(
   }
 
   const topId = queue[0]!;
-  const task = state.tasks[topId];
+  const task = getOwnTask(state, topId);
   const cardWidth = Math.min(cols, Math.max(Math.min(36, cols), cols - 8), 72);
   const border = '─'.repeat(Math.max(2, cardWidth - 2));
 
@@ -428,8 +494,10 @@ function renderTriagePhase(
     if (remainingForUpcoming > 0) {
       lines.push('');
       for (const id of queue.slice(1, 1 + Math.min(4, remainingForUpcoming))) {
-        const upcoming = state.tasks[id];
-        lines.push(`  ${ANSI.gray}· ${truncate(upcoming?.title ?? id, cols - 6)}${ANSI.reset}`);
+        const upcoming = getOwnTask(state, id);
+        lines.push(
+          `  ${ANSI.gray}· ${truncate(sanitizeTerminalText(upcoming?.title ?? id), Math.max(1, cols - 6))}${ANSI.reset}`,
+        );
       }
     }
   }
@@ -515,8 +583,11 @@ function renderTaskInspector(
   const doneInfo =
     task.status === 'done' ? ` · Done (0m in Agenda; saved ${formatDuration(savedRollup)})` : '';
 
-  const fileLabel = task.externalPath ? `${task.externalPath} (read-only)` : `${task.id}.md`;
-  lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(`Inspector — ${task.title}`, cols)}${ANSI.reset}`);
+  const fileLabel = sanitizeTerminalText(
+    task.externalPath ? `${task.externalPath} (read-only)` : `${task.id}.md`,
+  );
+  const safeTitle = sanitizeTerminalText(task.title);
+  lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(`Inspector — ${safeTitle}`, cols)}${ANSI.reset}`);
   lines.push(`${ANSI.gray}${truncate(`File: ${fileLabel}`, cols)}${ANSI.reset}`);
   lines.push(
     `${ANSI.gray}${truncate(`Duration: own ${formatDuration(task.duration)} + ${formatDuration(childSum)} children = ${formatDuration(savedRollup)} rollup${stoneInfo}${doneInfo}`, cols)}${ANSI.reset}`,
@@ -526,7 +597,7 @@ function renderTaskInspector(
       .slice(0, 4)
       .map((id) => {
         const child = taskMap.get(id);
-        return child ? `${child.title} (${formatDuration(child.duration)})` : id;
+        return child ? `${sanitizeTerminalText(child.title)} (${formatDuration(child.duration)})` : sanitizeTerminalText(id);
       })
       .join(', ');
     const more = descendants.length > 4 ? ` +${descendants.length - 4} more` : '';
@@ -547,7 +618,7 @@ function renderInspector(
   timeOptions?: TimeFormatOptions,
 ): string[] {
   if (!slot) {
-    return [horizontalRule(cols), `${ANSI.gray}Inspector: no slot selected.${ANSI.reset}`];
+    return [horizontalRule(cols), `${ANSI.gray}${truncate('Inspector: no slot selected.', cols)}${ANSI.reset}`];
   }
 
   if (slot.kind === 'ghost') {
@@ -608,20 +679,27 @@ function takeByDisplayWidth(text: string, maxCols: number): { head: string; tail
 }
 
 function wrapSelectedAgendaLine(
-  prefix: string,
-  titleAndDur: string,
+  rawPrefix: string,
+  rawTitleAndDur: string,
   maxWidth: number,
   maxLines: number,
 ): string[] {
+  const prefix = sanitizeTerminalText(rawPrefix);
+  const titleAndDur = sanitizeTerminalText(rawTitleAndDur);
+  const safeMaxWidth = Math.max(1, maxWidth);
   const full = `${prefix}${titleAndDur}`;
-  if (stringDisplayWidth(full) <= maxWidth || maxLines <= 1) {
-    return [truncate(full, maxWidth)];
+  if (stringDisplayWidth(full) <= safeMaxWidth || maxLines <= 1) {
+    return [truncate(full, safeMaxWidth)];
   }
-  const prefixWidth = stringDisplayWidth(prefix);
-  const indentWidth = Math.min(prefixWidth, Math.max(2, maxWidth - 10));
+  const safePrefix =
+    stringDisplayWidth(prefix) >= safeMaxWidth
+      ? truncate(prefix, Math.max(1, safeMaxWidth - 2))
+      : prefix;
+  const prefixWidth = stringDisplayWidth(safePrefix);
+  const indentWidth = Math.min(prefixWidth, Math.max(0, safeMaxWidth - 4));
   const indent = ' '.repeat(indentWidth);
   const lines: string[] = [];
-  let current = prefix;
+  let current = safePrefix;
   let currentWidth = prefixWidth;
   const words = titleAndDur.trim().split(/\s+/).filter(Boolean);
 
@@ -629,7 +707,7 @@ function wrapSelectedAgendaLine(
     const minWidth = lines.length === 0 ? prefixWidth : indentWidth;
     const sep = currentWidth > minWidth ? ' ' : '';
     const wordWidth = stringDisplayWidth(word);
-    if (currentWidth + sep.length + wordWidth <= maxWidth) {
+    if (currentWidth + sep.length + wordWidth <= safeMaxWidth) {
       current += sep + word;
       currentWidth += sep.length + wordWidth;
       continue;
@@ -640,10 +718,17 @@ function wrapSelectedAgendaLine(
       currentWidth = indentWidth;
     }
     let rem = word;
-    while (stringDisplayWidth(rem) > maxWidth - currentWidth) {
-      const avail = Math.max(1, maxWidth - currentWidth);
-      const { head, tail } = takeByDisplayWidth(rem, avail);
-      lines.push(current + head);
+    while (stringDisplayWidth(rem) > safeMaxWidth - currentWidth) {
+      const avail = safeMaxWidth - currentWidth;
+      if (avail < 2 && currentWidth > indentWidth) {
+        lines.push(current);
+        current = indent;
+        currentWidth = indentWidth;
+        continue;
+      }
+      const { head, tail } = takeByDisplayWidth(rem, Math.max(1, avail));
+      const candidate = current + head;
+      lines.push(stringDisplayWidth(candidate) <= safeMaxWidth ? candidate : truncate(candidate, safeMaxWidth));
       rem = tail;
       current = indent;
       currentWidth = indentWidth;
@@ -655,12 +740,12 @@ function wrapSelectedAgendaLine(
     }
   }
   if (currentWidth > (lines.length === 0 ? 0 : indentWidth) || lines.length === 0) {
-    lines.push(current);
+    lines.push(stringDisplayWidth(current) <= safeMaxWidth ? current : truncate(current, safeMaxWidth));
   }
   if (lines.length > maxLines) {
     const capped = lines.slice(0, maxLines);
     const lastIdx = maxLines - 1;
-    capped[lastIdx] = truncate(`${capped[lastIdx]!}…`, maxWidth);
+    capped[lastIdx] = truncate(`${capped[lastIdx]!}…`, safeMaxWidth);
     return capped;
   }
   return lines;
@@ -684,12 +769,18 @@ function renderAgendaPhase(
     ui.selectedTaskIds.length > 0 ? ` [${ui.selectedTaskIds.length} marked]` : '';
   if (ui.subAgendaStack.length > 0) {
     const trail = ui.subAgendaStack
-      .map((id) => state.tasks[id]?.title ?? id)
+      .map((id) => sanitizeTerminalText(getOwnTask(state, id)?.title ?? id))
       .join(' › ');
     const backHint = `(${backKey}: back)`;
-    lines.push(
-      `${ANSI.cyan}${ANSI.bold}${truncate(`${tr('phase.agenda')} › ${trail}${markedBadge}`, Math.max(10, cols - backHint.length - 3))}${ANSI.reset}  ${ANSI.gray}${backHint}${ANSI.reset}`,
-    );
+    const breadcrumbPlain = `${tr('phase.agenda')} › ${trail}${markedBadge}`;
+    const availableForTrail = cols - stringDisplayWidth(backHint) - 2;
+    if (availableForTrail >= 6) {
+      lines.push(
+        `${ANSI.cyan}${ANSI.bold}${truncate(breadcrumbPlain, availableForTrail)}${ANSI.reset}  ${ANSI.gray}${backHint}${ANSI.reset}`,
+      );
+    } else {
+      lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(breadcrumbPlain, cols)}${ANSI.reset}`);
+    }
   } else if (ui.selectedTaskIds.length > 0) {
     const hint = `${ui.selectedTaskIds.length} marked · ${k('task.group')}: group · Esc: clear`;
     lines.push(`${ANSI.yellow}${ANSI.bold}${truncate(hint, cols)}${ANSI.reset}`);
@@ -701,11 +792,11 @@ function renderAgendaPhase(
     let subHasHiddenDone = false;
     if (ui.subAgendaStack.length > 0 && ui.hideDone) {
       const parentId = ui.subAgendaStack[ui.subAgendaStack.length - 1]!;
-      const parent = state.tasks[parentId];
+      const parent = getOwnTask(state, parentId);
       if (parent) {
         subHasHiddenDone = getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
           includeDone: true,
-        }).some((id) => state.tasks[id]?.status === 'done');
+        }).some((id) => getOwnTask(state, id)?.status === 'done');
       }
     }
     const emptyMsg =
@@ -749,7 +840,7 @@ function renderAgendaPhase(
   const needle = ui.searchQuery.trim().toLowerCase();
 
   if (window.hiddenAbove > 0) {
-    lines.push(`${ANSI.gray}  ▲ ${window.hiddenAbove} more above${ANSI.reset}`);
+    lines.push(`${ANSI.gray}${truncate(`  ▲ ${window.hiddenAbove} more above`, cols)}${ANSI.reset}`);
   }
 
   for (let i = window.start; i < window.end; i++) {
@@ -773,7 +864,7 @@ function renderAgendaPhase(
     const { prefix, titleAndDur, isDone } = buildAgendaTaskParts(slot, timeOptions);
     const isMarked = markedSet.has(slot.task.id);
     const markPrefix = isMarked ? '[●] ' : '';
-    const rawLine = `${markPrefix}${prefix}${titleAndDur}`;
+    const rawLine = sanitizeTerminalText(`${markPrefix}${prefix}${titleAndDur}`);
     const isMatch = needle.length > 0 && slot.task.title.toLowerCase().includes(needle);
 
     if (isSelected) {
@@ -809,7 +900,7 @@ function renderAgendaPhase(
   }
 
   if (window.hiddenBelow > 0) {
-    lines.push(`${ANSI.gray}  ▼ ${window.hiddenBelow} more below${ANSI.reset}`);
+    lines.push(`${ANSI.gray}${truncate(`  ▼ ${window.hiddenBelow} more below`, cols)}${ANSI.reset}`);
   }
 
   if (inspectorLines.length > 0) {
@@ -832,22 +923,23 @@ function renderLaterDrawer(
 ): string[] {
   const laterIds = getActiveLaterTaskIds(state);
   const laterLabel = createTranslator(undefined, timeOptions?.locale)('phase.later');
+  const laterHeader = `${ANSI.bold}${ANSI.magenta}${truncate(`${laterLabel} (${laterIds.length})`, cols)}${ANSI.reset}`;
   const lines: string[] =
     bodyBudget < 3 || (ui.showInspector && bodyBudget < 10)
-      ? [`${ANSI.bold}${ANSI.magenta}${laterLabel} (${laterIds.length})${ANSI.reset}`]
-      : [`${ANSI.bold}${ANSI.magenta}${laterLabel} (${laterIds.length})${ANSI.reset}`, ''];
+      ? [laterHeader]
+      : [laterHeader, ''];
 
   if (laterIds.length === 0) {
-    lines.push(`${ANSI.gray}Nothing deferred.${ANSI.reset}`);
+    lines.push(`${ANSI.gray}${truncate('Nothing deferred.', cols)}${ANSI.reset}`);
     return lines;
   }
 
   const needsLinkLookup =
-    ui.showInspector || laterIds.some((id) => (state.tasks[id]?.links.length ?? 0) > 0);
+    ui.showInspector || laterIds.some((id) => (getOwnTask(state, id)?.links.length ?? 0) > 0);
   const taskMap = needsLinkLookup ? toTaskMap(Object.values(state.tasks)) : null;
 
   const selectedLaterId = laterIds[ui.laterSelectedIndex];
-  const selectedLaterTask = selectedLaterId ? state.tasks[selectedLaterId] : undefined;
+  const selectedLaterTask = selectedLaterId ? getOwnTask(state, selectedLaterId) : undefined;
   const selectedLaterSummary =
     taskMap && selectedLaterTask && selectedLaterTask.links.length > 0
       ? calculateRollupSummary(selectedLaterTask.id, taskMap)
@@ -892,7 +984,7 @@ function renderLaterDrawer(
   const needle = ui.searchQuery.trim().toLowerCase();
 
   if (window.hiddenAbove > 0) {
-    lines.push(`${ANSI.gray}  ▲ ${window.hiddenAbove} more above${ANSI.reset}`);
+    lines.push(`${ANSI.gray}${truncate(`  ▲ ${window.hiddenAbove} more above`, cols)}${ANSI.reset}`);
   }
 
   for (let i = window.start; i < window.end; i++) {
@@ -909,7 +1001,7 @@ function renderLaterDrawer(
           : calculateRollupSummary(task.id, taskMap);
       durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount);
     }
-    const rawLine = `${stoneTag}${task.title} (${durLabel})`;
+    const rawLine = sanitizeTerminalText(`${stoneTag}${task.title} (${durLabel})`);
     const isMatch = needle.length > 0 && task.title.toLowerCase().includes(needle);
     if (isSelected) {
       const wrapped = selectedWrapped ?? [truncate(rawLine, maxTextWidth)];
@@ -928,7 +1020,7 @@ function renderLaterDrawer(
   }
 
   if (window.hiddenBelow > 0) {
-    lines.push(`${ANSI.gray}  ▼ ${window.hiddenBelow} more below${ANSI.reset}`);
+    lines.push(`${ANSI.gray}${truncate(`  ▼ ${window.hiddenBelow} more below`, cols)}${ANSI.reset}`);
   }
 
   if (inspectorLines.length > 0) {
@@ -1070,7 +1162,7 @@ function renderHelpOverlay(
   const footerLine = `${ANSI.gray}${truncate(`${navScroll}: scroll · ${closeKeys}: close help`, cols)}${ANSI.reset}`;
   const contentBudget = Math.max(1, bodyBudget - 1);
   const maxOffset = Math.max(0, allLines.length - contentBudget);
-  ui.helpScrollOffset = Math.max(0, Math.min(ui.helpScrollOffset, maxOffset));
+  ui.helpScrollOffset = clampNonNegInt(ui.helpScrollOffset, maxOffset);
 
   const start = ui.helpScrollOffset;
   const visible = allLines.slice(start, start + contentBudget);
@@ -1150,8 +1242,9 @@ function renderLoadFileOverlay(
       : view.activeKind === 'path'
         ? '[Path]'
         : '[Fuzzy]';
-  const dirLabel =
-    view.activeKind === 'path' ? view.pathQuery.dirPrefix : (mode.browseDirLabel ?? '.');
+  const dirLabel = sanitizeTerminalText(
+    view.activeKind === 'path' ? view.pathQuery.dirPrefix : (mode.browseDirLabel ?? '.'),
+  );
   const countLabel =
     view.activeKind === 'tree'
       ? `${view.totalCount} ${view.totalCount === 1 ? 'item' : 'items'}`
@@ -1309,9 +1402,13 @@ function renderGroupTasksOverlay(
 
   const view = resolveGroupTasksPickerView(state, mode);
   const count = mode.childTaskIds.length;
+  const firstChildId = mode.childTaskIds[0];
+  const firstChildTitle = firstChildId
+    ? sanitizeTerminalText(getOwnTask(state, firstChildId)?.title ?? firstChildId)
+    : '';
   const targetLabel =
     count === 1
-      ? `"${truncate(state.tasks[mode.childTaskIds[0]!]?.title ?? mode.childTaskIds[0]!, Math.max(10, cols - 32))}"`
+      ? `"${truncate(firstChildTitle, Math.max(4, cols - 26))}"`
       : `${count} tasks`;
   const leftTitle = `${ANSI.bold}${ANSI.cyan}Group ${targetLabel} → Sub-Agenda${ANSI.reset}`;
   const rightMeta = `${ANSI.gray}${view.totalCount} option(s)${ANSI.reset}`;
@@ -1425,7 +1522,11 @@ function renderPrompt(
     if (visibleLength(full) <= cols) {
       return full;
     }
-    return `${ANSI.yellow}${ANSI.bold}Quit Stream & Stones?${ANSI.reset} [y/N]`;
+    const short = `${ANSI.yellow}${ANSI.bold}Quit Stream & Stones?${ANSI.reset} [y/N]`;
+    if (visibleLength(short) <= cols) {
+      return short;
+    }
+    return `${ANSI.yellow}${ANSI.bold}${truncate('Quit? [y/N]', cols)}${ANSI.reset}`;
   }
   if (mode.kind === 'search') {
     return formatBoundedInputPrompt(
@@ -1437,9 +1538,9 @@ function renderPrompt(
     );
   }
   if (mode.kind === 'append') {
-    const selectedIdx = mode.selectedMatchIndex ?? 0;
-    const q = mode.buffer.trim();
     const matches = appendMatches;
+    const selectedIdx = clampNonNegInt(mode.selectedMatchIndex, matches.length);
+    const q = sanitizeTerminalText(mode.buffer).trim();
     let suffix = '(Enter: save · ^w/^u: edit · Esc: cancel)';
     if (q.length > 0) {
       if (selectedIdx > 0 && matches[selectedIdx - 1]) {
@@ -1537,11 +1638,12 @@ function renderPrompt(
   if (mode.kind === 'triage-finish') {
     const baseCount = mode.baselineNowIds.length;
     const newCount = mode.newNowIds.length;
-    const full = mode.sourceLabel
-      ? `Agenda has ${baseCount} task(s). [R]eplace (timestamped snapshot), [N]o-export replace, or [A]ppend ${newCount} from "${mode.sourceLabel}"? (r/n/a):`
+    const safeSource = mode.sourceLabel ? sanitizeTerminalText(mode.sourceLabel) : undefined;
+    const full = safeSource
+      ? `Agenda has ${baseCount} task(s). [R]eplace (timestamped snapshot), [N]o-export replace, or [A]ppend ${newCount} from "${safeSource}"? (r/n/a):`
       : `Agenda has ${baseCount} task(s). [R]eplace (timestamped snapshot), [N]o-export replace, or [A]ppend ${newCount}? (r/n/a):`;
     const compact = `Agenda (${baseCount}): [R]eplace [N]o-exp [A]ppend ${newCount}?`;
-    const chosen = full.length <= cols ? full : truncate(compact, cols);
+    const chosen = stringDisplayWidth(full) <= cols ? full : truncate(compact, cols);
     return `${ANSI.yellow}${chosen}${ANSI.reset}`;
   }
   const compactAnchor = cols < 54;
@@ -1551,7 +1653,7 @@ function renderPrompt(
     4,
     Math.min(Math.floor(cols * 0.35), cols - anchorFixedLen - 10),
   );
-  const clippedTitle = truncate(mode.taskTitle, maxAnchorTitleCols);
+  const clippedTitle = truncate(sanitizeTerminalText(mode.taskTitle), maxAnchorTitleCols);
   return formatBoundedInputPrompt(
     `${ANSI.magenta}${anchorLabel}${clippedTitle}":${ANSI.reset} `,
     mode.buffer,
@@ -1625,9 +1727,9 @@ function renderFooter(
       hints = 'Type .md path · ^t: folder tree · Enter: load · Esc: cancel';
     }
   } else if (ui.inputMode.kind === 'append') {
-    const q = ui.inputMode.buffer.trim();
+    const q = sanitizeTerminalText(ui.inputMode.buffer).trim();
     const matches = appendMatches;
-    const selectedIdx = Math.max(0, Math.min(ui.inputMode.selectedMatchIndex ?? 0, matches.length));
+    const selectedIdx = clampNonNegInt(ui.inputMode.selectedMatchIndex, matches.length);
     const totalChoices = 1 + matches.length;
     if (matches.length > 0) {
       const chosenMatch = selectedIdx > 0 ? matches[selectedIdx - 1] : undefined;
@@ -1698,11 +1800,14 @@ export function renderTui(
   timeOptions?: TimeFormatOptions,
 ): string {
   clampUiSelection(ui, state, slots);
-  const cols = Math.max(20, viewport.cols);
+  ui.helpScrollOffset = Number.isFinite(ui.helpScrollOffset)
+    ? Math.max(0, Math.floor(ui.helpScrollOffset))
+    : 0;
+  const cols = Number.isFinite(viewport.cols) ? Math.max(20, Math.floor(viewport.cols)) : 100;
+  const totalRows = Number.isFinite(viewport.rows) ? Math.max(1, Math.floor(viewport.rows)) : 30;
 
   const header = renderHeader(state, ui, now, canUndo, canRedo, cols, keybindings, timeOptions);
   const footer = renderFooter(state, ui, slots, cols, keybindings);
-  const totalRows = Math.max(1, viewport.rows);
   const bodyBudget = Math.max(0, totalRows - header.length - footer.length);
 
   let body: string[];
@@ -1730,5 +1835,14 @@ export function renderTui(
   }
 
   const allLines = [...header, ...clippedBody, ...footer];
-  return (allLines.length > totalRows ? allLines.slice(0, totalRows) : allLines).join('\n');
+  const boundedLines = (allLines.length > totalRows ? allLines.slice(0, totalRows) : allLines).map(
+    (line) => {
+      const plain = stripAnsi(line);
+      if (/[\x00-\x1f\x7f-\x9f]/.test(plain)) {
+        return truncate(sanitizeTerminalText(plain), cols);
+      }
+      return stringDisplayWidth(plain) <= cols ? line : truncate(plain, cols);
+    },
+  );
+  return boundedLines.join('\n');
 }

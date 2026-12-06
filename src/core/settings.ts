@@ -301,7 +301,10 @@ function canonicalizeKeyToken(token: string): string {
   if (trimmed.length === 1) {
     return trimmed;
   }
-  const alias = KEY_ALIASES[trimmed.toLowerCase()];
+  const lower = trimmed.toLowerCase();
+  const alias = Object.prototype.hasOwnProperty.call(KEY_ALIASES, lower)
+    ? KEY_ALIASES[lower]
+    : undefined;
   return alias ?? trimmed;
 }
 
