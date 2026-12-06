@@ -66,9 +66,11 @@ import {
   clampUiSelection,
   createInitialUiState,
   getActiveLaterTaskIds,
+  resetTimelineSelection,
   resolveAppendPickerView,
   resolveGroupTasksPickerView,
   resolveLoadFilePickerView,
+  selectTimelineSlot,
   type LoadFileInputMode,
   type TuiUiState,
 } from './model.js';
@@ -702,7 +704,7 @@ export class TuiController {
     this.ui.showLater = false;
     this.ui.searchQuery = '';
     this.ui.selectedTaskIds = [];
-    this.ui.selectedIndex = 0;
+    resetTimelineSelection(this.ui);
     this.triageBaselineNowIds = null;
     if (this.engine.state.phase !== 'agenda') {
       await this.engine.setPhase('agenda');
@@ -717,7 +719,7 @@ export class TuiController {
     const closedId = this.ui.subAgendaStack.pop()!;
     this.ui.searchQuery = '';
     this.ui.selectedTaskIds = [];
-    this.ui.selectedIndex = 0;
+    resetTimelineSelection(this.ui);
     this.followTaskInTimeline(closedId);
     const parentId = this.getActiveSubAgendaParentId();
     const tr = this.getTranslator();
@@ -1168,7 +1170,7 @@ export class TuiController {
       this.ui.subAgendaStack.length = 0;
       this.ui.showLater = false;
       this.ui.searchQuery = '';
-      this.ui.selectedIndex = 0;
+      resetTimelineSelection(this.ui);
       this.triageBaselineNowIds = null;
       const appliedIds = result.appliedTaskIds ?? [];
       if (shouldPromptReplaceOrAppend && appliedIds.length > 0) {
@@ -1229,7 +1231,7 @@ export class TuiController {
     if (this.ui.showLater) {
       this.ui.laterSelectedIndex = target;
     } else {
-      this.ui.selectedIndex = target;
+      selectTimelineSlot(this.ui, this.getTimeline(), target);
     }
     const pos = matches.indexOf(target) + 1;
     this.setStatus(`/${this.ui.searchQuery} (${pos}/${matches.length})`);
@@ -1984,13 +1986,7 @@ export class TuiController {
             } else {
               await this.engine.readdExistingTask(targetMatch.task.id, mode.placement);
               if (mode.placement.target === 'now-after') {
-                const nextSlots = this.getTimeline();
-                const insertedIdx = nextSlots.findIndex(
-                  (s) => s.kind === 'task' && s.task.id === targetMatch.task.id,
-                );
-                if (insertedIdx !== -1) {
-                  this.ui.selectedIndex = insertedIdx;
-                }
+                this.followTaskInTimeline(targetMatch.task.id);
               } else if (mode.placement.target === 'later-after') {
                 const laterIds = getActiveLaterTaskIds(this.engine.state);
                 const insertedIdx = laterIds.indexOf(targetMatch.task.id);
@@ -2030,13 +2026,7 @@ export class TuiController {
               this.getSafeNowDate(),
             );
             if (mode.placement.target === 'now-after') {
-              const nextSlots = this.getTimeline();
-              const insertedIdx = nextSlots.findIndex(
-                (s) => s.kind === 'task' && s.task.id === task.id,
-              );
-              if (insertedIdx !== -1) {
-                this.ui.selectedIndex = insertedIdx;
-              }
+              this.followTaskInTimeline(task.id);
             } else if (mode.placement.target === 'later-after') {
               const laterIds = getActiveLaterTaskIds(this.engine.state);
               const insertedIdx = laterIds.indexOf(task.id);
@@ -2635,14 +2625,14 @@ export class TuiController {
       if (this.ui.arrangeMode && this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
         if (selected.anchored) {
           if (this.ui.selectedIndex < slots.length - 1) {
-            this.ui.selectedIndex++;
+            selectTimelineSlot(this.ui, slots, this.ui.selectedIndex + 1);
             this.setStatus('Skipped anchored Stone (unanchor to move).');
           } else {
             this.setStatus('Stones are anchored to due time (unanchor to move).');
           }
         } else if (isPinnedDoneTask(selected.task)) {
           if (this.ui.selectedIndex < slots.length - 1) {
-            this.ui.selectedIndex++;
+            selectTimelineSlot(this.ui, slots, this.ui.selectedIndex + 1);
             this.setStatus('Skipped pinned completed task.');
           } else {
             this.setStatus('Completed task is pinned at completion time.');
@@ -2653,7 +2643,7 @@ export class TuiController {
         return 'continue';
       }
       if (slots.length > 0) {
-        this.ui.selectedIndex = Math.min(slots.length - 1, this.ui.selectedIndex + 1);
+        selectTimelineSlot(this.ui, slots, this.ui.selectedIndex + 1);
       }
       return 'continue';
     }
@@ -2661,14 +2651,14 @@ export class TuiController {
       if (this.ui.arrangeMode && this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
         if (selected.anchored) {
           if (this.ui.selectedIndex > 0) {
-            this.ui.selectedIndex--;
+            selectTimelineSlot(this.ui, slots, this.ui.selectedIndex - 1);
             this.setStatus('Skipped anchored Stone (unanchor to move).');
           } else {
             this.setStatus('Stones are anchored to due time (unanchor to move).');
           }
         } else if (isPinnedDoneTask(selected.task)) {
           if (this.ui.selectedIndex > 0) {
-            this.ui.selectedIndex--;
+            selectTimelineSlot(this.ui, slots, this.ui.selectedIndex - 1);
             this.setStatus('Skipped pinned completed task.');
           } else {
             this.setStatus('Completed task is pinned at completion time.');
@@ -2679,7 +2669,7 @@ export class TuiController {
         return 'continue';
       }
       if (slots.length > 0) {
-        this.ui.selectedIndex = Math.max(0, this.ui.selectedIndex - 1);
+        selectTimelineSlot(this.ui, slots, this.ui.selectedIndex - 1);
       }
       return 'continue';
     }
@@ -2763,22 +2753,22 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'nav.halfPageDown')) {
       if (slots.length > 0) {
-        this.ui.selectedIndex = Math.min(slots.length - 1, this.ui.selectedIndex + HALF_PAGE_STEP);
+        selectTimelineSlot(this.ui, slots, this.ui.selectedIndex + HALF_PAGE_STEP);
       }
       return 'continue';
     }
     if (this.matchesAction(key, 'nav.halfPageUp')) {
       if (slots.length > 0) {
-        this.ui.selectedIndex = Math.max(0, this.ui.selectedIndex - HALF_PAGE_STEP);
+        selectTimelineSlot(this.ui, slots, this.ui.selectedIndex - HALF_PAGE_STEP);
       }
       return 'continue';
     }
     if (this.matchesAction(key, 'nav.top')) {
-      this.ui.selectedIndex = 0;
+      selectTimelineSlot(this.ui, slots, 0);
       return 'continue';
     }
     if (this.matchesAction(key, 'nav.bottom')) {
-      this.ui.selectedIndex = Math.max(0, slots.length - 1);
+      selectTimelineSlot(this.ui, slots, slots.length - 1);
       return 'continue';
     }
 
@@ -2790,7 +2780,7 @@ export class TuiController {
         } else {
           this.ui.selectedTaskIds.push(selected.task.id);
           if (this.ui.selectedIndex < slots.length - 1) {
-            this.ui.selectedIndex++;
+            selectTimelineSlot(this.ui, slots, this.ui.selectedIndex + 1);
           }
         }
         const count = this.ui.selectedTaskIds.length;
@@ -2960,7 +2950,7 @@ export class TuiController {
     const nextSlots = this.getTimeline();
     const idx = nextSlots.findIndex((s) => s.kind === 'task' && s.task.id === taskId);
     if (idx !== -1) {
-      this.ui.selectedIndex = idx;
+      selectTimelineSlot(this.ui, nextSlots, idx);
     }
   }
 
@@ -3204,11 +3194,7 @@ export class TuiController {
     await this.engine.reorderNow(taskId, targetNowIndex);
 
     // Follow the moved task in the recomputed timeline
-    const nextSlots = this.getTimeline();
-    const newSlotIdx = nextSlots.findIndex((s) => s.kind === 'task' && s.task.id === taskId);
-    if (newSlotIdx !== -1) {
-      this.ui.selectedIndex = newSlotIdx;
-    }
+    this.followTaskInTimeline(taskId);
     this.setStatus(`Moved "${state.tasks[taskId]?.title ?? taskId}" ${delta > 0 ? 'down' : 'up'}.`);
   }
 

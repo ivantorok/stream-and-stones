@@ -249,6 +249,62 @@ describe('calculateTimeline — Checkpoint v1 verification log & rules', () => {
     );
   });
 
+  it('keeps sub-minute completedAt pinned tasks ordered at minute granularity across minute rollovers (162)', () => {
+    const tasks: TaskNode[] = [
+      makeTask({
+        id: 'done-top',
+        title: 'Done task',
+        status: 'done',
+        duration: 30,
+        completedAt: '2026-11-19T14:33:59.200',
+      }),
+      makeTask({ id: 'stone-meeting', title: 'Stone meeting', duration: 30 }),
+      makeTask({ id: 'liquid-task', title: 'Liquid task', duration: 30 }),
+    ];
+
+    // At 14:33:00 (minute-floored), sub-minute :59 completion in 14:33 stays at index 0 above Stone meeting
+    const slotsAt33 = calculateTimeline(tasks, at(14, 33));
+    expect(slotsAt33.map((s) => (s.kind === 'task' ? s.task.id : 'ghost'))).toEqual([
+      'done-top',
+      'stone-meeting',
+      'liquid-task',
+    ]);
+    expect(slotsAt33[0]?.start.getTime()).toBe(at(14, 33).getTime());
+
+    // Rolling over to 14:34:00 preserves the exact same ordering (no ping-pong)
+    const slotsAt34 = calculateTimeline(tasks, at(14, 34));
+    expect(slotsAt34.map((s) => (s.kind === 'task' ? s.task.id : 'ghost'))).toEqual([
+      'done-top',
+      'stone-meeting',
+      'liquid-task',
+    ]);
+
+    // Same-minute chronological completion ordering stays stable: task finished at :10 precedes task finished at :45
+    const multiDone: TaskNode[] = [
+      makeTask({
+        id: 'done-second',
+        title: 'Second Finished',
+        status: 'done',
+        duration: 30,
+        completedAt: '2026-11-19T14:33:45.000',
+      }),
+      makeTask({
+        id: 'done-first',
+        title: 'First Finished',
+        status: 'done',
+        duration: 30,
+        completedAt: '2026-11-19T14:33:10.000',
+      }),
+      makeTask({ id: 'active-after', title: 'Active After', duration: 30 }),
+    ];
+    expect(
+      calculateTimeline(multiDone, at(14, 33)).map((s) => (s.kind === 'task' ? s.task.id : 'ghost')),
+    ).toEqual(['done-first', 'done-second', 'active-after']);
+    expect(
+      calculateTimeline(multiDone, at(14, 34)).map((s) => (s.kind === 'task' ? s.task.id : 'ghost')),
+    ).toEqual(['done-first', 'done-second', 'active-after']);
+  });
+
   it('emits a Ghost gap before a trailing future stone when there are no liquid tasks', () => {
     const tasks: TaskNode[] = [
       makeTask({

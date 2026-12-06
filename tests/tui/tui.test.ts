@@ -3465,4 +3465,64 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     ).toBe(0);
     await controller.handleKey({ name: 'escape' });
   });
+
+  it('prevents sub-minute completedAt slot ping-pong and keeps TUI selection locked to slot identity across minute rollovers (162)', async () => {
+    let clock = new Date(2026, 11, 6, 14, 33, 59, 400);
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, { nowFn: () => new Date(clock.getTime()) });
+    const tDone = await engine.captureThought('Done task', clock);
+    const tStone = await engine.captureThought('Stone meeting', clock);
+    const tActive = await engine.captureThought('Active task', clock);
+    await engine.finishDump();
+    await engine.triageNext('now');
+    await engine.triageNext('now');
+    await engine.triageNext('now');
+
+    const controller = new TuiController(engine, tempDir, () => new Date(clock.getTime()));
+
+    // 1. Marking top task done at :59 keeps Done task at slot 0 both at 14:33 and after rolling over to 14:34
+    await press(controller, { sequence: 'x' });
+    expect(
+      controller.getTimeline().map((s) => (s.kind === 'task' ? s.task.id : 'ghost')),
+    ).toEqual([tDone.id, tStone.id, tActive.id]);
+
+    // Select Stone meeting at index 1, then roll over to 14:34:30 -> stays at index 1
+    await press(controller, { sequence: 'j' });
+    expect(controller.ui.selectedIndex).toBe(1);
+    expect(controller.ui.selectedSlotKey).toBe(`task:${tStone.id}`);
+
+    clock = new Date(2026, 11, 6, 14, 34, 30, 0);
+    expect(
+      controller.getTimeline().map((s) => (s.kind === 'task' ? s.task.id : 'ghost')),
+    ).toEqual([tDone.id, tStone.id, tActive.id]);
+    expect(controller.ui.selectedIndex).toBe(1);
+    expect(controller.ui.selectedSlotKey).toBe(`task:${tStone.id}`);
+
+    // 2. When a done task (tActive@14:34) sits AFTER tDone@14:34 and minute rolls to 14:35,
+    //    tActive moves ahead to slot 0 and selection MUST follow tDone from index 0 -> index 1!
+    await engine.setStatus(tDone.id, 'todo');
+    await engine.setStatus(tActive.id, 'done', undefined, new Date(2026, 11, 6, 14, 34, 20, 0));
+    expect(
+      controller.getTimeline().map((s) => (s.kind === 'task' ? s.task.id : 'ghost')),
+    ).toEqual([tDone.id, tActive.id, tStone.id]);
+    await press(controller, { sequence: 'g' });
+    expect(controller.ui.selectedIndex).toBe(0);
+    expect(controller.ui.selectedSlotKey).toBe(`task:${tDone.id}`);
+
+    clock = new Date(2026, 11, 6, 14, 35, 0, 0);
+    const slotsAt35 = controller.getTimeline();
+    expect(slotsAt35.map((s) => (s.kind === 'task' ? s.task.id : 'ghost'))).toEqual([
+      tActive.id,
+      tDone.id,
+      tStone.id,
+    ]);
+    expect(controller.ui.selectedIndex).toBe(1);
+    expect(controller.ui.selectedSlotKey).toBe(`task:${tDone.id}`);
+
+    // Pressing s anchors Done task (selected before rollover), NOT tActive which shifted into index 0!
+    await press(controller, { sequence: 's' });
+    expect(engine.state.tasks[tDone.id]?.anchored).toBe(true);
+    expect(engine.state.tasks[tActive.id]?.anchored).toBe(false);
+    expect(controller.ui.statusMessage).toContain('Done task');
+  });
 });

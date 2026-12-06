@@ -35,9 +35,12 @@ import {
   clampUiSelection,
   createInitialUiState,
   getActiveLaterTaskIds,
+  getTimelineSlotKey,
+  resetTimelineSelection,
   resolveAppendPickerView,
   resolveGroupTasksPickerView,
   resolveLoadFilePickerView,
+  selectTimelineSlot,
   type InputMode,
   type TuiUiState,
 } from '../../src/tui/model.js';
@@ -212,6 +215,69 @@ describe('TUI Units & Barrel Parity', () => {
       ui.selectedIndex = 10;
       clampUiSelection(ui, state, slots);
       expect(ui.selectedIndex).toBe(2);
+    });
+
+    it('clampUiSelection preserves selectedSlotKey across slot reorders while still honoring direct index writes (162)', () => {
+      const ui = createInitialUiState('/tmp/ws');
+      const state = makeEngineState();
+      const slotA: TimelineSlot = {
+        kind: 'task',
+        task: makeTask('alpha'),
+        start: new Date(2026, 10, 29, 9, 0),
+        end: new Date(2026, 10, 29, 9, 30),
+        durationMinutes: 30,
+        anchored: false,
+        linkedTodoCount: 0,
+      };
+      const slotB: TimelineSlot = {
+        kind: 'task',
+        task: makeTask('beta'),
+        start: new Date(2026, 10, 29, 9, 30),
+        end: new Date(2026, 10, 29, 10, 0),
+        durationMinutes: 30,
+        anchored: false,
+        linkedTodoCount: 0,
+      };
+      const ghost: TimelineSlot = {
+        kind: 'ghost',
+        start: new Date(2026, 10, 29, 10, 0),
+        end: new Date(2026, 10, 29, 10, 15),
+        durationMinutes: 15,
+        beforeStoneTaskId: 'beta',
+        beforeLiquidTaskId: 'alpha',
+      };
+
+      expect(getTimelineSlotKey(slotA)).toBe('task:alpha');
+      expect(getTimelineSlotKey(ghost)).toBe('ghost:beta:alpha');
+
+      // Controller selects beta at index 1 -> slot reorders beta to index 0 -> selection follows beta
+      selectTimelineSlot(ui, [slotA, slotB], 1);
+      expect(ui.selectedIndex).toBe(1);
+      expect(ui.selectedSlotKey).toBe('task:beta');
+
+      clampUiSelection(ui, state, [slotB, slotA]);
+      expect(ui.selectedIndex).toBe(0);
+      expect(ui.selectedSlotKey).toBe('task:beta');
+
+      // Direct assignment to ui.selectedIndex wins over stale selectedSlotKey
+      ui.selectedIndex = 1;
+      clampUiSelection(ui, state, [slotB, slotA]);
+      expect(ui.selectedIndex).toBe(1);
+      expect(ui.selectedSlotKey).toBe('task:alpha');
+
+      // Selecting Ghost follows Ghost when shifted, then falls back cleanly when Ghost shrinks away
+      selectTimelineSlot(ui, [slotA, ghost, slotB], 1);
+      expect(ui.selectedSlotKey).toBe('ghost:beta:alpha');
+      clampUiSelection(ui, state, [ghost, slotB, slotA]);
+      expect(ui.selectedIndex).toBe(0);
+      clampUiSelection(ui, state, [slotB, slotA]);
+      expect(ui.selectedIndex).toBe(0);
+      expect(ui.selectedSlotKey).toBe('task:beta');
+
+      // Reset clears slot key cleanly
+      resetTimelineSelection(ui);
+      expect(ui.selectedIndex).toBe(0);
+      expect(ui.selectedSlotKey).toBeNull();
     });
 
     it('resolveLoadFilePickerView switches cleanly between fuzzy, tree, path-prefix, and external-verbatim modes', () => {

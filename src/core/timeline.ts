@@ -27,6 +27,17 @@ interface PinnedDoneEntry {
   linkedTodoCount: number;
 }
 
+function floorToMinuteMs(ms: number): number {
+  return Math.floor(ms / MS_PER_MINUTE) * MS_PER_MINUTE;
+}
+
+function createPinnedDoneSlot(pinned: PinnedDoneEntry): TaskSlot {
+  // Align pinned done slot time to the timeline's 1-minute resolution so sub-minute seconds on
+  // completedAt never invert same-minute index tie-breaks or ping-pong across minute rollovers.
+  const minuteMs = floorToMinuteMs(pinned.completedMs);
+  return createTaskSlot(pinned.task, minuteMs, minuteMs, 0, pinned.linkedTodoCount);
+}
+
 function mergePinnedDoneSlots(
   slots: TimelineSlot[],
   pinnedDone: PinnedDoneEntry[],
@@ -44,19 +55,18 @@ function mergePinnedDoneSlots(
   let pIdx = 0;
 
   for (const slot of slots) {
-    const slotStartMs = slot.start.getTime();
+    const slotStartMinuteMs = floorToMinuteMs(slot.start.getTime());
     const slotTaskIdx =
       slot.kind === 'task' ? (taskIndexMap.get(slot.task.id) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
 
     while (pIdx < sortedPinned.length) {
       const pinned = sortedPinned[pIdx]!;
+      const pinnedMinuteMs = floorToMinuteMs(pinned.completedMs);
       if (
-        pinned.completedMs < slotStartMs ||
-        (pinned.completedMs === slotStartMs && pinned.index < slotTaskIdx)
+        pinnedMinuteMs < slotStartMinuteMs ||
+        (pinnedMinuteMs === slotStartMinuteMs && pinned.index < slotTaskIdx)
       ) {
-        merged.push(
-          createTaskSlot(pinned.task, pinned.completedMs, pinned.completedMs, 0, pinned.linkedTodoCount),
-        );
+        merged.push(createPinnedDoneSlot(pinned));
         pIdx++;
       } else {
         break;
@@ -67,9 +77,7 @@ function mergePinnedDoneSlots(
 
   while (pIdx < sortedPinned.length) {
     const pinned = sortedPinned[pIdx]!;
-    merged.push(
-      createTaskSlot(pinned.task, pinned.completedMs, pinned.completedMs, 0, pinned.linkedTodoCount),
-    );
+    merged.push(createPinnedDoneSlot(pinned));
     pIdx++;
   }
 

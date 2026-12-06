@@ -317,6 +317,9 @@ export interface TuiUiState {
   dumpEditing: boolean;
   capturedThisSession: string[];
   selectedIndex: number;
+  selectedSlotKey: string | null;
+  /** Baseline index from the most recent selection sync so direct writes to `ui.selectedIndex` override stale `selectedSlotKey`. */
+  selectedSlotAnchorIndex?: number;
   laterSelectedIndex: number;
   showLater: boolean;
   showHelp: boolean;
@@ -342,6 +345,8 @@ export function createInitialUiState(workspaceDir: string): TuiUiState {
     dumpEditing: true,
     capturedThisSession: [],
     selectedIndex: 0,
+    selectedSlotKey: null,
+    selectedSlotAnchorIndex: 0,
     laterSelectedIndex: 0,
     showLater: false,
     showHelp: false,
@@ -359,12 +364,53 @@ export function createInitialUiState(workspaceDir: string): TuiUiState {
   };
 }
 
+export function getTimelineSlotKey(slot: TimelineSlot): string {
+  return slot.kind === 'task'
+    ? `task:${slot.task.id}`
+    : `ghost:${slot.beforeStoneTaskId}:${slot.beforeLiquidTaskId ?? ''}`;
+}
+
+export function selectTimelineSlot(
+  ui: TuiUiState,
+  slots: readonly TimelineSlot[],
+  index: number,
+): void {
+  if (slots.length === 0) {
+    ui.selectedIndex = 0;
+    ui.selectedSlotKey = null;
+    ui.selectedSlotAnchorIndex = 0;
+    return;
+  }
+  const clamped = clampNonNegInt(index, slots.length - 1);
+  ui.selectedIndex = clamped;
+  ui.selectedSlotKey = getTimelineSlotKey(slots[clamped]!);
+  ui.selectedSlotAnchorIndex = clamped;
+}
+
+export function resetTimelineSelection(ui: TuiUiState): void {
+  ui.selectedIndex = 0;
+  ui.selectedSlotKey = null;
+  ui.selectedSlotAnchorIndex = 0;
+}
+
 export function clampUiSelection(
   ui: TuiUiState,
   state: EngineState,
   slots: readonly TimelineSlot[],
 ): void {
-  ui.selectedIndex = clampNonNegInt(ui.selectedIndex, slots.length - 1);
+  if (slots.length === 0) {
+    resetTimelineSelection(ui);
+  } else {
+    const anchorIdx = ui.selectedSlotAnchorIndex;
+    const directIndexOverride = anchorIdx !== undefined && ui.selectedIndex !== anchorIdx;
+    if (!directIndexOverride && ui.selectedSlotKey) {
+      const matchIdx = slots.findIndex((slot) => getTimelineSlotKey(slot) === ui.selectedSlotKey);
+      if (matchIdx >= 0) {
+        ui.selectedIndex = matchIdx;
+      }
+    }
+    selectTimelineSlot(ui, slots, ui.selectedIndex);
+  }
 
   if (ui.selectedTaskIds.length > 0) {
     const visibleTaskIds = new Set<string>();
