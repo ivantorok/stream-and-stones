@@ -6,6 +6,7 @@ export {
   generateRandomSuffix,
   generateTaskId,
   getExternalNoteLinkTarget,
+  getTaskLinkTarget,
   isExternalTask,
   normalizeDuration,
   normalizeExternalNotePath,

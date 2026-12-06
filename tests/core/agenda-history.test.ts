@@ -615,4 +615,36 @@ describe('agenda-history core & persistence', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('falls back to opaque ext-* ID in agenda-history.md when externalPath contains wikilink-unsafe #, [, ], or | characters (164)', () => {
+    const t0: TaskNode = {
+      id: 'ext-deadbeef-issue-42',
+      title: 'Issue #42',
+      status: 'todo',
+      anchored: false,
+      duration: 30,
+      links: [],
+      externalPath: 'Projects/Issue #42 [Draft] | Plan.md',
+      readOnly: true,
+    };
+    const prev: EngineState = {
+      phase: 'agenda',
+      tasks: {},
+      triageQueue: [],
+      nowOrder: [],
+      laterOrder: [],
+    };
+    const next: EngineState = {
+      phase: 'agenda',
+      tasks: { [t0.id]: t0 },
+      triageQueue: [],
+      nowOrder: [t0.id],
+      laterOrder: [],
+    };
+    const events = deriveAgendaHistoryEvents(prev, next, new Date('2026-12-06T12:00:00.000Z'));
+    expect(events).toHaveLength(1);
+    expect(events[0]?.linkTarget).toBeUndefined();
+    const line = formatAgendaHistoryLine(events[0]!, { timeZone: 'UTC' });
+    expect(line).toBe('- `12:00` **added** [[ext-deadbeef-issue-42|Issue #42]] (30m) → agenda');
+  });
 });

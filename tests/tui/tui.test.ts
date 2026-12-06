@@ -3214,13 +3214,14 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
       (t) => t.externalPath === 'Projects/Design-Spec.md',
     );
     expect(subExt).toBeDefined();
-    expect(engine.state.tasks[baseTask.id]?.links).toContain(subExt!.id);
+    expect(engine.state.tasks[baseTask.id]?.links).toContain('Projects/Design-Spec');
+    expect(engine.state.tasks[baseTask.id]?.body).toContain('[[Projects/Design-Spec|Design-Spec]]');
     expect(await readFile(join(projectsDir, 'Design-Spec.md'), 'utf8')).toBe('# Design Spec\n');
 
     // Return to root and verify Undo removes external subtask cleanly
     await controller.handleKey({ sequence: '<' });
     await controller.handleKey({ sequence: 'u' });
-    expect(engine.state.tasks[baseTask.id]?.links).not.toContain(subExt!.id);
+    expect(engine.state.tasks[baseTask.id]?.links).not.toContain('Projects/Design-Spec');
   });
 
   it('renders clean 0m rollup & all-done subtask badges in Triage/Later and guards E against reserved/unsafe export paths (160)', async () => {
@@ -3638,5 +3639,71 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(roundTrip.applied).toBe(true);
     expect(engine.state.nowOrder).toContain(ext.id);
     expect(await readFile(join(projectsDir, 'Q4 Plan.md'), 'utf8')).toBe('# Q4 Plan\n');
+  });
+
+  it('guards Arrange Enter/Right on external targets, interpolates task.group on empty-above hint, and respects custom Alt bindings inside prompts (164)', async () => {
+    const dir = tempDir;
+    const now = new Date('2026-12-06T09:00:00.000Z');
+    const repo = new FsTaskRepository(dir);
+    const { engine } = await PersistentEngine.open(repo, { nowFn: () => now });
+
+    const ext = await engine.addExternalNote('Projects/Readonly Target.md', {
+      title: 'Readonly Target',
+      placement: { target: 'now-after' },
+    });
+    const tEditable = await engine.captureThought('Editable Child', now);
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+
+    const controller = new TuiController(engine, dir, () => now, {
+      settings: {
+        ...DEFAULT_CORE_SETTINGS,
+        homeFolder: dir,
+        keybindings: {
+          'task.group': ['g'],
+          'drawer.later': ['Alt+2'],
+        },
+      },
+    });
+
+    // 1. Enter Arrange mode (`M`): on first slot (Readonly Target), Right interpolates custom `g` keybinding
+    await press(controller, { sequence: 'M' });
+    expect(controller.getTimeline()[controller.ui.selectedIndex]?.kind).toBe('task');
+    await press(controller, { name: 'right' });
+    expect(controller.ui.statusMessage).toBe(
+      'No task above to nest into (press g to choose or create a group).',
+    );
+
+    // 2. Exit Arrange briefly to move cursor onto Editable Child (index 1), re-enter Arrange, and press Right -> errors cleanly on Readonly Target above
+    await press(controller, { sequence: 'M' });
+    await press(controller, { name: 'down' });
+    expect(controller.ui.selectedSlotKey).toBe(`task:${tEditable.id}`);
+    await press(controller, { sequence: 'M' });
+    await press(controller, { name: 'right' });
+    expect(controller.ui.statusTone).toBe('error');
+    expect(controller.ui.statusMessage).toContain('Read-only external note "Readonly Target"');
+    expect(controller.ui.statusMessage).toContain('press g to choose or create a group');
+    expect(controller.ui.selectedSlotKey).toBe(`task:${tEditable.id}`);
+
+    // 3. Mark Editable Child (index 1), exit Arrange to step cursor up onto Readonly Target, re-enter Arrange, and press Enter -> guarded with custom `g`
+    await press(controller, { sequence: 'v' });
+    await press(controller, { sequence: 'M' });
+    await press(controller, { name: 'up' });
+    expect(controller.ui.selectedSlotKey).toBe(`task:${ext.id}`);
+    await press(controller, { sequence: 'M' });
+    await press(controller, { name: 'return' });
+    expect(controller.ui.statusTone).toBe('error');
+    expect(controller.ui.statusMessage).toContain('Read-only external note "Readonly Target"');
+    expect(controller.ui.statusMessage).toContain('press g.');
+    expect(controller.ui.selectedTaskIds).toEqual([tEditable.id]);
+
+    // 4. Inside Rename prompt, custom `Alt+2` binding (`drawer.later`) is NOT hijacked by default Alt+2 Triage jump
+    await press(controller, { name: 'escape' }); // clear marked
+    await press(controller, { name: 'escape' }); // exit arrange
+    await press(controller, { sequence: 'r' });
+    expect(controller.ui.inputMode.kind).toBe('rename');
+    await press(controller, { name: '2', meta: true, sequence: '\x1b2' });
+    expect(engine.state.phase).toBe('agenda');
+    expect(controller.ui.inputMode.kind).toBe('rename');
   });
 });

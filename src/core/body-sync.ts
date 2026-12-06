@@ -3,7 +3,13 @@
 
 import { buildTaskLinkIndex, resolveLinkedTask, toTaskMap } from './graph.js';
 import { extractWikilinks, findWikilinks, replaceWikilinks, sanitizeWikilinkAlias } from './parser.js';
-import { cloneTaskNode, type TaskNode } from './types.js';
+import {
+  cloneTaskNode,
+  getExternalNoteLinkTarget,
+  isExternalTask,
+  normalizeExternalNotePath,
+  type TaskNode,
+} from './types.js';
 
 const CHECKBOX_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/;
 const LIST_WIKILINK_LINE_REGEX = /^\s*[-*+]\s+(?:\[[ xX]\]\s+)?\[\[/;
@@ -43,7 +49,7 @@ export function syncReferencingBodyCheckboxes(
   let allTasksMap: ReadonlyMap<string, TaskNode> | null = null;
   let linkIndex: ReturnType<typeof buildTaskLinkIndex> | null = null;
   for (const candidate of Object.values(tasks)) {
-    if (!candidate.body || candidate.links.length === 0 || !candidate.body.includes('[')) {
+    if (isExternalTask(candidate) || !candidate.body || candidate.links.length === 0 || !candidate.body.includes('[')) {
       continue;
     }
     if (!allTasksMap) {
@@ -142,6 +148,13 @@ export function syncReferencingBodyWikilinks(
     );
   };
 
+  const targetNode = preRenameTasksMap.get(targetTaskId);
+  const extTarget = targetNode ? getExternalNoteLinkTarget(targetNode) : undefined;
+  const lowerExtTarget = extTarget?.toLowerCase();
+  const isExternalTargetMatch = (raw: string): boolean =>
+    lowerExtTarget !== undefined &&
+    normalizeExternalNotePath(raw).replace(/\.md$/i, '').toLowerCase() === lowerExtTarget;
+
   let hasTitleCollision = false;
   for (const task of postRenameTasksMap.values()) {
     if (task.id !== targetTaskId && task.title.trim().toLowerCase() === lowerNewTitle) {
@@ -157,7 +170,7 @@ export function syncReferencingBodyWikilinks(
     resolveLinkedTask(safeNewAlias, postRenameTasksMap, postRenameLinkIndex)?.id === targetTaskId;
 
   for (const candidate of Object.values(tasks)) {
-    if (candidate.id === targetTaskId) {
+    if (candidate.id === targetTaskId || isExternalTask(candidate)) {
       continue;
     }
     const hasBodyWikilinks = Boolean(candidate.body && candidate.body.includes('[['));
@@ -201,6 +214,7 @@ export function syncReferencingBodyWikilinks(
           const strippedTarget = stripPathAndMdSuffix(withoutHeading);
           const isDirectIdMatch =
             withoutHeading === targetTaskId || strippedTarget === targetTaskId;
+          const isExtTarget = isExternalTargetMatch(withoutHeading);
           const resolvedBeforeRename = resolveLinkedTask(
             withoutHeading,
             preRenameTasksMap,
@@ -208,18 +222,23 @@ export function syncReferencingBodyWikilinks(
           );
           const resolvesToTarget = resolvedBeforeRename?.id === targetTaskId;
 
-          if (!isDirectIdMatch && !resolvesToTarget) {
+          if (!isDirectIdMatch && !isExtTarget && !resolvesToTarget) {
             return fullMatch;
           }
 
-          // Direct ID links (including in-place adopted notes whose `id === oldTitle`) must
-          // preserve the file target so Obsidian wikilinks never dangle; update or attach alias.
-          if (isDirectIdMatch) {
+          // Direct ID links and clickable external note path links must preserve the file/Vault
+          // target so Obsidian wikilinks never dangle; update or attach the display alias instead.
+          if (isDirectIdMatch || isExtTarget) {
             if (aliasPart !== null && matchesOldAlias(aliasPart)) {
               bodyChanged = true;
               return `[[${targetPart}|${safeNewAlias}]]`;
             }
-            if (aliasPart === null && matchesOldAlias(withoutHeading)) {
+            if (
+              aliasPart === null &&
+              (matchesOldAlias(withoutHeading) ||
+                (isExtTarget &&
+                  (matchesOldAlias(strippedTarget) || safeNewAlias !== cleanOldTitle)))
+            ) {
               bodyChanged = true;
               return `[[${targetPart}|${safeNewAlias}]]`;
             }
@@ -256,7 +275,7 @@ export function syncReferencingBodyWikilinks(
     const remappedHeadLinks = candidate.links.map((l) => {
       const trimmed = l.trim();
       const stripped = stripPathAndMdSuffix(trimmed);
-      if (trimmed === targetTaskId || stripped === targetTaskId) {
+      if (trimmed === targetTaskId || stripped === targetTaskId || isExternalTargetMatch(trimmed)) {
         return l;
       }
       if (resolveLinkedTask(trimmed, preRenameTasksMap, preRenameLinkIndex)?.id === targetTaskId) {

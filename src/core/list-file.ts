@@ -5,7 +5,7 @@ import {
   type TaskCollection,
   type TaskLinkIndex,
 } from './graph.js';
-import { getExternalNoteLinkTarget } from './types.js';
+import { getTaskLinkTarget } from './types.js';
 import { createTranslator, t, type Translator } from './i18n.js';
 import {
   extractWikilinks,
@@ -905,7 +905,8 @@ export function digestMarkdownForTasks(
           resolved = materializeOrAdoptTask(todoTitle, null, isChecked ? 'done' : 'todo').task;
         }
         recordResolvedTask(resolved);
-        addHeadLink(resolved.id, resolved.id);
+        const linkTarget = getTaskLinkTarget(resolved);
+        addHeadLink(linkTarget, resolved.id);
         const effectiveCheck = options.syncExistingCheckboxes
           ? resolved.status === 'done'
             ? 'x'
@@ -913,7 +914,7 @@ export function digestMarkdownForTasks(
           : resolved.status === 'done' || isChecked
             ? 'x'
             : ' ';
-        const upgradedLine = `${lead}${effectiveCheck}${mid}[[${resolved.id}|${sanitizeWikilinkAlias(resolved.title)}]]`;
+        const upgradedLine = `${lead}${effectiveCheck}${mid}[[${linkTarget}|${sanitizeWikilinkAlias(resolved.title)}]]`;
         if (parts[i] !== upgradedLine) {
           parts[i] = upgradedLine;
           bodyChanged = true;
@@ -1264,6 +1265,7 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
 
   const entryLines: string[] = [];
   const exportedLinkIds: string[] = [];
+  const seenExportedIds = new Set<string>();
   if (options.slots) {
     const stoneTag = translate('timeline.stoneTag');
     const doneTag = translate('timeline.doneTag');
@@ -1274,11 +1276,12 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
       if (!includeDone && slot.task.status !== 'todo') {
         continue;
       }
-      if (!exportedLinkIds.includes(slot.task.id)) {
-        exportedLinkIds.push(slot.task.id);
+      const target = getTaskLinkTarget(slot.task);
+      if (!seenExportedIds.has(slot.task.id)) {
+        seenExportedIds.add(slot.task.id);
+        exportedLinkIds.push(target);
       }
       const check = slot.task.status === 'done' ? '- [x] ' : '- [ ] ';
-      const target = getExternalNoteLinkTarget(slot.task) ?? slot.task.id;
       const wikilink = `[[${target}|${sanitizeWikilinkAlias(slot.task.title)}]]`;
       if (includeScheduleInfo) {
         const range = `${formatHHMM(slot.start, timeOptions)}–${formatHHMM(slot.end, timeOptions)}`;
@@ -1296,11 +1299,12 @@ export function exportAgendaMarkdown(options: ExportAgendaOptions): string {
       if (!task || (!includeDone && task.status !== 'todo')) {
         continue;
       }
-      if (!exportedLinkIds.includes(task.id)) {
-        exportedLinkIds.push(task.id);
+      const target = getTaskLinkTarget(task);
+      if (!seenExportedIds.has(task.id)) {
+        seenExportedIds.add(task.id);
+        exportedLinkIds.push(target);
       }
       const check = task.status === 'done' ? '- [x] ' : '- [ ] ';
-      const target = getExternalNoteLinkTarget(task) ?? task.id;
       const wikilink = `[[${target}|${sanitizeWikilinkAlias(task.title)}]]`;
       if (includeScheduleInfo) {
         const donePrefix = task.status === 'done' ? `${translate('timeline.doneTag')} ` : '';

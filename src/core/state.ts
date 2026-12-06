@@ -47,6 +47,7 @@ import {
   cloneTaskNode,
   DEFAULT_DURATION_MINUTES,
   generateTaskId,
+  getTaskLinkTarget,
   isExternalTask,
   stepDurationDown,
   stepDurationUp,
@@ -998,28 +999,15 @@ export class CoreStateMachine {
 
     if (!alreadyLinked) {
       const allTasksMap = toTaskMap(Object.values(next.tasks));
-      const updatedParent = cloneTaskNode(next.tasks[parentTaskId] ?? parent);
-      const updatedBody = insertWikilinkLineIntoBody(
-        updatedParent.body,
-        updatedParent.title,
-        childNode.id,
-        childNode.title,
+      next.tasks[parentTaskId] = this.linkChildIntoParentNode(
+        next.tasks[parentTaskId] ?? parent,
+        childNode,
         allTasksMap,
         {
           afterTaskId: options?.afterTaskId,
           beforeTaskId: options?.beforeTaskId,
         },
-        childNode.status,
       );
-      updatedParent.body = updatedBody;
-      const extractedLinks = extractWikilinks(updatedBody);
-      updatedParent.links = mergeParentBodyAndHeadLinks(
-        extractedLinks,
-        [...updatedParent.links, childNode.id],
-        allTasksMap,
-        new Set([parentTaskId]),
-      );
-      next.tasks[parentTaskId] = updatedParent;
     }
 
     this.commit(next);
@@ -1089,28 +1077,15 @@ export class CoreStateMachine {
 
     const effectiveChild = next.tasks[childTaskId] ?? child;
     const allTasksMap = toTaskMap(Object.values(next.tasks));
-    const updatedParent = cloneTaskNode(next.tasks[parentTaskId] ?? parent);
-    const updatedBody = insertWikilinkLineIntoBody(
-      updatedParent.body,
-      updatedParent.title,
-      childTaskId,
-      effectiveChild.title,
+    next.tasks[parentTaskId] = this.linkChildIntoParentNode(
+      next.tasks[parentTaskId] ?? parent,
+      effectiveChild,
       allTasksMap,
       {
         afterTaskId: options?.afterTaskId,
         beforeTaskId: options?.beforeTaskId,
       },
-      effectiveChild.status,
     );
-    updatedParent.body = updatedBody;
-    const extractedLinks = extractWikilinks(updatedBody);
-    updatedParent.links = mergeParentBodyAndHeadLinks(
-      extractedLinks,
-      [...updatedParent.links, childTaskId],
-      allTasksMap,
-      new Set([parentTaskId]),
-    );
-    next.tasks[parentTaskId] = updatedParent;
 
     return this.commit(next);
   }
@@ -2100,24 +2075,7 @@ export class CoreStateMachine {
     const next = cloneState(this.current);
     next.tasks[id] = child;
     const allTasksMap = toTaskMap(Object.values(next.tasks));
-    const updatedParent = cloneTaskNode(parent);
-    const updatedBody = insertWikilinkLineIntoBody(
-      updatedParent.body,
-      updatedParent.title,
-      id,
-      title,
-      allTasksMap,
-      options,
-    );
-    updatedParent.body = updatedBody;
-    const extractedLinks = extractWikilinks(updatedBody);
-    updatedParent.links = mergeParentBodyAndHeadLinks(
-      extractedLinks,
-      [...updatedParent.links, id],
-      allTasksMap,
-      new Set([parentTaskId]),
-    );
-    next.tasks[parentTaskId] = updatedParent;
+    next.tasks[parentTaskId] = this.linkChildIntoParentNode(parent, child, allTasksMap, options);
 
     this.commit(next);
     return child;
@@ -2229,21 +2187,14 @@ export class CoreStateMachine {
             // if moving the body task DOWN (`stepDir > 0`), place the head-only task before it too.
             const placeBefore =
               (headOnlyId === taskId && stepDir < 0) || (bodyAnchorId === taskId && stepDir > 0);
-            updatedParent.body = insertWikilinkLineIntoBody(
-              updatedParent.body,
-              updatedParent.title,
-              headOnlyTask.id,
-              headOnlyTask.title,
+            const linkedParent = this.linkChildIntoParentNode(
+              updatedParent,
+              headOnlyTask,
               allTasksMap,
               placeBefore ? { beforeTaskId: bodyAnchorId } : { afterTaskId: bodyAnchorId },
-              headOnlyTask.status,
             );
-            updatedParent.links = mergeParentBodyAndHeadLinks(
-              extractWikilinks(updatedParent.body),
-              updatedParent.links,
-              allTasksMap,
-              new Set([parentTaskId]),
-            );
+            updatedParent.body = linkedParent.body;
+            updatedParent.links = linkedParent.links;
             changed = true;
           } else {
             break;
@@ -2295,6 +2246,37 @@ export class CoreStateMachine {
       slots,
       exportedAt: currentTime,
     });
+  }
+
+  /**
+   * Returns a cloned parent task with `child` linked into its body & frontmatter `links`
+   * using the canonical wikilink target (`externalPath` when safe, otherwise `child.id`).
+   */
+  private linkChildIntoParentNode(
+    parent: TaskNode,
+    child: TaskNode,
+    allTasksMap: ReadonlyMap<string, TaskNode>,
+    placement: { readonly afterTaskId?: string | null; readonly beforeTaskId?: string | null },
+  ): TaskNode {
+    const updatedParent = cloneTaskNode(parent);
+    const linkTarget = getTaskLinkTarget(child);
+    const updatedBody = insertWikilinkLineIntoBody(
+      updatedParent.body,
+      updatedParent.title,
+      linkTarget,
+      child.title,
+      allTasksMap,
+      placement,
+      child.status,
+    );
+    updatedParent.body = updatedBody;
+    updatedParent.links = mergeParentBodyAndHeadLinks(
+      extractWikilinks(updatedBody),
+      [...updatedParent.links, linkTarget],
+      allTasksMap,
+      new Set([parent.id]),
+    );
+    return updatedParent;
   }
 
   /**
@@ -2438,7 +2420,7 @@ export class CoreStateMachine {
     }
 
     const next = cloneState(this.current);
-    const updatedTarget = cloneTaskNode(targetParent);
+    let updatedTarget = cloneTaskNode(targetParent);
     const existingTargetChildren = new Set(
       getDirectLinkedTaskIds(targetParent, allCurrentTasks, { includeDone: true }),
     );
@@ -2449,21 +2431,7 @@ export class CoreStateMachine {
       if (!child || existingTargetChildren.has(childId)) {
         continue;
       }
-      updatedTarget.body = insertWikilinkLineIntoBody(
-        updatedTarget.body,
-        updatedTarget.title,
-        child.id,
-        child.title,
-        allTasksMap,
-        {},
-        child.status,
-      );
-      updatedTarget.links = mergeParentBodyAndHeadLinks(
-        extractWikilinks(updatedTarget.body),
-        [...updatedTarget.links, child.id],
-        allTasksMap,
-        new Set([targetParentId]),
-      );
+      updatedTarget = this.linkChildIntoParentNode(updatedTarget, child, allTasksMap, {});
       existingTargetChildren.add(childId);
       targetChanged = true;
     }
@@ -2557,7 +2525,7 @@ export class CoreStateMachine {
         : 0;
 
     const next = cloneState(this.current);
-    const newParent: TaskNode = {
+    let newParent: TaskNode = {
       id: parentId,
       title,
       status: 'todo',
@@ -2571,21 +2539,7 @@ export class CoreStateMachine {
     const allTasksMap = toTaskMap(Object.values(next.tasks));
     for (const childId of ordered) {
       const child = next.tasks[childId]!;
-      newParent.body = insertWikilinkLineIntoBody(
-        newParent.body,
-        newParent.title,
-        child.id,
-        child.title,
-        allTasksMap,
-        {},
-        child.status,
-      );
-      newParent.links = mergeParentBodyAndHeadLinks(
-        extractWikilinks(newParent.body),
-        [...newParent.links, child.id],
-        allTasksMap,
-        new Set([parentId]),
-      );
+      newParent = this.linkChildIntoParentNode(newParent, child, allTasksMap, {});
     }
     next.tasks[parentId] = newParent;
 
@@ -2593,23 +2547,10 @@ export class CoreStateMachine {
     if (sourceParentId) {
       const sourceParent = next.tasks[sourceParentId];
       if (sourceParent) {
-        const updatedSource = cloneTaskNode(sourceParent);
         const firstChildId = ordered[0]!;
-        updatedSource.body = insertWikilinkLineIntoBody(
-          updatedSource.body,
-          updatedSource.title,
-          newParent.id,
-          newParent.title,
-          allTasksMap,
-          { beforeTaskId: firstChildId },
-          newParent.status,
-        );
-        updatedSource.links = mergeParentBodyAndHeadLinks(
-          extractWikilinks(updatedSource.body),
-          [...updatedSource.links, newParent.id],
-          allTasksMap,
-          new Set([sourceParentId]),
-        );
+        const updatedSource = this.linkChildIntoParentNode(sourceParent, newParent, allTasksMap, {
+          beforeTaskId: firstChildId,
+        });
         next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
           updatedSource,
           removeSet,
@@ -2700,8 +2641,7 @@ export class CoreStateMachine {
     );
 
     if (destination.target === 'parent') {
-      const targetParent = next.tasks[destination.targetParentId]!;
-      const updatedTarget = cloneTaskNode(targetParent);
+      let updatedTarget = cloneTaskNode(next.tasks[destination.targetParentId]!);
       const nextMap = toTaskMap(Object.values(next.tasks));
       const existingTargetDirect = new Set(
         getDirectLinkedTaskIds(updatedTarget, Object.values(next.tasks), { includeDone: true }),
@@ -2713,20 +2653,11 @@ export class CoreStateMachine {
           continue;
         }
         if (!existingTargetDirect.has(childId)) {
-          updatedTarget.body = insertWikilinkLineIntoBody(
-            updatedTarget.body,
-            updatedTarget.title,
-            child.id,
-            child.title,
+          updatedTarget = this.linkChildIntoParentNode(
+            updatedTarget,
+            child,
             nextMap,
             afterId ? { afterTaskId: afterId } : {},
-            child.status,
-          );
-          updatedTarget.links = mergeParentBodyAndHeadLinks(
-            extractWikilinks(updatedTarget.body),
-            [...updatedTarget.links, child.id],
-            nextMap,
-            new Set([destination.targetParentId]),
           );
           existingTargetDirect.add(childId);
         }

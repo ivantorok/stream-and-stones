@@ -4,9 +4,11 @@ import {
   buildExternalTaskId,
   buildVaultPathIndex,
   CoreStateMachine,
+  digestMarkdownForTasks,
   exportAgendaMarkdown,
   fastSearchVaultIndex,
   getExternalNoteLinkTarget,
+  getTaskLinkTarget,
   isAgendaExportMarkdown,
   isExternalTask,
   isPathInQuickAddScope,
@@ -224,7 +226,8 @@ describe('External Vault notes & Quick-Add scope (Card 117)', () => {
 
     expect(isExternalTask(extChild)).toBe(true);
     expect(extChild.externalPath).toBe('Docs/Runbook.md');
-    expect(engine.state.tasks[parent.id]?.links).toContain(extChild.id);
+    expect(engine.state.tasks[parent.id]?.links).toContain('Docs/Runbook');
+    expect(engine.state.tasks[parent.id]?.body).toContain('[[Docs/Runbook|Runbook]]');
     expect(engine.state.laterOrder).toEqual([]);
     expect(engine.state.triageQueue).toEqual([]);
     expect(engine.state.nowOrder).toEqual([parent.id]);
@@ -233,7 +236,7 @@ describe('External Vault notes & Quick-Add scope (Card 117)', () => {
 
     // Single Undo atomically removes both the subtask link and the newly registered external node
     await engine.undo();
-    expect(engine.state.tasks[parent.id]?.links).not.toContain(extChild.id);
+    expect(engine.state.tasks[parent.id]?.links).not.toContain('Docs/Runbook');
     expect(engine.state.tasks[extChild.id]).toBeUndefined();
     expect(engine.state.laterOrder).toEqual([]);
   });
@@ -407,5 +410,116 @@ describe('External Vault notes & Quick-Add scope (Card 117)', () => {
     expect(engine.state.tasks[ext.id]?.externalPath).toBe('Projects/Q4 Plan.md');
     expect(repo.savedTasks).toHaveLength(0);
     expect(repo.deletedTaskIds).toHaveLength(0);
+  });
+
+  it('writes clickable external wikilinks into parent notes across Sub-Agenda mutations, preserves paths on rename & checkbox sync, and falls back on # paths (164)', async () => {
+    const repo = createSpyMemoryRepository();
+    const { engine } = await PersistentEngine.open(repo);
+    const now = new Date('2026-12-06T09:00:00.000Z');
+
+    const parent = await engine.captureThought('Release Parent', now);
+    const sibling = await engine.captureThought('Sibling Step', now);
+    await engine.finishDump();
+    await engine.acceptAllTriage();
+
+    // 1. Paths with '#' fall back safely to ext-* (since '#' is wikilink heading delimiter)
+    const hashExt = await engine.addExternalNote('Projects/Issue #42.md', {
+      placement: { target: 'now-after' },
+    });
+    expect(getExternalNoteLinkTarget(hashExt)).toBeUndefined();
+    expect(getTaskLinkTarget(hashExt)).toBe(hashExt.id);
+
+    // 2. addExternalSubtaskToParent writes clickable Vault-relative wikilink + links entry
+    const extSub = await engine.addExternalSubtaskToParent(parent.id, 'Projects/Q4 Plan.md', {
+      title: 'Q4 Plan',
+      duration: 25,
+    });
+    expect(getTaskLinkTarget(extSub)).toBe('Projects/Q4 Plan');
+    expect(engine.state.tasks[parent.id]?.body).toContain('- [[Projects/Q4 Plan|Q4 Plan]]');
+    expect(engine.state.tasks[parent.id]?.body).not.toContain(`[[${extSub.id}|`);
+    expect(engine.state.tasks[parent.id]?.links).toEqual(['Projects/Q4 Plan']);
+
+    // 3. groupTasksIntoParent / groupTasksIntoNewParent / elevateTasksFromSubAgenda / reorderSubtaskInParent preserve clickable external targets
+    const groupedRes = await engine.groupTasksIntoNewParent([sibling.id, hashExt.id], 'Wrapper', {
+      timestamp: now,
+    });
+    expect(engine.state.tasks[groupedRes.parentTaskId]?.body).toContain(
+      `[[${hashExt.id}|Issue #42]]`,
+    );
+
+    const extAgendaNote = await engine.addExternalNote('Notes/Meeting.md', {
+      title: 'Meeting',
+      placement: { target: 'now-after' },
+    });
+    await engine.groupTasksIntoParent([extAgendaNote.id], groupedRes.parentTaskId);
+    expect(engine.state.tasks[groupedRes.parentTaskId]?.body).toContain(
+      '[[Notes/Meeting|Meeting]]',
+    );
+    expect(engine.state.tasks[groupedRes.parentTaskId]?.body).not.toContain(
+      `[[${extAgendaNote.id}|`,
+    );
+
+    // Elevate Meeting into Release Parent (destination target: 'parent')
+    await engine.elevateTasksFromSubAgenda([extAgendaNote.id], groupedRes.parentTaskId, {
+      target: 'parent',
+      targetParentId: parent.id,
+      afterTaskId: extSub.id,
+    });
+    expect(engine.state.tasks[parent.id]?.body).toContain('[[Notes/Meeting|Meeting]]');
+    expect(engine.state.tasks[parent.id]?.links).toContain('Notes/Meeting');
+
+    // 4. Local rename of external note preserves Vault path & updates only alias (both aliased & bare path links)
+    await engine.updateTaskBody(
+      parent.id,
+      [
+        `# Release Parent`,
+        '',
+        `- [ ] [[Projects/Q4 Plan|Q4 Plan]]`,
+        `- [ ] [[Notes/Meeting]]`,
+      ].join('\n') + '\n',
+    );
+    await engine.updateTaskTitle(extSub.id, 'Sprint Focus');
+    await engine.updateTaskTitle(extAgendaNote.id, 'Sync Notes');
+    expect(engine.state.tasks[parent.id]?.body).toContain(
+      '- [ ] [[Projects/Q4 Plan|Sprint Focus]]',
+    );
+    expect(engine.state.tasks[parent.id]?.body).toContain(
+      '- [ ] [[Notes/Meeting|Sync Notes]]',
+    );
+    expect(engine.state.tasks[parent.id]?.links).toEqual(['Projects/Q4 Plan', 'Notes/Meeting']);
+
+    // 5. Status toggle syncs checkbox on clickable external wikilink without mutating external file
+    await engine.setStatus(extSub.id, 'done', undefined, now);
+    expect(engine.state.tasks[parent.id]?.body).toContain(
+      '- [x] [[Projects/Q4 Plan|Sprint Focus]]',
+    );
+
+    // 6. Export frontmatter `links:` aligns with clickable external target (and #-fallback ext-*) and round-trips cleanly
+    const exported = engine.exportAgendaMarkdown(now);
+    expect(exported).toContain(`links: ["${parent.id}", "${groupedRes.parentTaskId}"]`);
+    const wrapperExport = engine.machine.exportSubAgendaMarkdown(groupedRes.parentTaskId, now);
+    expect(wrapperExport).toContain(`links: ["${sibling.id}", "${hashExt.id}"]`);
+    const subExport = engine.machine.exportSubAgendaMarkdown(parent.id, now);
+    expect(subExport).toContain('links: ["Projects/Q4 Plan", "Notes/Meeting"]');
+
+    // 7. Plain-checkbox digestion resolves external note by title to clickable Vault path
+    const digested = digestMarkdownForTasks('- [ ] Sprint Focus\n', {
+      tasks: Object.values(engine.state.tasks),
+      allocateId: () => 'unused',
+    });
+    expect(digested.updatedBody).toContain('[[Projects/Q4 Plan|Sprint Focus]]');
+    expect(digested.headLinks).toEqual(['Projects/Q4 Plan']);
+
+    // 8. Reopening PersistentEngine restores external tasks linked only via clickable Vault paths
+    const reopened = await PersistentEngine.open(repo);
+    expect(reopened.engine.state.tasks[extSub.id]?.externalPath).toBe('Projects/Q4 Plan.md');
+    expect(reopened.engine.state.tasks[extSub.id]?.title).toBe('Sprint Focus');
+    expect(reopened.engine.state.tasks[extSub.id]?.status).toBe('done');
+    expect(
+      reopened.engine.getSubAgendaTimeline(parent.id, now).map((s) =>
+        s.kind === 'task' ? s.task.id : null,
+      ),
+    ).toEqual([extSub.id, extAgendaNote.id]);
+    expect(repo.savedTasks.some((t) => isExternalTask(t))).toBe(false);
   });
 });

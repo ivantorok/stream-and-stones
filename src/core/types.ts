@@ -54,10 +54,20 @@ export function getExternalNoteLinkTarget(
     return undefined;
   }
   const clean = normalizeExternalNotePath(task.externalPath).replace(/\.md$/i, '');
-  if (!clean || /[|\[\]\r\n]/.test(clean)) {
+  if (!clean || /[|\[\]#\r\n]/.test(clean)) {
     return undefined;
   }
   return clean;
+}
+
+/**
+ * Returns the canonical wikilink target for referencing `task` inside parent notes and exports:
+ * Vault-relative external note path when safe, falling back to `task.id`.
+ */
+export function getTaskLinkTarget(
+  task: Pick<TaskNode, 'id' | 'externalPath' | 'readOnly'>,
+): string {
+  return getExternalNoteLinkTarget(task) ?? task.id;
 }
 
 /**

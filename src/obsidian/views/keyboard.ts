@@ -2,6 +2,7 @@ import {
   canReorderLiquidTask,
   canReorderSubAgendaLiquidTask,
   formatActionKeyLabel,
+  isExternalTask,
   matchesControlAction,
   stepDurationDown,
   stepDurationUp,
@@ -595,6 +596,29 @@ function handleTriageKeyDown(
   }
 }
 
+function runArrangeGroupIntoTarget(
+  host: RendererHost,
+  childTaskIds: readonly string[],
+  targetTaskId: string,
+): void {
+  const prevSelectedKey = host.selectedSlotKey;
+  host.selectedSlotKey = `task:${targetTaskId}`;
+  host.pendingFocusTarget = 'root';
+  host.runAsync(async () => {
+    const res = await host.viewModel.groupTasksIntoParent(childTaskIds, targetTaskId);
+    if ((!res || res.groupedTaskIds.length === 0) && !host.disposed) {
+      host.selectedSlotKey = prevSelectedKey;
+      const fresh = host.viewModel.getSnapshot();
+      const prevIdx = prevSelectedKey
+        ? fresh.timeline.findIndex((s) => slotKey(s) === prevSelectedKey)
+        : -1;
+      if (prevIdx !== -1) {
+        host.selectSlotAt(prevIdx, fresh);
+      }
+    }
+  });
+}
+
 function handleAgendaKeyDown(
   host: RendererHost,
   ev: DomKeyboardEvent,
@@ -702,34 +726,42 @@ function handleAgendaKeyDown(
         );
         return;
       }
-      host.selectedSlotKey = `task:${selected.task.id}`;
-      host.pendingFocusTarget = 'root';
-      host.runAsync(() =>
-        host.viewModel.groupTasksIntoParent(snapshot.selectedTaskIds, selected.task.id),
-      );
+      if (isExternalTask(selected.task)) {
+        host.viewModel.setTransientStatus(
+          `Read-only external note "${selected.task.title}" cannot be used as a Sub-Agenda group — move to an editable task or press ${groupKey}.`,
+          'error',
+        );
+        return;
+      }
+      runArrangeGroupIntoTarget(host, snapshot.selectedTaskIds, selected.task.id);
       return;
     }
 
     if (isRight && snapshot.selectedTaskIds.length === 0 && selected?.kind === 'task') {
       ev.preventDefault();
-      let prevTaskId: string | null = null;
+      const groupKey = formatActionKeyLabel(host.keybindings, 'task.group', 1);
+      let prevTask: ObsidianViewSnapshot['timeline'][number] | null = null;
       for (let i = host.selectedIndex - 1; i >= 0; i--) {
         const candidate = timeline[i];
         if (candidate?.kind === 'task') {
-          prevTaskId = candidate.task.id;
+          prevTask = candidate;
           break;
         }
       }
-      if (!prevTaskId) {
-        const groupKey = formatActionKeyLabel(host.keybindings, 'task.group', 1);
+      if (prevTask?.kind !== 'task') {
         host.viewModel.setTransientStatus(
           `No task above to nest into (press ${groupKey} to choose or create a group).`,
         );
         return;
       }
-      host.selectedSlotKey = `task:${prevTaskId}`;
-      host.pendingFocusTarget = 'root';
-      host.runAsync(() => host.viewModel.groupTasksIntoParent([selected.task.id], prevTaskId!));
+      if (isExternalTask(prevTask.task)) {
+        host.viewModel.setTransientStatus(
+          `Read-only external note "${prevTask.task.title}" cannot be used as a Sub-Agenda group (press ${groupKey} to choose or create a group).`,
+          'error',
+        );
+        return;
+      }
+      runArrangeGroupIntoTarget(host, [selected.task.id], prevTask.task.id);
       return;
     }
 

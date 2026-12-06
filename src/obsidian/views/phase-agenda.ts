@@ -1722,6 +1722,7 @@ export function renderTaskCard(
       if (!cancelled && finalDropTarget !== null) {
         if (finalDropTarget.kind === 'group') {
           const dragBatch = getDraggedBatchIds();
+          const prevSelectedKey = host.selectedSlotKey;
           host.selectedSlotKey = `task:${finalDropTarget.targetTaskId}`;
           host.pendingFocusTarget = 'root';
           host.runAsync(async () => {
@@ -1729,8 +1730,11 @@ export function renderTaskCard(
               dragBatch,
               finalDropTarget.targetTaskId,
             );
-            if ((!res || res.groupedTaskIds.length === 0) && pending && !host.disposed) {
-              host.renderSnapshot(pending);
+            if ((!res || res.groupedTaskIds.length === 0) && !host.disposed) {
+              host.selectedSlotKey = prevSelectedKey;
+              if (pending) {
+                host.renderSnapshot(pending);
+              }
             }
           });
         } else if (finalDropTarget.kind === 'elevate') {

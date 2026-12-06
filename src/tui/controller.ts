@@ -1626,7 +1626,7 @@ export class TuiController {
 
     if (mode.kind === 'triage-finish') {
       const altPhase = getAltPhaseShortcut(key);
-      if (altPhase) {
+      if (altPhase && !this.hasCustomActionBindingForKey(key)) {
         this.ui.inputMode = { kind: 'none' };
         await this.switchToPhase(altPhase);
         return 'continue';
@@ -1668,7 +1668,7 @@ export class TuiController {
     }
 
     const altPhase = getAltPhaseShortcut(key);
-    if (altPhase) {
+    if (altPhase && !this.hasCustomActionBindingForKey(key)) {
       this.ui.inputMode = { kind: 'none' };
       await this.switchToPhase(altPhase);
       return 'continue';
@@ -2695,6 +2695,13 @@ export class TuiController {
           );
           return 'continue';
         }
+        if (isExternalTask(selected.task)) {
+          this.setStatus(
+            `Read-only external note "${selected.task.title}" cannot be used as a Sub-Agenda group — move to an editable task or press ${groupKey}.`,
+            'error',
+          );
+          return 'continue';
+        }
         try {
           const sourceParentId = this.getActiveSubAgendaParentId();
           const result = await this.engine.groupTasksIntoParent(
@@ -2702,11 +2709,15 @@ export class TuiController {
             selected.task.id,
             { sourceParentId },
           );
-          this.ui.selectedTaskIds = [];
-          this.followTaskInTimeline(result.parentTaskId);
-          this.setStatus(
-            `Grouped ${result.groupedTaskIds.length} task(s) into "${selected.task.title}".`,
-          );
+          if (result.groupedTaskIds.length > 0) {
+            this.ui.selectedTaskIds = [];
+            this.followTaskInTimeline(result.parentTaskId);
+            this.setStatus(
+              `Grouped ${result.groupedTaskIds.length} task(s) into "${selected.task.title}".`,
+            );
+          } else {
+            this.setStatus(`No tasks grouped into "${selected.task.title}".`);
+          }
         } catch (err) {
           this.setStatus(err instanceof Error ? err.message : String(err), 'error');
         }
@@ -2714,6 +2725,7 @@ export class TuiController {
       }
 
       if (isRight && this.ui.selectedTaskIds.length === 0 && selected?.kind === 'task') {
+        const groupKey = formatActionKeyLabel(this.keybindings, 'task.group', 1);
         let prevTaskSlot: TaskSlot | null = null;
         for (let i = this.ui.selectedIndex - 1; i >= 0; i--) {
           const candidate = slots[i];
@@ -2723,7 +2735,16 @@ export class TuiController {
           }
         }
         if (!prevTaskSlot) {
-          this.setStatus('No task above to nest into (press p to choose or create a group).');
+          this.setStatus(
+            `No task above to nest into (press ${groupKey} to choose or create a group).`,
+          );
+          return 'continue';
+        }
+        if (isExternalTask(prevTaskSlot.task)) {
+          this.setStatus(
+            `Read-only external note "${prevTaskSlot.task.title}" cannot be used as a Sub-Agenda group (press ${groupKey} to choose or create a group).`,
+            'error',
+          );
           return 'continue';
         }
         try {

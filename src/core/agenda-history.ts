@@ -4,7 +4,7 @@ import { getDirectLinkedTaskIds } from './list-file.js';
 import { sanitizeWikilinkAlias as sanitizeCoreWikilinkAlias } from './parser.js';
 import type { EngineState } from './state.js';
 import { formatHHMM, formatLocalIsoDate, type TimeFormatOptions } from './time.js';
-import type { TaskNode } from './types.js';
+import { getExternalNoteLinkTarget, type TaskNode } from './types.js';
 
 export const AGENDA_HISTORY_FILENAME = 'agenda-history.md';
 export const AGENDA_HISTORY_FRONTMATTER_KEY = 'stream-and-stones-history';
@@ -62,18 +62,6 @@ function getOwnTask(
   id: string,
 ): TaskNode | undefined {
   return Object.prototype.hasOwnProperty.call(tasks, id) ? tasks[id] : undefined;
-}
-
-function getHistoryLinkTarget(task: { readonly externalPath?: string }): string | undefined {
-  if (!task.externalPath) {
-    return undefined;
-  }
-  const clean = task.externalPath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!clean) {
-    return undefined;
-  }
-  const stripped = clean.toLowerCase().endsWith('.md') ? clean.slice(0, -3) : clean;
-  return stripped.trim() || undefined;
 }
 
 function sanitizeHistoryWikilinkPart(raw: string): string {
@@ -201,7 +189,7 @@ export function deriveAgendaHistoryEvents(
           : nextSub.parentsByChild.has(id)
             ? 'sub-agenda'
             : 'dump';
-    const linkTarget = getHistoryLinkTarget(task);
+    const linkTarget = getExternalNoteLinkTarget(task);
     events.push({
       timestamp,
       action: 'added',
@@ -226,7 +214,7 @@ export function deriveAgendaHistoryEvents(
           : prevSub.parentsByChild.has(id)
             ? 'from sub-agenda'
             : undefined;
-    const linkTarget = getHistoryLinkTarget(prevTask);
+    const linkTarget = getExternalNoteLinkTarget(prevTask);
     events.push({
       timestamp,
       action: 'removed',
@@ -244,7 +232,7 @@ export function deriveAgendaHistoryEvents(
       continue;
     }
 
-    const linkTarget = getHistoryLinkTarget(nextTask);
+    const linkTarget = getExternalNoteLinkTarget(nextTask);
     const targetField = linkTarget ? { linkTarget } : {};
 
     if (prevTask.status !== nextTask.status) {
@@ -419,7 +407,7 @@ export function deriveAgendaHistoryEvents(
   if (moved) {
     const task = getOwnTask(next.tasks, moved.id);
     if (task) {
-      const linkTarget = getHistoryLinkTarget(task);
+      const linkTarget = getExternalNoteLinkTarget(task);
       events.push({
         timestamp,
         action: 'moved',
@@ -439,7 +427,7 @@ export function deriveAgendaHistoryEvents(
       if (subMoved) {
         const task = getOwnTask(next.tasks, subMoved.id);
         if (task) {
-          const linkTarget = getHistoryLinkTarget(task);
+          const linkTarget = getExternalNoteLinkTarget(task);
           events.push({
             timestamp,
             action: 'moved',

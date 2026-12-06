@@ -4036,7 +4036,8 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     const extSub = await controller.viewModel.addExternalNote('Notes/SubDoc.md', {
       target: 'now-after',
     });
-    expect(controller.engine.state.tasks[parent!.id]?.links).toContain(extSub.id);
+    expect(controller.engine.state.tasks[parent!.id]?.links).toContain('Notes/SubDoc');
+    expect(controller.engine.state.tasks[parent!.id]?.body).toContain('[[Notes/SubDoc|SubDoc]]');
     expect(controller.engine.state.laterOrder).toEqual([]);
 
     // Adding an external note with target 'later-after' while inside Sub-Agenda goes to Later (NOT Sub-Agenda!)
@@ -4483,6 +4484,93 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(controller.viewModel.getSnapshot().statusMessage).toBe(
       'Cannot group into a marked task — move to another task or press b.',
     );
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
+
+  it('preserves selectedSlotKey when Arrange Enter/ArrowRight fails on external notes or cycles, and writes clickable external wikilinks on grouping (164)', async () => {
+    const vault = new InMemoryVault();
+    await vault.createFolder('Projects');
+    await vault.create('Projects/Readonly Spec.md', '# Readonly Spec\n');
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const simClock = new Date('2026-12-06T09:00:00.000Z');
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () =>
+        sanitizeObsidianSettings({
+          tasksFolder: 'Tasks',
+          quickAddScope: 'vault',
+          keybindings: { 'task.group': ['g'] },
+        }),
+      saveSettings: async () => {},
+      nowFn: () => simClock,
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const tEditable = (await controller.viewModel.submitDumpLine('Editable Parent'))!;
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    const ext = await controller.viewModel.addExternalNote('Projects/Readonly Spec.md', {
+      target: 'now-after',
+      beforeTaskId: tEditable.id,
+    });
+    await flushMicrotasks();
+
+    const press = async (key: string): Promise<void> => {
+      container.dispatch('keydown', { key, target: container });
+      await flushMicrotasks();
+    };
+
+    // Order is [ext, tEditable]
+    await press('ArrowDown');
+    expect(mounted.selectedSlotKey).toBe(`task:${tEditable.id}`);
+    await press('M');
+
+    // 1. Single-task ArrowRight directly below external note errors without jumping selectedSlotKey onto ext
+    await press('ArrowRight');
+    expect(controller.viewModel.getSnapshot().statusTone).toBe('error');
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain(
+      'Read-only external note "Readonly Spec"',
+    );
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain('press g');
+    expect(mounted.selectedSlotKey).toBe(`task:${tEditable.id}`);
+
+    // 2. Move up onto ext (index 0), mark ext (`v` advances to tEditable), press Enter -> groups ext into tEditable with clickable [[Projects/Readonly Spec|...]]
+    await press('M');
+    await press('ArrowUp');
+    expect(mounted.selectedSlotKey).toBe(`task:${ext.id}`);
+    await press('M');
+    await press('v');
+    expect(controller.viewModel.getSnapshot().selectedTaskIds).toEqual([ext.id]);
+    expect(mounted.selectedSlotKey).toBe(`task:${tEditable.id}`);
+    await press('Enter');
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().selectedTaskIds).toEqual([]);
+    const parentMd = vault.files.get(controller.repository.getTaskPath(tEditable.id)) ?? '';
+    expect(parentMd).toContain('[[Projects/Readonly Spec|Readonly Spec]]');
+    expect(parentMd).not.toContain(`[[${ext.id}|`);
+    expect(vault.files.get('Projects/Readonly Spec.md')).toBe('# Readonly Spec\n');
+
+    // 3. Re-add ext to root (now [tEditable, ext]), mark tEditable, move onto ext -> Enter rejects external target cleanly & preserves selectedSlotKey
+    await controller.viewModel.addExternalNote('Projects/Readonly Spec.md', {
+      target: 'now-after',
+    });
+    await flushMicrotasks();
+    expect(mounted.selectedSlotKey).toBe(`task:${tEditable.id}`);
+    await press('v');
+    expect(mounted.selectedSlotKey).toBe(`task:${ext.id}`);
+    await press('Enter');
+    expect(controller.viewModel.getSnapshot().statusTone).toBe('error');
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain(
+      'Read-only external note "Readonly Spec"',
+    );
+    expect(mounted.selectedSlotKey).toBe(`task:${ext.id}`);
+    expect(controller.viewModel.getSnapshot().selectedTaskIds).toEqual([tEditable.id]);
 
     controller.unmountView(mounted);
     controller.unload();
