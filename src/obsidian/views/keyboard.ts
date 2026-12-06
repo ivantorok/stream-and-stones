@@ -32,6 +32,10 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
     return;
   }
 
+  if (!ev || typeof ev.key !== 'string') {
+    return;
+  }
+
   // Do not hijack typing inside inputs/textareas; inline handlers manage Enter/Escape/Tab/Ctrl+u.
   if (isEditableTarget(ev.target)) {
     return;
@@ -41,7 +45,8 @@ export function handleRendererKeyDown(host: RendererHost, ev: DomKeyboardEvent):
   const mod = Boolean(ev.ctrlKey || ev.metaKey);
 
   // Do not intercept unmodified Enter/Space on focused interactive buttons/links so native activation works
-  const targetTag = ev.target?.tagName?.toUpperCase();
+  const targetTag =
+    typeof ev.target?.tagName === 'string' ? ev.target.tagName.toUpperCase() : undefined;
   if (
     (targetTag === 'BUTTON' || targetTag === 'A') &&
     !mod &&
@@ -746,6 +751,8 @@ function handleAgendaKeyDown(
         host.selectedIndex++;
         const nextSlot = timeline[host.selectedIndex];
         host.selectedSlotKey = nextSlot ? slotKey(nextSlot) : null;
+      } else {
+        host.selectedSlotKey = slotKey(selected);
       }
       host.pendingFocusTarget = 'root';
       host.viewModel.toggleTaskSelection(selected.task.id);

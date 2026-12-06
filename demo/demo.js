@@ -9780,7 +9780,9 @@ ${block}`;
       lastRenderedPendingTriagePrompt: null,
       lastRenderedStatusMessage: null,
       lastRenderedStatusTone: "info",
-      lastRenderedLocale: void 0
+      lastRenderedLocale: void 0,
+      lastRenderedTimeZone: void 0,
+      cleanupCallbacks: []
     };
   }
   function clearElement(el) {
@@ -9792,10 +9794,10 @@ ${block}`;
     if (!target) {
       return;
     }
-    if (container && typeof container.getBoundingClientRect === "function" && typeof target.getBoundingClientRect === "function" && typeof container.scrollTop === "number" && typeof container.clientHeight === "number" && container.clientHeight > 0) {
+    if (container && typeof container.getBoundingClientRect === "function" && typeof target.getBoundingClientRect === "function" && typeof container.scrollTop === "number" && Number.isFinite(container.scrollTop) && typeof container.clientHeight === "number" && Number.isFinite(container.clientHeight) && container.clientHeight > 0) {
       const containerRect = container.getBoundingClientRect();
       const targetRect = target.getBoundingClientRect();
-      if (containerRect.height > 0 && targetRect.height > 0) {
+      if (containerRect && targetRect && Number.isFinite(containerRect.top) && Number.isFinite(containerRect.bottom) && Number.isFinite(containerRect.height) && Number.isFinite(targetRect.top) && Number.isFinite(targetRect.bottom) && Number.isFinite(targetRect.height) && containerRect.height > 0 && targetRect.height > 0) {
         if (targetRect.top < containerRect.top) {
           container.scrollTop = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top));
         } else if (targetRect.bottom > containerRect.bottom) {
@@ -9814,7 +9816,7 @@ ${block}`;
     return slot.kind === "task" ? `task:${slot.task.id}` : `ghost:${ghostKey(slot.ghost)}`;
   }
   function isEditableTarget(target) {
-    if (!target) {
+    if (!target || typeof target.tagName !== "string") {
       return false;
     }
     const tag = target.tagName.toUpperCase();
@@ -9828,13 +9830,13 @@ ${block}`;
     return Boolean(doc?.body?.classList?.contains?.("is-mobile"));
   }
   function isClientXAtScreenEdge(clientX, edgeGuardPx) {
-    if (edgeGuardPx <= 0) {
+    if (!Number.isFinite(clientX) || !Number.isFinite(edgeGuardPx) || edgeGuardPx <= 0) {
       return false;
     }
     if (clientX <= edgeGuardPx) {
       return true;
     }
-    const viewportWidth = typeof globalThis.innerWidth === "number" && globalThis.innerWidth > 0 ? globalThis.innerWidth : null;
+    const viewportWidth = typeof globalThis.innerWidth === "number" && Number.isFinite(globalThis.innerWidth) && globalThis.innerWidth > 0 ? globalThis.innerWidth : null;
     if (viewportWidth !== null && clientX >= viewportWidth - edgeGuardPx) {
       return true;
     }
@@ -9847,7 +9849,8 @@ ${block}`;
     return isClientXAtScreenEdge(ev.clientX, edgeGuardPx);
   }
   function handleInlineInputEditShortcuts(ev, input, setDraft) {
-    const lower = ev.key.toLowerCase();
+    const rawKey = typeof ev.key === "string" ? ev.key : "";
+    const lower = rawKey.toLowerCase();
     const isCtrlEdit = Boolean(
       ev.ctrlKey && !ev.metaKey && !ev.altKey && (lower === "u" || lower === "w" || lower === "k")
     );
@@ -9857,10 +9860,10 @@ ${block}`;
     if (!isCtrlEdit && !isAltForwardDelete) {
       return false;
     }
-    ev.preventDefault();
-    ev.stopPropagation();
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
     const text = input.value ?? "";
-    const cursor = typeof input.selectionStart === "number" ? input.selectionStart : text.length;
+    const cursor = typeof input.selectionStart === "number" && Number.isFinite(input.selectionStart) ? Math.max(0, Math.min(text.length, Math.trunc(input.selectionStart))) : text.length;
     const next = isAltForwardDelete ? deleteWordAfterCursor(text, cursor) : lower === "u" ? deleteToLineStart(text, cursor) : lower === "k" ? deleteToLineEnd(text, cursor) : deleteWordBeforeCursor(text, cursor);
     setDraft(next.text);
     input.value = next.text;
@@ -9873,8 +9876,9 @@ ${block}`;
     return true;
   }
   function normalizeDomKeyEvent(ev) {
+    const rawKey = typeof ev.key === "string" ? ev.key : "";
     return {
-      key: ev.key === " " ? "Space" : ev.key,
+      key: rawKey === " " ? "Space" : rawKey,
       ctrl: Boolean(ev.ctrlKey),
       alt: Boolean(ev.altKey),
       meta: Boolean(ev.metaKey),
@@ -9885,7 +9889,7 @@ ${block}`;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) {
       return false;
     }
-    return ev.key.length === 1;
+    return typeof ev.key === "string" && ev.key.length === 1;
   }
   function getAltPhaseShortcut(ev) {
     if (!ev.altKey || ev.ctrlKey || ev.metaKey) {
@@ -9994,12 +9998,15 @@ ${block}`;
     if (host.disposed) {
       return;
     }
+    if (!ev || typeof ev.key !== "string") {
+      return;
+    }
     if (isEditableTarget(ev.target)) {
       return;
     }
     const key = ev.key;
     const mod = Boolean(ev.ctrlKey || ev.metaKey);
-    const targetTag = ev.target?.tagName?.toUpperCase();
+    const targetTag = typeof ev.target?.tagName === "string" ? ev.target.tagName.toUpperCase() : void 0;
     if ((targetTag === "BUTTON" || targetTag === "A") && !mod && !ev.altKey && (key === "Enter" || key === " ")) {
       return;
     }
@@ -10569,6 +10576,8 @@ ${block}`;
           host.selectedIndex++;
           const nextSlot = timeline[host.selectedIndex];
           host.selectedSlotKey = nextSlot ? slotKey(nextSlot) : null;
+        } else {
+          host.selectedSlotKey = slotKey(selected);
         }
         host.pendingFocusTarget = "root";
         host.viewModel.toggleTaskSelection(selected.task.id);
@@ -11103,7 +11112,7 @@ ${block}`;
     const isSubAgenda = Boolean(snapshot.activeSubAgendaParentId);
     const subParentId = snapshot.activeSubAgendaParentId;
     const engineState = host.viewModel.engine.state;
-    const subParentNode = isSubAgenda && subParentId ? engineState.tasks[subParentId] : void 0;
+    const subParentNode = isSubAgenda && subParentId && Object.prototype.hasOwnProperty.call(engineState.tasks, subParentId) ? engineState.tasks[subParentId] : void 0;
     const subDirectIds = subParentNode ? getDirectLinkedTaskIds(subParentNode, Object.values(engineState.tasks), {
       includeDone: true
     }) : void 0;
@@ -11420,7 +11429,7 @@ ${block}`;
         return;
       }
       const rect = arrangeScrollEl.getBoundingClientRect?.();
-      if (!rect || typeof arrangeScrollEl.scrollTop !== "number") {
+      if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.bottom) || typeof arrangeScrollEl.scrollTop !== "number" || !Number.isFinite(arrangeScrollEl.scrollTop)) {
         return;
       }
       const edgePx = 48;
@@ -11477,6 +11486,25 @@ ${block}`;
         host.swipeRafId = null;
       }
     };
+    host.dom?.cleanupCallbacks?.push(() => {
+      clearLongPress();
+      clearGestureResetTimer();
+      cancelAutoScrollRaf();
+      cancelSwipeRaf();
+      if (activePointerId !== null) {
+        if (dragLock === "horizontal" || dragLock === "arrange") {
+          safeReleasePointerCapture(card, activePointerId);
+        }
+        activePointerId = null;
+      }
+      longPressPointerId = null;
+      dragLock = "pending";
+      arrangeScrollEl = null;
+      arrangeDropTarget = null;
+      arrangeDragCache = null;
+      longPressTriggered = false;
+      horizontalDragCommitted = false;
+    });
     const applyAgendaDragFrame = (dx) => {
       const rightEnabled = host.mobile.agendaSwipeRightAction !== "none";
       const leftEnabled = host.mobile.agendaSwipeLeftAction !== "none";
@@ -12013,7 +12041,7 @@ ${block}`;
       ev.stopPropagation?.();
     });
     card.addEventListener("pointerdown", (ev) => {
-      if (isEditing || activePointerId !== null) {
+      if (isEditing || activePointerId !== null || !Number.isFinite(ev.clientX)) {
         return;
       }
       if (ev.button !== void 0 && ev.button !== 0) {
@@ -12034,7 +12062,7 @@ ${block}`;
         activePointerId = ev.pointerId;
         longPressPointerId = null;
         startX = ev.clientX;
-        startY = typeof ev.clientY === "number" ? ev.clientY : 0;
+        startY = typeof ev.clientY === "number" && Number.isFinite(ev.clientY) ? ev.clientY : 0;
         lastClientX = startX;
         lastClientY = startY;
         dragLock = "arrange";
@@ -12068,7 +12096,7 @@ ${block}`;
       activePointerId = ev.pointerId;
       longPressPointerId = null;
       startX = ev.clientX;
-      startY = typeof ev.clientY === "number" ? ev.clientY : 0;
+      startY = typeof ev.clientY === "number" && Number.isFinite(ev.clientY) ? ev.clientY : 0;
       lastClientX = startX;
       lastClientY = startY;
       pendingDeltaX = 0;
@@ -12079,7 +12107,7 @@ ${block}`;
       if (host.mobile.agendaLongPressAction !== "none") {
         longPressTimer = setTimeout(() => {
           longPressTimer = null;
-          if (activePointerId !== null && dragLock === "pending" && !host.disposed && card.isConnected !== false && host.mobile.agendaLongPressAction !== "none") {
+          if (activePointerId !== null && dragLock === "pending" && !host.disposed && card.parentElement !== null && card.isConnected !== false && host.mobile.agendaLongPressAction !== "none") {
             longPressTriggered = true;
             longPressPointerId = activePointerId;
             activePointerId = null;
@@ -12095,14 +12123,14 @@ ${block}`;
       }
     });
     card.addEventListener("pointermove", (ev) => {
-      if (activePointerId === null || ev.pointerId !== activePointerId) {
+      if (activePointerId === null || ev.pointerId !== activePointerId || !Number.isFinite(ev.clientX)) {
         return;
       }
       ev.stopPropagation?.();
       lastClientX = ev.clientX;
-      lastClientY = typeof ev.clientY === "number" ? ev.clientY : lastClientY;
+      lastClientY = typeof ev.clientY === "number" && Number.isFinite(ev.clientY) ? ev.clientY : lastClientY;
       const dx = ev.clientX - startX;
-      const dy = (typeof ev.clientY === "number" ? ev.clientY : startY) - startY;
+      const dy = (typeof ev.clientY === "number" && Number.isFinite(ev.clientY) ? ev.clientY : startY) - startY;
       const absX = Math.abs(dx);
       const absY = Math.abs(dy);
       if (dragLock === "arrange") {
@@ -12165,7 +12193,7 @@ ${block}`;
       }
       const wasArrange = dragLock === "arrange";
       const wasHorizontal = dragLock === "horizontal";
-      const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
+      const deltaX = cancelled || !wasHorizontal || !Number.isFinite(ev.clientX) ? 0 : ev.clientX - startX;
       const finalDropTarget = arrangeDropTarget;
       const pointerId = activePointerId;
       activePointerId = null;
@@ -12238,6 +12266,7 @@ ${block}`;
         const pending = host.deferredSnapshot;
         host.deferredSnapshot = null;
         let committed = false;
+        const gesturePos = Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY) ? { x: ev.clientX, y: ev.clientY } : void 0;
         if (!cancelled) {
           if (deltaX >= host.swipeThresholdPx && host.mobile.agendaSwipeRightAction !== "none") {
             committed = true;
@@ -12246,7 +12275,7 @@ ${block}`;
               slot,
               reorder,
               host.mobile.agendaSwipeRightAction,
-              { x: ev.clientX, y: ev.clientY }
+              gesturePos
             );
           } else if (deltaX <= -host.swipeThresholdPx && host.mobile.agendaSwipeLeftAction !== "none") {
             committed = true;
@@ -12255,7 +12284,7 @@ ${block}`;
               slot,
               reorder,
               host.mobile.agendaSwipeLeftAction,
-              { x: ev.clientX, y: ev.clientY }
+              gesturePos
             );
           }
         }
@@ -12398,7 +12427,7 @@ ${block}`;
   }
   function renderGhostCard(host, slot, index, isSelected, focusTargets) {
     const key = ghostKey(slot.ghost);
-    const isMaterializing = host.materializingGhostKey === key;
+    const isMaterializing = !host.laterDrawerOpen && host.materializingGhostKey === key;
     const isSearchMatch = host.searchQuery.length > 0 && "ghost gap".includes(host.searchQuery.toLowerCase());
     const classes = [
       "sns-slot-card",
@@ -12444,11 +12473,13 @@ ${block}`;
           if (!host.disposed) {
             host.selectedSlotKey = `task:${created.id}`;
             const fresh = host.viewModel.getSnapshot();
-            const idx = fresh.timeline.findIndex(
-              (s) => s.kind === "task" && s.task.id === created.id
-            );
-            if (idx !== -1) {
-              host.selectSlotAt(idx, fresh);
+            if (fresh.phase === "agenda" && !host.laterDrawerOpen && !host.hasOpenInlineEditor()) {
+              const idx = fresh.timeline.findIndex(
+                (s) => s.kind === "task" && s.task.id === created.id
+              );
+              if (idx !== -1) {
+                host.selectSlotAt(idx, fresh);
+              }
             }
           }
         });
@@ -12650,6 +12681,42 @@ ${block}`;
     header.appendChild(toolbar);
     return header;
   }
+  function updateHeaderChromeInPlace(host, snapshot) {
+    const dom = host.dom;
+    if (dom.clockEl && dom.clockEl.textContent !== snapshot.nowFormatted) {
+      dom.clockEl.textContent = snapshot.nowFormatted;
+    }
+    if (dom.laterToggleBtnEl) {
+      const laterLabel = createTranslator(void 0, host.viewModel.timeOptions.locale)(
+        "phase.later"
+      );
+      const nextLaterText = snapshot.laterTasks.length > 0 ? `${laterLabel} ${snapshot.laterTasks.length}` : laterLabel;
+      if (dom.laterToggleBtnEl.textContent !== nextLaterText) {
+        dom.laterToggleBtnEl.textContent = nextLaterText;
+      }
+    }
+    if (dom.undoBtnEl) {
+      dom.undoBtnEl.disabled = !snapshot.canUndo;
+    }
+    if (dom.redoBtnEl) {
+      dom.redoBtnEl.disabled = !snapshot.canRedo;
+      dom.redoBtnEl.classList.toggle("sns-is-hidden", !snapshot.canRedo);
+    }
+    if (dom.triageTabEl) {
+      if (snapshot.triageCount > 0) {
+        const nextCount = String(snapshot.triageCount);
+        if (!dom.triageCountBadgeEl) {
+          dom.triageCountBadgeEl = host.el("span", "sns-tab-count", nextCount);
+          dom.triageTabEl.appendChild(dom.triageCountBadgeEl);
+        } else if (dom.triageCountBadgeEl.textContent !== nextCount) {
+          dom.triageCountBadgeEl.textContent = nextCount;
+        }
+      } else if (dom.triageCountBadgeEl) {
+        dom.triageTabEl.removeChild(dom.triageCountBadgeEl);
+        dom.triageCountBadgeEl = null;
+      }
+    }
+  }
   function renderQuickAppendBar(host) {
     const bar = host.el("div", "sns-quick-append", void 0, { "data-role": "append-bar" });
     bar.appendChild(host.el("span", "sns-prompt-glyph", "+"));
@@ -12832,14 +12899,14 @@ ${block}`;
             return;
           }
           const fresh = host.viewModel.getSnapshot();
-          if (placement.target === "now-after") {
+          if (placement.target === "now-after" && fresh.phase === "agenda" && !host.laterDrawerOpen && !host.hasOpenInlineEditor()) {
             const insertedIdx = fresh.timeline.findIndex(
               (slot) => slot.kind === "task" && slot.task.id === readded.id
             );
             if (insertedIdx !== -1) {
               host.selectSlotAt(insertedIdx, fresh);
             }
-          } else if (placement.target === "later-after") {
+          } else if (placement.target === "later-after" && host.laterDrawerOpen && !host.hasOpenInlineEditor()) {
             const insertedIdx = fresh.laterTasks.findIndex((t2) => t2.id === readded.id);
             if (insertedIdx !== -1) {
               host.selectLaterAt(insertedIdx, fresh);
@@ -12857,14 +12924,14 @@ ${block}`;
             return;
           }
           const fresh = host.viewModel.getSnapshot();
-          if (placement.target === "now-after") {
+          if (placement.target === "now-after" && fresh.phase === "agenda" && !host.laterDrawerOpen && !host.hasOpenInlineEditor()) {
             const insertedIdx = fresh.timeline.findIndex(
               (slot) => slot.kind === "task" && slot.task.id === created.id
             );
             if (insertedIdx !== -1) {
               host.selectSlotAt(insertedIdx, fresh);
             }
-          } else if (placement.target === "later-after") {
+          } else if (placement.target === "later-after" && host.laterDrawerOpen && !host.hasOpenInlineEditor()) {
             const insertedIdx = fresh.laterTasks.findIndex((t2) => t2.id === created.id);
             if (insertedIdx !== -1) {
               host.selectLaterAt(insertedIdx, fresh);
@@ -13084,11 +13151,13 @@ ${block}`;
           return;
         }
         const fresh = host.viewModel.getSnapshot();
-        const parentIdx = fresh.timeline.findIndex(
-          (s) => s.kind === "task" && s.task.id === res.parentTaskId
-        );
-        if (parentIdx !== -1) {
-          host.selectSlotAt(parentIdx, fresh);
+        if (fresh.phase === "agenda" && !host.laterDrawerOpen && !host.hasOpenInlineEditor()) {
+          const parentIdx = fresh.timeline.findIndex(
+            (s) => s.kind === "task" && s.task.id === res.parentTaskId
+          );
+          if (parentIdx !== -1) {
+            host.selectSlotAt(parentIdx, fresh);
+          }
         }
       });
     };
@@ -13537,7 +13606,7 @@ ${block}`;
       host.dom.keyhintsEl.appendChild(pair);
     }
   }
-  var STATUS_MD_LINK_RE = /"([^"\n]+\.md)"|([^\s"'()<>]+\.md)/g;
+  var STATUS_MD_LINK_RE = /"([^"\n]+\.md)"|([^\s"'()<>]+\.md)/gi;
   function renderStatusElement(host, snapshot) {
     if (!snapshot.statusMessage) {
       return null;
@@ -13589,7 +13658,8 @@ ${block}`;
         title: `Open ${item.path}`
       });
       linkBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
         if (!host.disposed && host.onOpenFile) {
           host.runAsync(async () => host.onOpenFile(item.path));
         }
@@ -13797,6 +13867,9 @@ ${block}`;
       autoResize();
     });
     input.addEventListener("keydown", (ev) => {
+      if (!ev || typeof ev.key !== "string") {
+        return;
+      }
       const altPhase = getAltPhaseShortcut(ev);
       if (altPhase) {
         ev.preventDefault();
@@ -13879,33 +13952,7 @@ ${block}`;
         refreshKeyhintsInPlace(host, snapshot);
       }
     }
-    if (dom.clockEl) {
-      dom.clockEl.textContent = snapshot.nowFormatted;
-    }
-    if (dom.laterToggleBtnEl) {
-      const laterLabel = createTranslator(void 0, host.viewModel.timeOptions.locale)("phase.later");
-      dom.laterToggleBtnEl.textContent = snapshot.laterTasks.length > 0 ? `${laterLabel} ${snapshot.laterTasks.length}` : laterLabel;
-    }
-    if (dom.undoBtnEl) {
-      dom.undoBtnEl.disabled = !snapshot.canUndo;
-    }
-    if (dom.redoBtnEl) {
-      dom.redoBtnEl.disabled = !snapshot.canRedo;
-      dom.redoBtnEl.classList.toggle("sns-is-hidden", !snapshot.canRedo);
-    }
-    if (dom.triageTabEl) {
-      if (snapshot.triageCount > 0) {
-        if (!dom.triageCountBadgeEl) {
-          dom.triageCountBadgeEl = host.el("span", "sns-tab-count", String(snapshot.triageCount));
-          dom.triageTabEl.appendChild(dom.triageCountBadgeEl);
-        } else {
-          dom.triageCountBadgeEl.textContent = String(snapshot.triageCount);
-        }
-      } else if (dom.triageCountBadgeEl) {
-        dom.triageTabEl.removeChild(dom.triageCountBadgeEl);
-        dom.triageCountBadgeEl = null;
-      }
-    }
+    updateHeaderChromeInPlace(host, snapshot);
     if (dom.dumpCountEl) {
       dom.dumpCountEl.textContent = snapshot.triageCount === 0 ? "" : `${snapshot.triageCount} queued`;
     }
@@ -14040,7 +14087,7 @@ ${block}`;
     return section;
   }
   function renderSwipeCard(host, task, remainingCount, focusTargets) {
-    const isRenaming = host.renamingTaskId === task.id;
+    const isRenaming = !host.laterDrawerOpen && host.renamingTaskId === task.id;
     const card = host.el("div", `sns-triage-card${isRenaming ? " is-editing" : ""}`, void 0, {
       "data-role": "triage-card",
       "data-task-id": task.id,
@@ -14146,8 +14193,19 @@ ${block}`;
       swipeZone = "none";
       card.classList.remove("swipe-now", "swipe-later", "swipe-done", "is-dragging");
     };
+    host.dom?.cleanupCallbacks?.push(() => {
+      cancelSwipeRaf();
+      if (activePointerId !== null) {
+        if (dragLock === "horizontal") {
+          safeReleasePointerCapture(card, activePointerId);
+        }
+        activePointerId = null;
+        dragLock = "pending";
+      }
+      card.classList.remove("is-dragging");
+    });
     card.addEventListener("pointerdown", (ev) => {
-      if (swipeSubmitted || activePointerId !== null) {
+      if (swipeSubmitted || activePointerId !== null || !Number.isFinite(ev.clientX)) {
         return;
       }
       if (ev.button !== void 0 && ev.button !== 0) {
@@ -14159,18 +14217,18 @@ ${block}`;
       ev.stopPropagation?.();
       activePointerId = ev.pointerId;
       startX = ev.clientX;
-      startY = typeof ev.clientY === "number" ? ev.clientY : 0;
+      startY = typeof ev.clientY === "number" && Number.isFinite(ev.clientY) ? ev.clientY : 0;
       dragLock = "pending";
       pendingDeltaX = 0;
       swipeZone = "none";
     });
     card.addEventListener("pointermove", (ev) => {
-      if (activePointerId === null || ev.pointerId !== activePointerId) {
+      if (activePointerId === null || ev.pointerId !== activePointerId || !Number.isFinite(ev.clientX)) {
         return;
       }
       ev.stopPropagation?.();
       const dx = ev.clientX - startX;
-      const dy = (typeof ev.clientY === "number" ? ev.clientY : startY) - startY;
+      const dy = (typeof ev.clientY === "number" && Number.isFinite(ev.clientY) ? ev.clientY : startY) - startY;
       if (dragLock === "pending") {
         const absX = Math.abs(dx);
         const absY = Math.abs(dy);
@@ -14211,7 +14269,7 @@ ${block}`;
         return;
       }
       const wasHorizontal = dragLock === "horizontal";
-      const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
+      const deltaX = cancelled || !wasHorizontal || !Number.isFinite(ev.clientX) ? 0 : ev.clientX - startX;
       const pointerId = activePointerId;
       activePointerId = null;
       dragLock = "pending";
@@ -14234,8 +14292,11 @@ ${block}`;
       host.deferredSnapshot = null;
       if (committed) {
         const liveTopId = host.viewModel.engine.state.triageQueue[0];
-        const taskStillExists = Boolean(host.viewModel.engine.state.tasks[task.id]);
-        if (swipeAction === "done" && !taskStillExists || swipeAction !== "done" && liveTopId !== task.id) {
+        const taskStillExists = Object.prototype.hasOwnProperty.call(
+          host.viewModel.engine.state.tasks,
+          task.id
+        );
+        if (!taskStillExists || liveTopId !== task.id) {
           card.style.opacity = "";
           resetVisual();
           if (!host.disposed) {
@@ -14263,7 +14324,7 @@ ${block}`;
             swipeSubmitted = false;
             card.style.opacity = "";
             resetVisual();
-            if (!host.disposed && (pending || !host.viewModel.engine.state.tasks[task.id])) {
+            if (!host.disposed && (pending || !Object.prototype.hasOwnProperty.call(host.viewModel.engine.state.tasks, task.id))) {
               host.renderSnapshot(pending ?? host.viewModel.getSnapshot());
             }
             throw err;
@@ -14602,6 +14663,7 @@ ${block}`;
     updateOptions(options) {
       let keybindingsChanged = false;
       const prevHasLoadFile = Boolean(this.onLoadFile);
+      const prevHasOpenFile = Boolean(this.onOpenFile);
       if (options.mobile !== void 0 || options.swipeThresholdPx !== void 0) {
         this.mobile = sanitizeMobileGestures(
           { ...this.mobile, ...options.mobile ?? {} },
@@ -14651,17 +14713,40 @@ ${block}`;
         this.onShowTaskMenu = options.onShowTaskMenu;
       }
       const loadFileChanged = prevHasLoadFile !== Boolean(this.onLoadFile);
+      const openFileChanged = prevHasOpenFile !== Boolean(this.onOpenFile);
       if (!this.disposed && this.dom.rootEl) {
         this.dom.rootEl.classList.toggle("sns-no-hover-actions", !this.mouse.enableHoverActions);
         const snapshot = this.viewModel.getSnapshot();
         refreshKeyhintsInPlace(this.host, snapshot);
+        if (openFileChanged) {
+          this.dom.lastRenderedStatusMessage = null;
+          updateFooterStatusInPlace(this.host, snapshot);
+        }
         const shouldRebuild = keybindingsChanged || loadFileChanged;
         if (this.helpOpen || shouldRebuild && !this.hasOpenInlineEditor() && !this.isDraggingCard) {
           this.render(snapshot, shouldRebuild);
         }
       }
     }
+    runDomCleanups() {
+      const callbacks = this.dom.cleanupCallbacks;
+      if (callbacks.length > 0) {
+        this.dom.cleanupCallbacks = [];
+        for (const cb of callbacks) {
+          try {
+            cb();
+          } catch {
+          }
+        }
+      }
+      if (this.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+        globalThis.cancelAnimationFrame(this.swipeRafId);
+        this.swipeRafId = null;
+      }
+      this.isDraggingCard = false;
+    }
     resetDomRefs() {
+      this.runDomCleanups();
       this.dom = createEmptyDomRefs();
     }
     /**
@@ -14684,10 +14769,11 @@ ${block}`;
     }
     getSelectedTaskId() {
       const snapshot = this.viewModel.getSnapshot();
-      if (snapshot.phase !== "agenda") {
+      if (snapshot.phase !== "agenda" || snapshot.timeline.length === 0) {
         return null;
       }
-      const slot = snapshot.timeline[this.selectedIndex];
+      const safeIdx = this.clampIndex(this.selectedIndex, snapshot.timeline.length);
+      const slot = snapshot.timeline[safeIdx];
       return slot && slot.kind === "task" ? slot.task.id : null;
     }
     openGroupEditorForSelection() {
@@ -14704,6 +14790,7 @@ ${block}`;
       return true;
     }
     switchToPhase(phase) {
+      this.runDomCleanups();
       this.laterDrawerOpen = false;
       this.searchQuery = "";
       this.clearInlineEditors();
@@ -14712,6 +14799,7 @@ ${block}`;
       this.runAsync(() => this.viewModel.setPhase(phase));
     }
     toggleLaterDrawer(snapshot = this.viewModel.getSnapshot()) {
+      this.runDomCleanups();
       this.clearInlineEditors();
       this.searchQuery = "";
       this.laterDrawerOpen = !this.laterDrawerOpen;
@@ -14719,6 +14807,7 @@ ${block}`;
       this.render(snapshot);
     }
     toggleHelpOverlay(snapshot = this.viewModel.getSnapshot()) {
+      this.runDomCleanups();
       this.clearInlineEditors();
       this.helpOpen = !this.helpOpen;
       this.pendingFocusTarget = !this.helpOpen && !this.laterDrawerOpen && snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
@@ -14812,8 +14901,25 @@ ${block}`;
       this.dom.activeInlineInputEl = null;
     }
     runAsync(operation) {
-      void operation().catch(() => {
+      void operation().catch((err) => {
+        if (this.disposed) {
+          return;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg) {
+          return;
+        }
+        const snap = this.viewModel.getSnapshot();
+        if (snap.statusTone !== "error" || snap.statusMessage !== msg) {
+          this.viewModel.setTransientStatus(msg, "error");
+        }
       });
+    }
+    clampIndex(index, length) {
+      if (length <= 0 || !Number.isFinite(index)) {
+        return 0;
+      }
+      return Math.max(0, Math.min(length - 1, Math.trunc(index)));
     }
     syncSelection(snapshot) {
       const timeline = snapshot.timeline;
@@ -14827,16 +14933,13 @@ ${block}`;
             this.selectedIndex = matchIdx;
           }
         }
-        this.selectedIndex = Math.max(0, Math.min(timeline.length - 1, this.selectedIndex));
+        this.selectedIndex = this.clampIndex(this.selectedIndex, timeline.length);
         this.selectedSlotKey = slotKey(timeline[this.selectedIndex]);
       }
       if (snapshot.laterTasks.length === 0) {
         this.laterSelectedIndex = 0;
       } else {
-        this.laterSelectedIndex = Math.max(
-          0,
-          Math.min(snapshot.laterTasks.length - 1, this.laterSelectedIndex)
-        );
+        this.laterSelectedIndex = this.clampIndex(this.laterSelectedIndex, snapshot.laterTasks.length);
       }
     }
     /**
@@ -14844,7 +14947,8 @@ ${block}`;
      * (e.g. Open Phase 1/2/3 or Load Markdown file) so the target phase is never hidden behind Later/Help.
      */
     dismissOverlaysForNavigation(rerender = false) {
-      const hadOverlay = this.laterDrawerOpen || this.helpOpen || this.searchQuery.length > 0 || this.hasOpenInlineEditor();
+      const hadOverlay = this.isDraggingCard || this.laterDrawerOpen || this.helpOpen || this.searchQuery.length > 0 || this.hasOpenInlineEditor();
+      this.runDomCleanups();
       this.laterDrawerOpen = false;
       this.helpOpen = false;
       this.searchQuery = "";
@@ -14859,8 +14963,8 @@ ${block}`;
       if (snapshot.timeline.length === 0) {
         return;
       }
-      const prev = this.selectedIndex;
-      const clamped = Math.max(0, Math.min(snapshot.timeline.length - 1, index));
+      const prev = this.clampIndex(this.selectedIndex, snapshot.timeline.length);
+      const clamped = this.clampIndex(index, snapshot.timeline.length);
       this.selectedIndex = clamped;
       this.selectedSlotKey = slotKey(snapshot.timeline[clamped]);
       if (this.laterDrawerOpen) {
@@ -14899,8 +15003,8 @@ ${block}`;
       if (snapshot.laterTasks.length === 0) {
         return;
       }
-      const prev = this.laterSelectedIndex;
-      const clamped = Math.max(0, Math.min(snapshot.laterTasks.length - 1, index));
+      const prev = this.clampIndex(this.laterSelectedIndex, snapshot.laterTasks.length);
+      const clamped = this.clampIndex(index, snapshot.laterTasks.length);
       this.laterSelectedIndex = clamped;
       if (this.hasOpenInlineEditor()) {
         this.clearInlineEditors();
@@ -14927,11 +15031,15 @@ ${block}`;
       this.render(snapshot);
     }
     openSearchEditor() {
+      const snapshot = this.viewModel.getSnapshot();
+      if (snapshot.phase === "dump" && !this.laterDrawerOpen) {
+        return;
+      }
       this.clearInlineEditors();
       this.searchOpen = true;
       this.searchDraft = this.searchQuery;
       this.pendingFocusTarget = "search";
-      this.render(this.viewModel.getSnapshot());
+      this.render(snapshot);
     }
     jumpToSearchMatch(snapshot, direction, includeCurrent = false) {
       const matches = this.laterDrawerOpen ? findLaterSearchMatches(snapshot.laterTasks, this.searchQuery) : findTimelineSearchMatches(snapshot.timeline, this.searchQuery);
@@ -14976,14 +15084,18 @@ ${block}`;
       this.openRenameEditorForTask(slot.task, true);
     }
     openTaskMenu(slot, pos) {
+      const hasOwnTask2 = (id) => Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, id);
       const resolveFreshSlot = () => {
         const snap = this.viewModel.getSnapshot();
         const found = snap.timeline.find(
           (s) => s.kind === "task" && s.task.id === slot.task.id
         );
-        return found ?? slot;
+        if (found) {
+          return found;
+        }
+        return hasOwnTask2(slot.task.id) ? slot : null;
       };
-      const liveSlot = resolveFreshSlot();
+      const liveSlot = resolveFreshSlot() ?? slot;
       const isDone = liveSlot.task.status === "done";
       const isExt = isExternalTask(liveSlot.task);
       const liveSnap = this.viewModel.getSnapshot();
@@ -15001,11 +15113,18 @@ ${block}`;
           label: isDone ? "Reopen task" : "Mark done",
           icon: isDone ? "rotate-ccw" : "check",
           action: () => {
+            const curTask = hasOwnTask2(liveSlot.task.id) ? this.viewModel.engine.state.tasks[liveSlot.task.id] : void 0;
+            if (!curTask) {
+              return;
+            }
             this.clearInlineEditors();
             this.selectedSlotKey = `task:${liveSlot.task.id}`;
             this.pendingFocusTarget = "root";
             this.runAsync(
-              () => this.viewModel.setTaskStatus(liveSlot.task.id, isDone ? "todo" : "done")
+              () => this.viewModel.setTaskStatus(
+                liveSlot.task.id,
+                curTask.status === "done" ? "todo" : "done"
+              )
             );
           }
         },
@@ -15014,10 +15133,14 @@ ${block}`;
           label: liveSlot.anchored ? "Unanchor back to liquid" : "Anchor as Stone",
           icon: liveSlot.anchored ? "sun" : "anchor",
           action: () => {
+            const fresh = resolveFreshSlot();
+            if (!fresh) {
+              return;
+            }
             this.clearInlineEditors();
             this.selectedSlotKey = `task:${liveSlot.task.id}`;
             this.pendingFocusTarget = "root";
-            if (liveSlot.anchored) {
+            if (fresh.anchored) {
               this.runAsync(() => this.viewModel.unanchorStone(liveSlot.task.id));
             } else {
               this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(liveSlot.task.id));
@@ -15029,7 +15152,10 @@ ${block}`;
           label: "Set Stone time\u2026",
           icon: "clock",
           action: () => {
-            this.openAnchorEditor(resolveFreshSlot());
+            const fresh = resolveFreshSlot();
+            if (fresh) {
+              this.openAnchorEditor(fresh);
+            }
           }
         },
         ...!isExt ? [
@@ -15128,7 +15254,10 @@ ${block}`;
           label: "Rename\u2026",
           icon: "pencil",
           action: () => {
-            this.openRenameEditor(resolveFreshSlot());
+            const fresh = resolveFreshSlot();
+            if (fresh) {
+              this.openRenameEditor(fresh);
+            }
           }
         },
         ...this.onOpenTask ? [
@@ -15200,6 +15329,7 @@ ${block}`;
     }
     openGhostEditor(slot) {
       const key = ghostKey(slot.ghost);
+      this.laterDrawerOpen = false;
       this.clearInlineEditors();
       this.materializingGhostKey = key;
       this.ghostDraft = "";
@@ -15208,6 +15338,7 @@ ${block}`;
       this.render(this.viewModel.getSnapshot());
     }
     openSubAgenda(taskId) {
+      this.runDomCleanups();
       this.laterDrawerOpen = false;
       this.searchQuery = "";
       this.clearInlineEditors();
@@ -15217,6 +15348,7 @@ ${block}`;
       this.runAsync(() => this.viewModel.openSubAgenda(taskId));
     }
     closeSubAgenda() {
+      this.runDomCleanups();
       const closedId = this.viewModel.activeSubAgendaParentId;
       this.searchQuery = "";
       this.clearInlineEditors();
@@ -15226,25 +15358,35 @@ ${block}`;
       this.viewModel.closeSubAgenda();
     }
     jumpToSubAgendaDepth(depth) {
+      if (!Number.isFinite(depth)) {
+        return;
+      }
+      this.runDomCleanups();
       const trail = this.viewModel.getSnapshot().subAgendaTrail;
-      const restoredId = trail[depth]?.id ?? null;
+      const clampedDepth = Math.max(0, Math.min(trail.length, Math.trunc(depth)));
+      const restoredId = trail[clampedDepth]?.id ?? null;
       this.searchQuery = "";
       this.clearInlineEditors();
       this.selectedIndex = 0;
       this.selectedSlotKey = restoredId ? `task:${restoredId}` : null;
       this.pendingFocusTarget = "root";
-      this.viewModel.jumpToSubAgendaDepth(depth);
+      this.viewModel.jumpToSubAgendaDepth(clampedDepth);
     }
     openAppendEditor(snapshot = this.viewModel.getSnapshot()) {
+      if (snapshot.phase === "dump" && !this.laterDrawerOpen) {
+        return;
+      }
       this.clearInlineEditors();
       const translate = createTranslator(void 0, this.viewModel.timeOptions.locale);
+      const safeLaterIdx = this.clampIndex(this.laterSelectedIndex, snapshot.laterTasks.length);
+      const safeTimelineIdx = this.clampIndex(this.selectedIndex, snapshot.timeline.length);
       const resolved = resolveContextualQuickAdd(
         {
           phase: snapshot.phase,
           laterOpen: this.laterDrawerOpen,
-          selectedLaterTaskId: snapshot.laterTasks[this.laterSelectedIndex]?.id ?? null,
+          selectedLaterTaskId: snapshot.laterTasks[safeLaterIdx]?.id ?? null,
           timeline: snapshot.timeline,
-          selectedIndex: this.selectedIndex
+          selectedIndex: safeTimelineIdx
         },
         translate
       );
@@ -15256,7 +15398,17 @@ ${block}`;
       this.render(snapshot);
     }
     openGroupEditor(childTaskIds, snapshot = this.viewModel.getSnapshot()) {
-      const valid = childTaskIds.filter((id) => Boolean(this.viewModel.engine.state.tasks[id]));
+      if (snapshot.phase !== "agenda") {
+        return;
+      }
+      const seen = /* @__PURE__ */ new Set();
+      const valid = [];
+      for (const id of childTaskIds) {
+        if (!seen.has(id) && Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, id)) {
+          seen.add(id);
+          valid.push(id);
+        }
+      }
       if (valid.length === 0) {
         return;
       }
@@ -15282,23 +15434,24 @@ ${block}`;
       const engineState = this.viewModel.engine.state;
       const sameScrollContext = this.dom.rootEl !== null && snapshot.phase === this.dom.lastRenderedPhase && snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId && this.laterDrawerOpen === this.dom.lastRenderedLaterOpen;
       const currentLocale = this.viewModel.timeOptions.locale;
+      const currentTimeZone = this.viewModel.timeOptions.timeZone;
       const selectedTaskIdsKey = snapshot.selectedTaskIds.join("\0");
-      const sameChrome = !forceRebuild && sameScrollContext && currentLocale === this.dom.lastRenderedLocale && this.helpOpen === this.dom.lastRenderedHelpOpen && snapshot.arrangeMode === this.dom.lastRenderedArrangeMode && snapshot.hideDone === this.dom.lastRenderedHideDone && selectedTaskIdsKey === this.dom.lastRenderedSelectedTaskIdsKey && arePendingTriagePromptsEqual(
+      const sameChrome = !forceRebuild && sameScrollContext && currentLocale === this.dom.lastRenderedLocale && currentTimeZone === this.dom.lastRenderedTimeZone && this.helpOpen === this.dom.lastRenderedHelpOpen && snapshot.arrangeMode === this.dom.lastRenderedArrangeMode && snapshot.hideDone === this.dom.lastRenderedHideDone && selectedTaskIdsKey === this.dom.lastRenderedSelectedTaskIdsKey && arePendingTriagePromptsEqual(
         this.dom.lastRenderedPendingTriagePrompt,
         snapshot.pendingTriagePrompt
       );
-      const inlineEditorTargetMissing = this.groupOpen && (snapshot.phase !== "agenda" || this.laterDrawerOpen || !this.groupChildTaskIds.some((id) => Boolean(engineState.tasks[id]))) || this.anchoringTaskId !== null && !(snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
+      const inlineEditorTargetMissing = (this.appendOpen || this.searchOpen) && snapshot.phase === "dump" && !this.laterDrawerOpen || this.groupOpen && (snapshot.phase !== "agenda" || this.laterDrawerOpen || !this.groupChildTaskIds.some(
+        (id) => Object.prototype.hasOwnProperty.call(engineState.tasks, id)
+      )) || this.anchoringTaskId !== null && !(snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
         (slot) => slot.kind === "task" && slot.task.id === this.anchoringTaskId
-      )) || this.renamingTaskId !== null && !(snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
+      )) || this.materializingGhostKey !== null && (snapshot.phase !== "agenda" || this.laterDrawerOpen) || this.renamingTaskId !== null && !(snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
         (slot) => slot.kind === "task" && slot.task.id === this.renamingTaskId
       )) && !(snapshot.phase === "triage" && !this.laterDrawerOpen && snapshot.triageCard?.id === this.renamingTaskId) && !(this.laterDrawerOpen && snapshot.laterTasks.some((task) => task.id === this.renamingTaskId));
       if (sameChrome && this.hasOpenInlineEditor() && !inlineEditorTargetMissing && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && this.pendingFocusTarget === null) {
         if (snapshot.phase === "agenda") {
           updateAgendaClockInPlace(this.dom, snapshot);
         }
-        if (this.dom.clockEl && this.dom.clockEl.textContent !== snapshot.nowFormatted) {
-          this.dom.clockEl.textContent = snapshot.nowFormatted;
-        }
+        updateHeaderChromeInPlace(this.host, snapshot);
         if (this.materializingGhostKey) {
           const liveGhostIdx = snapshot.timeline.findIndex(
             (slot) => slot.kind === "ghost" && ghostKey(slot.ghost) === this.materializingGhostKey
@@ -15335,9 +15488,7 @@ ${block}`;
         return;
       }
       if (sameChrome && this.dom.clockEl !== null && engineState === this.dom.lastRenderedState && snapshot.phase !== "agenda" && this.pendingFocusTarget === null) {
-        if (this.dom.clockEl.textContent !== snapshot.nowFormatted) {
-          this.dom.clockEl.textContent = snapshot.nowFormatted;
-        }
+        updateHeaderChromeInPlace(this.host, snapshot);
         if (!snapshot.pendingTriagePrompt && this.dom.triagePromptBannerEl) {
           if (typeof this.dom.triagePromptBannerEl.remove === "function") {
             this.dom.triagePromptBannerEl.remove();
@@ -15350,6 +15501,7 @@ ${block}`;
         return;
       }
       if (sameChrome && this.dom.clockEl !== null && engineState === this.dom.lastRenderedState && snapshot.phase === "agenda" && !this.hasOpenInlineEditor() && this.pendingFocusTarget === null && updateAgendaClockInPlace(this.dom, snapshot)) {
+        updateHeaderChromeInPlace(this.host, snapshot);
         if (!snapshot.pendingTriagePrompt && this.dom.triagePromptBannerEl) {
           if (typeof this.dom.triagePromptBannerEl.remove === "function") {
             this.dom.triagePromptBannerEl.remove();
@@ -15377,15 +15529,31 @@ ${block}`;
         }
       }
       this.syncSelection(snapshot);
-      if (this.dom.lastRenderedPhase !== null && this.dom.lastRenderedPhase !== snapshot.phase && (this.appendOpen || this.groupOpen)) {
+      if (this.dom.lastRenderedPhase !== null && this.dom.lastRenderedPhase !== snapshot.phase && (this.appendOpen || this.groupOpen || this.searchOpen && snapshot.phase === "dump" && !this.laterDrawerOpen)) {
         this.appendOpen = false;
         this.appendDraft = "";
         this.groupOpen = false;
         this.groupDraft = "";
         this.groupChildTaskIds = [];
+        if (snapshot.phase === "dump" && !this.laterDrawerOpen) {
+          this.searchOpen = false;
+          this.searchDraft = "";
+        }
+      }
+      if (snapshot.phase === "dump" && !this.laterDrawerOpen) {
+        if (this.appendOpen) {
+          this.appendOpen = false;
+          this.appendDraft = "";
+        }
+        if (this.searchOpen) {
+          this.searchOpen = false;
+          this.searchDraft = "";
+        }
       }
       if (this.groupOpen) {
-        const surviving = this.groupChildTaskIds.filter((id) => Boolean(engineState.tasks[id]));
+        const surviving = this.groupChildTaskIds.filter(
+          (id) => Object.prototype.hasOwnProperty.call(engineState.tasks, id)
+        );
         if (snapshot.phase !== "agenda" || this.laterDrawerOpen || surviving.length === 0) {
           this.groupOpen = false;
           this.groupDraft = "";
@@ -15416,7 +15584,7 @@ ${block}`;
         }
       }
       if (this.materializingGhostKey) {
-        const exists = snapshot.timeline.some(
+        const exists = snapshot.phase === "agenda" && !this.laterDrawerOpen && snapshot.timeline.some(
           (slot) => slot.kind === "ghost" && ghostKey(slot.ghost) === this.materializingGhostKey
         );
         if (!exists) {
@@ -15497,6 +15665,7 @@ ${block}`;
       this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
       this.dom.lastRenderedStatusTone = snapshot.statusTone;
       this.dom.lastRenderedLocale = currentLocale;
+      this.dom.lastRenderedTimeZone = currentTimeZone;
       const target = this.pendingFocusTarget;
       this.pendingFocusTarget = null;
       if (this.laterDrawerOpen && !wasLaterOpen) {
@@ -15555,15 +15724,15 @@ ${block}`;
 
   // src/demo/browser-vault.ts
   function normalizePath(path) {
-    return path.replace(/^\/+|\/+$/g, "").replace(/\/+/g, "/");
+    return path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").replace(/\/+/g, "/");
   }
   function makeTFile(path, stat) {
     const clean = normalizePath(path);
     const slashIdx = clean.lastIndexOf("/");
     const name = slashIdx === -1 ? clean : clean.slice(slashIdx + 1);
     const dotIdx = name.lastIndexOf(".");
-    const extension = dotIdx === -1 ? "" : name.slice(dotIdx + 1);
-    const basename = dotIdx === -1 ? name : name.slice(0, dotIdx);
+    const extension = dotIdx <= 0 ? "" : name.slice(dotIdx + 1).toLowerCase();
+    const basename = dotIdx <= 0 ? name : name.slice(0, dotIdx);
     return stat ? { path: clean, name, extension, basename, stat } : { path: clean, name, extension, basename };
   }
   var BrowserMemoryVault = class {
@@ -15590,6 +15759,9 @@ ${block}`;
         },
         write: async (normalizedPath, data) => {
           const clean = normalizePath(normalizedPath);
+          if (!clean) {
+            throw new Error("Invalid empty file path");
+          }
           this.ensureParentFolders(clean);
           this.setFileContent(clean, data);
           this.notifyChange();
@@ -15602,6 +15774,9 @@ ${block}`;
         },
         rmdir: async (normalizedPath, recursive = true) => {
           const clean = normalizePath(normalizedPath);
+          if (!clean) {
+            return;
+          }
           this.folders.delete(clean);
           if (recursive) {
             const prefix = `${clean}/`;
@@ -15628,7 +15803,7 @@ ${block}`;
       };
     }
     notifyChange() {
-      for (const listener of this.changeListeners) {
+      for (const listener of [...this.changeListeners]) {
         listener();
       }
     }
@@ -15637,7 +15812,7 @@ ${block}`;
       if (!map) {
         return;
       }
-      for (const listener of map.values()) {
+      for (const listener of [...map.values()]) {
         listener(file, oldPath);
       }
     }
@@ -15683,6 +15858,9 @@ ${block}`;
      */
     async writeExternalFile(path, data) {
       const clean = normalizePath(path);
+      if (!clean) {
+        throw new Error("Invalid empty file path");
+      }
       const existed = this.files.has(clean);
       this.ensureParentFolders(clean);
       const file = this.setFileContent(clean, data);
@@ -15693,8 +15871,9 @@ ${block}`;
     getMarkdownFiles() {
       const result = [];
       for (const path of this.files.keys()) {
-        if (path.endsWith(".md")) {
-          result.push(makeTFile(path, this.stats.get(path)));
+        const f = makeTFile(path, this.stats.get(path));
+        if (f.extension === "md") {
+          result.push(f);
         }
       }
       return result;
@@ -15721,6 +15900,9 @@ ${block}`;
     }
     async create(path, data) {
       const clean = normalizePath(path);
+      if (!clean) {
+        throw new Error("Invalid empty file path");
+      }
       this.ensureParentFolders(clean);
       const file = this.setFileContent(clean, data);
       this.emit("create", file);
@@ -15729,20 +15911,45 @@ ${block}`;
     }
     async modify(file, data) {
       const clean = normalizePath(file.path);
+      if (!clean || !this.files.has(clean)) {
+        throw new Error(`File not found: ${clean}`);
+      }
       const updated = this.setFileContent(clean, data);
       this.emit("modify", updated);
       this.notifyChange();
     }
     async delete(file) {
       const clean = normalizePath(file.path);
+      if (!clean) {
+        return;
+      }
+      const wasFolder = this.folders.delete(clean);
+      if (wasFolder) {
+        const prefix = `${clean}/`;
+        for (const key of [...this.files.keys()]) {
+          if (key.startsWith(prefix)) {
+            this.files.delete(key);
+            this.stats.delete(key);
+          }
+        }
+        for (const sub of [...this.folders]) {
+          if (sub.startsWith(prefix)) {
+            this.folders.delete(sub);
+          }
+        }
+      }
       this.files.delete(clean);
       this.stats.delete(clean);
-      this.emit("delete", file);
+      const slashIdx = clean.lastIndexOf("/");
+      const name = slashIdx === -1 ? clean : clean.slice(slashIdx + 1);
+      const normalizedFile = file.path === clean ? file : { ...file, path: clean, name };
+      this.emit("delete", normalizedFile);
       this.notifyChange();
     }
     async createFolder(path) {
       const clean = normalizePath(path);
       if (clean.length > 0) {
+        this.ensureParentFolders(clean);
         this.folders.add(clean);
       }
     }
@@ -15757,7 +15964,7 @@ ${block}`;
       return { id };
     }
     offref(ref) {
-      if (typeof ref.id !== "number") {
+      if (!ref || typeof ref.id !== "number") {
         return;
       }
       for (const map of this.eventListeners.values()) {
@@ -15988,21 +16195,30 @@ ${block}`;
 
   // src/demo/app.ts
   function parseLocalIso(iso) {
+    const fallback = () => new Date(2026, 10, 21, 17, 23, 0, 0);
+    if (typeof iso !== "string") {
+      return fallback();
+    }
     const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(iso.trim());
     if (!match) {
-      return new Date(2026, 10, 21, 17, 23, 0, 0);
+      return fallback();
     }
-    return new Date(
-      Number(match[1]),
-      Number(match[2]) - 1,
-      Number(match[3]),
-      Number(match[4]),
-      Number(match[5]),
-      Number(match[6] ?? "0"),
-      0
-    );
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = Number(match[6] ?? "0");
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+      return fallback();
+    }
+    const parsed = new Date(year, month - 1, day, hour, minute, second, 0);
+    if (Number.isNaN(parsed.getTime()) || parsed.getFullYear() !== year || parsed.getMonth() !== month - 1 || parsed.getDate() !== day) {
+      return fallback();
+    }
+    return parsed;
   }
-  async function bootstrap() {
+  async function bootstrapDemoApp() {
     const params = new URLSearchParams(window.location.search);
     const initialScenarioParam = params.get("scenario") ?? "showcase";
     const initialTheme = params.get("theme") === "light" ? "light" : "dark";
@@ -16069,7 +16285,7 @@ ${block}`;
     };
     const showDemoTaskMenu = (pos, actions) => {
       dismissDemoMenu();
-      if (!actions || actions.length === 0) {
+      if (disposed || !actions || actions.length === 0) {
         return;
       }
       const menu = document.createElement("div");
@@ -16085,8 +16301,12 @@ ${block}`;
       menu.style.display = "flex";
       menu.style.flexDirection = "column";
       menu.style.gap = "2px";
-      const x = Math.min(Math.max(8, pos?.x ?? window.innerWidth / 2), Math.max(8, window.innerWidth - 210));
-      const y = Math.min(Math.max(8, pos?.y ?? window.innerHeight / 2), Math.max(8, window.innerHeight - 280));
+      const viewportW = Number.isFinite(window.innerWidth) ? window.innerWidth : 800;
+      const viewportH = Number.isFinite(window.innerHeight) ? window.innerHeight : 600;
+      const rawX = pos && Number.isFinite(pos.x) ? pos.x : viewportW / 2;
+      const rawY = pos && Number.isFinite(pos.y) ? pos.y : viewportH / 2;
+      const x = Math.min(Math.max(8, rawX), Math.max(8, viewportW - 210));
+      const y = Math.min(Math.max(8, rawY), Math.max(8, viewportH - 280));
       menu.style.left = `${x}px`;
       menu.style.top = `${y}px`;
       for (const act of actions) {
@@ -16176,29 +16396,61 @@ ${block}`;
         saveExternalBtn.disabled = !selectedFilePath;
       }
     };
-    vault.onChange(() => {
-      renderVaultInspector(false);
-    });
-    const loadScenario = async (id) => {
-      dismissDemoMenu();
-      const scenario = getDemoScenario(id);
-      currentScenarioId = scenario.id;
-      simulatedNow = parseLocalIso(scenario.initialClockIso);
+    let disposed = false;
+    let loadSeq = 0;
+    let scenarioQueue = Promise.resolve();
+    const domCleanups = [];
+    const listen = (target, type, handler) => {
+      if (!target) {
+        return;
+      }
+      target.addEventListener(type, handler);
+      domCleanups.push(() => {
+        target.removeEventListener(type, handler);
+      });
+    };
+    const stopLiveClock = () => {
       if (liveClockTimer !== null) {
         window.clearInterval(liveClockTimer);
         liveClockTimer = null;
       }
+    };
+    const unsubVault = vault.onChange(() => {
+      if (!disposed) {
+        renderVaultInspector(false);
+      }
+    });
+    const runLoadScenario = async (id, seq) => {
+      if (disposed || seq !== loadSeq) {
+        return;
+      }
+      dismissDemoMenu();
+      const scenario = getDemoScenario(id);
+      currentScenarioId = scenario.id;
+      simulatedNow = parseLocalIso(scenario.initialClockIso);
+      stopLiveClock();
       syncController?.dispose();
+      syncController = null;
       await seedBrowserVault(vault, scenario, DEMO_TASKS_FOLDER);
-      repo = new ObsidianVaultRepository(vault, DEMO_TASKS_FOLDER);
-      const { engine, warnings } = await PersistentEngine.open(repo);
+      if (disposed || seq !== loadSeq) {
+        return;
+      }
+      const nextRepo = new ObsidianVaultRepository(vault, DEMO_TASKS_FOLDER);
+      const { engine, warnings } = await PersistentEngine.open(nextRepo);
+      if (disposed || seq !== loadSeq) {
+        await engine.flush().catch(() => {
+        });
+        return;
+      }
+      repo = nextRepo;
       viewModel = new ObsidianViewModel(engine, {
         nowFn: () => simulatedNow,
         initialWarnings: warnings
       });
       const demoRendererOptions = {
         onOpenTask: (taskId) => {
-          selectedFilePath = engine.state.tasks[taskId]?.externalPath ?? repo.getTaskPath(taskId);
+          const ownTask = Object.prototype.hasOwnProperty.call(engine.state.tasks, taskId) ? engine.state.tasks[taskId] : void 0;
+          selectedFilePath = ownTask?.externalPath ?? repo.getTaskPath(taskId);
           renderVaultInspector(true);
         },
         onOpenFile: (vaultPath) => {
@@ -16260,6 +16512,19 @@ ${block}`;
       updateClockReadout();
       renderVaultInspector(true);
     };
+    const loadScenario = (id) => {
+      if (disposed) {
+        return Promise.resolve();
+      }
+      const seq = ++loadSeq;
+      const run = scenarioQueue.then(
+        () => runLoadScenario(id, seq),
+        () => runLoadScenario(id, seq)
+      );
+      scenarioQueue = run.catch(() => {
+      });
+      return run;
+    };
     if (scenarioSelect) {
       scenarioSelect.innerHTML = "";
       for (const sc of DEMO_SCENARIOS) {
@@ -16268,30 +16533,44 @@ ${block}`;
         opt.textContent = sc.label;
         scenarioSelect.appendChild(opt);
       }
-      scenarioSelect.addEventListener("change", () => {
+      listen(scenarioSelect, "change", () => {
         void loadScenario(scenarioSelect.value);
       });
     }
     const advanceMinutes = (delta) => {
-      if (liveClockTimer !== null) {
-        window.clearInterval(liveClockTimer);
-        liveClockTimer = null;
+      if (disposed || !Number.isFinite(delta)) {
+        return;
       }
-      simulatedNow = new Date(simulatedNow.getTime() + delta * 6e4);
+      stopLiveClock();
+      const nextMs = simulatedNow.getTime() + delta * 6e4;
+      if (!Number.isFinite(nextMs)) {
+        return;
+      }
+      const nextDate = new Date(nextMs);
+      if (Number.isNaN(nextDate.getTime())) {
+        return;
+      }
+      simulatedNow = nextDate;
       updateClockReadout();
       viewModel.tick();
     };
-    document.getElementById("clock-minus-5")?.addEventListener("click", () => advanceMinutes(-5));
-    document.getElementById("clock-plus-1")?.addEventListener("click", () => advanceMinutes(1));
-    document.getElementById("clock-plus-5")?.addEventListener("click", () => advanceMinutes(5));
-    document.getElementById("clock-plus-15")?.addEventListener("click", () => advanceMinutes(15));
-    document.getElementById("clock-live")?.addEventListener("click", () => {
+    listen(document.getElementById("clock-minus-5"), "click", () => advanceMinutes(-5));
+    listen(document.getElementById("clock-plus-1"), "click", () => advanceMinutes(1));
+    listen(document.getElementById("clock-plus-5"), "click", () => advanceMinutes(5));
+    listen(document.getElementById("clock-plus-15"), "click", () => advanceMinutes(15));
+    listen(document.getElementById("clock-live"), "click", () => {
+      if (disposed) {
+        return;
+      }
       if (liveClockTimer !== null) {
-        window.clearInterval(liveClockTimer);
-        liveClockTimer = null;
+        stopLiveClock();
       } else {
         simulatedNow = /* @__PURE__ */ new Date();
         liveClockTimer = window.setInterval(() => {
+          if (disposed) {
+            stopLiveClock();
+            return;
+          }
           simulatedNow = /* @__PURE__ */ new Date();
           updateClockReadout();
           viewModel.tick();
@@ -16300,16 +16579,19 @@ ${block}`;
       updateClockReadout();
       viewModel.tick();
     });
-    document.getElementById("demo-reset-btn")?.addEventListener("click", () => {
+    listen(document.getElementById("demo-reset-btn"), "click", () => {
       void loadScenario(currentScenarioId);
     });
-    themeBtn?.addEventListener("click", () => {
+    listen(themeBtn, "click", () => {
+      if (disposed || !themeBtn) {
+        return;
+      }
       const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
       document.documentElement.dataset.theme = next;
       themeBtn.textContent = next === "light" ? "Dark" : "Light";
     });
-    vaultToggleBtn?.addEventListener("click", () => {
-      if (!vaultPaneEl || !demoGridEl) {
+    listen(vaultToggleBtn, "click", () => {
+      if (disposed || !vaultToggleBtn || !vaultPaneEl || !demoGridEl) {
         return;
       }
       const nextHidden = !vaultPaneEl.hidden;
@@ -16317,16 +16599,26 @@ ${block}`;
       demoGridEl.classList.toggle("is-solo", nextHidden);
       vaultToggleBtn.classList.toggle("is-active", !nextHidden);
     });
-    saveExternalBtn?.addEventListener("click", async () => {
-      if (!selectedFilePath || !fileEditorEl) {
+    listen(saveExternalBtn, "click", async () => {
+      if (disposed || !selectedFilePath || !fileEditorEl) {
         return;
       }
+      const targetPath = selectedFilePath;
       const nextValue = fileEditorEl.value;
       lastLoadedEditorContent = nextValue;
-      await vault.writeExternalFile(selectedFilePath, nextValue);
-      renderVaultInspector(true);
-      if (externalStatusEl) {
-        externalStatusEl.textContent = `Saved external edit to ${selectedFilePath} \u2014 VaultSync auto-reloaded!`;
+      try {
+        await vault.writeExternalFile(targetPath, nextValue);
+        if (disposed) {
+          return;
+        }
+        renderVaultInspector(true);
+        if (externalStatusEl) {
+          externalStatusEl.textContent = `Saved external edit to ${targetPath} \u2014 VaultSync auto-reloaded!`;
+        }
+      } catch (err) {
+        if (!disposed && externalStatusEl) {
+          externalStatusEl.textContent = `Could not save ${targetPath}: ${err instanceof Error ? err.message : String(err)}`;
+        }
       }
     });
     await loadScenario(currentScenarioId);
@@ -16341,25 +16633,64 @@ ${block}`;
       selectedFilePath = selectParam;
       renderVaultInspector(true);
     }
-    window.__SNS_DEMO__ = {
+    const handle = {
       loadScenario,
       setClockIso: (iso) => {
+        if (disposed) {
+          return;
+        }
+        stopLiveClock();
         simulatedNow = parseLocalIso(iso);
         updateClockReadout();
         viewModel.tick();
       },
       advanceMinutes,
       setTheme: (theme) => {
-        document.documentElement.dataset.theme = theme;
+        if (disposed) {
+          return;
+        }
+        document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
       },
       selectFile: (path) => {
+        if (disposed) {
+          return;
+        }
         selectedFilePath = path;
         renderVaultInspector(true);
       },
-      setBanner,
+      setBanner: (text) => {
+        if (disposed) {
+          return;
+        }
+        setBanner(text);
+      },
       getViewModel: () => viewModel,
-      getVault: () => vault
+      getVault: () => vault,
+      dispose: () => {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        loadSeq++;
+        stopLiveClock();
+        dismissDemoMenu();
+        for (const cleanup of domCleanups.splice(0)) {
+          cleanup();
+        }
+        unsubVault();
+        syncController?.dispose();
+        syncController = null;
+        renderer?.dispose();
+        renderer = null;
+        if (window.__SNS_DEMO__ === handle) {
+          delete window.__SNS_DEMO__;
+        }
+      }
     };
+    window.__SNS_DEMO__ = handle;
+    return handle;
   }
-  void bootstrap();
+  if (typeof window !== "undefined" && typeof document !== "undefined" && typeof document.getElementById === "function" && document.getElementById("sns-plugin-mount") !== null) {
+    void bootstrapDemoApp();
+  }
 })();

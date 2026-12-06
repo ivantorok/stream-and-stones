@@ -1,4 +1,4 @@
-import { createTranslator, matchesControlAction } from '../../core/index.js';
+import { matchesControlAction } from '../../core/index.js';
 import type { DomElement, DomKeyboardEvent } from '../types.js';
 import type { ObsidianViewSnapshot } from '../view-model.js';
 import {
@@ -8,7 +8,11 @@ import {
   normalizeDomKeyEvent,
   type RendererHost,
 } from './dom-utils.js';
-import { refreshKeyhintsInPlace, updateFooterStatusInPlace } from './overlays.js';
+import {
+  refreshKeyhintsInPlace,
+  updateFooterStatusInPlace,
+  updateHeaderChromeInPlace,
+} from './overlays.js';
 
 export function renderDumpPhase(
   host: RendererHost,
@@ -74,6 +78,9 @@ export function renderDumpPhase(
     autoResize();
   });
   input.addEventListener('keydown', (ev: DomKeyboardEvent) => {
+    if (!ev || typeof ev.key !== 'string') {
+      return;
+    }
     const altPhase = getAltPhaseShortcut(ev);
     if (altPhase) {
       ev.preventDefault();
@@ -164,34 +171,7 @@ export function updateDumpPhaseInPlace(
       refreshKeyhintsInPlace(host, snapshot);
     }
   }
-  if (dom.clockEl) {
-    dom.clockEl.textContent = snapshot.nowFormatted;
-  }
-  if (dom.laterToggleBtnEl) {
-    const laterLabel = createTranslator(undefined, host.viewModel.timeOptions.locale)('phase.later');
-    dom.laterToggleBtnEl.textContent =
-      snapshot.laterTasks.length > 0 ? `${laterLabel} ${snapshot.laterTasks.length}` : laterLabel;
-  }
-  if (dom.undoBtnEl) {
-    dom.undoBtnEl.disabled = !snapshot.canUndo;
-  }
-  if (dom.redoBtnEl) {
-    dom.redoBtnEl.disabled = !snapshot.canRedo;
-    dom.redoBtnEl.classList.toggle('sns-is-hidden', !snapshot.canRedo);
-  }
-  if (dom.triageTabEl) {
-    if (snapshot.triageCount > 0) {
-      if (!dom.triageCountBadgeEl) {
-        dom.triageCountBadgeEl = host.el('span', 'sns-tab-count', String(snapshot.triageCount));
-        dom.triageTabEl.appendChild(dom.triageCountBadgeEl);
-      } else {
-        dom.triageCountBadgeEl.textContent = String(snapshot.triageCount);
-      }
-    } else if (dom.triageCountBadgeEl) {
-      dom.triageTabEl.removeChild(dom.triageCountBadgeEl);
-      dom.triageCountBadgeEl = null;
-    }
-  }
+  updateHeaderChromeInPlace(host, snapshot);
   if (dom.dumpCountEl) {
     dom.dumpCountEl.textContent =
       snapshot.triageCount === 0 ? '' : `${snapshot.triageCount} queued`;

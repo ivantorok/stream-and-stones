@@ -85,6 +85,8 @@ export interface RendererDomRefs {
   lastRenderedStatusMessage: string | null;
   lastRenderedStatusTone: 'info' | 'error';
   lastRenderedLocale: LocaleCode | undefined;
+  lastRenderedTimeZone: string | undefined;
+  cleanupCallbacks: Array<() => void>;
 }
 
 export function createEmptyDomRefs(): RendererDomRefs {
@@ -126,6 +128,8 @@ export function createEmptyDomRefs(): RendererDomRefs {
     lastRenderedStatusMessage: null,
     lastRenderedStatusTone: 'info',
     lastRenderedLocale: undefined,
+    lastRenderedTimeZone: undefined,
+    cleanupCallbacks: [],
   };
 }
 
@@ -250,12 +254,25 @@ export function scrollElementIntoContainer(
     typeof container.getBoundingClientRect === 'function' &&
     typeof target.getBoundingClientRect === 'function' &&
     typeof container.scrollTop === 'number' &&
+    Number.isFinite(container.scrollTop) &&
     typeof container.clientHeight === 'number' &&
+    Number.isFinite(container.clientHeight) &&
     container.clientHeight > 0
   ) {
     const containerRect = container.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
-    if (containerRect.height > 0 && targetRect.height > 0) {
+    if (
+      containerRect &&
+      targetRect &&
+      Number.isFinite(containerRect.top) &&
+      Number.isFinite(containerRect.bottom) &&
+      Number.isFinite(containerRect.height) &&
+      Number.isFinite(targetRect.top) &&
+      Number.isFinite(targetRect.bottom) &&
+      Number.isFinite(targetRect.height) &&
+      containerRect.height > 0 &&
+      targetRect.height > 0
+    ) {
       if (targetRect.top < containerRect.top) {
         container.scrollTop = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top));
       } else if (targetRect.bottom > containerRect.bottom) {
@@ -280,7 +297,7 @@ export function slotKey(slot: ObsidianTimelineSlotView): string {
 }
 
 export function isEditableTarget(target: DomElement | null | undefined): boolean {
-  if (!target) {
+  if (!target || typeof target.tagName !== 'string') {
     return false;
   }
   const tag = target.tagName.toUpperCase();
@@ -308,14 +325,16 @@ export function isCoarseTouchDevice(): boolean {
 }
 
 export function isClientXAtScreenEdge(clientX: number, edgeGuardPx: number): boolean {
-  if (edgeGuardPx <= 0) {
+  if (!Number.isFinite(clientX) || !Number.isFinite(edgeGuardPx) || edgeGuardPx <= 0) {
     return false;
   }
   if (clientX <= edgeGuardPx) {
     return true;
   }
   const viewportWidth =
-    typeof globalThis.innerWidth === 'number' && globalThis.innerWidth > 0
+    typeof globalThis.innerWidth === 'number' &&
+    Number.isFinite(globalThis.innerWidth) &&
+    globalThis.innerWidth > 0
       ? globalThis.innerWidth
       : null;
   if (viewportWidth !== null && clientX >= viewportWidth - edgeGuardPx) {
@@ -340,7 +359,8 @@ export function handleInlineInputEditShortcuts(
   input: DomElement,
   setDraft: (nextValue: string) => void,
 ): boolean {
-  const lower = ev.key.toLowerCase();
+  const rawKey = typeof ev.key === 'string' ? ev.key : '';
+  const lower = rawKey.toLowerCase();
   const isCtrlEdit = Boolean(
     ev.ctrlKey && !ev.metaKey && !ev.altKey && (lower === 'u' || lower === 'w' || lower === 'k'),
   );
@@ -350,11 +370,14 @@ export function handleInlineInputEditShortcuts(
   if (!isCtrlEdit && !isAltForwardDelete) {
     return false;
   }
-  ev.preventDefault();
-  ev.stopPropagation();
+  ev.preventDefault?.();
+  ev.stopPropagation?.();
 
   const text = input.value ?? '';
-  const cursor = typeof input.selectionStart === 'number' ? input.selectionStart : text.length;
+  const cursor =
+    typeof input.selectionStart === 'number' && Number.isFinite(input.selectionStart)
+      ? Math.max(0, Math.min(text.length, Math.trunc(input.selectionStart)))
+      : text.length;
   const next = isAltForwardDelete
     ? deleteWordAfterCursor(text, cursor)
     : lower === 'u'
@@ -376,8 +399,9 @@ export function handleInlineInputEditShortcuts(
 }
 
 export function normalizeDomKeyEvent(ev: DomKeyboardEvent): NormalizedKeyInput {
+  const rawKey = typeof ev.key === 'string' ? ev.key : '';
   return {
-    key: ev.key === ' ' ? 'Space' : ev.key,
+    key: rawKey === ' ' ? 'Space' : rawKey,
     ctrl: Boolean(ev.ctrlKey),
     alt: Boolean(ev.altKey),
     meta: Boolean(ev.metaKey),
@@ -389,7 +413,7 @@ export function isPrintableDomKey(ev: DomKeyboardEvent): boolean {
   if (ev.ctrlKey || ev.metaKey || ev.altKey) {
     return false;
   }
-  return ev.key.length === 1;
+  return typeof ev.key === 'string' && ev.key.length === 1;
 }
 
 export function getAltPhaseShortcut(ev: DomKeyboardEvent): WorkflowPhase | null {

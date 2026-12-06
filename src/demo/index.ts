@@ -1,4 +1,10 @@
 export {
+  bootstrapDemoApp,
+  parseLocalIso,
+  type DemoHandle,
+} from './app.js';
+
+export {
   BrowserMemoryVault,
   type VaultSnapshotEntry,
 } from './browser-vault.js';

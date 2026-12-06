@@ -18,7 +18,7 @@ export interface VaultSnapshotEntry {
 }
 
 function normalizePath(path: string): string {
-  return path.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+  return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
 }
 
 function makeTFile(path: string, stat?: { readonly mtime: number; readonly size: number }): ObsidianTFile {
@@ -26,8 +26,8 @@ function makeTFile(path: string, stat?: { readonly mtime: number; readonly size:
   const slashIdx = clean.lastIndexOf('/');
   const name = slashIdx === -1 ? clean : clean.slice(slashIdx + 1);
   const dotIdx = name.lastIndexOf('.');
-  const extension = dotIdx === -1 ? '' : name.slice(dotIdx + 1);
-  const basename = dotIdx === -1 ? name : name.slice(0, dotIdx);
+  const extension = dotIdx <= 0 ? '' : name.slice(dotIdx + 1).toLowerCase();
+  const basename = dotIdx <= 0 ? name : name.slice(0, dotIdx);
   return stat ? { path: clean, name, extension, basename, stat } : { path: clean, name, extension, basename };
 }
 
@@ -65,6 +65,9 @@ export class BrowserMemoryVault implements ObsidianVault {
       },
       write: async (normalizedPath: string, data: string): Promise<void> => {
         const clean = normalizePath(normalizedPath);
+        if (!clean) {
+          throw new Error('Invalid empty file path');
+        }
         this.ensureParentFolders(clean);
         this.setFileContent(clean, data);
         this.notifyChange();
@@ -77,6 +80,9 @@ export class BrowserMemoryVault implements ObsidianVault {
       },
       rmdir: async (normalizedPath: string, recursive = true): Promise<void> => {
         const clean = normalizePath(normalizedPath);
+        if (!clean) {
+          return;
+        }
         this.folders.delete(clean);
         if (recursive) {
           const prefix = `${clean}/`;
@@ -105,7 +111,7 @@ export class BrowserMemoryVault implements ObsidianVault {
   }
 
   private notifyChange(): void {
-    for (const listener of this.changeListeners) {
+    for (const listener of [...this.changeListeners]) {
       listener();
     }
   }
@@ -115,7 +121,7 @@ export class BrowserMemoryVault implements ObsidianVault {
     if (!map) {
       return;
     }
-    for (const listener of map.values()) {
+    for (const listener of [...map.values()]) {
       listener(file, oldPath);
     }
   }
@@ -172,6 +178,9 @@ export class BrowserMemoryVault implements ObsidianVault {
    */
   async writeExternalFile(path: string, data: string): Promise<ObsidianTFile> {
     const clean = normalizePath(path);
+    if (!clean) {
+      throw new Error('Invalid empty file path');
+    }
     const existed = this.files.has(clean);
     this.ensureParentFolders(clean);
     const file = this.setFileContent(clean, data);
@@ -183,8 +192,9 @@ export class BrowserMemoryVault implements ObsidianVault {
   getMarkdownFiles(): ObsidianTFile[] {
     const result: ObsidianTFile[] = [];
     for (const path of this.files.keys()) {
-      if (path.endsWith('.md')) {
-        result.push(makeTFile(path, this.stats.get(path)));
+      const f = makeTFile(path, this.stats.get(path));
+      if (f.extension === 'md') {
+        result.push(f);
       }
     }
     return result;
@@ -214,6 +224,9 @@ export class BrowserMemoryVault implements ObsidianVault {
 
   async create(path: string, data: string): Promise<ObsidianTFile> {
     const clean = normalizePath(path);
+    if (!clean) {
+      throw new Error('Invalid empty file path');
+    }
     this.ensureParentFolders(clean);
     const file = this.setFileContent(clean, data);
     this.emit('create', file);
@@ -223,6 +236,9 @@ export class BrowserMemoryVault implements ObsidianVault {
 
   async modify(file: ObsidianTFile, data: string): Promise<void> {
     const clean = normalizePath(file.path);
+    if (!clean || !this.files.has(clean)) {
+      throw new Error(`File not found: ${clean}`);
+    }
     const updated = this.setFileContent(clean, data);
     this.emit('modify', updated);
     this.notifyChange();
@@ -230,15 +246,38 @@ export class BrowserMemoryVault implements ObsidianVault {
 
   async delete(file: ObsidianTAbstractFile): Promise<void> {
     const clean = normalizePath(file.path);
+    if (!clean) {
+      return;
+    }
+    const wasFolder = this.folders.delete(clean);
+    if (wasFolder) {
+      const prefix = `${clean}/`;
+      for (const key of [...this.files.keys()]) {
+        if (key.startsWith(prefix)) {
+          this.files.delete(key);
+          this.stats.delete(key);
+        }
+      }
+      for (const sub of [...this.folders]) {
+        if (sub.startsWith(prefix)) {
+          this.folders.delete(sub);
+        }
+      }
+    }
     this.files.delete(clean);
     this.stats.delete(clean);
-    this.emit('delete', file);
+    const slashIdx = clean.lastIndexOf('/');
+    const name = slashIdx === -1 ? clean : clean.slice(slashIdx + 1);
+    const normalizedFile: ObsidianTAbstractFile =
+      file.path === clean ? file : { ...file, path: clean, name };
+    this.emit('delete', normalizedFile);
     this.notifyChange();
   }
 
   async createFolder(path: string): Promise<void> {
     const clean = normalizePath(path);
     if (clean.length > 0) {
+      this.ensureParentFolders(clean);
       this.folders.add(clean);
     }
   }
@@ -268,7 +307,7 @@ export class BrowserMemoryVault implements ObsidianVault {
   }
 
   offref(ref: ObsidianEventRef): void {
-    if (typeof ref.id !== 'number') {
+    if (!ref || typeof ref.id !== 'number') {
       return;
     }
     for (const map of this.eventListeners.values()) {

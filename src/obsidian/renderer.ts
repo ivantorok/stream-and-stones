@@ -60,6 +60,7 @@ import {
   renderQuickAppendBar,
   renderSearchBar,
   updateFooterStatusInPlace,
+  updateHeaderChromeInPlace,
 } from './views/overlays.js';
 import { renderAgendaPhase, updateAgendaClockInPlace } from './views/phase-agenda.js';
 import { renderDumpPhase, updateDumpPhaseInPlace } from './views/phase-dump.js';
@@ -427,6 +428,7 @@ export class StreamAndStonesViewRenderer {
   updateOptions(options: Partial<StreamAndStonesRendererOptions>): void {
     let keybindingsChanged = false;
     const prevHasLoadFile = Boolean(this.onLoadFile);
+    const prevHasOpenFile = Boolean(this.onOpenFile);
     if (options.mobile !== undefined || options.swipeThresholdPx !== undefined) {
       this.mobile = sanitizeMobileGestures(
         { ...this.mobile, ...(options.mobile ?? {}) },
@@ -479,10 +481,15 @@ export class StreamAndStonesViewRenderer {
       this.onShowTaskMenu = options.onShowTaskMenu;
     }
     const loadFileChanged = prevHasLoadFile !== Boolean(this.onLoadFile);
+    const openFileChanged = prevHasOpenFile !== Boolean(this.onOpenFile);
     if (!this.disposed && this.dom.rootEl) {
       this.dom.rootEl.classList.toggle('sns-no-hover-actions', !this.mouse.enableHoverActions);
       const snapshot = this.viewModel.getSnapshot();
       refreshKeyhintsInPlace(this.host, snapshot);
+      if (openFileChanged) {
+        this.dom.lastRenderedStatusMessage = null;
+        updateFooterStatusInPlace(this.host, snapshot);
+      }
       const shouldRebuild = keybindingsChanged || loadFileChanged;
       if (
         this.helpOpen ||
@@ -493,7 +500,27 @@ export class StreamAndStonesViewRenderer {
     }
   }
 
+  private runDomCleanups(): void {
+    const callbacks = this.dom.cleanupCallbacks;
+    if (callbacks.length > 0) {
+      this.dom.cleanupCallbacks = [];
+      for (const cb of callbacks) {
+        try {
+          cb();
+        } catch {
+          // Ignore individual teardown errors
+        }
+      }
+    }
+    if (this.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(this.swipeRafId);
+      this.swipeRafId = null;
+    }
+    this.isDraggingCard = false;
+  }
+
   private resetDomRefs(): void {
+    this.runDomCleanups();
     this.dom = createEmptyDomRefs();
   }
 
@@ -525,10 +552,11 @@ export class StreamAndStonesViewRenderer {
 
   getSelectedTaskId(): string | null {
     const snapshot = this.viewModel.getSnapshot();
-    if (snapshot.phase !== 'agenda') {
+    if (snapshot.phase !== 'agenda' || snapshot.timeline.length === 0) {
       return null;
     }
-    const slot = snapshot.timeline[this.selectedIndex];
+    const safeIdx = this.clampIndex(this.selectedIndex, snapshot.timeline.length);
+    const slot = snapshot.timeline[safeIdx];
     return slot && slot.kind === 'task' ? slot.task.id : null;
   }
 
@@ -552,6 +580,7 @@ export class StreamAndStonesViewRenderer {
   }
 
   private switchToPhase(phase: WorkflowPhase): void {
+    this.runDomCleanups();
     this.laterDrawerOpen = false;
     this.searchQuery = '';
     this.clearInlineEditors();
@@ -561,6 +590,7 @@ export class StreamAndStonesViewRenderer {
   }
 
   private toggleLaterDrawer(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
+    this.runDomCleanups();
     this.clearInlineEditors();
     this.searchQuery = '';
     this.laterDrawerOpen = !this.laterDrawerOpen;
@@ -572,6 +602,7 @@ export class StreamAndStonesViewRenderer {
   }
 
   private toggleHelpOverlay(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
+    this.runDomCleanups();
     this.clearInlineEditors();
     this.helpOpen = !this.helpOpen;
     this.pendingFocusTarget =
@@ -680,9 +711,26 @@ export class StreamAndStonesViewRenderer {
   }
 
   private runAsync(operation: () => Promise<unknown>): void {
-    void operation().catch(() => {
-      // Errors are surfaced via ViewModel statusMessage/statusTone.
+    void operation().catch((err: unknown) => {
+      if (this.disposed) {
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg) {
+        return;
+      }
+      const snap = this.viewModel.getSnapshot();
+      if (snap.statusTone !== 'error' || snap.statusMessage !== msg) {
+        this.viewModel.setTransientStatus(msg, 'error');
+      }
     });
+  }
+
+  private clampIndex(index: number, length: number): number {
+    if (length <= 0 || !Number.isFinite(index)) {
+      return 0;
+    }
+    return Math.max(0, Math.min(length - 1, Math.trunc(index)));
   }
 
   private syncSelection(snapshot: ObsidianViewSnapshot): void {
@@ -697,17 +745,14 @@ export class StreamAndStonesViewRenderer {
           this.selectedIndex = matchIdx;
         }
       }
-      this.selectedIndex = Math.max(0, Math.min(timeline.length - 1, this.selectedIndex));
+      this.selectedIndex = this.clampIndex(this.selectedIndex, timeline.length);
       this.selectedSlotKey = slotKey(timeline[this.selectedIndex]!);
     }
 
     if (snapshot.laterTasks.length === 0) {
       this.laterSelectedIndex = 0;
     } else {
-      this.laterSelectedIndex = Math.max(
-        0,
-        Math.min(snapshot.laterTasks.length - 1, this.laterSelectedIndex),
-      );
+      this.laterSelectedIndex = this.clampIndex(this.laterSelectedIndex, snapshot.laterTasks.length);
     }
   }
 
@@ -717,10 +762,12 @@ export class StreamAndStonesViewRenderer {
    */
   dismissOverlaysForNavigation(rerender = false): void {
     const hadOverlay =
+      this.isDraggingCard ||
       this.laterDrawerOpen ||
       this.helpOpen ||
       this.searchQuery.length > 0 ||
       this.hasOpenInlineEditor();
+    this.runDomCleanups();
     this.laterDrawerOpen = false;
     this.helpOpen = false;
     this.searchQuery = '';
@@ -736,8 +783,8 @@ export class StreamAndStonesViewRenderer {
     if (snapshot.timeline.length === 0) {
       return;
     }
-    const prev = this.selectedIndex;
-    const clamped = Math.max(0, Math.min(snapshot.timeline.length - 1, index));
+    const prev = this.clampIndex(this.selectedIndex, snapshot.timeline.length);
+    const clamped = this.clampIndex(index, snapshot.timeline.length);
     this.selectedIndex = clamped;
     this.selectedSlotKey = slotKey(snapshot.timeline[clamped]!);
 
@@ -786,8 +833,8 @@ export class StreamAndStonesViewRenderer {
     if (snapshot.laterTasks.length === 0) {
       return;
     }
-    const prev = this.laterSelectedIndex;
-    const clamped = Math.max(0, Math.min(snapshot.laterTasks.length - 1, index));
+    const prev = this.clampIndex(this.laterSelectedIndex, snapshot.laterTasks.length);
+    const clamped = this.clampIndex(index, snapshot.laterTasks.length);
     this.laterSelectedIndex = clamped;
 
     if (this.hasOpenInlineEditor()) {
@@ -818,11 +865,15 @@ export class StreamAndStonesViewRenderer {
   }
 
   private openSearchEditor(): void {
+    const snapshot = this.viewModel.getSnapshot();
+    if (snapshot.phase === 'dump' && !this.laterDrawerOpen) {
+      return;
+    }
     this.clearInlineEditors();
     this.searchOpen = true;
     this.searchDraft = this.searchQuery;
     this.pendingFocusTarget = 'search';
-    this.render(this.viewModel.getSnapshot());
+    this.render(snapshot);
   }
 
   private jumpToSearchMatch(
@@ -878,14 +929,19 @@ export class StreamAndStonesViewRenderer {
   }
 
   private openTaskMenu(slot: ObsidianTaskSlotView, pos?: { x: number; y: number }): void {
-    const resolveFreshSlot = (): ObsidianTaskSlotView => {
+    const hasOwnTask = (id: string): boolean =>
+      Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, id);
+    const resolveFreshSlot = (): ObsidianTaskSlotView | null => {
       const snap = this.viewModel.getSnapshot();
       const found = snap.timeline.find(
         (s): s is ObsidianTaskSlotView => s.kind === 'task' && s.task.id === slot.task.id,
       );
-      return found ?? slot;
+      if (found) {
+        return found;
+      }
+      return hasOwnTask(slot.task.id) ? slot : null;
     };
-    const liveSlot = resolveFreshSlot();
+    const liveSlot = resolveFreshSlot() ?? slot;
     const isDone = liveSlot.task.status === 'done';
     const isExt = isExternalTask(liveSlot.task);
     const liveSnap = this.viewModel.getSnapshot();
@@ -905,11 +961,20 @@ export class StreamAndStonesViewRenderer {
         label: isDone ? 'Reopen task' : 'Mark done',
         icon: isDone ? 'rotate-ccw' : 'check',
         action: () => {
+          const curTask = hasOwnTask(liveSlot.task.id)
+            ? this.viewModel.engine.state.tasks[liveSlot.task.id]
+            : undefined;
+          if (!curTask) {
+            return;
+          }
           this.clearInlineEditors();
           this.selectedSlotKey = `task:${liveSlot.task.id}`;
           this.pendingFocusTarget = 'root';
           this.runAsync(() =>
-            this.viewModel.setTaskStatus(liveSlot.task.id, isDone ? 'todo' : 'done'),
+            this.viewModel.setTaskStatus(
+              liveSlot.task.id,
+              curTask.status === 'done' ? 'todo' : 'done',
+            ),
           );
         },
       },
@@ -918,10 +983,14 @@ export class StreamAndStonesViewRenderer {
         label: liveSlot.anchored ? 'Unanchor back to liquid' : 'Anchor as Stone',
         icon: liveSlot.anchored ? 'sun' : 'anchor',
         action: () => {
+          const fresh = resolveFreshSlot();
+          if (!fresh) {
+            return;
+          }
           this.clearInlineEditors();
           this.selectedSlotKey = `task:${liveSlot.task.id}`;
           this.pendingFocusTarget = 'root';
-          if (liveSlot.anchored) {
+          if (fresh.anchored) {
             this.runAsync(() => this.viewModel.unanchorStone(liveSlot.task.id));
           } else {
             this.runAsync(() => this.viewModel.anchorStoneAtCurrentPosition(liveSlot.task.id));
@@ -933,7 +1002,10 @@ export class StreamAndStonesViewRenderer {
         label: 'Set Stone time…',
         icon: 'clock',
         action: () => {
-          this.openAnchorEditor(resolveFreshSlot());
+          const fresh = resolveFreshSlot();
+          if (fresh) {
+            this.openAnchorEditor(fresh);
+          }
         },
       },
       ...(!isExt
@@ -1049,7 +1121,10 @@ export class StreamAndStonesViewRenderer {
         label: 'Rename…',
         icon: 'pencil',
         action: () => {
-          this.openRenameEditor(resolveFreshSlot());
+          const fresh = resolveFreshSlot();
+          if (fresh) {
+            this.openRenameEditor(fresh);
+          }
         },
       },
       ...(this.onOpenTask
@@ -1131,6 +1206,7 @@ export class StreamAndStonesViewRenderer {
 
   private openGhostEditor(slot: ObsidianGhostSlotView): void {
     const key = ghostKey(slot.ghost);
+    this.laterDrawerOpen = false;
     this.clearInlineEditors();
     this.materializingGhostKey = key;
     this.ghostDraft = '';
@@ -1140,6 +1216,7 @@ export class StreamAndStonesViewRenderer {
   }
 
   private openSubAgenda(taskId: string): void {
+    this.runDomCleanups();
     this.laterDrawerOpen = false;
     this.searchQuery = '';
     this.clearInlineEditors();
@@ -1150,6 +1227,7 @@ export class StreamAndStonesViewRenderer {
   }
 
   private closeSubAgenda(): void {
+    this.runDomCleanups();
     const closedId = this.viewModel.activeSubAgendaParentId;
     this.searchQuery = '';
     this.clearInlineEditors();
@@ -1160,26 +1238,36 @@ export class StreamAndStonesViewRenderer {
   }
 
   private jumpToSubAgendaDepth(depth: number): void {
+    if (!Number.isFinite(depth)) {
+      return;
+    }
+    this.runDomCleanups();
     const trail = this.viewModel.getSnapshot().subAgendaTrail;
-    const restoredId = trail[depth]?.id ?? null;
+    const clampedDepth = Math.max(0, Math.min(trail.length, Math.trunc(depth)));
+    const restoredId = trail[clampedDepth]?.id ?? null;
     this.searchQuery = '';
     this.clearInlineEditors();
     this.selectedIndex = 0;
     this.selectedSlotKey = restoredId ? `task:${restoredId}` : null;
     this.pendingFocusTarget = 'root';
-    this.viewModel.jumpToSubAgendaDepth(depth);
+    this.viewModel.jumpToSubAgendaDepth(clampedDepth);
   }
 
   private openAppendEditor(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
+    if (snapshot.phase === 'dump' && !this.laterDrawerOpen) {
+      return;
+    }
     this.clearInlineEditors();
     const translate = createTranslator(undefined, this.viewModel.timeOptions.locale);
+    const safeLaterIdx = this.clampIndex(this.laterSelectedIndex, snapshot.laterTasks.length);
+    const safeTimelineIdx = this.clampIndex(this.selectedIndex, snapshot.timeline.length);
     const resolved = resolveContextualQuickAdd(
       {
         phase: snapshot.phase,
         laterOpen: this.laterDrawerOpen,
-        selectedLaterTaskId: snapshot.laterTasks[this.laterSelectedIndex]?.id ?? null,
+        selectedLaterTaskId: snapshot.laterTasks[safeLaterIdx]?.id ?? null,
         timeline: snapshot.timeline,
-        selectedIndex: this.selectedIndex,
+        selectedIndex: safeTimelineIdx,
       },
       translate,
     );
@@ -1198,7 +1286,20 @@ export class StreamAndStonesViewRenderer {
     childTaskIds: readonly string[],
     snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot(),
   ): void {
-    const valid = childTaskIds.filter((id) => Boolean(this.viewModel.engine.state.tasks[id]));
+    if (snapshot.phase !== 'agenda') {
+      return;
+    }
+    const seen = new Set<string>();
+    const valid: string[] = [];
+    for (const id of childTaskIds) {
+      if (
+        !seen.has(id) &&
+        Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, id)
+      ) {
+        seen.add(id);
+        valid.push(id);
+      }
+    }
     if (valid.length === 0) {
       return;
     }
@@ -1233,11 +1334,13 @@ export class StreamAndStonesViewRenderer {
       snapshot.activeSubAgendaParentId === this.dom.lastRenderedSubAgendaParentId &&
       this.laterDrawerOpen === this.dom.lastRenderedLaterOpen;
     const currentLocale = this.viewModel.timeOptions.locale;
+    const currentTimeZone = this.viewModel.timeOptions.timeZone;
     const selectedTaskIdsKey = snapshot.selectedTaskIds.join('\0');
     const sameChrome =
       !forceRebuild &&
       sameScrollContext &&
       currentLocale === this.dom.lastRenderedLocale &&
+      currentTimeZone === this.dom.lastRenderedTimeZone &&
       this.helpOpen === this.dom.lastRenderedHelpOpen &&
       snapshot.arrangeMode === this.dom.lastRenderedArrangeMode &&
       snapshot.hideDone === this.dom.lastRenderedHideDone &&
@@ -1253,10 +1356,15 @@ export class StreamAndStonesViewRenderer {
     // If an external VaultSync reload deleted/completed the specific task being renamed, anchored, or grouped,
     // bail out so the orphaned editor is dismissed cleanly instead of letting Enter fail on a missing task.
     const inlineEditorTargetMissing =
+      ((this.appendOpen || this.searchOpen) &&
+        snapshot.phase === 'dump' &&
+        !this.laterDrawerOpen) ||
       (this.groupOpen &&
         (snapshot.phase !== 'agenda' ||
           this.laterDrawerOpen ||
-          !this.groupChildTaskIds.some((id) => Boolean(engineState.tasks[id])))) ||
+          !this.groupChildTaskIds.some((id) =>
+            Object.prototype.hasOwnProperty.call(engineState.tasks, id),
+          ))) ||
       (this.anchoringTaskId !== null &&
         !(
           snapshot.phase === 'agenda' &&
@@ -1265,6 +1373,8 @@ export class StreamAndStonesViewRenderer {
             (slot) => slot.kind === 'task' && slot.task.id === this.anchoringTaskId,
           )
         )) ||
+      (this.materializingGhostKey !== null &&
+        (snapshot.phase !== 'agenda' || this.laterDrawerOpen)) ||
       (this.renamingTaskId !== null &&
         !(
           snapshot.phase === 'agenda' &&
@@ -1294,9 +1404,7 @@ export class StreamAndStonesViewRenderer {
       if (snapshot.phase === 'agenda') {
         updateAgendaClockInPlace(this.dom, snapshot);
       }
-      if (this.dom.clockEl && this.dom.clockEl.textContent !== snapshot.nowFormatted) {
-        this.dom.clockEl.textContent = snapshot.nowFormatted;
-      }
+      updateHeaderChromeInPlace(this.host, snapshot);
       if (this.materializingGhostKey) {
         const liveGhostIdx = snapshot.timeline.findIndex(
           (slot) => slot.kind === 'ghost' && ghostKey(slot.ghost) === this.materializingGhostKey,
@@ -1341,9 +1449,7 @@ export class StreamAndStonesViewRenderer {
       snapshot.phase !== 'agenda' &&
       this.pendingFocusTarget === null
     ) {
-      if (this.dom.clockEl.textContent !== snapshot.nowFormatted) {
-        this.dom.clockEl.textContent = snapshot.nowFormatted;
-      }
+      updateHeaderChromeInPlace(this.host, snapshot);
       if (!snapshot.pendingTriagePrompt && this.dom.triagePromptBannerEl) {
         if (typeof this.dom.triagePromptBannerEl.remove === 'function') {
           this.dom.triagePromptBannerEl.remove();
@@ -1367,6 +1473,7 @@ export class StreamAndStonesViewRenderer {
       this.pendingFocusTarget === null &&
       updateAgendaClockInPlace(this.dom, snapshot)
     ) {
+      updateHeaderChromeInPlace(this.host, snapshot);
       if (!snapshot.pendingTriagePrompt && this.dom.triagePromptBannerEl) {
         if (typeof this.dom.triagePromptBannerEl.remove === 'function') {
           this.dom.triagePromptBannerEl.remove();
@@ -1411,16 +1518,32 @@ export class StreamAndStonesViewRenderer {
     if (
       this.dom.lastRenderedPhase !== null &&
       this.dom.lastRenderedPhase !== snapshot.phase &&
-      (this.appendOpen || this.groupOpen)
+      (this.appendOpen || this.groupOpen || (this.searchOpen && snapshot.phase === 'dump' && !this.laterDrawerOpen))
     ) {
       this.appendOpen = false;
       this.appendDraft = '';
       this.groupOpen = false;
       this.groupDraft = '';
       this.groupChildTaskIds = [];
+      if (snapshot.phase === 'dump' && !this.laterDrawerOpen) {
+        this.searchOpen = false;
+        this.searchDraft = '';
+      }
+    }
+    if (snapshot.phase === 'dump' && !this.laterDrawerOpen) {
+      if (this.appendOpen) {
+        this.appendOpen = false;
+        this.appendDraft = '';
+      }
+      if (this.searchOpen) {
+        this.searchOpen = false;
+        this.searchDraft = '';
+      }
     }
     if (this.groupOpen) {
-      const surviving = this.groupChildTaskIds.filter((id) => Boolean(engineState.tasks[id]));
+      const surviving = this.groupChildTaskIds.filter((id) =>
+        Object.prototype.hasOwnProperty.call(engineState.tasks, id),
+      );
       if (snapshot.phase !== 'agenda' || this.laterDrawerOpen || surviving.length === 0) {
         this.groupOpen = false;
         this.groupDraft = '';
@@ -1462,9 +1585,12 @@ export class StreamAndStonesViewRenderer {
       }
     }
     if (this.materializingGhostKey) {
-      const exists = snapshot.timeline.some(
-        (slot) => slot.kind === 'ghost' && ghostKey(slot.ghost) === this.materializingGhostKey,
-      );
+      const exists =
+        snapshot.phase === 'agenda' &&
+        !this.laterDrawerOpen &&
+        snapshot.timeline.some(
+          (slot) => slot.kind === 'ghost' && ghostKey(slot.ghost) === this.materializingGhostKey,
+        );
       if (!exists) {
         this.materializingGhostKey = null;
         this.ghostDraft = '';
@@ -1565,6 +1691,7 @@ export class StreamAndStonesViewRenderer {
     this.dom.lastRenderedStatusMessage = snapshot.statusMessage;
     this.dom.lastRenderedStatusTone = snapshot.statusTone;
     this.dom.lastRenderedLocale = currentLocale;
+    this.dom.lastRenderedTimeZone = currentTimeZone;
 
     // Restore focus cleanly without stealing focus from other Obsidian panes during background ticks
     const target = this.pendingFocusTarget;

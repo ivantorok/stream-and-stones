@@ -19,7 +19,7 @@ import {
   type DemoScenarioId,
 } from './scenarios.js';
 
-interface DemoHandle {
+export interface DemoHandle {
   loadScenario(id: DemoScenarioId): Promise<void>;
   setClockIso(iso: string): void;
   advanceMinutes(delta: number): void;
@@ -28,6 +28,7 @@ interface DemoHandle {
   setBanner(text: string | null): void;
   getViewModel(): ObsidianViewModel;
   getVault(): BrowserMemoryVault;
+  dispose(): void;
 }
 
 declare global {
@@ -36,23 +37,45 @@ declare global {
   }
 }
 
-function parseLocalIso(iso: string): Date {
+export function parseLocalIso(iso: string): Date {
+  const fallback = (): Date => new Date(2026, 10, 21, 17, 23, 0, 0);
+  if (typeof iso !== 'string') {
+    return fallback();
+  }
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(iso.trim());
   if (!match) {
-    return new Date(2026, 10, 21, 17, 23, 0, 0);
+    return fallback();
   }
-  return new Date(
-    Number(match[1]),
-    Number(match[2]) - 1,
-    Number(match[3]),
-    Number(match[4]),
-    Number(match[5]),
-    Number(match[6] ?? '0'),
-    0,
-  );
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6] ?? '0');
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return fallback();
+  }
+  const parsed = new Date(year, month - 1, day, hour, minute, second, 0);
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== day
+  ) {
+    return fallback();
+  }
+  return parsed;
 }
 
-async function bootstrap(): Promise<void> {
+export async function bootstrapDemoApp(): Promise<DemoHandle> {
   const params = new URLSearchParams(window.location.search);
   const initialScenarioParam = (params.get('scenario') ?? 'showcase') as DemoScenarioId;
   const initialTheme = params.get('theme') === 'light' ? 'light' : 'dark';
@@ -132,7 +155,7 @@ async function bootstrap(): Promise<void> {
     actions?: readonly TaskMenuAction[],
   ): void => {
     dismissDemoMenu();
-    if (!actions || actions.length === 0) {
+    if (disposed || !actions || actions.length === 0) {
       return;
     }
     const menu = document.createElement('div');
@@ -148,8 +171,12 @@ async function bootstrap(): Promise<void> {
     menu.style.display = 'flex';
     menu.style.flexDirection = 'column';
     menu.style.gap = '2px';
-    const x = Math.min(Math.max(8, pos?.x ?? window.innerWidth / 2), Math.max(8, window.innerWidth - 210));
-    const y = Math.min(Math.max(8, pos?.y ?? window.innerHeight / 2), Math.max(8, window.innerHeight - 280));
+    const viewportW = Number.isFinite(window.innerWidth) ? window.innerWidth : 800;
+    const viewportH = Number.isFinite(window.innerHeight) ? window.innerHeight : 600;
+    const rawX = pos && Number.isFinite(pos.x) ? pos.x : viewportW / 2;
+    const rawY = pos && Number.isFinite(pos.y) ? pos.y : viewportH / 2;
+    const x = Math.min(Math.max(8, rawX), Math.max(8, viewportW - 210));
+    const y = Math.min(Math.max(8, rawY), Math.max(8, viewportH - 280));
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
 
@@ -252,25 +279,62 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  vault.onChange(() => {
-    renderVaultInspector(false);
-  });
+  let disposed = false;
+  let loadSeq = 0;
+  let scenarioQueue: Promise<void> = Promise.resolve();
+  const domCleanups: Array<() => void> = [];
 
-  const loadScenario = async (id: DemoScenarioId): Promise<void> => {
-    dismissDemoMenu();
-    const scenario = getDemoScenario(id);
-    currentScenarioId = scenario.id;
-    simulatedNow = parseLocalIso(scenario.initialClockIso);
+  const listen = (
+    target: EventTarget | null | undefined,
+    type: string,
+    handler: EventListenerOrEventListenerObject,
+  ): void => {
+    if (!target) {
+      return;
+    }
+    target.addEventListener(type, handler);
+    domCleanups.push(() => {
+      target.removeEventListener(type, handler);
+    });
+  };
+
+  const stopLiveClock = (): void => {
     if (liveClockTimer !== null) {
       window.clearInterval(liveClockTimer);
       liveClockTimer = null;
     }
+  };
+
+  const unsubVault = vault.onChange(() => {
+    if (!disposed) {
+      renderVaultInspector(false);
+    }
+  });
+
+  const runLoadScenario = async (id: DemoScenarioId, seq: number): Promise<void> => {
+    if (disposed || seq !== loadSeq) {
+      return;
+    }
+    dismissDemoMenu();
+    const scenario = getDemoScenario(id);
+    currentScenarioId = scenario.id;
+    simulatedNow = parseLocalIso(scenario.initialClockIso);
+    stopLiveClock();
 
     syncController?.dispose();
+    syncController = null;
     await seedBrowserVault(vault, scenario, DEMO_TASKS_FOLDER);
+    if (disposed || seq !== loadSeq) {
+      return;
+    }
 
-    repo = new ObsidianVaultRepository(vault, DEMO_TASKS_FOLDER);
-    const { engine, warnings } = await PersistentEngine.open(repo);
+    const nextRepo = new ObsidianVaultRepository(vault, DEMO_TASKS_FOLDER);
+    const { engine, warnings } = await PersistentEngine.open(nextRepo);
+    if (disposed || seq !== loadSeq) {
+      await engine.flush().catch(() => {});
+      return;
+    }
+    repo = nextRepo;
     viewModel = new ObsidianViewModel(engine, {
       nowFn: () => simulatedNow,
       initialWarnings: warnings,
@@ -278,7 +342,10 @@ async function bootstrap(): Promise<void> {
 
     const demoRendererOptions = {
       onOpenTask: (taskId: string) => {
-        selectedFilePath = engine.state.tasks[taskId]?.externalPath ?? repo.getTaskPath(taskId);
+        const ownTask = Object.prototype.hasOwnProperty.call(engine.state.tasks, taskId)
+          ? engine.state.tasks[taskId]
+          : undefined;
+        selectedFilePath = ownTask?.externalPath ?? repo.getTaskPath(taskId);
         renderVaultInspector(true);
       },
       onOpenFile: (vaultPath: string) => {
@@ -352,6 +419,19 @@ async function bootstrap(): Promise<void> {
     renderVaultInspector(true);
   };
 
+  const loadScenario = (id: DemoScenarioId): Promise<void> => {
+    if (disposed) {
+      return Promise.resolve();
+    }
+    const seq = ++loadSeq;
+    const run = scenarioQueue.then(
+      () => runLoadScenario(id, seq),
+      () => runLoadScenario(id, seq),
+    );
+    scenarioQueue = run.catch(() => {});
+    return run;
+  };
+
   if (scenarioSelect) {
     scenarioSelect.innerHTML = '';
     for (const sc of DEMO_SCENARIOS) {
@@ -360,32 +440,46 @@ async function bootstrap(): Promise<void> {
       opt.textContent = sc.label;
       scenarioSelect.appendChild(opt);
     }
-    scenarioSelect.addEventListener('change', () => {
+    listen(scenarioSelect, 'change', () => {
       void loadScenario(scenarioSelect.value as DemoScenarioId);
     });
   }
 
   const advanceMinutes = (delta: number): void => {
-    if (liveClockTimer !== null) {
-      window.clearInterval(liveClockTimer);
-      liveClockTimer = null;
+    if (disposed || !Number.isFinite(delta)) {
+      return;
     }
-    simulatedNow = new Date(simulatedNow.getTime() + delta * 60_000);
+    stopLiveClock();
+    const nextMs = simulatedNow.getTime() + delta * 60_000;
+    if (!Number.isFinite(nextMs)) {
+      return;
+    }
+    const nextDate = new Date(nextMs);
+    if (Number.isNaN(nextDate.getTime())) {
+      return;
+    }
+    simulatedNow = nextDate;
     updateClockReadout();
     viewModel.tick();
   };
 
-  document.getElementById('clock-minus-5')?.addEventListener('click', () => advanceMinutes(-5));
-  document.getElementById('clock-plus-1')?.addEventListener('click', () => advanceMinutes(1));
-  document.getElementById('clock-plus-5')?.addEventListener('click', () => advanceMinutes(5));
-  document.getElementById('clock-plus-15')?.addEventListener('click', () => advanceMinutes(15));
-  document.getElementById('clock-live')?.addEventListener('click', () => {
+  listen(document.getElementById('clock-minus-5'), 'click', () => advanceMinutes(-5));
+  listen(document.getElementById('clock-plus-1'), 'click', () => advanceMinutes(1));
+  listen(document.getElementById('clock-plus-5'), 'click', () => advanceMinutes(5));
+  listen(document.getElementById('clock-plus-15'), 'click', () => advanceMinutes(15));
+  listen(document.getElementById('clock-live'), 'click', () => {
+    if (disposed) {
+      return;
+    }
     if (liveClockTimer !== null) {
-      window.clearInterval(liveClockTimer);
-      liveClockTimer = null;
+      stopLiveClock();
     } else {
       simulatedNow = new Date();
       liveClockTimer = window.setInterval(() => {
+        if (disposed) {
+          stopLiveClock();
+          return;
+        }
         simulatedNow = new Date();
         updateClockReadout();
         viewModel.tick();
@@ -395,18 +489,21 @@ async function bootstrap(): Promise<void> {
     viewModel.tick();
   });
 
-  document.getElementById('demo-reset-btn')?.addEventListener('click', () => {
+  listen(document.getElementById('demo-reset-btn'), 'click', () => {
     void loadScenario(currentScenarioId);
   });
 
-  themeBtn?.addEventListener('click', () => {
+  listen(themeBtn, 'click', () => {
+    if (disposed || !themeBtn) {
+      return;
+    }
     const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
     document.documentElement.dataset.theme = next;
     themeBtn.textContent = next === 'light' ? 'Dark' : 'Light';
   });
 
-  vaultToggleBtn?.addEventListener('click', () => {
-    if (!vaultPaneEl || !demoGridEl) {
+  listen(vaultToggleBtn, 'click', () => {
+    if (disposed || !vaultToggleBtn || !vaultPaneEl || !demoGridEl) {
       return;
     }
     const nextHidden = !vaultPaneEl.hidden;
@@ -415,16 +512,26 @@ async function bootstrap(): Promise<void> {
     vaultToggleBtn.classList.toggle('is-active', !nextHidden);
   });
 
-  saveExternalBtn?.addEventListener('click', async () => {
-    if (!selectedFilePath || !fileEditorEl) {
+  listen(saveExternalBtn, 'click', async () => {
+    if (disposed || !selectedFilePath || !fileEditorEl) {
       return;
     }
+    const targetPath = selectedFilePath;
     const nextValue = fileEditorEl.value;
     lastLoadedEditorContent = nextValue;
-    await vault.writeExternalFile(selectedFilePath, nextValue);
-    renderVaultInspector(true);
-    if (externalStatusEl) {
-      externalStatusEl.textContent = `Saved external edit to ${selectedFilePath} — VaultSync auto-reloaded!`;
+    try {
+      await vault.writeExternalFile(targetPath, nextValue);
+      if (disposed) {
+        return;
+      }
+      renderVaultInspector(true);
+      if (externalStatusEl) {
+        externalStatusEl.textContent = `Saved external edit to ${targetPath} — VaultSync auto-reloaded!`;
+      }
+    } catch (err) {
+      if (!disposed && externalStatusEl) {
+        externalStatusEl.textContent = `Could not save ${targetPath}: ${err instanceof Error ? err.message : String(err)}`;
+      }
     }
   });
 
@@ -443,25 +550,69 @@ async function bootstrap(): Promise<void> {
     renderVaultInspector(true);
   }
 
-  window.__SNS_DEMO__ = {
+  const handle: DemoHandle = {
     loadScenario,
     setClockIso: (iso: string) => {
+      if (disposed) {
+        return;
+      }
+      stopLiveClock();
       simulatedNow = parseLocalIso(iso);
       updateClockReadout();
       viewModel.tick();
     },
     advanceMinutes,
     setTheme: (theme: 'dark' | 'light') => {
-      document.documentElement.dataset.theme = theme;
+      if (disposed) {
+        return;
+      }
+      document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
     },
     selectFile: (path: string) => {
+      if (disposed) {
+        return;
+      }
       selectedFilePath = path;
       renderVaultInspector(true);
     },
-    setBanner,
+    setBanner: (text: string | null) => {
+      if (disposed) {
+        return;
+      }
+      setBanner(text);
+    },
     getViewModel: () => viewModel,
     getVault: () => vault,
+    dispose: () => {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      loadSeq++;
+      stopLiveClock();
+      dismissDemoMenu();
+      for (const cleanup of domCleanups.splice(0)) {
+        cleanup();
+      }
+      unsubVault();
+      syncController?.dispose();
+      syncController = null;
+      renderer?.dispose();
+      renderer = null;
+      if (window.__SNS_DEMO__ === handle) {
+        delete window.__SNS_DEMO__;
+      }
+    },
   };
+  window.__SNS_DEMO__ = handle;
+  return handle;
 }
 
-void bootstrap();
+if (
+  typeof window !== 'undefined' &&
+  typeof document !== 'undefined' &&
+  typeof document.getElementById === 'function' &&
+  document.getElementById('sns-plugin-mount') !== null
+) {
+  void bootstrapDemoApp();
+}

@@ -197,6 +197,47 @@ export function renderHeader(host: RendererHost, snapshot: ObsidianViewSnapshot)
   return header;
 }
 
+export function updateHeaderChromeInPlace(
+  host: RendererHost,
+  snapshot: ObsidianViewSnapshot,
+): void {
+  const dom = host.dom;
+  if (dom.clockEl && dom.clockEl.textContent !== snapshot.nowFormatted) {
+    dom.clockEl.textContent = snapshot.nowFormatted;
+  }
+  if (dom.laterToggleBtnEl) {
+    const laterLabel = createTranslator(undefined, host.viewModel.timeOptions.locale)(
+      'phase.later',
+    );
+    const nextLaterText =
+      snapshot.laterTasks.length > 0 ? `${laterLabel} ${snapshot.laterTasks.length}` : laterLabel;
+    if (dom.laterToggleBtnEl.textContent !== nextLaterText) {
+      dom.laterToggleBtnEl.textContent = nextLaterText;
+    }
+  }
+  if (dom.undoBtnEl) {
+    dom.undoBtnEl.disabled = !snapshot.canUndo;
+  }
+  if (dom.redoBtnEl) {
+    dom.redoBtnEl.disabled = !snapshot.canRedo;
+    dom.redoBtnEl.classList.toggle('sns-is-hidden', !snapshot.canRedo);
+  }
+  if (dom.triageTabEl) {
+    if (snapshot.triageCount > 0) {
+      const nextCount = String(snapshot.triageCount);
+      if (!dom.triageCountBadgeEl) {
+        dom.triageCountBadgeEl = host.el('span', 'sns-tab-count', nextCount);
+        dom.triageTabEl.appendChild(dom.triageCountBadgeEl);
+      } else if (dom.triageCountBadgeEl.textContent !== nextCount) {
+        dom.triageCountBadgeEl.textContent = nextCount;
+      }
+    } else if (dom.triageCountBadgeEl) {
+      dom.triageTabEl.removeChild(dom.triageCountBadgeEl);
+      dom.triageCountBadgeEl = null;
+    }
+  }
+}
+
 export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; input: DomElement } {
   const bar = host.el('div', 'sns-quick-append', undefined, { 'data-role': 'append-bar' });
   bar.appendChild(host.el('span', 'sns-prompt-glyph', '+'));
@@ -409,14 +450,23 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
           return;
         }
         const fresh = host.viewModel.getSnapshot();
-        if (placement.target === 'now-after') {
+        if (
+          placement.target === 'now-after' &&
+          fresh.phase === 'agenda' &&
+          !host.laterDrawerOpen &&
+          !host.hasOpenInlineEditor()
+        ) {
           const insertedIdx = fresh.timeline.findIndex(
             (slot) => slot.kind === 'task' && slot.task.id === readded.id,
           );
           if (insertedIdx !== -1) {
             host.selectSlotAt(insertedIdx, fresh);
           }
-        } else if (placement.target === 'later-after') {
+        } else if (
+          placement.target === 'later-after' &&
+          host.laterDrawerOpen &&
+          !host.hasOpenInlineEditor()
+        ) {
           const insertedIdx = fresh.laterTasks.findIndex((t) => t.id === readded.id);
           if (insertedIdx !== -1) {
             host.selectLaterAt(insertedIdx, fresh);
@@ -434,14 +484,23 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
           return;
         }
         const fresh = host.viewModel.getSnapshot();
-        if (placement.target === 'now-after') {
+        if (
+          placement.target === 'now-after' &&
+          fresh.phase === 'agenda' &&
+          !host.laterDrawerOpen &&
+          !host.hasOpenInlineEditor()
+        ) {
           const insertedIdx = fresh.timeline.findIndex(
             (slot) => slot.kind === 'task' && slot.task.id === created.id,
           );
           if (insertedIdx !== -1) {
             host.selectSlotAt(insertedIdx, fresh);
           }
-        } else if (placement.target === 'later-after') {
+        } else if (
+          placement.target === 'later-after' &&
+          host.laterDrawerOpen &&
+          !host.hasOpenInlineEditor()
+        ) {
           const insertedIdx = fresh.laterTasks.findIndex((t) => t.id === created.id);
           if (insertedIdx !== -1) {
             host.selectLaterAt(insertedIdx, fresh);
@@ -689,11 +748,13 @@ export function renderGroupTasksBar(host: RendererHost): { bar: DomElement; inpu
         return;
       }
       const fresh = host.viewModel.getSnapshot();
-      const parentIdx = fresh.timeline.findIndex(
-        (s) => s.kind === 'task' && s.task.id === res.parentTaskId,
-      );
-      if (parentIdx !== -1) {
-        host.selectSlotAt(parentIdx, fresh);
+      if (fresh.phase === 'agenda' && !host.laterDrawerOpen && !host.hasOpenInlineEditor()) {
+        const parentIdx = fresh.timeline.findIndex(
+          (s) => s.kind === 'task' && s.task.id === res.parentTaskId,
+        );
+        if (parentIdx !== -1) {
+          host.selectSlotAt(parentIdx, fresh);
+        }
       }
     });
   };
@@ -1193,7 +1254,7 @@ export function refreshKeyhintsInPlace(
   }
 }
 
-const STATUS_MD_LINK_RE = /"([^"\n]+\.md)"|([^\s"'()<>]+\.md)/g;
+const STATUS_MD_LINK_RE = /"([^"\n]+\.md)"|([^\s"'()<>]+\.md)/gi;
 
 export function renderStatusElement(
   host: RendererHost,
@@ -1252,7 +1313,8 @@ export function renderStatusElement(
       title: `Open ${item.path}`,
     });
     linkBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
       if (!host.disposed && host.onOpenFile) {
         host.runAsync(async () => host.onOpenFile!(item.path));
       }

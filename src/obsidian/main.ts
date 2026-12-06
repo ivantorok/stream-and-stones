@@ -142,6 +142,10 @@ class StreamAndStonesItemView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    if (this.renderer) {
+      this.controller.unmountView(this.renderer);
+      this.renderer = null;
+    }
     this.contentEl.classList?.add('sns-view-content');
     const container = this.contentEl as unknown as DomElement;
     const doc = this.contentEl.ownerDocument as unknown as DomDocument;
@@ -166,6 +170,7 @@ class StreamAndStonesItemView extends ItemView {
 class StreamAndStonesSettingTab extends PluginSettingTab {
   private folderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingTasksFolder: string | null = null;
+  private disposed = false;
 
   constructor(
     app: App,
@@ -183,11 +188,14 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
     if (this.pendingTasksFolder !== null) {
       const folder = this.pendingTasksFolder;
       this.pendingTasksFolder = null;
-      void this.controller.updateSettings({ tasksFolder: folder });
+      if (!this.disposed) {
+        void this.controller.updateSettings({ tasksFolder: folder });
+      }
     }
   }
 
   dispose(): void {
+    this.disposed = true;
     if (this.folderDebounceTimer !== null) {
       clearTimeout(this.folderDebounceTimer);
       this.folderDebounceTimer = null;
@@ -196,6 +204,9 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
   }
 
   display(): void {
+    if (this.disposed) {
+      return;
+    }
     this.hide();
     const { containerEl } = this;
     containerEl.innerHTML = '';
@@ -214,6 +225,9 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .setPlaceholder(DEFAULT_OBSIDIAN_SETTINGS.tasksFolder)
           .setValue(this.controller.settings.tasksFolder)
           .onChange((value) => {
+            if (this.disposed) {
+              return;
+            }
             this.pendingTasksFolder = value;
             if (this.folderDebounceTimer !== null) {
               clearTimeout(this.folderDebounceTimer);
@@ -222,7 +236,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
               this.folderDebounceTimer = null;
               const folder = this.pendingTasksFolder;
               this.pendingTasksFolder = null;
-              if (folder !== null) {
+              if (!this.disposed && folder !== null) {
                 void this.controller.updateSettings({ tasksFolder: folder });
               }
             }, 350);
@@ -256,7 +270,9 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
           .setValue(this.controller.settings.quickAddScope)
           .onChange(async (value) => {
             await this.controller.updateSettings({ quickAddScope: value as QuickAddScope });
-            this.display();
+            if (!this.disposed) {
+              this.display();
+            }
           }),
       );
 
@@ -722,7 +738,9 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       .addButton?.((btn) =>
         btn.setButtonText('Reset defaults').onClick(async () => {
           await this.controller.updateSettings({ keybindings: { ...DEFAULT_KEYBINDINGS } });
-          this.display();
+          if (!this.disposed) {
+            this.display();
+          }
         }),
       );
 
@@ -737,10 +755,16 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       )
       .addButton?.((btn) =>
         btn.setButtonText('Run benchmark').onClick(async () => {
-          const { path, report } = await this.controller.runMobileBenchmarkAndExport();
-          new Notice(
-            `Stream & Stones benchmark (${report.passed ? 'PASS' : 'WARN'}): saved to ${path}`,
-          );
+          try {
+            const { path, report } = await this.controller.runMobileBenchmarkAndExport();
+            new Notice(
+              `Stream & Stones benchmark (${report.passed ? 'PASS' : 'WARN'}): saved to ${path}`,
+            );
+          } catch (err) {
+            new Notice(
+              `Stream & Stones benchmark failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }),
       );
   }
@@ -752,8 +776,10 @@ export default class StreamAndStonesPlugin extends Plugin {
   private visibilityListener: (() => void) | null = null;
   private pageHideListener: (() => void) | null = null;
   private blurListener: (() => void) | null = null;
+  private unloaded = false;
 
   async onload(): Promise<void> {
+    this.unloaded = false;
     this.controller = new StreamAndStonesPluginController({
       app: this.app,
       vault: this.app.vault,
@@ -776,9 +802,13 @@ export default class StreamAndStonesPlugin extends Plugin {
               .onClick(() => act.action()),
           );
         }
-        if (pos) {
+        if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
           menu.showAtPosition(pos);
-        } else if (typeof window !== 'undefined') {
+        } else if (
+          typeof window !== 'undefined' &&
+          Number.isFinite(window.innerWidth) &&
+          Number.isFinite(window.innerHeight)
+        ) {
           menu.showAtPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
         }
       },
@@ -787,6 +817,9 @@ export default class StreamAndStonesPlugin extends Plugin {
     });
 
     await this.controller.load();
+    if (this.unloaded) {
+      return;
+    }
 
     if (typeof document !== 'undefined') {
       this.visibilityListener = () => {
@@ -875,9 +908,15 @@ export default class StreamAndStonesPlugin extends Plugin {
       id: 'export-agenda-markdown',
       name: 'Export Agenda to standalone Markdown file',
       callback: async () => {
-        const { path, count } = await this.controller.exportAgendaToFile();
-        const tr = createTranslator(undefined, this.controller.settings.locale);
-        new Notice(tr('status.exportedAgenda', { count, path }));
+        try {
+          const { path, count } = await this.controller.exportAgendaToFile();
+          const tr = createTranslator(undefined, this.controller.settings.locale);
+          new Notice(tr('status.exportedAgenda', { count, path }));
+        } catch (err) {
+          new Notice(
+            `Could not export Agenda: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       },
     });
 
@@ -1048,28 +1087,44 @@ export default class StreamAndStonesPlugin extends Plugin {
           this.app,
           modalItems,
           async (item) => {
-            if (item.kind === 'external') {
-              const added = await this.controller.viewModel.addExternalNote(
-                item.entry.path,
-                { target: 'now-after' },
-                { title: item.entry.stem },
-              );
+            try {
+              const liveParentId = this.controller.viewModel.activeSubAgendaParentId;
+              if (item.kind === 'external') {
+                const added = await this.controller.viewModel.addExternalNote(
+                  item.entry.path,
+                  { target: 'now-after' },
+                  { title: item.entry.stem },
+                );
+                await this.activateView();
+                new Notice(
+                  liveParentId
+                    ? `Added "${added.title}" to sub-agenda.`
+                    : `Added "${added.title}" to Agenda.`,
+                );
+                return;
+              }
+              const task = item.task;
+              const readded = await this.controller.viewModel.readdExistingTask(task.id, {
+                target: 'now-after',
+              });
               await this.activateView();
+              if (!readded) {
+                new Notice(
+                  this.controller.viewModel.getSnapshot().statusMessage ??
+                    `Could not re-add "${task.title}".`,
+                );
+                return;
+              }
               new Notice(
-                activeParentId
-                  ? `Added "${added.title}" to sub-agenda.`
-                  : `Added "${added.title}" to Agenda.`,
+                liveParentId
+                  ? `Re-added "${task.title}" to sub-agenda.`
+                  : `Re-added "${task.title}" to Agenda.`,
               );
-              return;
+            } catch (err) {
+              new Notice(
+                `Could not re-add task: ${err instanceof Error ? err.message : String(err)}`,
+              );
             }
-            const task = item.task;
-            await this.controller.viewModel.readdExistingTask(task.id, { target: 'now-after' });
-            await this.activateView();
-            new Notice(
-              activeParentId
-                ? `Re-added "${task.title}" to sub-agenda.`
-                : `Re-added "${task.title}" to Agenda.`,
-            );
           },
           activeParentId
             ? 'Select task to re-add to sub-agenda…'
@@ -1092,20 +1147,35 @@ export default class StreamAndStonesPlugin extends Plugin {
           this.app,
           modalItems,
           async (item) => {
-            if (item.kind === 'external') {
-              const added = await this.controller.viewModel.addExternalNote(
-                item.entry.path,
-                { target: 'triage-next' },
-                { title: item.entry.stem },
-              );
+            try {
+              if (item.kind === 'external') {
+                const added = await this.controller.viewModel.addExternalNote(
+                  item.entry.path,
+                  { target: 'triage-next' },
+                  { title: item.entry.stem },
+                );
+                await this.activateView();
+                new Notice(`Added "${added.title}" to Triage.`);
+                return;
+              }
+              const task = item.task;
+              const readded = await this.controller.viewModel.readdExistingTask(task.id, {
+                target: 'triage-next',
+              });
               await this.activateView();
-              new Notice(`Added "${added.title}" to Triage.`);
-              return;
+              if (!readded) {
+                new Notice(
+                  this.controller.viewModel.getSnapshot().statusMessage ??
+                    `Could not re-add "${task.title}".`,
+                );
+                return;
+              }
+              new Notice(`Re-added "${task.title}" to Triage.`);
+            } catch (err) {
+              new Notice(
+                `Could not re-add task: ${err instanceof Error ? err.message : String(err)}`,
+              );
             }
-            const task = item.task;
-            await this.controller.viewModel.readdExistingTask(task.id, { target: 'triage-next' });
-            await this.activateView();
-            new Notice(`Re-added "${task.title}" to Triage.`);
           },
           'Select task to re-add to Triage…',
         ).open();
@@ -1116,11 +1186,17 @@ export default class StreamAndStonesPlugin extends Plugin {
       id: 'run-mobile-benchmark',
       name: 'Run mobile UI & performance benchmark (export report to Vault)',
       callback: async () => {
-        await this.activateView();
-        const { path, report } = await this.controller.runMobileBenchmarkAndExport();
-        new Notice(
-          `Stream & Stones mobile benchmark (${report.passed ? 'PASS' : 'WARN'}): saved to ${path}`,
-        );
+        try {
+          await this.activateView();
+          const { path, report } = await this.controller.runMobileBenchmarkAndExport();
+          new Notice(
+            `Stream & Stones mobile benchmark (${report.passed ? 'PASS' : 'WARN'}): saved to ${path}`,
+          );
+        } catch (err) {
+          new Notice(
+            `Stream & Stones mobile benchmark failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       },
     });
 
@@ -1129,6 +1205,7 @@ export default class StreamAndStonesPlugin extends Plugin {
   }
 
   onunload(): void {
+    this.unloaded = true;
     this.settingTab?.dispose();
     this.settingTab = null;
     if (this.visibilityListener && typeof document !== 'undefined') {
@@ -1202,7 +1279,7 @@ export default class StreamAndStonesPlugin extends Plugin {
    */
   async loadActiveFileOrPick(targetPhase: 'triage' | 'agenda'): Promise<void> {
     const activeFile = this.app.workspace.getActiveFile?.();
-    if (!activeFile || activeFile.extension !== 'md') {
+    if (!activeFile || activeFile.extension?.toLowerCase() !== 'md') {
       this.openLoadFilePicker(targetPhase);
       return;
     }

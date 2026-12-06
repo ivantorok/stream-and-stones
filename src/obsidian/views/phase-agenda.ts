@@ -436,7 +436,12 @@ export function renderAgendaPhase(
   const isSubAgenda = Boolean(snapshot.activeSubAgendaParentId);
   const subParentId = snapshot.activeSubAgendaParentId;
   const engineState = host.viewModel.engine.state;
-  const subParentNode = isSubAgenda && subParentId ? engineState.tasks[subParentId] : undefined;
+  const subParentNode =
+    isSubAgenda &&
+    subParentId &&
+    Object.prototype.hasOwnProperty.call(engineState.tasks, subParentId)
+      ? engineState.tasks[subParentId]
+      : undefined;
   const subDirectIds = subParentNode
     ? getDirectLinkedTaskIds(subParentNode, Object.values(engineState.tasks), {
         includeDone: true,
@@ -834,7 +839,13 @@ export function renderTaskCard(
       return;
     }
     const rect = arrangeScrollEl.getBoundingClientRect?.();
-    if (!rect || typeof arrangeScrollEl.scrollTop !== 'number') {
+    if (
+      !rect ||
+      !Number.isFinite(rect.top) ||
+      !Number.isFinite(rect.bottom) ||
+      typeof arrangeScrollEl.scrollTop !== 'number' ||
+      !Number.isFinite(arrangeScrollEl.scrollTop)
+    ) {
       return;
     }
     const edgePx = 48;
@@ -895,6 +906,26 @@ export function renderTaskCard(
       host.swipeRafId = null;
     }
   };
+
+  host.dom?.cleanupCallbacks?.push(() => {
+    clearLongPress();
+    clearGestureResetTimer();
+    cancelAutoScrollRaf();
+    cancelSwipeRaf();
+    if (activePointerId !== null) {
+      if (dragLock === 'horizontal' || dragLock === 'arrange') {
+        safeReleasePointerCapture(card, activePointerId);
+      }
+      activePointerId = null;
+    }
+    longPressPointerId = null;
+    dragLock = 'pending';
+    arrangeScrollEl = null;
+    arrangeDropTarget = null;
+    arrangeDragCache = null;
+    longPressTriggered = false;
+    horizontalDragCommitted = false;
+  });
 
   const applyAgendaDragFrame = (dx: number): void => {
     const rightEnabled = host.mobile.agendaSwipeRightAction !== 'none';
@@ -1476,7 +1507,7 @@ export function renderTaskCard(
   });
 
   card.addEventListener('pointerdown', (ev: DomPointerEvent) => {
-    if (isEditing || activePointerId !== null) {
+    if (isEditing || activePointerId !== null || !Number.isFinite(ev.clientX)) {
       return;
     }
     if (ev.button !== undefined && ev.button !== 0) {
@@ -1507,7 +1538,7 @@ export function renderTaskCard(
       activePointerId = ev.pointerId;
       longPressPointerId = null;
       startX = ev.clientX;
-      startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
+      startY = typeof ev.clientY === 'number' && Number.isFinite(ev.clientY) ? ev.clientY : 0;
       lastClientX = startX;
       lastClientY = startY;
       dragLock = 'arrange';
@@ -1543,7 +1574,7 @@ export function renderTaskCard(
     activePointerId = ev.pointerId;
     longPressPointerId = null;
     startX = ev.clientX;
-    startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
+    startY = typeof ev.clientY === 'number' && Number.isFinite(ev.clientY) ? ev.clientY : 0;
     lastClientX = startX;
     lastClientY = startY;
     pendingDeltaX = 0;
@@ -1559,6 +1590,7 @@ export function renderTaskCard(
           activePointerId !== null &&
           dragLock === 'pending' &&
           !host.disposed &&
+          card.parentElement !== null &&
           card.isConnected !== false &&
           host.mobile.agendaLongPressAction !== 'none'
         ) {
@@ -1580,14 +1612,21 @@ export function renderTaskCard(
   });
 
   card.addEventListener('pointermove', (ev: DomPointerEvent) => {
-    if (activePointerId === null || ev.pointerId !== activePointerId) {
+    if (
+      activePointerId === null ||
+      ev.pointerId !== activePointerId ||
+      !Number.isFinite(ev.clientX)
+    ) {
       return;
     }
     ev.stopPropagation?.();
     lastClientX = ev.clientX;
-    lastClientY = typeof ev.clientY === 'number' ? ev.clientY : lastClientY;
+    lastClientY =
+      typeof ev.clientY === 'number' && Number.isFinite(ev.clientY) ? ev.clientY : lastClientY;
     const dx = ev.clientX - startX;
-    const dy = (typeof ev.clientY === 'number' ? ev.clientY : startY) - startY;
+    const dy =
+      (typeof ev.clientY === 'number' && Number.isFinite(ev.clientY) ? ev.clientY : startY) -
+      startY;
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
 
@@ -1657,7 +1696,8 @@ export function renderTaskCard(
     }
     const wasArrange = dragLock === 'arrange';
     const wasHorizontal = dragLock === 'horizontal';
-    const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
+    const deltaX =
+      cancelled || !wasHorizontal || !Number.isFinite(ev.clientX) ? 0 : ev.clientX - startX;
     const finalDropTarget = arrangeDropTarget;
     const pointerId = activePointerId;
     activePointerId = null;
@@ -1737,6 +1777,10 @@ export function renderTaskCard(
       host.deferredSnapshot = null;
 
       let committed = false;
+      const gesturePos =
+        Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)
+          ? { x: ev.clientX, y: ev.clientY }
+          : undefined;
       if (!cancelled) {
         if (deltaX >= host.swipeThresholdPx && host.mobile.agendaSwipeRightAction !== 'none') {
           committed = true;
@@ -1745,7 +1789,7 @@ export function renderTaskCard(
             slot,
             reorder,
             host.mobile.agendaSwipeRightAction,
-            { x: ev.clientX, y: ev.clientY },
+            gesturePos,
           );
         } else if (
           deltaX <= -host.swipeThresholdPx &&
@@ -1757,7 +1801,7 @@ export function renderTaskCard(
             slot,
             reorder,
             host.mobile.agendaSwipeLeftAction,
-            { x: ev.clientX, y: ev.clientY },
+            gesturePos,
           );
         }
       }
@@ -1927,7 +1971,7 @@ export function renderGhostCard(
   focusTargets: Map<string, DomElement>,
 ): DomElement {
   const key = ghostKey(slot.ghost);
-  const isMaterializing = host.materializingGhostKey === key;
+  const isMaterializing = !host.laterDrawerOpen && host.materializingGhostKey === key;
   const isSearchMatch =
     host.searchQuery.length > 0 && 'ghost gap'.includes(host.searchQuery.toLowerCase());
 
@@ -1983,11 +2027,13 @@ export function renderGhostCard(
         if (!host.disposed) {
           host.selectedSlotKey = `task:${created.id}`;
           const fresh = host.viewModel.getSnapshot();
-          const idx = fresh.timeline.findIndex(
-            (s) => s.kind === 'task' && s.task.id === created.id,
-          );
-          if (idx !== -1) {
-            host.selectSlotAt(idx, fresh);
+          if (fresh.phase === 'agenda' && !host.laterDrawerOpen && !host.hasOpenInlineEditor()) {
+            const idx = fresh.timeline.findIndex(
+              (s) => s.kind === 'task' && s.task.id === created.id,
+            );
+            if (idx !== -1) {
+              host.selectSlotAt(idx, fresh);
+            }
           }
         }
       });

@@ -154,7 +154,7 @@ export function renderSwipeCard(
   remainingCount: number,
   focusTargets: Map<string, DomElement>,
 ): DomElement {
-  const isRenaming = host.renamingTaskId === task.id;
+  const isRenaming = !host.laterDrawerOpen && host.renamingTaskId === task.id;
   const card = host.el('div', `sns-triage-card${isRenaming ? ' is-editing' : ''}`, undefined, {
     'data-role': 'triage-card',
     'data-task-id': task.id,
@@ -279,8 +279,20 @@ export function renderSwipeCard(
     card.classList.remove('swipe-now', 'swipe-later', 'swipe-done', 'is-dragging');
   };
 
+  host.dom?.cleanupCallbacks?.push(() => {
+    cancelSwipeRaf();
+    if (activePointerId !== null) {
+      if (dragLock === 'horizontal') {
+        safeReleasePointerCapture(card, activePointerId);
+      }
+      activePointerId = null;
+      dragLock = 'pending';
+    }
+    card.classList.remove('is-dragging');
+  });
+
   card.addEventListener('pointerdown', (ev: DomPointerEvent) => {
-    if (swipeSubmitted || activePointerId !== null) {
+    if (swipeSubmitted || activePointerId !== null || !Number.isFinite(ev.clientX)) {
       return;
     }
     if (ev.button !== undefined && ev.button !== 0) {
@@ -292,19 +304,25 @@ export function renderSwipeCard(
     ev.stopPropagation?.();
     activePointerId = ev.pointerId;
     startX = ev.clientX;
-    startY = typeof ev.clientY === 'number' ? ev.clientY : 0;
+    startY = typeof ev.clientY === 'number' && Number.isFinite(ev.clientY) ? ev.clientY : 0;
     dragLock = 'pending';
     pendingDeltaX = 0;
     swipeZone = 'none';
   });
 
   card.addEventListener('pointermove', (ev: DomPointerEvent) => {
-    if (activePointerId === null || ev.pointerId !== activePointerId) {
+    if (
+      activePointerId === null ||
+      ev.pointerId !== activePointerId ||
+      !Number.isFinite(ev.clientX)
+    ) {
       return;
     }
     ev.stopPropagation?.();
     const dx = ev.clientX - startX;
-    const dy = (typeof ev.clientY === 'number' ? ev.clientY : startY) - startY;
+    const dy =
+      (typeof ev.clientY === 'number' && Number.isFinite(ev.clientY) ? ev.clientY : startY) -
+      startY;
 
     if (dragLock === 'pending') {
       const absX = Math.abs(dx);
@@ -350,7 +368,8 @@ export function renderSwipeCard(
       return;
     }
     const wasHorizontal = dragLock === 'horizontal';
-    const deltaX = cancelled || !wasHorizontal ? 0 : ev.clientX - startX;
+    const deltaX =
+      cancelled || !wasHorizontal || !Number.isFinite(ev.clientX) ? 0 : ev.clientX - startX;
     const pointerId = activePointerId;
     activePointerId = null;
     dragLock = 'pending';
@@ -384,11 +403,11 @@ export function renderSwipeCard(
 
     if (committed) {
       const liveTopId = host.viewModel.engine.state.triageQueue[0];
-      const taskStillExists = Boolean(host.viewModel.engine.state.tasks[task.id]);
-      if (
-        (swipeAction === 'done' && !taskStillExists) ||
-        (swipeAction !== 'done' && liveTopId !== task.id)
-      ) {
+      const taskStillExists = Object.prototype.hasOwnProperty.call(
+        host.viewModel.engine.state.tasks,
+        task.id,
+      );
+      if (!taskStillExists || liveTopId !== task.id) {
         // External VaultSync removed/replaced the card mid-drag; render latest state instead of triaging an unseen card
         card.style.opacity = '';
         resetVisual();
@@ -418,7 +437,11 @@ export function renderSwipeCard(
           swipeSubmitted = false;
           card.style.opacity = '';
           resetVisual();
-          if (!host.disposed && (pending || !host.viewModel.engine.state.tasks[task.id])) {
+          if (
+            !host.disposed &&
+            (pending ||
+              !Object.prototype.hasOwnProperty.call(host.viewModel.engine.state.tasks, task.id))
+          ) {
             host.renderSnapshot(pending ?? host.viewModel.getSnapshot());
           }
           throw err;
