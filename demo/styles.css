@@ -278,6 +278,20 @@
   transition: opacity 160ms ease;
 }
 
+/* Keep the centered Brain Dump prompt pixel-stable even when wrapped status
+   messages or clickable .md links grow the footer across lines. */
+.sns-root[data-phase='dump'] .sns-shell:has(> .sns-body > .sns-dump-section) {
+  position: relative;
+}
+
+.sns-root[data-phase='dump'] .sns-shell:has(> .sns-body > .sns-dump-section) > .sns-footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+}
+
 .sns-root[data-phase='dump'] .sns-footer:hover {
   opacity: 1;
 }
@@ -1428,24 +1442,35 @@ body.is-mobile .sns-triage-actions button.sns-ghost-btn {
   color: var(--color-red);
 }
 
-.sns-status-link {
+.sns-root .sns-footer button.sns-status-link {
   display: inline;
+  height: auto;
+  min-height: 0;
   padding: 0;
   margin: 0;
   border: none;
+  border-radius: 0;
   background: transparent;
+  background-color: transparent;
+  box-shadow: none;
   color: var(--text-accent, var(--interactive-accent, currentColor));
   font: inherit;
   line-height: inherit;
+  text-align: left;
   text-decoration: underline;
   text-underline-offset: 2px;
+  vertical-align: baseline;
+  white-space: normal;
   cursor: pointer;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
-.sns-status-link:hover,
-.sns-status-link:focus-visible {
+.sns-root .sns-footer button.sns-status-link:hover,
+.sns-root .sns-footer button.sns-status-link:focus-visible {
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
   opacity: 0.85;
 }
 
@@ -1729,22 +1754,28 @@ body.is-phone:not(.is-hidden-nav) .sns-help-backdrop {
   }
 
   .sns-help-dialog {
-    padding: 8px 12px 10px;
-    gap: 6px;
+    padding: 6px 10px 8px;
+    gap: 4px;
   }
 
   .sns-help-grid {
     grid-template-columns: 1fr;
-    gap: 6px;
+    gap: 4px;
   }
 
   .sns-help-group {
-    gap: 2px;
+    gap: 1.5px;
+  }
+
+  .sns-help-group .sns-section-label {
+    font-size: 0.68em;
+    line-height: 1.15;
+    margin-bottom: 1px;
   }
 
   .sns-help-row {
-    font-size: 0.74em;
-    line-height: 1.2;
+    font-size: 0.72em;
+    line-height: 1.18;
     gap: 6px;
   }
 
@@ -1775,6 +1806,10 @@ body.is-phone:not(.is-hidden-nav) .sns-help-backdrop {
   .sns-dump-section {
     padding-top: 12px;
     padding-bottom: 12px;
+  }
+
+  .sns-root[data-phase='dump'] .sns-shell:has(> .sns-body > .sns-dump-section) > .sns-footer {
+    position: static;
   }
 
   .sns-triage-section {

@@ -1448,11 +1448,9 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         [`${k('task.reorderDown')} / ${k('task.reorderUp')}`, 'Reorder liquid task'],
         [`${k('task.durationUp')} / ${k('task.durationDown')}`, 'Step duration'],
         [`${k('task.toggleStone')} / ${k('task.setStoneTime')}`, 'Toggle Stone at position / Set time'],
-        [k('task.rename'), 'Rename task'],
+        [`${k('task.rename')} / ${k('task.defer')}`, 'Rename / Defer to Later'],
         [`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')}`, 'Toggle done / Clear done / Remove'],
-        [k('agenda.toggleHideDone'), 'Hide / show completed tasks'],
-        [k('agenda.toggleArrangeMode'), 'Toggle Arrange (drag-and-drop) mode'],
-        [k('task.defer'), 'Defer to Later'],
+        [`${k('agenda.toggleHideDone')} / ${k('agenda.toggleArrangeMode')}`, 'Hide done / Arrange mode'],
         [
           k('task.openEdit', 2) === k('ghost.materialize', 2)
             ? k('task.openEdit', 2)
@@ -1462,8 +1460,7 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         [`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`, 'Open task as sub-agenda / Back'],
         [`${k('agenda.toggleSelect')} / ${k('task.group')}`, 'Mark tasks / Group into sub-agenda'],
         [`${k('task.elevate')} / ${k('task.elevateToRoot')}`, 'Elevate up (or ungroup) / Elevate to top of root'],
-        [k('agenda.export'), 'Export Agenda to standalone .md'],
-        [`${k('agenda.loadFile')} / ${k('triage.loadFile')}`, 'Load .md file → Agenda / Triage'],
+        [`${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}`, 'Export .md / Load → Agenda / Triage'],
       ],
     },
   ];

@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { buildVaultPathIndex, formatTimeline } from '../../src/core/index.js';
 import {
@@ -4139,6 +4141,63 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(blocked).toBeNull();
     expect(controller.viewModel.getSnapshot().statusTone).toBe('error');
     expect(controller.viewModel.getSnapshot().statusMessage).toMatch(/circular/i);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
+
+  it('guards footer status links against Obsidian button styling, stabilizes Brain Dump footer centering, and keeps mobile Help overlay compact with custom keybindings', async () => {
+    const css = await readFile(resolve(process.cwd(), 'obsidian/styles.css'), 'utf8');
+
+    // High-specificity selector beats Obsidian's global button:not(.clickable-icon) styling
+    expect(css).toMatch(
+      /\.sns-root\s+\.sns-footer\s+button\.sns-status-link\s*\{[\s\S]*?display:\s*inline;[\s\S]*?height:\s*auto;[\s\S]*?background:\s*transparent;[\s\S]*?box-shadow:\s*none;/,
+    );
+    // Brain Dump footer stays out of flex-height flow so wrapped capture status never shifts centered input
+    expect(css).toMatch(
+      /\.sns-root\[data-phase='dump'\]\s+\.sns-shell:has\(>\s*\.sns-body\s*>\s*\.sns-dump-section\)\s*>\s*\.sns-footer\s*\{[\s\S]*?position:\s*absolute;/,
+    );
+    expect(css).toMatch(
+      /@media\s*\(max-height:\s*480px\)[\s\S]*?\.sns-root\[data-phase='dump'\]\s+\.sns-shell:has\(>\s*\.sns-body\s*>\s*\.sns-dump-section\)\s*>\s*\.sns-footer\s*\{[\s\S]*?position:\s*static;/,
+    );
+
+    // Compact Help overlay preserves all custom keybindings while keeping row count within 360x800 phone budget
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        keybindings: {
+          'agenda.toggleHideDone': ['Z'],
+          'agenda.toggleArrangeMode': ['W'],
+          'task.rename': ['F2'],
+          'task.defer': ['D'],
+          'agenda.export': ['Y'],
+          'agenda.loadFile': ['q'],
+          'triage.loadFile': ['Q'],
+        },
+      }),
+      saveSettings: async () => {},
+      nowFn: () => at(10, 0),
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    container.dispatch('keydown', { key: '?', target: container });
+    await flushMicrotasks();
+
+    const helpDialog = container.byRole('help-dialog');
+    const helpRows = helpDialog.queryAll((el) => el.classList.contains('sns-help-row'));
+    expect(helpRows.length).toBeLessThanOrEqual(28);
+    const helpKeys = helpDialog
+      .queryAll((el) => el.classList.contains('sns-kbd'))
+      .map((el) => el.textContent ?? '');
+    expect(helpKeys).toContain('Z / W');
+    expect(helpKeys).toContain('F2 / D');
+    expect(helpKeys).toContain('Y / q / Q');
 
     controller.unmountView(mounted);
     controller.unload();
