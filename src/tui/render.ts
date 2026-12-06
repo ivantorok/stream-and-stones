@@ -7,7 +7,6 @@ import {
   formatDuration,
   formatDurationBadge,
   formatKeySpecCompact,
-  fuzzySearchTasks,
   getDirectLinkedTaskIds,
   isPinnedDoneTask,
   sliceVisibleInputWindow,
@@ -23,8 +22,10 @@ import {
 import {
   clampUiSelection,
   getActiveLaterTaskIds,
+  resolveAppendPickerView,
   resolveGroupTasksPickerView,
   resolveLoadFilePickerView,
+  type AppendPickerView,
   type GroupTasksInputMode,
   type GroupTasksPickerView,
   type LoadFileInputMode,
@@ -1284,26 +1285,14 @@ function formatBoundedInputPrompt(
   return visibleLength(composed) <= cols ? composed : truncate(stripAnsi(composed), cols);
 }
 
-function getAppendPromptFuzzyMatches(
+function getAppendPromptView(
   state: EngineState,
   ui: TuiUiState,
-): ReturnType<typeof fuzzySearchTasks> {
+): AppendPickerView | null {
   if (ui.inputMode.kind !== 'append') {
-    return [];
+    return null;
   }
-  const q = ui.inputMode.buffer.trim();
-  if (q.length === 0) {
-    return [];
-  }
-  const subParentId =
-    ui.inputMode.placement.target === 'now-after' && ui.subAgendaStack.length > 0
-      ? ui.subAgendaStack[ui.subAgendaStack.length - 1]!
-      : null;
-  const allTasks = Object.values(state.tasks);
-  return fuzzySearchTasks(allTasks, q, state, {
-    limit: 5,
-    excludeIds: subParentId ? [...ui.subAgendaStack] : undefined,
-  });
+  return resolveAppendPickerView(state, ui.inputMode, ui.subAgendaStack);
 }
 
 function renderLoadFileOverlay(
@@ -1590,7 +1579,7 @@ function renderPrompt(
   ui: TuiUiState,
   slots: readonly TimelineSlot[],
   cols: number,
-  appendMatches: ReturnType<typeof fuzzySearchTasks>,
+  appendView: AppendPickerView | null,
   loadFileView: LoadFilePickerView | null,
   groupView: GroupTasksPickerView | null,
 ): string | null {
@@ -1619,13 +1608,18 @@ function renderPrompt(
     );
   }
   if (mode.kind === 'append') {
-    const matches = appendMatches;
-    const selectedIdx = clampNonNegInt(mode.selectedMatchIndex, matches.length);
+    const candidates = appendView?.candidates ?? [];
+    const selectedIdx = appendView?.selectedIndex ?? 0;
     const q = sanitizeTerminalText(mode.buffer).trim();
     let suffix = '(Enter: save · ^w/^u: edit · Esc: cancel)';
     if (q.length > 0) {
-      if (selectedIdx > 0 && matches[selectedIdx - 1]) {
-        const chosen = matches[selectedIdx - 1]!;
+      const chosenCandidate = selectedIdx > 0 ? candidates[selectedIdx - 1] : undefined;
+      if (chosenCandidate?.kind === 'external') {
+        const em = chosenCandidate.match;
+        const folderLabel = truncate(sanitizeTerminalText(em.folder || 'Vault'), 16);
+        suffix = `(Add note: "${truncate(sanitizeTerminalText(em.stem), 20)}" [Note] <${folderLabel}> · Enter: add · ↓/↑: choose)`;
+      } else if (chosenCandidate?.kind === 'task') {
+        const chosen = chosenCandidate.match;
         const statusMark = chosen.task.status === 'done' ? '[✓]' : '[○]';
         const qLabel = chosen.inAgenda
           ? 'Agenda'
@@ -1633,10 +1627,12 @@ function renderPrompt(
             ? 'Triage'
             : chosen.inLater
               ? 'Later'
-              : 'Vault';
-        suffix = `(Re-add: "${truncate(chosen.task.title, 20)}" ${statusMark} <${qLabel}> · Enter: re-add · ↓/↑: choose)`;
-      } else if (matches.length > 0) {
-        suffix = `(Create new · ${matches.length} match(es) · ↓/↑: choose match · Enter: save)`;
+              : chosen.task.externalPath
+                ? 'Note'
+                : 'Vault';
+        suffix = `(Re-add: "${truncate(sanitizeTerminalText(chosen.task.title), 20)}" ${statusMark} <${qLabel}> · Enter: re-add · ↓/↑: choose)`;
+      } else if (candidates.length > 0) {
+        suffix = `(Create new · ${candidates.length} match(es) · ↓/↑: choose match · Enter: save)`;
       }
     }
     return formatBoundedInputPrompt(
@@ -1762,10 +1758,10 @@ function renderFooter(
   const subOpenKey = preferredSubSpec ? formatKeySpecCompact(preferredSubSpec) : k('task.openSubAgenda');
   const subBackKey = k('subAgenda.back');
 
-  const appendMatches = getAppendPromptFuzzyMatches(state, ui);
+  const appendView = getAppendPromptView(state, ui);
   const loadFileView = getLoadFilePromptView(ui);
   const groupView = getGroupTasksPromptView(state, ui);
-  const prompt = renderPrompt(state, ui, slots, cols, appendMatches, loadFileView, groupView);
+  const prompt = renderPrompt(state, ui, slots, cols, appendView, loadFileView, groupView);
   if (prompt) {
     lines.push(prompt);
   } else if (ui.statusMessage) {
@@ -1809,20 +1805,27 @@ function renderFooter(
     }
   } else if (ui.inputMode.kind === 'append') {
     const q = sanitizeTerminalText(ui.inputMode.buffer).trim();
-    const matches = appendMatches;
-    const selectedIdx = clampNonNegInt(ui.inputMode.selectedMatchIndex, matches.length);
-    const totalChoices = 1 + matches.length;
-    if (matches.length > 0) {
-      const chosenMatch = selectedIdx > 0 ? matches[selectedIdx - 1] : undefined;
+    const candidates = appendView?.candidates ?? [];
+    const selectedIdx = appendView?.selectedIndex ?? 0;
+    const totalChoices = appendView?.totalChoices ?? 0;
+    if (candidates.length > 0) {
+      const chosenCandidate = selectedIdx > 0 ? candidates[selectedIdx - 1] : undefined;
       const posPrefix = `[${selectedIdx + 1}/${totalChoices}] `;
       const ctrlSuffix = ' · ↓/↑: pick · Enter: ok · Esc: cancel';
       const maxLabelCols = Math.max(
         10,
         cols - stringDisplayWidth(posPrefix) - stringDisplayWidth(ctrlSuffix),
       );
-      const rawChoice = chosenMatch
-        ? `Re-add: "${chosenMatch.task.title}" (${chosenMatch.task.status})`
-        : `Create new: "${q}"`;
+      let rawChoice: string;
+      if (chosenCandidate?.kind === 'external') {
+        const em = chosenCandidate.match;
+        const folderLabel = sanitizeTerminalText(em.folder || 'Vault');
+        rawChoice = `Add [Note]: "${sanitizeTerminalText(em.stem)}" <${folderLabel}>`;
+      } else if (chosenCandidate?.kind === 'task') {
+        rawChoice = `Re-add: "${sanitizeTerminalText(chosenCandidate.match.task.title)}" (${chosenCandidate.match.task.status})`;
+      } else {
+        rawChoice = `Create new: "${q}"`;
+      }
       hints = `${posPrefix}${truncate(rawChoice, maxLabelCols)}${ctrlSuffix}`;
     } else {
       hints = 'Enter: create · ^w/^u: edit · Esc: cancel';

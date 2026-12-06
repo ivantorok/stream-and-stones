@@ -729,6 +729,120 @@ async function run() {
       }
       return summaries.join(' · ');
     });
+
+    // ── Check 9: Vault/folder-scoped read-only Quick-Add external notes (126, 159) ──
+    await check(9, 'Shared-vault quickAddScope read-only external Quick-Add + Undo (126, 159)', async () => {
+      const vaultRoot = join(rootTmp, 'SharedVault');
+      const tasksDir = join(vaultRoot, 'StreamAndStones');
+      const projectsDir = join(vaultRoot, 'Projects');
+      const archiveDir = join(vaultRoot, 'Archive');
+      await mkdir(join(vaultRoot, '.obsidian'), { recursive: true });
+      await mkdir(tasksDir, { recursive: true });
+      await mkdir(projectsDir, { recursive: true });
+      await mkdir(archiveDir, { recursive: true });
+
+      const roadmapFile = join(projectsDir, 'Q4-Roadmap.md');
+      const roadmapOriginal = '# Q4 Roadmap\n\nExternal read-only note body.\n';
+      await writeFile(roadmapFile, roadmapOriginal, 'utf8');
+      await writeFile(join(archiveDir, 'Q4-Archive.md'), '# Archived\n', 'utf8');
+
+      const cfgVault = join(rootTmp, 'cfg-quickadd-scope.json');
+      await writeFile(
+        cfgVault,
+        JSON.stringify(
+          {
+            quickAddScope: 'folders',
+            quickAddFolders: ['Projects'],
+            quickAddExcludeFolders: ['Archive'],
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+
+      const extSession = new LivePtySession(80, 24, [tasksDir, '--config', cfgVault]);
+      try {
+        await extSession.waitForFrame((f) => f.text.includes('Write a thought'), {
+          label: 'Check 9 initial dump',
+        });
+        extSession.send('Seed task\r');
+        await extSession.waitForFrame((f) => f.text.includes('Seed task'), {
+          label: 'Check 9 dump capture',
+        });
+        extSession.send('\t');
+        await extSession.waitForFrame((f) => f.text.includes('1 / 1'), {
+          label: 'Check 9 triage',
+        });
+        extSession.send('l');
+        await extSession.waitForFrame((f) => f.text.includes('Seed task') && f.text.includes('[TASK]'), {
+          label: 'Check 9 agenda',
+        });
+
+        // Quick-add `a`, type `Q4`, select external `[Note]` match with Down arrow
+        extSession.send('a');
+        await extSession.waitForFrame((f) => f.text.includes('Add below cursor'), {
+          label: 'Check 9 quick-add prompt',
+        });
+        extSession.send('Q4');
+        await extSession.waitForFrame((f) => f.text.includes('[1/2] Create new: "Q4"'), {
+          label: 'Check 9 single scoped match (Archive excluded)',
+        });
+        extSession.send('\x1b[B'); // ArrowDown -> select external note
+        const pickFrame = await extSession.waitForFrame(
+          (f) => f.text.includes('Add [Note]: "Q4-Roadmap" <Projects>'),
+          { label: 'Check 9 external [Note] suggestion' },
+        );
+        assert(!pickFrame.text.includes('Q4-Archive'), 'Excluded Archive note must not appear in Quick-Add');
+        const pickFooter = pickFrame.lines[pickFrame.lines.length - 1];
+        assert(
+          !pickFooter.endsWith('…') && pickFooter.includes('Esc: cancel'),
+          `External Quick-Add 80x24 footer clipped: "${pickFooter}"`,
+        );
+
+        // Press Enter -> adds external note to Agenda without modifying Projects/Q4-Roadmap.md
+        extSession.send('\r');
+        await extSession.waitForFrame(
+          (f) => f.text.includes('Added external note "Q4-Roadmap"') && f.text.includes('Q4-Roadmap'),
+          { label: 'Check 9 external note added to Agenda' },
+        );
+
+        // Press `u` -> Undo removes external note cleanly, then quit cleanly
+        extSession.send('u');
+        await extSession.waitForFrame((f) => f.text.includes('Undid last action.'), {
+          label: 'Check 9 undo external add',
+        });
+        // Re-do (`Ctrl+r`) so we verify persisted `## External` in stream-and-stones.md after flush/exit
+        extSession.send('\x12');
+        await extSession.waitForFrame((f) => f.text.includes('Q4-Roadmap'), {
+          label: 'Check 9 redo external add',
+        });
+        extSession.send('q');
+        await extSession.waitForFrame((f) => f.text.includes('[y/N]'), { label: 'Check 9 quit confirm' });
+        extSession.send('y');
+        const rc = await extSession.waitForExit(3000);
+        assert(rc === 0, `Check 9 expected exit code 0, got ${rc}`);
+
+        // External file must remain 100% untouched on disk; workspace meta must persist `Projects/Q4-Roadmap.md`
+        assert(
+          (await readFile(roadmapFile, 'utf8')) === roadmapOriginal,
+          'External read-only note must never be modified on disk',
+        );
+        const metaRaw = await readFile(join(tasksDir, WORKSPACE_META_FILENAME), 'utf8');
+        assert(
+          metaRaw.includes('Projects/Q4-Roadmap.md'),
+          `Expected Projects/Q4-Roadmap.md in ${WORKSPACE_META_FILENAME}`,
+        );
+        const tasksDirFiles = await readdir(tasksDir);
+        assert(
+          !tasksDirFiles.some((f) => f.toLowerCase().includes('q4-roadmap')),
+          `Must not create proxy .md file in tasks folder: ${tasksDirFiles.join(', ')}`,
+        );
+        return 'Projects/Q4-Roadmap.md added via [Note] (Archive excluded), 0 external writes, persisted in stream-and-stones.md';
+      } finally {
+        await extSession.kill();
+      }
+    });
   } finally {
     if (session) {
       await session.kill();

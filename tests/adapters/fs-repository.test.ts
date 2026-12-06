@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  detectObsidianVaultRoot,
   FsTaskRepository,
   PersistentEngine,
   WORKSPACE_META_FILENAME,
@@ -509,5 +510,70 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     const metaContent = '---\ntype: "stream-and-stones-workspace"\nversion: 1\nphase: "agenda"\n---\n';
     await repo.writeMarkdownFile(WORKSPACE_META_FILENAME, metaContent);
     expect(await repo.hasUnchangedCachedFiles([WORKSPACE_META_FILENAME])).toBe(true);
+  });
+
+  it('detects Obsidian vault roots and lists scoped external Quick-Add paths safely (159)', async () => {
+    const vaultRoot = join(tempDir, 'MyVault');
+    const tasksDir = join(vaultRoot, 'StreamAndStones');
+    await mkdir(join(vaultRoot, '.obsidian'), { recursive: true });
+    await mkdir(join(tasksDir, 'SubNotes'), { recursive: true });
+    await mkdir(join(vaultRoot, 'Projects', '2026'), { recursive: true });
+    await mkdir(join(vaultRoot, 'Projects', 'Archive'), { recursive: true });
+    await mkdir(join(vaultRoot, 'Personal'), { recursive: true });
+    await mkdir(join(vaultRoot, 'node_modules', 'pkg'), { recursive: true });
+
+    await writeFile(join(tasksDir, '2026-12-06-managed.md'), '# Managed\n', 'utf8');
+    await writeFile(join(tasksDir, 'stream-and-stones.md'), '# Meta\n', 'utf8');
+    await writeFile(join(tasksDir, 'SubNotes', 'Nested.md'), '# Nested\n', 'utf8');
+    await writeFile(join(vaultRoot, 'Projects', 'Roadmap.md'), '# Roadmap\n', 'utf8');
+    await writeFile(join(vaultRoot, 'Projects', '2026', 'Spec.md'), '# Spec\n', 'utf8');
+    await writeFile(join(vaultRoot, 'Projects', 'Archive', 'Old.md'), '# Old\n', 'utf8');
+    await writeFile(join(vaultRoot, 'Personal', 'Journal.md'), '# Journal\n', 'utf8');
+    await writeFile(join(vaultRoot, '.obsidian', 'secret.md'), '# Secret\n', 'utf8');
+    await writeFile(join(vaultRoot, 'node_modules', 'pkg', 'README.md'), '# Readme\n', 'utf8');
+
+    // Vault root detection walks up to `.obsidian/` and returns null outside any vault
+    expect(detectObsidianVaultRoot(tasksDir)).toBe(vaultRoot);
+    expect(detectObsidianVaultRoot(join(tasksDir, 'SubNotes'))).toBe(vaultRoot);
+    expect(detectObsidianVaultRoot(vaultRoot)).toBe(vaultRoot);
+    expect(detectObsidianVaultRoot(tempDir)).toBeNull();
+
+    const repo = new FsTaskRepository(tasksDir);
+
+    // Default 'tasks-folder' returns [] immediately
+    expect(await repo.listExternalQuickAddPaths({ scope: 'tasks-folder' })).toEqual([]);
+
+    // 'folders' scope scans only included folders, respects excludeFolders, and rejects traversal
+    const folderPaths = await repo.listExternalQuickAddPaths({
+      scope: 'folders',
+      includeFolders: ['Projects/', '../escape', '.obsidian', 'DoesNotExist'],
+      excludeFolders: ['Projects/Archive'],
+    });
+    expect(folderPaths).toEqual(['Projects/Roadmap.md', 'Projects/2026/Spec.md']);
+
+    // 'vault' scope includes vault-wide notes and tasksFolder subfolders, excludes direct managed children, dotfiles, node_modules, and excludeFolders
+    const vaultPaths = await repo.listExternalQuickAddPaths({
+      scope: 'vault',
+      excludeFolders: ['Projects/Archive'],
+    });
+    expect(vaultPaths).toContain('Projects/Roadmap.md');
+    expect(vaultPaths).toContain('Projects/2026/Spec.md');
+    expect(vaultPaths).toContain('Personal/Journal.md');
+    expect(vaultPaths).toContain('StreamAndStones/SubNotes/Nested.md');
+    expect(vaultPaths).not.toContain('StreamAndStones/2026-12-06-managed.md');
+    expect(vaultPaths).not.toContain('StreamAndStones/stream-and-stones.md');
+    expect(vaultPaths).not.toContain('Projects/Archive/Old.md');
+    expect(vaultPaths).not.toContain('.obsidian/secret.md');
+    expect(vaultPaths).not.toContain('node_modules/pkg/README.md');
+
+    // Standalone (non-vault) workspace scans subfolders while excluding direct managed tasks
+    const standaloneDir = join(tempDir, 'Standalone');
+    await mkdir(join(standaloneDir, 'docs'), { recursive: true });
+    await writeFile(join(standaloneDir, '2026-12-06-task.md'), '# Managed\n', 'utf8');
+    await writeFile(join(standaloneDir, 'docs', 'Guide.md'), '# Guide\n', 'utf8');
+    const standaloneRepo = new FsTaskRepository(standaloneDir);
+    expect(await standaloneRepo.listExternalQuickAddPaths({ scope: 'vault' })).toEqual([
+      'docs/Guide.md',
+    ]);
   });
 });

@@ -106,6 +106,7 @@ describe('PersistentEngine — in-memory repository lifecycle & mutations', () =
   it('re-exports PersistentEngine and adapters from src/adapters/index.js with barrel parity', () => {
     expect(adaptersBarrel.PersistentEngine).toBe(PersistentEngine);
     expect(typeof adaptersBarrel.FsTaskRepository).toBe('function');
+    expect(typeof adaptersBarrel.detectObsidianVaultRoot).toBe('function');
     expect(adaptersBarrel.WORKSPACE_META_FILENAME).toBe('stream-and-stones.md');
     expect(adaptersBarrel.LEGACY_WORKSPACE_META_FILENAME).toBe('.stream-and-stones.json');
   });

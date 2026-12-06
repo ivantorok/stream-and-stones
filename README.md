@@ -70,7 +70,7 @@ npm install
 npm test                   # Run unit & integration test suite
 npm run typecheck          # Strict TypeScript check
 npm run verify             # End-to-end verification of all 10 User Stories on real .md files
-npm run verify:tui         # End-to-end live PTY verification of the compiled Vim TUI (8 checks, 80x24 & 40x14)
+npm run verify:tui         # End-to-end live PTY verification of the compiled Vim TUI (9 checks, 80x24 & 40x14)
 npm run build              # Compile TypeScript to dist/
 npm run build:obsidian     # Build installable Obsidian plugin to dist/obsidian-plugin/
 npm run obsidian:deploy    # Build, install, enable & hot-reload in active Obsidian vault via Obsidian CLI

@@ -1,19 +1,24 @@
 import {
   buildVisibleFileTreeRows,
+  fastSearchVaultIndex,
   findGroupParentCandidates,
   fuzzySearchDirectoryEntries,
   fuzzySearchMarkdownFiles,
+  fuzzySearchTasks,
   splitPathPrefixQuery,
   type DirectoryEntry,
   type EngineState,
   type FileTreeRow,
   type FuzzyDirectoryEntryMatch,
   type FuzzyMarkdownFileMatch,
+  type FuzzyTaskMatch,
   type GhostSlot,
   type GroupParentCandidate,
   type PathPrefixQuery,
   type QuickAddPlacement,
   type TimelineSlot,
+  type VaultPathIndexEntry,
+  type VaultPathSearchMatch,
 } from '../core/index.js';
 
 function hasOwn(obj: object, key: string): boolean {
@@ -187,16 +192,92 @@ export function resolveGroupTasksPickerView(
   };
 }
 
+export type AppendCandidate =
+  | { readonly kind: 'task'; readonly match: FuzzyTaskMatch; readonly score: number }
+  | { readonly kind: 'external'; readonly match: VaultPathSearchMatch; readonly score: number };
+
+export type AppendInputMode = {
+  readonly kind: 'append';
+  readonly buffer: string;
+  readonly cursor: number;
+  readonly placement: QuickAddPlacement;
+  readonly promptLabel: string;
+  readonly selectedMatchIndex?: number;
+  readonly externalIndex?: readonly VaultPathIndexEntry[];
+};
+
+export interface AppendPickerView {
+  readonly candidates: readonly AppendCandidate[];
+  /** Total choices when query is non-empty: 1 ("Create new") + candidates.length (0 when empty). */
+  readonly totalChoices: number;
+  /** 0 = "Create new", 1..candidates.length = `candidates[selectedIndex - 1]`. */
+  readonly selectedIndex: number;
+}
+
+/**
+ * Single source of truth computing ranked Quick-Add fuzzy matches (workspace tasks + optional
+ * scoped read-only external notes) and clamped selection shared by TuiController and renderTui.
+ */
+export function resolveAppendPickerView(
+  state: EngineState,
+  mode: AppendInputMode,
+  subAgendaStack: readonly string[] = [],
+): AppendPickerView {
+  const q = mode.buffer.trim();
+  if (q.length === 0) {
+    return { candidates: [], totalChoices: 0, selectedIndex: 0 };
+  }
+
+  const subParentId =
+    mode.placement.target === 'now-after' && subAgendaStack.length > 0
+      ? subAgendaStack[subAgendaStack.length - 1]!
+      : null;
+  const allTasks = Object.values(state.tasks);
+  const taskMatches = fuzzySearchTasks(allTasks, q, state, {
+    limit: 5,
+    excludeIds: subParentId ? [...subAgendaStack] : undefined,
+  });
+
+  const combined: AppendCandidate[] = taskMatches.map((m) => ({
+    kind: 'task',
+    match: m,
+    score: m.score,
+  }));
+
+  if (mode.externalIndex && mode.externalIndex.length > 0) {
+    const existingExtPaths = new Set<string>();
+    for (const task of allTasks) {
+      if (task.externalPath) {
+        existingExtPaths.add(task.externalPath);
+      }
+    }
+    const extMatches = fastSearchVaultIndex(mode.externalIndex, q, {
+      limit: 5,
+      excludePaths: existingExtPaths,
+    });
+    for (const em of extMatches) {
+      combined.push({ kind: 'external', match: em, score: em.score });
+    }
+  }
+
+  combined.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.kind !== b.kind) return a.kind === 'task' ? -1 : 1;
+    return 0;
+  });
+
+  const candidates = combined.slice(0, 5);
+  const selectedIndex = clampNonNegInt(mode.selectedMatchIndex, candidates.length);
+  return {
+    candidates,
+    totalChoices: 1 + candidates.length,
+    selectedIndex,
+  };
+}
+
 export type InputMode =
   | { readonly kind: 'none' }
-  | {
-      readonly kind: 'append';
-      readonly buffer: string;
-      readonly cursor: number;
-      readonly placement: QuickAddPlacement;
-      readonly promptLabel: string;
-      readonly selectedMatchIndex?: number;
-    }
+  | AppendInputMode
   | {
       readonly kind: 'materialize';
       readonly ghost: GhostSlot;

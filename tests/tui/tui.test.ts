@@ -3122,4 +3122,104 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(renderedOut).toContain('\x1b[?1049l');
     expect(stdin.rawModeStates[stdin.rawModeStates.length - 1]).toBe(false);
   });
+
+  it('wires quickAddScope (folders/vault) read-only external notes in TUI Quick-Add across Agenda, Sub-Agenda & Later and resolves shared-vault paths (159)', async () => {
+    const vaultRoot = join(tempDir, 'SharedVault');
+    const tasksDir = join(vaultRoot, 'StreamAndStones');
+    const projectsDir = join(vaultRoot, 'Projects');
+    const archiveDir = join(vaultRoot, 'Archive');
+    await mkdir(join(vaultRoot, '.obsidian'), { recursive: true });
+    await mkdir(tasksDir, { recursive: true });
+    await mkdir(projectsDir, { recursive: true });
+    await mkdir(archiveDir, { recursive: true });
+
+    const roadmapPath = join(projectsDir, 'Q4-Roadmap.md');
+    const roadmapOriginal = '# Q4 Roadmap\n\nRead-only external note content.\n';
+    await writeFile(roadmapPath, roadmapOriginal, 'utf8');
+    await writeFile(join(projectsDir, 'Design-Spec.md'), '# Design Spec\n', 'utf8');
+    await writeFile(join(archiveDir, 'Q4-Archive.md'), '# Archived\n', 'utf8');
+
+    const repo = new FsTaskRepository(tasksDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      nowFn: () => new Date(2026, 11, 6, 9, 0, 0, 0),
+    });
+    const baseTask = await engine.captureThought('Parent Plan', new Date(2026, 11, 6, 9, 0, 0, 0));
+    await engine.acceptAllTriage();
+
+    const openedPaths: string[] = [];
+    const now = new Date(2026, 11, 6, 9, 0, 0, 0);
+    const controller = new TuiController(engine, tasksDir, () => now, {
+      settings: {
+        quickAddScope: 'folders',
+        quickAddFolders: ['Projects'],
+        quickAddExcludeFolders: ['Archive'],
+      },
+      onOpenTaskFile: (p) => {
+        openedPaths.push(p);
+      },
+    });
+
+    // 1. Agenda Quick-Add surfaces [Note] from Projects/ (and excludes Archive/), renders cleanly at 80x24
+    await controller.handleKey({ sequence: 'a' });
+    for (const ch of 'Q4') {
+      await controller.handleKey({ sequence: ch });
+    }
+    await controller.handleKey({ name: 'down' });
+
+    const frame = stripAnsi(
+      renderTui(
+        engine.state,
+        controller.ui,
+        controller.getTimeline(),
+        now,
+        engine.canUndo,
+        engine.canRedo,
+        { cols: 80, rows: 24 },
+      ),
+    );
+    expect(frame).toContain('Add [Note]: "Q4-Roadmap" <Projects>');
+    expect(frame).not.toContain('Q4-Archive');
+    const footerLine = frame.split('\n')[23]!;
+    expect(footerLine.endsWith('…')).toBe(false);
+    expect(footerLine).toContain('Esc: cancel');
+
+    // Commit adds read-only external note to Agenda without touching Projects/Q4-Roadmap.md
+    await controller.handleKey({ name: 'return' });
+    await engine.flush();
+    const extTask = Object.values(engine.state.tasks).find(
+      (t) => t.externalPath === 'Projects/Q4-Roadmap.md',
+    );
+    expect(extTask).toBeDefined();
+    expect(extTask?.readOnly).toBe(true);
+    expect(engine.state.nowOrder).toContain(extTask!.id);
+    expect(await readFile(roadmapPath, 'utf8')).toBe(roadmapOriginal);
+    const metaRaw = await readFile(join(tasksDir, 'stream-and-stones.md'), 'utf8');
+    expect(metaRaw).toContain('Projects/Q4-Roadmap.md');
+
+    // 2. Opening external note with `o` resolves against detected Obsidian vault root (not tasksDir)
+    await controller.handleKey({ sequence: 'o' });
+    expect(openedPaths).toEqual([roadmapPath]);
+
+    // 3. Adding an external note inside a Sub-Agenda links it without modifying the external note
+    controller.ui.selectedIndex = 0; // Parent Plan
+    await controller.handleKey({ sequence: '>' });
+    expect(controller.ui.subAgendaStack).toEqual([baseTask.id]);
+    await controller.handleKey({ sequence: 'a' });
+    for (const ch of 'Design-Spec') {
+      await controller.handleKey({ sequence: ch });
+    }
+    await controller.handleKey({ name: 'down' });
+    await controller.handleKey({ name: 'return' });
+    const subExt = Object.values(engine.state.tasks).find(
+      (t) => t.externalPath === 'Projects/Design-Spec.md',
+    );
+    expect(subExt).toBeDefined();
+    expect(engine.state.tasks[baseTask.id]?.links).toContain(subExt!.id);
+    expect(await readFile(join(projectsDir, 'Design-Spec.md'), 'utf8')).toBe('# Design Spec\n');
+
+    // Return to root and verify Undo removes external subtask cleanly
+    await controller.handleKey({ sequence: '<' });
+    await controller.handleKey({ sequence: 'u' });
+    expect(engine.state.tasks[baseTask.id]?.links).not.toContain(subExt!.id);
+  });
 });

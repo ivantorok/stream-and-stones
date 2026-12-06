@@ -102,6 +102,9 @@ export async function saveTuiSettings(
   const payload = {
     homeFolder: settings.homeFolder,
     exportFolder: settings.exportFolder,
+    quickAddScope: settings.quickAddScope,
+    quickAddFolders: settings.quickAddFolders,
+    quickAddExcludeFolders: settings.quickAddExcludeFolders,
     locale: settings.locale,
     timeZone: settings.timeZone,
     tickIntervalMs: settings.tickIntervalMs,

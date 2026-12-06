@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
   ALL_CONTROL_ACTION_IDS,
+  buildVaultPathIndex,
   buildVisibleFileTreeRows,
   createTranslator,
   formatActionKeyLabel,
@@ -19,7 +21,6 @@ import {
   findTimelineSearchMatches,
   formatDuration,
   formatQuickAddStatus,
-  fuzzySearchTasks,
   getLiquidReorderTargetIndex,
   getSubAgendaLiquidReorderSteps,
   insertAtCursor,
@@ -51,13 +52,20 @@ import {
   type TimeFormatOptions,
   type TimelineSlot,
   type TimeZoneId,
+  type VaultPathIndexEntry,
   type WorkflowPhase,
 } from '../core/index.js';
-import type { ListMarkdownFilesOptions, PersistentEngine } from '../adapters/index.js';
+import {
+  detectObsidianVaultRoot,
+  type ListExternalQuickAddPathsOptions,
+  type ListMarkdownFilesOptions,
+  type PersistentEngine,
+} from '../adapters/index.js';
 import {
   clampUiSelection,
   createInitialUiState,
   getActiveLaterTaskIds,
+  resolveAppendPickerView,
   resolveGroupTasksPickerView,
   resolveLoadFilePickerView,
   type LoadFileInputMode,
@@ -80,6 +88,8 @@ export interface KeyEvent {
 
 export interface TuiControllerOptions {
   readonly settings?: Partial<CoreSettings>;
+  /** Override base directory used to resolve vault-relative external note paths (defaults to detected Obsidian vault root or workspaceDir). */
+  readonly externalBaseDir?: string;
   readonly onOpenTaskFile?: (filePath: string) => void | Promise<void>;
   readonly onReadMarkdownFile?: (filePath: string) => Promise<{ resolvedPath: string; content: string }>;
   readonly onWriteMarkdownFile?: (filePath: string, content: string) => Promise<string>;
@@ -88,6 +98,9 @@ export interface TuiControllerOptions {
     dirPath: string,
     relativePrefix?: string,
   ) => Promise<readonly DirectoryEntry[]>;
+  readonly onGetExternalVaultIndex?: () =>
+    | Promise<readonly VaultPathIndexEntry[]>
+    | readonly VaultPathIndexEntry[];
 }
 
 const TUI_NAMED_KEY_MAP: Readonly<Record<string, string>> = {
@@ -538,6 +551,7 @@ export class TuiController {
   public readonly settings: CoreSettings;
   private readonly keybindings: KeybindingMap;
   private readonly nowFn: () => Date;
+  private readonly externalBaseDir: string;
   private readonly onOpenTaskFile?: (filePath: string) => void | Promise<void>;
   private readonly onReadMarkdownFile?: (
     filePath: string,
@@ -548,6 +562,9 @@ export class TuiController {
     dirPath: string,
     relativePrefix?: string,
   ) => Promise<readonly DirectoryEntry[]>;
+  private readonly onGetExternalVaultIndex?: () =>
+    | Promise<readonly VaultPathIndexEntry[]>
+    | readonly VaultPathIndexEntry[];
   private cachedTimeline: {
     readonly state: EngineState;
     readonly minuteMs: number;
@@ -579,11 +596,15 @@ export class TuiController {
     }
     this.keybindings = this.settings.keybindings;
     this.nowFn = nowFn;
+    this.externalBaseDir = options.externalBaseDir
+      ? resolve(expandHomePath(options.externalBaseDir))
+      : (detectObsidianVaultRoot(workspaceDir) ?? resolve(expandHomePath(workspaceDir)));
     this.onOpenTaskFile = options.onOpenTaskFile;
     this.onReadMarkdownFile = options.onReadMarkdownFile;
     this.onWriteMarkdownFile = options.onWriteMarkdownFile;
     this.onListMarkdownFiles = options.onListMarkdownFiles;
     this.onListDirectoryEntries = options.onListDirectoryEntries;
+    this.onGetExternalVaultIndex = options.onGetExternalVaultIndex;
   }
 
   private getTranslator(): Translator {
@@ -739,18 +760,56 @@ export class TuiController {
   }
 
   private resolveTaskFilePath(taskId: string): string {
-    const extPath = this.engine.state.tasks[taskId]?.externalPath;
+    const extPath = getOwnTask(this.engine.state, taskId)?.externalPath;
     if (extPath) {
       const expanded = expandHomePath(extPath);
-      return isAbsolute(expanded) || isCrossPlatformAbsolutePath(expanded)
-        ? expanded
-        : resolve(this.ui.workspaceDir, expanded);
+      if (isAbsolute(expanded) || isCrossPlatformAbsolutePath(expanded)) {
+        return expanded;
+      }
+      const baseCandidate = resolve(this.externalBaseDir, expanded);
+      const workspaceResolved = resolve(expandHomePath(this.ui.workspaceDir));
+      if (this.externalBaseDir !== workspaceResolved && !existsSync(baseCandidate)) {
+        const wsCandidate = resolve(workspaceResolved, expanded);
+        if (existsSync(wsCandidate)) {
+          return wsCandidate;
+        }
+      }
+      return baseCandidate;
     }
     const repo = this.engine.repository as { getTaskFilePath?: (id: string) => string };
     if (typeof repo.getTaskFilePath === 'function') {
       return repo.getTaskFilePath(taskId);
     }
     return join(this.ui.workspaceDir, `${taskId}.md`);
+  }
+
+  private async loadExternalVaultIndex(): Promise<readonly VaultPathIndexEntry[] | undefined> {
+    try {
+      if (this.onGetExternalVaultIndex) {
+        const index = await this.onGetExternalVaultIndex();
+        return index.length > 0 ? index : undefined;
+      }
+      if (this.settings.quickAddScope === 'tasks-folder') {
+        return undefined;
+      }
+      const repo = this.engine.repository as {
+        listExternalQuickAddPaths?: (
+          options: ListExternalQuickAddPathsOptions,
+        ) => Promise<readonly string[]>;
+      };
+      if (typeof repo.listExternalQuickAddPaths !== 'function') {
+        return undefined;
+      }
+      const paths = await repo.listExternalQuickAddPaths({
+        scope: this.settings.quickAddScope,
+        baseDir: this.externalBaseDir,
+        includeFolders: this.settings.quickAddFolders,
+        excludeFolders: this.settings.quickAddExcludeFolders,
+      });
+      return paths.length > 0 ? buildVaultPathIndex(paths) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private async readMarkdownFile(
@@ -1087,7 +1146,7 @@ export class TuiController {
     return 'continue';
   }
 
-  private openAppendPrompt(): void {
+  private async openAppendPrompt(): Promise<void> {
     const subParentId = !this.ui.showLater && this.engine.state.phase === 'agenda'
       ? this.getActiveSubAgendaParentId()
       : null;
@@ -1105,6 +1164,7 @@ export class TuiController {
       },
       translate,
     );
+    const externalIndex = await this.loadExternalVaultIndex();
 
     this.ui.inputMode = {
       kind: 'append',
@@ -1112,6 +1172,7 @@ export class TuiController {
       cursor: 0,
       placement: resolved.placement,
       promptLabel: subParentId ? translate('quickAdd.subAgenda.label') : resolved.promptLabel,
+      ...(externalIndex ? { externalIndex } : {}),
     };
   }
 
@@ -1525,19 +1586,9 @@ export class TuiController {
 
     if (mode.kind === 'append') {
       if (key.name === 'down' || (key.ctrl && (key.name === 'n' || key.sequence === '\x0e'))) {
-        const q = mode.buffer.trim();
-        const subParentId =
-          mode.placement.target === 'now-after' ? this.getActiveSubAgendaParentId() : null;
-        const allTasks = Object.values(this.engine.state.tasks);
-        const matches =
-          q.length > 0
-            ? fuzzySearchTasks(allTasks, q, this.engine.state, {
-                limit: 5,
-                excludeIds: subParentId ? [...this.ui.subAgendaStack] : undefined,
-              })
-            : [];
-        const maxIdx = matches.length;
-        const currentIdx = mode.selectedMatchIndex ?? 0;
+        const view = resolveAppendPickerView(this.engine.state, mode, this.ui.subAgendaStack);
+        const maxIdx = view.candidates.length;
+        const currentIdx = view.selectedIndex;
         this.ui.inputMode = {
           ...mode,
           selectedMatchIndex: Math.min(maxIdx, currentIdx + 1),
@@ -1764,23 +1815,54 @@ export class TuiController {
         } else if (mode.kind === 'append') {
           const subParentId =
             mode.placement.target === 'now-after' ? this.getActiveSubAgendaParentId() : null;
-          const allTasks = Object.values(this.engine.state.tasks);
-          const matches =
-            value.length > 0
-              ? fuzzySearchTasks(allTasks, value, this.engine.state, {
-                  limit: 5,
-                  excludeIds: subParentId ? [...this.ui.subAgendaStack] : undefined,
-                })
-              : [];
-          const selectedIdx = Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, matches.length));
-          const targetMatch = selectedIdx > 0 ? matches[selectedIdx - 1] : undefined;
+          const view = resolveAppendPickerView(this.engine.state, mode, this.ui.subAgendaStack);
+          const chosenCandidate =
+            view.selectedIndex > 0 ? view.candidates[view.selectedIndex - 1] : undefined;
 
-          if (value.length === 0 && !targetMatch) {
+          if (value.length === 0 && !chosenCandidate) {
             this.setStatus('Empty thought ignored.');
             return 'continue';
           }
 
-          if (targetMatch) {
+          if (chosenCandidate?.kind === 'external') {
+            const em = chosenCandidate.match;
+            if (subParentId) {
+              const placement = mode.placement as {
+                readonly target: 'now-after';
+                readonly afterTaskId?: string | null;
+                readonly beforeTaskId?: string | null;
+              };
+              const task = await this.engine.addExternalSubtaskToParent(subParentId, em.path, {
+                title: em.stem,
+                afterTaskId: placement.afterTaskId,
+                beforeTaskId: placement.beforeTaskId,
+              });
+              this.followTaskInTimeline(task.id);
+              this.setStatus(`Added external note "${task.title}" to sub-agenda.`);
+            } else {
+              const task = await this.engine.addExternalNote(em.path, {
+                title: em.stem,
+                placement: mode.placement,
+              });
+              if (mode.placement.target === 'now-after') {
+                this.followTaskInTimeline(task.id);
+              } else if (mode.placement.target === 'later-after') {
+                const laterIds = getActiveLaterTaskIds(this.engine.state);
+                const insertedIdx = laterIds.indexOf(task.id);
+                if (insertedIdx !== -1) {
+                  this.ui.laterSelectedIndex = insertedIdx;
+                }
+              }
+              const targetLabel =
+                mode.placement.target === 'now-after'
+                  ? 'Agenda'
+                  : mode.placement.target === 'later-after'
+                    ? 'Later'
+                    : 'Triage';
+              this.setStatus(`Added external note "${task.title}" to ${targetLabel}.`);
+            }
+          } else if (chosenCandidate?.kind === 'task') {
+            const targetMatch = chosenCandidate.match;
             if (subParentId) {
               const placement = mode.placement as {
                 readonly target: 'now-after';
@@ -2076,7 +2158,7 @@ export class TuiController {
       return 'continue';
     }
     if (this.matchesAction(key, 'task.quickAdd')) {
-      this.openAppendPrompt();
+      await this.openAppendPrompt();
       return 'continue';
     }
     if (this.matchesAction(key, 'agenda.loadFile')) {
@@ -2255,7 +2337,7 @@ export class TuiController {
       return 'continue';
     }
     if (this.matchesAction(key, 'task.quickAdd')) {
-      this.openAppendPrompt();
+      await this.openAppendPrompt();
       return 'continue';
     }
     if (this.matchesAction(key, 'agenda.loadFile')) {
@@ -2339,7 +2421,7 @@ export class TuiController {
       return 'continue';
     }
     if (this.matchesAction(key, 'task.quickAdd')) {
-      this.openAppendPrompt();
+      await this.openAppendPrompt();
       return 'continue';
     }
     if (this.matchesAction(key, 'agenda.loadFile')) {
@@ -2897,21 +2979,11 @@ export class TuiController {
         this.ui.inputMode = { kind: 'none' };
       }
     } else if (mode.kind === 'append') {
-      const q = mode.buffer.trim();
-      const subParentId =
-        mode.placement.target === 'now-after' ? this.getActiveSubAgendaParentId() : null;
-      const matches =
-        q.length > 0
-          ? fuzzySearchTasks(Object.values(this.engine.state.tasks), q, this.engine.state, {
-              limit: 5,
-              excludeIds: subParentId ? [...this.ui.subAgendaStack] : undefined,
-            })
-          : [];
-      const clampedIdx = Math.max(0, Math.min(mode.selectedMatchIndex ?? 0, matches.length));
-      if (clampedIdx !== (mode.selectedMatchIndex ?? 0)) {
+      const view = resolveAppendPickerView(this.engine.state, mode, this.ui.subAgendaStack);
+      if (view.selectedIndex !== (mode.selectedMatchIndex ?? 0)) {
         this.ui.inputMode = {
           ...mode,
-          selectedMatchIndex: clampedIdx,
+          selectedMatchIndex: view.selectedIndex,
         };
       }
     } else if (mode.kind === 'group-tasks') {

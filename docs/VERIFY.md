@@ -66,13 +66,13 @@ Quick checks inside the TUI:
 - [ ] Press `L` to open the **Later** drawer and `l` to promote a task to Now.
 - [ ] Press `?` to view the full keybinding help screen, then `q` to quit.
 
-Or run the automated **8-check live PTY E2E suite** against the compiled TUI binary (`dist/tui/cli.js`):
+Or run the automated **9-check live PTY E2E suite** against the compiled TUI binary (`dist/tui/cli.js`):
 
 ```bash
 npm run verify:tui
 ```
 
-Verifies Brain Dump, fast `Esc` Vim chords, Triage, Stone/Ghost + disk-synced Undo/Redo, `completedAt` pinning, Hide Done, Arrange Mode (`M`), Mark/Group/Sub-Agenda/Elevate (`v`/`p`/`U`), Load File fuzzy/`^t` folder tree + Replace snapshot, unclipped `80×24` footers, `fs.watch` live reload, and `hu`/`de` locales at `80×24` and `40×14`.
+Verifies Brain Dump, fast `Esc` Vim chords, Triage, Stone/Ghost + disk-synced Undo/Redo, `completedAt` pinning, Hide Done, Arrange Mode (`M`), Mark/Group/Sub-Agenda/Elevate (`v`/`p`/`U`), Load File fuzzy/`^t` folder tree + Replace snapshot, unclipped `80×24` footers, `fs.watch` live reload, `hu`/`de` locales at `80×24` and `40×14`, and shared-vault `quickAddScope` read-only external Quick-Add + Undo.
 
 ---
 

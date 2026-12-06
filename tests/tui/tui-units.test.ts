@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  buildVaultPathIndex,
   DEFAULT_CORE_SETTINGS,
   DEFAULT_KEYBINDINGS,
   type EngineState,
@@ -34,6 +35,8 @@ import {
   clampUiSelection,
   createInitialUiState,
   getActiveLaterTaskIds,
+  resolveAppendPickerView,
+  resolveGroupTasksPickerView,
   resolveLoadFilePickerView,
   type InputMode,
   type TuiUiState,
@@ -83,6 +86,8 @@ describe('TUI Units & Barrel Parity', () => {
       expect(tuiBarrel.createInitialUiState).toBe(createInitialUiState);
       expect(tuiBarrel.clampUiSelection).toBe(clampUiSelection);
       expect(tuiBarrel.getActiveLaterTaskIds).toBe(getActiveLaterTaskIds);
+      expect(tuiBarrel.resolveAppendPickerView).toBe(resolveAppendPickerView);
+      expect(tuiBarrel.resolveGroupTasksPickerView).toBe(resolveGroupTasksPickerView);
       expect(tuiBarrel.resolveLoadFilePickerView).toBe(resolveLoadFilePickerView);
 
       // Settings
@@ -260,16 +265,103 @@ describe('TUI Units & Barrel Parity', () => {
         expect(pathView.pathMatches.map((m) => m.entry.name)).toEqual(['projects']);
       }
 
-      // Explicit external path with no live pathPrefixEntries must not spuriously match workspace files
-      const externalFallback = resolveLoadFilePickerView({
+      const nanFallback = resolveLoadFilePickerView({
         kind: 'load-file',
         targetPhase: 'agenda',
         buffer: '/tmp/other/plan.md',
         cursor: 18,
         candidates: ['plan.md'],
       });
-      expect(externalFallback.activeKind).toBe('fuzzy');
-      expect(externalFallback.totalCount).toBe(0);
+      expect(nanFallback.activeKind).toBe('fuzzy');
+      expect(nanFallback.totalCount).toBe(0);
+    });
+
+    it('resolveAppendPickerView merges workspace tasks and external notes while deduplicating tracked external paths', () => {
+      const trackedExt: TaskNode = {
+        id: 'ext-11111111-tracked',
+        title: 'Roadmap Tracked',
+        status: 'todo',
+        anchored: false,
+        duration: 30,
+        links: [],
+        externalPath: 'Projects/Roadmap Tracked.md',
+        readOnly: true,
+      };
+      const localTask: TaskNode = {
+        id: 't1',
+        title: 'Roadmap Local Task',
+        status: 'todo',
+        anchored: false,
+        duration: 30,
+        links: [],
+      };
+      const state = makeEngineState({
+        tasks: { [trackedExt.id]: trackedExt, [localTask.id]: localTask },
+        nowOrder: [localTask.id],
+      });
+      const externalIndex = buildVaultPathIndex([
+        'Projects/Roadmap Tracked.md',
+        'Projects/Roadmap External.md',
+        'Areas/Other.md',
+      ]);
+
+      const view = resolveAppendPickerView(state, {
+        kind: 'append',
+        buffer: 'Roadmap',
+        cursor: 7,
+        placement: { target: 'now-after' },
+        promptLabel: 'Add below cursor',
+        selectedMatchIndex: 99,
+        externalIndex,
+      });
+
+      expect(view.candidates.map((c) => (c.kind === 'task' ? c.match.task.id : c.match.path))).toEqual([
+        't1',
+        'ext-11111111-tracked',
+        'Projects/Roadmap External.md',
+      ]);
+      // Tracked external path must not appear a second time as an untracked external match
+      expect(
+        view.candidates.filter((c) => c.kind === 'external' && c.match.path === 'Projects/Roadmap Tracked.md'),
+      ).toHaveLength(0);
+      expect(view.totalChoices).toBe(4);
+      expect(view.selectedIndex).toBe(3);
+
+      // Empty query returns zero candidates
+      expect(
+        resolveAppendPickerView(state, {
+          kind: 'append',
+          buffer: '   ',
+          cursor: 0,
+          placement: { target: 'now-after' },
+          promptLabel: 'Add',
+          externalIndex,
+        }),
+      ).toEqual({ candidates: [], totalChoices: 0, selectedIndex: 0 });
+    });
+
+    it('saveTuiSettings preserves quickAddScope, quickAddFolders, and quickAddExcludeFolders on round-trip', async () => {
+      const tmp = await mkdtemp(join(tmpdir(), 'sns-tui-settings-159-'));
+      try {
+        const cfgPath = join(tmp, 'settings.json');
+        await saveTuiSettings(cfgPath, {
+          ...DEFAULT_CORE_SETTINGS,
+          quickAddScope: 'folders',
+          quickAddFolders: ['Projects', 'Areas/Work'],
+          quickAddExcludeFolders: ['Projects/Archive'],
+        });
+        const raw = JSON.parse(await readFile(cfgPath, 'utf8')) as Record<string, unknown>;
+        expect(raw.quickAddScope).toBe('folders');
+        expect(raw.quickAddFolders).toEqual(['Projects', 'Areas/Work']);
+        expect(raw.quickAddExcludeFolders).toEqual(['Projects/Archive']);
+
+        const loaded = await loadTuiSettings({ configPath: cfgPath });
+        expect(loaded.settings.quickAddScope).toBe('folders');
+        expect(loaded.settings.quickAddFolders).toEqual(['Projects', 'Areas/Work']);
+        expect(loaded.settings.quickAddExcludeFolders).toEqual(['Projects/Archive']);
+      } finally {
+        await rm(tmp, { recursive: true, force: true });
+      }
     });
 
     it('clampUiSelection clamps laterSelectedIndex to active later task bounds', () => {

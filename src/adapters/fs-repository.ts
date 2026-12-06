@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -7,6 +8,7 @@ import {
   isAgendaExportMarkdown,
   isAgendaHistoryMarkdown,
   isLinkListMarkdown,
+  isPathInQuickAddScope,
   isWorkspaceMetaMarkdown,
   LEGACY_WORKSPACE_META_FILENAME,
   parseLegacyWorkspaceMetaJson,
@@ -20,6 +22,7 @@ import {
   type DirectoryEntry,
   type LoadTasksResult,
   type MarkdownFileCandidate,
+  type QuickAddScope,
   type TaskNode,
   type TaskRepository,
   type WorkspaceMeta,
@@ -35,6 +38,17 @@ export interface ListMarkdownFilesOptions {
   readonly maxDirs?: number;
 }
 
+export interface ListExternalQuickAddPathsOptions {
+  readonly scope: QuickAddScope;
+  readonly baseDir?: string;
+  readonly tasksFolder?: string;
+  readonly includeFolders?: readonly string[];
+  readonly excludeFolders?: readonly string[];
+  readonly maxDepth?: number;
+  readonly maxEntries?: number;
+  readonly maxDirs?: number;
+}
+
 const SKIPPED_SCAN_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage']);
 
 function expandHomePath(rawPath: string): string {
@@ -45,6 +59,44 @@ function expandHomePath(rawPath: string): string {
     return join(homedir(), rawPath.slice(2));
   }
   return rawPath;
+}
+
+/**
+ * Walks up from `startDir` looking for an Obsidian vault marker (`.obsidian/` directory).
+ * Returns the nearest vault root path, or `null` when `startDir` is not inside an Obsidian vault.
+ */
+export function detectObsidianVaultRoot(startDir: string): string | null {
+  if (!startDir || startDir.includes('\0')) {
+    return null;
+  }
+  let cur = resolve(expandHomePath(startDir));
+  for (let depth = 0; depth < 32; depth++) {
+    try {
+      if (statSync(join(cur, '.obsidian')).isDirectory()) {
+        return cur;
+      }
+    } catch {
+      // Not an Obsidian vault root at this directory level
+    }
+    const parent = dirname(cur);
+    if (parent === cur) {
+      break;
+    }
+    cur = parent;
+  }
+  return null;
+}
+
+function normalizeRelativeFolder(raw: string): string {
+  return raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+function computeRelativeTasksFolder(baseDir: string, rootDir: string): string {
+  const rel = relative(resolve(baseDir), resolve(rootDir)).replace(/\\/g, '/');
+  if (!rel || rel === '.' || rel.startsWith('..') || isAbsolute(rel) || /^[a-zA-Z]:/.test(rel)) {
+    return '';
+  }
+  return rel;
 }
 
 /**
@@ -456,6 +508,129 @@ export class FsTaskRepository implements TaskRepository {
       results.push(...batchMeta);
     }
     return results;
+  }
+
+  /**
+   * Discovers read-only external `.md` paths eligible for Quick-Add fuzzy search under
+   * `quickAddScope` (`'tasks-folder' | 'folders' | 'vault'`), returning paths normalized
+   * relative to the resolved vault/workspace base directory (matching Obsidian's
+   * `stream-and-stones.md` format without per-file `stat()` overhead).
+   */
+  async listExternalQuickAddPaths(
+    options: ListExternalQuickAddPathsOptions,
+  ): Promise<string[]> {
+    if (options.scope === 'tasks-folder') {
+      return [];
+    }
+
+    const maxDepth = sanitizeNonNegInt(options.maxDepth, 10, 64);
+    const maxEntries = sanitizeNonNegInt(options.maxEntries, 10_000, 100_000);
+    const maxDirs = sanitizeNonNegInt(options.maxDirs, 1_000, 50_000);
+    if (maxEntries === 0 || maxDirs === 0) {
+      return [];
+    }
+
+    const baseDir = options.baseDir
+      ? resolve(expandHomePath(options.baseDir))
+      : (detectObsidianVaultRoot(this.rootDir) ?? resolve(this.rootDir));
+    const tasksFolder =
+      options.tasksFolder !== undefined
+        ? normalizeRelativeFolder(options.tasksFolder)
+        : computeRelativeTasksFolder(baseDir, this.rootDir);
+
+    const excludedFolders = (options.excludeFolders ?? [])
+      .map(normalizeRelativeFolder)
+      .filter((f) => f.length > 0);
+    const isDirExcluded = (relDir: string): boolean =>
+      excludedFolders.some((ex) => relDir === ex || relDir.startsWith(`${ex}/`));
+
+    const queue: Array<{ readonly absDir: string; readonly relDir: string; readonly depth: number }> = [];
+    const seenDirs = new Set<string>();
+
+    if (options.scope === 'folders') {
+      const includes = options.includeFolders ?? [];
+      for (const rawInc of includes) {
+        const clean = normalizeRelativeFolder(rawInc);
+        if (!clean || clean.includes('\0')) {
+          continue;
+        }
+        const segments = clean.split('/');
+        if (
+          segments.some(
+            (seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.') || seg === 'node_modules',
+          )
+        ) {
+          continue;
+        }
+        if (isDirExcluded(clean) || seenDirs.has(clean)) {
+          continue;
+        }
+        const absDir = resolve(baseDir, ...segments);
+        const relCheck = relative(baseDir, absDir);
+        if (relCheck.startsWith('..') || isAbsolute(relCheck)) {
+          continue;
+        }
+        seenDirs.add(clean);
+        queue.push({ absDir, relDir: clean, depth: 0 });
+      }
+    } else {
+      seenDirs.add('');
+      queue.push({ absDir: baseDir, relDir: '', depth: 0 });
+    }
+
+    const scopeOptions = {
+      tasksFolder,
+      scope: options.scope,
+      includeFolders: options.includeFolders,
+      excludeFolders: options.excludeFolders,
+    };
+
+    const discovered: string[] = [];
+    const seenPaths = new Set<string>();
+    let visitedDirs = 0;
+
+    while (queue.length > 0 && discovered.length < maxEntries && visitedDirs < maxDirs) {
+      const current = queue.shift()!;
+      visitedDirs++;
+      let entries;
+      try {
+        entries = await readdir(current.absDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+
+      for (const entry of entries) {
+        if (entry.name.startsWith('.') || entry.name === 'node_modules') {
+          continue;
+        }
+        if (entry.isFile()) {
+          if (!entry.name.toLowerCase().endsWith('.md')) {
+            continue;
+          }
+          const relPath = current.relDir ? `${current.relDir}/${entry.name}` : entry.name;
+          if (!seenPaths.has(relPath) && isPathInQuickAddScope(relPath, scopeOptions)) {
+            seenPaths.add(relPath);
+            discovered.push(relPath);
+            if (discovered.length >= maxEntries) {
+              break;
+            }
+          }
+        } else if (entry.isDirectory() && current.depth < maxDepth) {
+          const nextRel = current.relDir ? `${current.relDir}/${entry.name}` : entry.name;
+          if (!isDirExcluded(nextRel) && !seenDirs.has(nextRel)) {
+            seenDirs.add(nextRel);
+            queue.push({
+              absDir: join(current.absDir, entry.name),
+              relDir: nextRel,
+              depth: current.depth + 1,
+            });
+          }
+        }
+      }
+    }
+
+    return discovered;
   }
 
   /**
