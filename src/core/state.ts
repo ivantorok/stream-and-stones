@@ -1856,7 +1856,9 @@ export class CoreStateMachine {
     parentTaskId: string,
     options: DigestSubAgendaOptions = {},
   ): DigestSubAgendaResult {
-    const existingParent = this.current.tasks[parentTaskId];
+    const existingParent = Object.prototype.hasOwnProperty.call(this.current.tasks, parentTaskId)
+      ? this.current.tasks[parentTaskId]
+      : undefined;
     if (!existingParent || isExternalTask(existingParent)) {
       return {
         parentTaskId,

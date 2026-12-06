@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   AGENDA_HISTORY_FILENAME,
+  cloneTaskNode,
   isAgendaExportMarkdown,
   isAgendaHistoryMarkdown,
   isLinkListMarkdown,
@@ -57,6 +58,17 @@ const READ_CONCURRENCY = 16;
 const SELF_DELETE_ECHO_WINDOW_MS = 2_000;
 const TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const TRANSIENT_RENAME_BACKOFF_MS = [15, 35, 75] as const;
+const CANDIDATE_MISS_ERROR_CODES = new Set(['ENOENT', 'EISDIR', 'ENOTDIR']);
+
+function sanitizeNonNegInt(value: number | undefined, fallback: number, maxCap: number): number {
+  if (value === undefined || Number.isNaN(value)) {
+    return fallback;
+  }
+  if (!Number.isFinite(value)) {
+    return value > 0 ? maxCap : 0;
+  }
+  return Math.min(maxCap, Math.max(0, Math.floor(value)));
+}
 
 function normalizeWatchKey(rawFilename: string): string {
   return rawFilename.normalize('NFC').replace(/\\/g, '/').replace(/^\.\//, '');
@@ -121,9 +133,9 @@ export class FsTaskRepository implements TaskRepository {
     const cleaned = normalizeWatchKey(rawFilename);
     const absRoot = resolve(this.rootDir);
     if (isAbsolute(rawFilename) || /^[a-zA-Z]:[\\/]/.test(rawFilename)) {
-      return relative(absRoot, rawFilename);
+      return normalizeWatchKey(relative(absRoot, rawFilename));
     }
-    const relToRoot = relative(absRoot, resolve(cleaned));
+    const relToRoot = normalizeWatchKey(relative(absRoot, resolve(cleaned)));
     if (
       relToRoot.length > 0 &&
       !isAbsolute(relToRoot) &&
@@ -147,7 +159,7 @@ export class FsTaskRepository implements TaskRepository {
       !filename.includes('/') &&
       !filename.includes('\\')
     ) {
-      this.parsedCache.set(filename, { raw, task });
+      this.parsedCache.set(filename, { raw, task: cloneTaskNode(task) });
     }
   }
 
@@ -251,6 +263,51 @@ export class FsTaskRepository implements TaskRepository {
     }
   }
 
+  /**
+   * Resolves a Markdown path (supporting `~` home expansion and relative paths against `rootDir`)
+   * to a canonical absolute path.
+   */
+  resolveMarkdownPath(filePath: string): string {
+    const expanded = expandHomePath(filePath);
+    return isAbsolute(expanded) ? resolve(expanded) : resolve(this.rootDir, expanded);
+  }
+
+  private resolveSafeTaskFilename(taskId: string): string {
+    const existingName = this.idToFilename.get(taskId);
+    if (
+      existingName !== undefined &&
+      !existingName.includes('\0') &&
+      this.isManagedMarkdownPath(join(this.rootDir, existingName))
+    ) {
+      return existingName;
+    }
+    const trimmed = taskId.trim();
+    if (
+      trimmed.length === 0 ||
+      taskId !== trimmed ||
+      taskId.includes('\0') ||
+      taskId.includes('/') ||
+      taskId.includes('\\')
+    ) {
+      throw new Error(`Refusing unsafe task filename for task id "${taskId}".`);
+    }
+    const candidate = toFilename(taskId);
+    const lower = candidate.toLowerCase();
+    if (
+      candidate.startsWith('.') ||
+      candidate.includes('/') ||
+      candidate.includes('\\') ||
+      candidate.includes('\0') ||
+      lower === WORKSPACE_META_FILENAME ||
+      lower === AGENDA_HISTORY_FILENAME ||
+      lower === LEGACY_WORKSPACE_META_FILENAME ||
+      !this.isManagedMarkdownPath(join(this.rootDir, candidate))
+    ) {
+      throw new Error(`Refusing unsafe or reserved task filename "${candidate}" for task id "${taskId}".`);
+    }
+    return candidate;
+  }
+
   getTaskFilePath(taskId: string): string {
     const existingName = this.idToFilename.get(taskId);
     return join(this.rootDir, existingName ?? toFilename(taskId));
@@ -261,8 +318,11 @@ export class FsTaskRepository implements TaskRepository {
    * (excluding workspace metadata `stream-and-stones.md` and `agenda-history.md`).
    */
   isManagedMarkdownPath(filePath: string): boolean {
+    if (!filePath || filePath.includes('\0')) {
+      return false;
+    }
     const expanded = expandHomePath(filePath);
-    const resolvedPath = isAbsolute(expanded) ? expanded : resolve(this.rootDir, expanded);
+    const resolvedPath = isAbsolute(expanded) ? resolve(expanded) : resolve(this.rootDir, expanded);
     const rel = relative(this.rootDir, resolvedPath);
     const lower = rel.toLowerCase();
     return (
@@ -284,7 +344,10 @@ export class FsTaskRepository implements TaskRepository {
    * so an adopted semi-prepared file is upgraded in-place rather than duplicated.
    */
   bindTaskFilePath(taskId: string, filePath: string): void {
-    const resolvedPath = isAbsolute(filePath) ? filePath : resolve(this.rootDir, filePath);
+    if (!filePath || filePath.includes('\0')) {
+      return;
+    }
+    const resolvedPath = this.resolveMarkdownPath(filePath);
     const rel = relative(this.rootDir, resolvedPath);
     if (this.isManagedMarkdownPath(resolvedPath)) {
       this.idToFilename.set(taskId, rel);
@@ -315,9 +378,13 @@ export class FsTaskRepository implements TaskRepository {
     const rawBase = options.baseDir ? expandHomePath(options.baseDir) : this.rootDir;
     const baseDir = isAbsolute(rawBase) ? rawBase : resolve(this.rootDir, rawBase);
     const recursive = options.recursive ?? true;
-    const maxDepth = Math.max(0, options.maxDepth ?? 4);
-    const maxEntries = Math.max(1, options.maxEntries ?? 500);
-    const maxDirs = Math.max(1, options.maxDirs ?? 150);
+    const maxDepth = sanitizeNonNegInt(options.maxDepth, 4, 64);
+    const maxEntries = sanitizeNonNegInt(options.maxEntries, 500, 100_000);
+    const maxDirs = sanitizeNonNegInt(options.maxDirs, 150, 50_000);
+
+    if (maxEntries === 0 || maxDirs === 0) {
+      return [];
+    }
 
     if (resolve(baseDir) === resolve(this.rootDir)) {
       await this.ensureRootDir();
@@ -415,6 +482,7 @@ export class FsTaskRepository implements TaskRepository {
 
     const dirs: DirectoryEntry[] = [];
     const fileNames: string[] = [];
+    const cleanPrefix = relativePrefix.replace(/\\/g, '/').replace(/\/+$/, '');
 
     for (const entry of entries) {
       if (entry.name.startsWith('.')) {
@@ -424,7 +492,7 @@ export class FsTaskRepository implements TaskRepository {
         if (entry.name === 'node_modules') {
           continue;
         }
-        const relPath = relativePrefix ? `${relativePrefix}/${entry.name}` : entry.name;
+        const relPath = cleanPrefix ? `${cleanPrefix}/${entry.name}` : entry.name;
         dirs.push({ name: entry.name, path: relPath, kind: 'dir' });
       } else if (
         entry.isFile() &&
@@ -441,7 +509,7 @@ export class FsTaskRepository implements TaskRepository {
       const batch = fileNames.slice(offset, offset + READ_CONCURRENCY);
       const batchEntries = await Promise.all(
         batch.map(async (name): Promise<DirectoryEntry> => {
-          const relPath = relativePrefix ? `${relativePrefix}/${name}` : name;
+          const relPath = cleanPrefix ? `${cleanPrefix}/${name}` : name;
           try {
             const info = await stat(join(resolvedDir, name));
             return { name, path: relPath, kind: 'file', mtimeMs: info.mtimeMs };
@@ -481,7 +549,7 @@ export class FsTaskRepository implements TaskRepository {
       })
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    const liveNames = new Set<string>(mdEntries.map((entry) => entry.name));
+    const liveNames = new Set<string>(mdEntries.map((entry) => normalizeWatchKey(entry.name)));
     for (const cachedName of this.parsedCache.keys()) {
       if (!liveNames.has(cachedName)) {
         this.parsedCache.delete(cachedName);
@@ -493,11 +561,14 @@ export class FsTaskRepository implements TaskRepository {
       const batchResults = await Promise.all(
         batch.map(async (entry): Promise<{ task?: TaskNode; warning?: string; name: string }> => {
           const fullPath = join(this.rootDir, entry.name);
+          const cacheKey = normalizeWatchKey(entry.name);
           try {
             const content = await readFile(fullPath, 'utf8');
-            const cached = this.parsedCache.get(entry.name);
+            const cached = this.parsedCache.get(cacheKey);
             if (cached && cached.raw === content) {
-              return cached.task ? { task: cached.task, name: entry.name } : { name: entry.name };
+              return cached.task
+                ? { task: cloneTaskNode(cached.task), name: entry.name }
+                : { name: entry.name };
             }
             if (
               isWorkspaceMetaMarkdown(content) ||
@@ -505,14 +576,14 @@ export class FsTaskRepository implements TaskRepository {
               isAgendaHistoryMarkdown(content) ||
               isLinkListMarkdown(content)
             ) {
-              this.parsedCache.set(entry.name, { raw: content, task: null });
+              this.parsedCache.set(cacheKey, { raw: content, task: null });
               return { name: entry.name };
             }
             const task = parseTaskMarkdown(content);
-            this.parsedCache.set(entry.name, { raw: content, task });
+            this.parsedCache.set(cacheKey, { raw: content, task: cloneTaskNode(task) });
             return { task, name: entry.name };
           } catch (err) {
-            this.parsedCache.delete(entry.name);
+            this.parsedCache.delete(cacheKey);
             const message = err instanceof Error ? err.message : String(err);
             return { warning: `Skipped "${entry.name}": ${message}`, name: entry.name };
           }
@@ -556,23 +627,22 @@ export class FsTaskRepository implements TaskRepository {
   }
 
   async saveTask(task: TaskNode): Promise<void> {
-    const filename = this.idToFilename.get(task.id) ?? toFilename(task.id);
-    this.idToFilename.set(task.id, filename);
-    this.recentSelfDeletes.delete(normalizeWatchKey(filename));
+    const filename = this.resolveSafeTaskFilename(task.id);
+    const cacheKey = normalizeWatchKey(filename);
     const fullPath = join(this.rootDir, filename);
     const markdown = serializeTaskMarkdown(task);
     await this.withSelfWriteGuard(filename, async () => {
       await this.writeFileAtomic(fullPath, markdown);
+      this.recentSelfDeletes.delete(cacheKey);
     });
-    this.parsedCache.set(filename, { raw: markdown, task });
+    this.idToFilename.set(task.id, filename);
+    this.parsedCache.set(cacheKey, { raw: markdown, task: cloneTaskNode(task) });
   }
 
   async deleteTask(taskId: string): Promise<void> {
-    const filename = this.idToFilename.get(taskId) ?? toFilename(taskId);
+    const filename = this.resolveSafeTaskFilename(taskId);
+    const cacheKey = normalizeWatchKey(filename);
     const fullPath = join(this.rootDir, filename);
-    this.idToFilename.delete(taskId);
-    this.parsedCache.delete(filename);
-    this.recentSelfDeletes.set(normalizeWatchKey(filename), Date.now());
     await this.withSelfWriteGuard(filename, async () => {
       try {
         await unlink(fullPath);
@@ -581,7 +651,10 @@ export class FsTaskRepository implements TaskRepository {
           throw err;
         }
       }
+      this.recentSelfDeletes.set(cacheKey, Date.now());
     });
+    this.idToFilename.delete(taskId);
+    this.parsedCache.delete(cacheKey);
   }
 
   async loadWorkspaceMeta(): Promise<WorkspaceMeta | null> {
@@ -697,7 +770,8 @@ export class FsTaskRepository implements TaskRepository {
         return { resolvedPath: candidate, content };
       } catch (err) {
         lastErr = err;
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (!code || !CANDIDATE_MISS_ERROR_CODES.has(code)) {
           throw err;
         }
       }
@@ -736,17 +810,22 @@ export class FsTaskRepository implements TaskRepository {
     };
 
     if (isDirectRootChild) {
+      const cacheKey = normalizeWatchKey(rel);
       await this.withSelfWriteGuard(rel, doWrite);
-      if (rel.toLowerCase() === AGENDA_HISTORY_FILENAME) {
+      const lowerRel = rel.toLowerCase();
+      if (lowerRel === WORKSPACE_META_FILENAME) {
+        this.lastMetaRaw = content;
+      } else if (lowerRel === AGENDA_HISTORY_FILENAME) {
         this.lastHistoryRaw = content;
       } else if (
+        isWorkspaceMetaMarkdown(content) ||
         isAgendaExportMarkdown(content) ||
         isLinkListMarkdown(content) ||
         isAgendaHistoryMarkdown(content)
       ) {
-        this.parsedCache.set(rel, { raw: content, task: null });
+        this.parsedCache.set(cacheKey, { raw: content, task: null });
       } else {
-        this.parsedCache.delete(rel);
+        this.parsedCache.delete(cacheKey);
       }
     } else {
       await doWrite();

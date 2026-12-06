@@ -453,4 +453,61 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     // Non-existent directory returns empty array gracefully
     expect(await repo.listDirectoryEntries(join(tempDir, 'does-not-exist'))).toEqual([]);
   });
+
+  it('rejects path traversal & reserved IDs, recovers from EISDIR in readMarkdownFile, clones parsedCache, and sanitizes scanner limits (152)', async () => {
+    const repo = new FsTaskRepository(tempDir);
+
+    // Reject path traversal and reserved internal filenames in saveTask / deleteTask
+    for (const badId of ['../escape', 'sub/nested', '.hidden', 'stream-and-stones', 'agenda-history']) {
+      await expect(
+        repo.saveTask({
+          id: badId,
+          title: 'Bad',
+          status: 'todo',
+          anchored: false,
+          duration: 30,
+          links: [],
+          body: '',
+        }),
+      ).rejects.toThrow();
+      await expect(repo.deleteTask(badId)).rejects.toThrow();
+    }
+
+    // Directory + .md file stem collision in readMarkdownFile falls through EISDIR to notes.md
+    await mkdir(join(tempDir, 'notes'), { recursive: true });
+    await writeFile(join(tempDir, 'notes.md'), '# Notes File\n', 'utf8');
+    const readRes = await repo.readMarkdownFile('notes');
+    expect(readRes.content).toBe('# Notes File\n');
+
+    // loadTasks returns isolated clones so mutating results never poisons parsedCache
+    await repo.saveTask({
+      id: '2026-12-06-1500-iso1-task',
+      title: 'Isolated',
+      status: 'todo',
+      anchored: false,
+      duration: 20,
+      links: [],
+      body: '# Isolated\n',
+    });
+    const firstLoad = await repo.loadTasks();
+    firstLoad.tasks[0]!.title = 'Mutated';
+    const secondLoad = await repo.loadTasks();
+    expect(secondLoad.tasks[0]?.title).toBe('Isolated');
+
+    // Hostile scanner bounds (0 / negative / NaN / Infinity) behave deterministically
+    expect(await repo.listMarkdownFilesWithMeta({ maxEntries: 0 })).toEqual([]);
+    expect(await repo.listMarkdownFilesWithMeta({ maxEntries: -5 })).toEqual([]);
+    expect(await repo.listMarkdownFilesWithMeta({ maxDirs: 0 })).toEqual([]);
+    const nanFallback = await repo.listMarkdownFilesWithMeta({
+      maxDepth: Number.NaN,
+      maxEntries: Number.NaN,
+      maxDirs: Number.NaN,
+    });
+    expect(nanFallback.some((f) => f.name === 'notes.md')).toBe(true);
+
+    // writeMarkdownFile keeps lastMetaRaw coherent for stream-and-stones.md
+    const metaContent = '---\ntype: "stream-and-stones-workspace"\nversion: 1\nphase: "agenda"\n---\n';
+    await repo.writeMarkdownFile(WORKSPACE_META_FILENAME, metaContent);
+    expect(await repo.hasUnchangedCachedFiles([WORKSPACE_META_FILENAME])).toBe(true);
+  });
 });

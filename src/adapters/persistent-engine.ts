@@ -1,4 +1,5 @@
 import {
+  AGENDA_HISTORY_FILENAME,
   appendAgendaHistoryEntries,
   buildAgendaSnapshotFilename,
   buildTaskLinkIndex,
@@ -18,6 +19,7 @@ import {
   serializeTaskMarkdown,
   toFilename,
   toTaskMap,
+  WORKSPACE_META_FILENAME,
   type AgendaHistoryEvent,
   type CoreStateMachineOptions,
   type DigestSubAgendaResult,
@@ -62,6 +64,22 @@ export interface ReloadPersistentEngineResult {
   readonly state: EngineState;
   readonly warnings: readonly string[];
   readonly changed: boolean;
+}
+
+const MAX_SAFE_TIMER_MS = 2_147_483_647;
+
+function sanitizeTimerMs(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(MAX_SAFE_TIMER_MS, Math.max(0, Math.floor(value)));
+}
+
+function getOwnTask(
+  tasks: Readonly<Record<string, TaskNode>>,
+  id: string,
+): TaskNode | undefined {
+  return Object.prototype.hasOwnProperty.call(tasks, id) ? tasks[id] : undefined;
 }
 
 function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -154,16 +172,22 @@ export class PersistentEngine {
     this._machine = machine;
     this.machineOptions = options;
     this.hasPersistedMeta = hasPersistedMeta;
-    this.metaDebounceMs = Math.max(0, options.metaDebounceMs ?? 0);
-    this.metaMaxWaitMs = Math.max(
-      0,
-      options.metaMaxWaitMs ?? (this.metaDebounceMs > 0 ? 1_000 : 0),
+    this.metaDebounceMs = sanitizeTimerMs(options.metaDebounceMs, 0);
+    this.metaMaxWaitMs = sanitizeTimerMs(
+      options.metaMaxWaitMs,
+      this.metaDebounceMs > 0 ? 1_000 : 0,
     );
     this.recordAgendaHistory = options.recordAgendaHistory ?? false;
   }
 
   setRecordAgendaHistory(enabled: boolean): void {
-    this.recordAgendaHistory = enabled;
+    if (this.recordAgendaHistory !== enabled) {
+      this.recordAgendaHistory = enabled;
+      this.historyCache = undefined;
+      if (!enabled) {
+        this.pendingHistoryEvents = [];
+      }
+    }
   }
 
   /**
@@ -283,7 +307,7 @@ export class PersistentEngine {
     const removedIds = diffRemovedTaskIds(prev, next);
     const managedModified = modified.filter((node) => !isExternalTask(node));
     const managedRemovedIds = removedIds.filter((id) => {
-      const prevTask = prev.tasks[id];
+      const prevTask = getOwnTask(prev.tasks, id);
       return !prevTask || !isExternalTask(prevTask);
     });
     const externalChanged =
@@ -295,9 +319,9 @@ export class PersistentEngine {
         return false;
       }
       const linksMutated =
-        managedRemovedIds.some((id) => (prev.tasks[id]?.links.length ?? 0) > 0) ||
+        managedRemovedIds.some((id) => (getOwnTask(prev.tasks, id)?.links.length ?? 0) > 0) ||
         managedModified.some((node) => {
-          const prevNode = prev.tasks[node.id];
+          const prevNode = getOwnTask(prev.tasks, node.id);
           return !prevNode
             ? node.links.length > 0
             : !areStringArraysEqual(prevNode.links, node.links);
@@ -1061,7 +1085,7 @@ export class PersistentEngine {
       await this.writeQueue;
 
       const gen = this.mutationGeneration;
-      const existingParent = this.state.tasks[parentTaskId];
+      const existingParent = getOwnTask(this.state.tasks, parentTaskId);
       if (!existingParent || isExternalTask(existingParent)) {
         return {
           parentTaskId,
@@ -1112,9 +1136,14 @@ export class PersistentEngine {
       });
       this.bindAdoptedTaskPaths(result.adoptedTaskPaths, semiPreparedFiles);
 
+      const next = this.machine.state;
+      if (prev !== next) {
+        this.mutationGeneration++;
+      }
+
       if (result.externalSyncOnly) {
         // Disk already contains the exact external edit; refresh parsedCache so subsequent opens skip I/O.
-        const syncedParent = this.state.tasks[parentTaskId];
+        const syncedParent = getOwnTask(this.state.tasks, parentTaskId);
         if (freshMarkdown !== undefined && syncedParent) {
           repoWithRead.cacheParsedTask?.(taskPath, freshMarkdown, syncedParent);
         }
@@ -1122,10 +1151,6 @@ export class PersistentEngine {
         return result;
       }
 
-      const next = this.machine.state;
-      if (prev !== next) {
-        this.mutationGeneration++;
-      }
       const persistPromise = this.persistDiff(prev, next);
       onMutated?.(result);
       await persistPromise;
@@ -1162,6 +1187,10 @@ export class PersistentEngine {
       onMutated?.(empty);
       return empty;
     }
+
+    // Wait for any queued writes/unlinks (e.g. an in-flight Undo deleting a task file)
+    // before scanning disk for semi-prepared files to adopt.
+    await this.writeQueue;
 
     const semiPreparedFiles =
       options?.semiPreparedFiles ??
@@ -1202,6 +1231,7 @@ export class PersistentEngine {
       result.digestedMarkdown
     ) {
       const repoWithWrite = this.repository as TaskRepository & {
+        resolveMarkdownPath?(path: string): string;
         writeMarkdownFile?(
           path: string,
           content: string,
@@ -1209,16 +1239,31 @@ export class PersistentEngine {
         ): Promise<string>;
       };
       if (repoWithWrite.writeMarkdownFile) {
-        const normalizeComparablePath = (p: string): string =>
-          p.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+        const normalizeComparablePath = (p: string): string => {
+          const resolved = repoWithWrite.resolveMarkdownPath
+            ? repoWithWrite.resolveMarkdownPath(p)
+            : p;
+          return resolved.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+        };
         const cleanSource = normalizeComparablePath(options.sourcePath);
+        const sourceBasenameLower = cleanSource.split('/').pop()?.toLowerCase() ?? '';
+        const isReservedInternalFile =
+          sourceBasenameLower === WORKSPACE_META_FILENAME ||
+          sourceBasenameLower === AGENDA_HISTORY_FILENAME;
         const isManagedTaskAlreadySaved = Object.keys(this.state.tasks).some(
           (id) => normalizeComparablePath(this.getRepositoryTaskPath(id)) === cleanSource,
         );
-        if (!isManagedTaskAlreadySaved) {
-          await repoWithWrite
-            .writeMarkdownFile(options.sourcePath, result.digestedMarkdown, { exactPath: true })
-            .catch(() => {});
+        if (!isReservedInternalFile && !isManagedTaskAlreadySaved) {
+          const writeSource = async (): Promise<void> => {
+            await repoWithWrite
+              .writeMarkdownFile!(options.sourcePath!, result.digestedMarkdown!, {
+                exactPath: true,
+              })
+              .catch(() => {});
+          };
+          const nextQueued = this.writeQueue.then(writeSource, writeSource);
+          this.writeQueue = nextQueued.catch(() => {});
+          await nextQueued;
         }
       }
     }

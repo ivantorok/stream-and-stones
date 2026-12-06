@@ -639,4 +639,109 @@ describe('PersistentEngine — in-memory repository lifecycle & mutations', () =
     expect(engine.state.phase).toBe('dump');
     expect(engine.state.triageQueue).toEqual(['t1']);
   });
+
+  it('guards prototype-key IDs in digestSubAgenda and hostile debounce timeouts (152)', async () => {
+    const repo = new InMemoryTaskRepository();
+    const { engine } = await PersistentEngine.open(repo, {
+      metaDebounceMs: Number.NaN,
+      metaMaxWaitMs: Number.POSITIVE_INFINITY,
+    });
+
+    for (const protoId of ['constructor', 'toString', 'valueOf', 'hasOwnProperty']) {
+      const res = await engine.digestSubAgenda(protoId, fixedNow());
+      expect(res.changed).toBe(false);
+      expect(res.taskIds).toEqual([]);
+    }
+  });
+
+  it('invalidates historyCache when toggling recordAgendaHistory off and back on (152)', async () => {
+    let historyStore: string | null = null;
+    const repo = new InMemoryTaskRepository();
+    (repo as TaskRepository).loadAgendaHistory = async () => historyStore;
+    (repo as TaskRepository).saveAgendaHistory = async (md: string) => {
+      historyStore = md;
+    };
+
+    const { engine } = await PersistentEngine.open(repo, {
+      recordAgendaHistory: true,
+      nowFn: fixedNow,
+    });
+
+    const t1 = await engine.captureThought('Alpha', fixedNow());
+    await engine.finishDump();
+    await engine.triageNext('now');
+    await engine.flush();
+    expect(historyStore).toContain('Alpha');
+
+    engine.setRecordAgendaHistory(false);
+    historyStore = `${historyStore ?? ''}\n- 2026-11-29 09:15 — External Entry\n`;
+    engine.setRecordAgendaHistory(true);
+
+    await engine.setStatus(t1.id, 'done', undefined, fixedNow());
+    await engine.flush();
+    expect(historyStore).toContain('External Entry');
+  });
+
+  it('bumps mutationGeneration on externalSyncOnly digestSubAgenda so concurrent slow reload retries (152)', async () => {
+    const p1 = sampleTask('p1', 'Parent', { duration: 30, body: '# Parent\n' });
+    const sibling = sampleTask('s1', 'Sibling', { duration: 15, body: '# Sibling\n' });
+    const repo = new InMemoryTaskRepository([p1, sibling], {
+      version: 1,
+      phase: 'agenda',
+      nowOrder: ['p1', 's1'],
+      triageQueue: [],
+      laterOrder: [],
+    });
+    const { engine } = await PersistentEngine.open(repo, { nowFn: fixedNow });
+
+    // External edit on sibling before reload() starts so reload() sees changed=true
+    repo.tasks.set('s1', sampleTask('s1', 'Sibling Updated', { duration: 15, body: '# Sibling Updated\n' }));
+
+    const origLoadTasks = repo.loadTasks.bind(repo);
+    let releaseFirstLoad: (() => void) | null = null;
+    let loadCalls = 0;
+    repo.loadTasks = async () => {
+      loadCalls++;
+      const res = await origLoadTasks();
+      if (loadCalls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstLoad = resolve;
+        });
+      }
+      return res;
+    };
+
+    const updatedParentMd = [
+      '---',
+      'id: "p1"',
+      'title: "Parent Fresh"',
+      'status: todo',
+      'anchored: false',
+      'duration: 45',
+      'links: []',
+      '---',
+      '',
+      '# Parent Fresh',
+      '',
+    ].join('\n');
+    (repo as unknown as { readMarkdownFile: () => Promise<{ content: string }> }).readMarkdownFile =
+      async () => ({ content: updatedParentMd });
+
+    const reloadPromise = engine.reload();
+    while (!releaseFirstLoad) {
+      await new Promise((r) => setTimeout(r, 1));
+    }
+
+    // Update parent in storage and sync via digestSubAgenda while slow reload holds stale 30m snapshot
+    repo.tasks.set('p1', sampleTask('p1', 'Parent Fresh', { duration: 45, body: '# Parent Fresh\n' }));
+    const digestRes = await engine.digestSubAgenda('p1', fixedNow());
+    expect(digestRes.externalSyncOnly).toBe(true);
+    expect(engine.state.tasks['p1']?.duration).toBe(45);
+
+    releaseFirstLoad();
+    await reloadPromise;
+    expect(loadCalls).toBe(2);
+    expect(engine.state.tasks['p1']?.duration).toBe(45);
+    expect(engine.state.tasks['s1']?.title).toBe('Sibling Updated');
+  });
 });
