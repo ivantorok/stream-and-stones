@@ -28,7 +28,11 @@ export class VaultSyncController {
     private readonly viewModel: ObsidianViewModel,
     options: VaultSyncOptions = {},
   ) {
-    this.debounceMs = options.debounceMs ?? 150;
+    const rawDebounce = options.debounceMs;
+    this.debounceMs =
+      typeof rawDebounce === 'number' && Number.isFinite(rawDebounce) && rawDebounce >= 0
+        ? Math.min(60_000, Math.floor(rawDebounce))
+        : 150;
   }
 
   start(): void {
@@ -37,11 +41,14 @@ export class VaultSyncController {
     }
 
     const isHistoryPath = (path: string): boolean => {
-      const clean = path.replace(/^\/+/, '');
-      return clean === this.repository.getHistoryPath();
+      const clean = path.replace(/^\/+/, '').toLowerCase();
+      return clean === this.repository.getHistoryPath().toLowerCase();
     };
 
     const handleWriteEvent = (file: ObsidianTAbstractFile): void => {
+      if (!file || typeof file.path !== 'string') {
+        return;
+      }
       if (this.repository.isSelfWrite(file.path)) {
         return;
       }
@@ -57,6 +64,9 @@ export class VaultSyncController {
     };
 
     const handleDeleteEvent = (file: ObsidianTAbstractFile): void => {
+      if (!file || typeof file.path !== 'string') {
+        return;
+      }
       if (this.repository.isSelfWrite(file.path)) {
         return;
       }
@@ -79,6 +89,9 @@ export class VaultSyncController {
       this.vault.on('modify', handleWriteEvent),
       this.vault.on('delete', handleDeleteEvent),
       this.vault.on('rename', (file, oldPath) => {
+        if (!file || typeof file.path !== 'string' || typeof oldPath !== 'string') {
+          return;
+        }
         if (this.repository.isSelfWrite(file.path) || this.repository.isSelfWrite(oldPath)) {
           return;
         }

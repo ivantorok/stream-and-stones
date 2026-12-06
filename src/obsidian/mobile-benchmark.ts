@@ -127,7 +127,7 @@ export function isolateFromObsidianSync(
   const wasPaused = Boolean(sync.pause);
 
   let excluded = false;
-  const target = tempFolder.replace(/^\/+/, '');
+  const target = typeof tempFolder === 'string' ? tempFolder.trim().replace(/^\/+|\/+$/g, '') : '';
   if (sync.filter && Array.isArray(sync.filter.ignoreFolders)) {
     const list = sync.filter.ignoreFolders;
     let changed = false;
@@ -137,13 +137,17 @@ export function isolateFromObsidianSync(
         changed = true;
       }
     }
-    if (!list.includes(target)) {
+    if (target.length > 0 && !list.includes(target)) {
       list.push(target);
       excluded = true;
       changed = true;
     }
     if (changed) {
-      sync.filter.clearCache?.();
+      try {
+        sync.filter.clearCache?.();
+      } catch {
+        // Ignore Sync internal cache reset errors
+      }
     }
   }
 
@@ -153,11 +157,15 @@ export function isolateFromObsidianSync(
       return;
     }
     restored = true;
-    if (excluded && sync.filter && Array.isArray(sync.filter.ignoreFolders)) {
+    if (excluded && target.length > 0 && sync.filter && Array.isArray(sync.filter.ignoreFolders)) {
       const idx = sync.filter.ignoreFolders.indexOf(target);
       if (idx !== -1) {
         sync.filter.ignoreFolders.splice(idx, 1);
-        sync.filter.clearCache?.();
+        try {
+          sync.filter.clearCache?.();
+        } catch {
+          // Ignore Sync internal cache reset errors
+        }
       }
     }
   };
@@ -173,6 +181,9 @@ function nowPerfMs(): number {
 }
 
 function roundMs(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
   return Math.round(Math.max(0, value) * 100) / 100;
 }
 
@@ -328,9 +339,17 @@ function auditLiveDomGeometry(doc?: DomDocument): MobileDomGeometryAudit {
 export async function runMobileBenchmark(
   options: RunMobileBenchmarkOptions,
 ): Promise<MobileBenchmarkReport> {
-  const taskCount = Math.max(5, Math.min(50, options.taskCount ?? 15));
+  const rawCount = options.taskCount;
+  const taskCount =
+    typeof rawCount === 'number' && Number.isFinite(rawCount)
+      ? Math.max(5, Math.min(50, Math.floor(rawCount)))
+      : 15;
   const tempFolder = `_sns_mobile_bench_${Date.now()}`;
-  const baseNow = options.nowFn ? options.nowFn() : new Date(2026, 10, 22, 9, 0, 0, 0);
+  const rawBaseNow = options.nowFn ? options.nowFn() : new Date(2026, 10, 22, 9, 0, 0, 0);
+  const baseNow =
+    rawBaseNow instanceof Date && Number.isFinite(rawBaseNow.getTime())
+      ? rawBaseNow
+      : new Date(2026, 10, 22, 9, 0, 0, 0);
   let clockMs = baseNow.getTime();
   const benchNow = (): Date => new Date(clockMs);
 
@@ -551,22 +570,25 @@ export async function runMobileBenchmark(
 export function formatMobileBenchmarkMarkdown(report: MobileBenchmarkReport): string {
   const { environment: env, storage, uiEngine: ui, domGeometry: dom } = report;
   const verdict = report.passed ? 'PASS' : 'WARN / NEEDS ATTENTION';
+  const sanitizeInline = (raw: string): string => raw.replace(/[\r\n]+/g, ' ').replace(/`/g, "'");
+  const safeTimestamp = sanitizeInline(env.timestampIso);
+  const safeUserAgent = sanitizeInline(env.userAgent);
   return [
     '---',
     `type: ${AGENDA_EXPORT_FRONTMATTER_TYPE}`,
     'report_kind: mobile-benchmark',
     `verdict: ${report.passed ? 'pass' : 'warn'}`,
-    `exported_at: "${env.timestampIso}"`,
+    `exported_at: ${JSON.stringify(safeTimestamp)}`,
     '---',
     '',
     '# Stream & Stones — Mobile UI & Performance Benchmark Report',
     '',
     `- **Verdict:** **${verdict}**`,
-    `- **Timestamp:** \`${env.timestampIso}\``,
+    `- **Timestamp:** \`${safeTimestamp}\``,
     `- **Viewport:** \`${env.viewportWidth}x${env.viewportHeight}\` (@ \`${env.devicePixelRatio}x\` DPR)`,
     `- **Obsidian Mobile Mode:** \`is-mobile=${env.isMobileBodyClass}\`, \`is-phone=${env.isPhoneBodyClass}\`, \`is-tablet=${env.isTabletBodyClass}\`, \`coarseTouch=${env.isCoarseTouch}\``,
-    `- **CSS Safe-Area & Navbar Vars:** \`--safe-area-inset-bottom=${env.safeAreaBottom}\`, \`--navbar-height=${env.navbarHeight}\`, \`--navbar-bottom-offset=${env.navbarBottomOffset}\``,
-    `- **User Agent:** \`${env.userAgent}\``,
+    `- **CSS Safe-Area & Navbar Vars:** \`--safe-area-inset-bottom=${sanitizeInline(env.safeAreaBottom)}\`, \`--navbar-height=${sanitizeInline(env.navbarHeight)}\`, \`--navbar-bottom-offset=${sanitizeInline(env.navbarBottomOffset)}\``,
+    `- **User Agent:** \`${safeUserAgent}\``,
     '',
     '## 1. Main-Thread UI & Timeline Engine Latency',
     '',

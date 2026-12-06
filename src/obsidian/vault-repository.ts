@@ -1,5 +1,6 @@
 import {
   AGENDA_HISTORY_FILENAME,
+  cloneTaskNode,
   isAgendaExportMarkdown,
   isAgendaHistoryMarkdown,
   isLinkListMarkdown,
@@ -31,14 +32,15 @@ export function normalizeVaultFolder(folder: string): string {
 
 export function joinVaultPath(folder: string, filename: string): string {
   const normalized = normalizeVaultFolder(folder);
-  return normalized.length > 0 ? `${normalized}/${filename}` : filename;
+  const cleanFile = filename.replace(/^\/+/, '');
+  return normalized.length > 0 ? `${normalized}/${cleanFile}` : cleanFile;
 }
 
 export function isDirectChildInFolder(filePath: string, folder: string): boolean {
   const normalizedFolder = normalizeVaultFolder(folder);
   const cleanPath = filePath.replace(/^\/+/, '');
   if (normalizedFolder.length === 0) {
-    return !cleanPath.includes('/');
+    return cleanPath.length > 0 && !cleanPath.includes('/');
   }
   const prefix = `${normalizedFolder}/`;
   if (!cleanPath.startsWith(prefix)) {
@@ -89,6 +91,59 @@ export class ObsidianVaultRepository implements TaskRepository {
     return this.vault.cachedRead ? this.vault.cachedRead(file) : this.vault.read(file);
   }
 
+  private isReservedInternalPath(cleanPath: string): boolean {
+    const lower = cleanPath.replace(/^\/+/, '').toLowerCase();
+    return (
+      lower === this.getMetaPath().toLowerCase() ||
+      lower === this.getHistoryPath().toLowerCase() ||
+      lower === this.getLegacyMetaPath().toLowerCase()
+    );
+  }
+
+  private resolveSafeTaskPath(taskId: string): string {
+    const existingPath = this.idToPath.get(taskId);
+    if (
+      existingPath !== undefined &&
+      !existingPath.includes('\0') &&
+      !existingPath.includes('\\') &&
+      this.isManagedMarkdownPath(existingPath) &&
+      !this.isReservedInternalPath(existingPath)
+    ) {
+      return existingPath;
+    }
+    const trimmed = taskId.trim();
+    if (
+      trimmed.length === 0 ||
+      taskId !== trimmed ||
+      taskId === '.' ||
+      taskId === '..' ||
+      taskId.includes('\0') ||
+      taskId.includes('/') ||
+      taskId.includes('\\')
+    ) {
+      throw new Error(`Refusing unsafe task filename for task id "${taskId}".`);
+    }
+    const candidate = toFilename(taskId);
+    const lowerCandidate = candidate.toLowerCase();
+    const targetPath = joinVaultPath(this.tasksFolder, candidate);
+    if (
+      candidate.startsWith('.') ||
+      candidate.includes('/') ||
+      candidate.includes('\\') ||
+      candidate.includes('\0') ||
+      lowerCandidate === WORKSPACE_META_FILENAME ||
+      lowerCandidate === AGENDA_HISTORY_FILENAME ||
+      lowerCandidate === LEGACY_WORKSPACE_META_FILENAME ||
+      !this.isManagedMarkdownPath(targetPath) ||
+      this.isReservedInternalPath(targetPath)
+    ) {
+      throw new Error(
+        `Refusing unsafe or reserved task filename "${candidate}" for task id "${taskId}".`,
+      );
+    }
+    return targetPath;
+  }
+
   getTaskPath(taskId: string): string {
     return this.idToPath.get(taskId) ?? joinVaultPath(this.tasksFolder, toFilename(taskId));
   }
@@ -99,11 +154,7 @@ export class ObsidianVaultRepository implements TaskRepository {
    */
   bindTaskFilePath(taskId: string, vaultPath: string): void {
     const clean = vaultPath.trim().replace(/^\/+/, '');
-    if (
-      this.isManagedMarkdownPath(clean) &&
-      clean !== this.getMetaPath() &&
-      clean !== this.getHistoryPath()
-    ) {
+    if (this.isManagedMarkdownPath(clean) && !this.isReservedInternalPath(clean)) {
       this.idToPath.set(taskId, clean);
     }
   }
@@ -130,8 +181,11 @@ export class ObsidianVaultRepository implements TaskRepository {
   }
 
   isManagedMarkdownPath(path: string): boolean {
+    if (!path || path.includes('\0') || path.includes('\\')) {
+      return false;
+    }
     const clean = path.replace(/^\/+/, '');
-    if (!clean.endsWith('.md')) {
+    if (!clean.toLowerCase().endsWith('.md')) {
       return false;
     }
     const filename = clean.includes('/') ? clean.slice(clean.lastIndexOf('/') + 1) : clean;
@@ -151,13 +205,17 @@ export class ObsidianVaultRepository implements TaskRepository {
    * without missing genuine external deletions.
    */
   consumeRecentSelfDelete(path: string, nowMs: number = Date.now()): boolean {
+    if (!Number.isFinite(nowMs)) {
+      return false;
+    }
     const clean = path.replace(/^\/+/, '');
     const deletedAt = this.recentSelfDeletes.get(clean);
     if (deletedAt === undefined) {
       return false;
     }
     this.recentSelfDeletes.delete(clean);
-    return nowMs - deletedAt <= SELF_DELETE_ECHO_WINDOW_MS;
+    const elapsed = nowMs - deletedAt;
+    return elapsed >= -1_000 && elapsed <= SELF_DELETE_ECHO_WINDOW_MS;
   }
 
   /**
@@ -167,8 +225,8 @@ export class ObsidianVaultRepository implements TaskRepository {
    */
   async hasUnchangedCachedFiles(paths: Iterable<string>): Promise<boolean> {
     let checkedAny = false;
-    const metaPath = this.getMetaPath();
-    const historyPath = this.getHistoryPath();
+    const metaPathLower = this.getMetaPath().toLowerCase();
+    const historyPathLower = this.getHistoryPath().toLowerCase();
     for (const rawPath of paths) {
       checkedAny = true;
       const clean = rawPath.replace(/^\/+/, '');
@@ -177,7 +235,8 @@ export class ObsidianVaultRepository implements TaskRepository {
         return false;
       }
       const abstractFile = this.vault.getAbstractFileByPath(clean);
-      if (clean === metaPath || clean === historyPath) {
+      const cleanLower = clean.toLowerCase();
+      if (cleanLower === metaPathLower || cleanLower === historyPathLower) {
         if (
           isTFile(abstractFile) &&
           abstractFile.stat &&
@@ -223,6 +282,14 @@ export class ObsidianVaultRepository implements TaskRepository {
         if (content !== cached.raw) {
           return false;
         }
+        if (abstractFile.stat) {
+          this.parsedCache.set(clean, {
+            raw: content,
+            task: cached.task,
+            mtime: abstractFile.stat.mtime,
+            size: abstractFile.stat.size,
+          });
+        }
       } catch {
         return false;
       }
@@ -257,18 +324,14 @@ export class ObsidianVaultRepository implements TaskRepository {
 
   cacheParsedTask(path: string, raw: string, task: TaskNode): void {
     const clean = path.trim().replace(/^\/+/, '');
-    if (
-      !this.isManagedMarkdownPath(clean) ||
-      clean === this.getMetaPath() ||
-      clean === this.getHistoryPath()
-    ) {
+    if (!this.isManagedMarkdownPath(clean) || this.isReservedInternalPath(clean)) {
       return;
     }
     const existing = this.vault.getAbstractFileByPath(clean);
     const stat = isTFile(existing) ? existing.stat : undefined;
     this.parsedCache.set(clean, {
       raw,
-      task,
+      task: cloneTaskNode(task),
       mtime: stat?.mtime,
       size: stat?.size,
     });
@@ -295,24 +358,24 @@ export class ObsidianVaultRepository implements TaskRepository {
     const nextIdToPath = new Map<string, string>();
     const nextIdToTaskIndex = new Map<string, number>();
 
-    const metaPath = this.getMetaPath();
-    const historyPath = this.getHistoryPath();
+    const metaPathLower = this.getMetaPath().toLowerCase();
+    const historyPathLower = this.getHistoryPath().toLowerCase();
     const files = this.vault
       .getMarkdownFiles()
+      .map((file) => ({ file, cleanPath: file.path.replace(/^\/+/, '') }))
       .filter(
-        (file) =>
-          this.isManagedMarkdownPath(file.path) &&
-          file.path !== metaPath &&
-          file.path !== historyPath,
+        ({ cleanPath }) =>
+          this.isManagedMarkdownPath(cleanPath) && !this.isReservedInternalPath(cleanPath),
       )
-      .sort((a, b) => a.path.localeCompare(b.path));
+      .sort((a, b) => a.cleanPath.localeCompare(b.cleanPath));
 
     const livePaths = new Set<string>();
-    for (const file of files) {
-      livePaths.add(file.path);
+    for (const { cleanPath } of files) {
+      livePaths.add(cleanPath);
     }
     for (const cachedPath of this.parsedCache.keys()) {
-      if (cachedPath !== metaPath && cachedPath !== historyPath && !livePaths.has(cachedPath)) {
+      const lower = cachedPath.toLowerCase();
+      if (lower !== metaPathLower && lower !== historyPathLower && !livePaths.has(cachedPath)) {
         this.parsedCache.delete(cachedPath);
       }
     }
@@ -320,9 +383,9 @@ export class ObsidianVaultRepository implements TaskRepository {
     for (let offset = 0; offset < files.length; offset += READ_CONCURRENCY) {
       const batch = files.slice(offset, offset + READ_CONCURRENCY);
       const batchResults = await Promise.all(
-        batch.map(async (file): Promise<{ task?: TaskNode; warning?: string; path: string }> => {
+        batch.map(async ({ file, cleanPath }): Promise<{ task?: TaskNode; warning?: string; path: string }> => {
           try {
-            const cached = this.parsedCache.get(file.path);
+            const cached = this.parsedCache.get(cleanPath);
             if (
               cached &&
               file.stat &&
@@ -331,19 +394,23 @@ export class ObsidianVaultRepository implements TaskRepository {
               cached.mtime === file.stat.mtime &&
               cached.size === file.stat.size
             ) {
-              return cached.task ? { task: cached.task, path: file.path } : { path: file.path };
+              return cached.task
+                ? { task: cloneTaskNode(cached.task), path: cleanPath }
+                : { path: cleanPath };
             }
             const content = await this.readFileFast(file);
             if (cached && cached.raw === content) {
               if (file.stat && (cached.mtime !== file.stat.mtime || cached.size !== file.stat.size)) {
-                this.parsedCache.set(file.path, {
+                this.parsedCache.set(cleanPath, {
                   raw: content,
                   task: cached.task,
                   mtime: file.stat.mtime,
                   size: file.stat.size,
                 });
               }
-              return cached.task ? { task: cached.task, path: file.path } : { path: file.path };
+              return cached.task
+                ? { task: cloneTaskNode(cached.task), path: cleanPath }
+                : { path: cleanPath };
             }
             if (
               isWorkspaceMetaMarkdown(content) ||
@@ -351,26 +418,26 @@ export class ObsidianVaultRepository implements TaskRepository {
               isAgendaHistoryMarkdown(content) ||
               isLinkListMarkdown(content)
             ) {
-              this.parsedCache.set(file.path, {
+              this.parsedCache.set(cleanPath, {
                 raw: content,
                 task: null,
                 mtime: file.stat?.mtime,
                 size: file.stat?.size,
               });
-              return { path: file.path };
+              return { path: cleanPath };
             }
             const task = parseTaskMarkdown(content);
-            this.parsedCache.set(file.path, {
+            this.parsedCache.set(cleanPath, {
               raw: content,
-              task,
+              task: cloneTaskNode(task),
               mtime: file.stat?.mtime,
               size: file.stat?.size,
             });
-            return { task, path: file.path };
+            return { task, path: cleanPath };
           } catch (err) {
-            this.parsedCache.delete(file.path);
+            this.parsedCache.delete(cleanPath);
             const message = err instanceof Error ? err.message : String(err);
-            return { warning: `Skipped "${file.path}": ${message}`, path: file.path };
+            return { warning: `Skipped "${cleanPath}": ${message}`, path: cleanPath };
           }
         }),
       );
@@ -412,11 +479,9 @@ export class ObsidianVaultRepository implements TaskRepository {
   }
 
   async saveTask(task: TaskNode): Promise<void> {
-    await this.ensureFolderExists();
-    const targetPath = this.getTaskPath(task.id);
-    this.idToPath.set(task.id, targetPath);
-    this.recentSelfDeletes.delete(targetPath.replace(/^\/+/, ''));
+    const targetPath = this.resolveSafeTaskPath(task.id);
     const markdown = serializeTaskMarkdown(task);
+    await this.ensureFolderExists();
 
     await this.withSelfWriteGuard(targetPath, async () => {
       const existing = this.vault.getAbstractFileByPath(targetPath);
@@ -426,29 +491,33 @@ export class ObsidianVaultRepository implements TaskRepository {
         await this.vault.create(targetPath, markdown);
       }
     });
+    this.idToPath.set(task.id, targetPath);
+    this.recentSelfDeletes.delete(targetPath.replace(/^\/+/, ''));
     const saved = this.vault.getAbstractFileByPath(targetPath);
     const stat = isTFile(saved) ? saved.stat : undefined;
     this.parsedCache.set(targetPath, {
       raw: markdown,
-      task,
+      task: cloneTaskNode(task),
       mtime: stat?.mtime,
       size: stat?.size,
     });
   }
 
   async deleteTask(taskId: string): Promise<void> {
-    const targetPath = this.getTaskPath(taskId);
+    const targetPath = this.resolveSafeTaskPath(taskId);
     const cleanPath = targetPath.replace(/^\/+/, '');
-    this.idToPath.delete(taskId);
-    this.parsedCache.delete(targetPath);
     const existing = this.vault.getAbstractFileByPath(targetPath);
     if (!existing) {
+      this.idToPath.delete(taskId);
+      this.parsedCache.delete(targetPath);
       return;
     }
-    this.recentSelfDeletes.set(cleanPath, Date.now());
     await this.withSelfWriteGuard(targetPath, async () => {
       await this.vault.delete(existing);
     });
+    this.idToPath.delete(taskId);
+    this.parsedCache.delete(targetPath);
+    this.recentSelfDeletes.set(cleanPath, Date.now());
   }
 
   async loadWorkspaceMeta(): Promise<WorkspaceMeta | null> {
@@ -582,14 +651,14 @@ export class ObsidianVaultRepository implements TaskRepository {
     rawPath: string,
     fromPath?: string,
   ): Promise<{ readonly vaultPath: string; readonly content: string }> {
-    const trimmed = rawPath.trim().replace(/^\/+/, '');
+    const trimmed = rawPath.trim().replace(/^\/+/, '').replace(/^(?:\.\/)+/, '');
     if (trimmed.length === 0) {
       throw new Error('Markdown file path cannot be empty.');
     }
     const withExt = trimmed.toLowerCase().endsWith('.md') ? trimmed : `${trimmed}.md`;
     const candidates: string[] = [trimmed, withExt];
     if (fromPath) {
-      const cleanFrom = fromPath.trim().replace(/^\/+/, '');
+      const cleanFrom = fromPath.trim().replace(/^\/+/, '').replace(/^(?:\.\/)+/, '');
       const slashIdx = cleanFrom.lastIndexOf('/');
       if (slashIdx > 0) {
         const sourceFolder = cleanFrom.slice(0, slashIdx);
@@ -620,15 +689,17 @@ export class ObsidianVaultRepository implements TaskRepository {
         ? trimmed.slice(0, -3)
         : trimmed;
       const lowerStem = targetStem.toLowerCase();
-      const metaPath = this.getMetaPath();
-      const historyPath = this.getHistoryPath();
+      const metaPathLower = this.getMetaPath().toLowerCase();
+      const historyPathLower = this.getHistoryPath().toLowerCase();
       let bestMatch: ObsidianTFile | null = null;
       let bestScore = 0;
       for (const file of this.vault.getMarkdownFiles()) {
+        const cleanFilePath = file.path.replace(/^\/+/, '');
+        const lowerFilePath = cleanFilePath.toLowerCase();
         const lowerName = file.name.toLowerCase();
         if (
-          file.path === metaPath ||
-          file.path === historyPath ||
+          lowerFilePath === metaPathLower ||
+          lowerFilePath === historyPathLower ||
           lowerName === WORKSPACE_META_FILENAME ||
           lowerName === AGENDA_HISTORY_FILENAME
         ) {
@@ -639,14 +710,16 @@ export class ObsidianVaultRepository implements TaskRepository {
         if (!exact && !ci) {
           continue;
         }
-        const inFolder = this.isManagedMarkdownPath(file.path) ? 2 : 0;
+        const inFolder = this.isManagedMarkdownPath(cleanFilePath) ? 2 : 0;
         const score = inFolder + (exact ? 2 : 1);
-        if (score > bestScore) {
+        if (
+          score > bestScore ||
+          (score === bestScore &&
+            bestMatch !== null &&
+            cleanFilePath.localeCompare(bestMatch.path.replace(/^\/+/, '')) < 0)
+        ) {
           bestScore = score;
           bestMatch = file;
-          if (bestScore === 4) {
-            break;
-          }
         }
       }
       if (bestMatch) {
@@ -665,11 +738,18 @@ export class ObsidianVaultRepository implements TaskRepository {
     content: string,
     options?: { readonly exactPath?: boolean },
   ): Promise<string> {
-    const trimmed = rawPath.trim().replace(/^\/+/, '');
-    if (trimmed.length === 0) {
-      throw new Error('Export file path cannot be empty.');
+    if (rawPath.includes('\0') || rawPath.includes('\\')) {
+      throw new Error(`Refusing unsafe Vault Markdown path: "${rawPath}".`);
     }
-    const normalized = trimmed.endsWith('.md') ? trimmed : `${trimmed}.md`;
+    const trimmed = rawPath.trim().replace(/^\/+/, '').replace(/^(?:\.\/)+/, '');
+    if (
+      trimmed.length === 0 ||
+      trimmed.endsWith('/') ||
+      trimmed.split('/').some((seg) => seg === '..' || seg === '.')
+    ) {
+      throw new Error(`Refusing empty or unsafe Vault Markdown path: "${rawPath}".`);
+    }
+    const normalized = trimmed.toLowerCase().endsWith('.md') ? trimmed : `${trimmed}.md`;
     const vaultPath =
       options?.exactPath ||
       normalized.includes('/') ||
@@ -687,6 +767,8 @@ export class ObsidianVaultRepository implements TaskRepository {
     });
     if (this.isManagedMarkdownPath(vaultPath)) {
       if (
+        this.isReservedInternalPath(vaultPath) ||
+        isWorkspaceMetaMarkdown(content) ||
         isAgendaExportMarkdown(content) ||
         isLinkListMarkdown(content) ||
         isAgendaHistoryMarkdown(content)

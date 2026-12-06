@@ -2010,7 +2010,9 @@ export class CoreStateMachine {
    * while preserving full-workspace rollup lookups for each subtask.
    */
   getSubAgendaTimeline(parentTaskId: string, currentTime: Date): TimelineSlot[] {
-    const parent = this.current.tasks[parentTaskId];
+    const parent = Object.prototype.hasOwnProperty.call(this.current.tasks, parentTaskId)
+      ? this.current.tasks[parentTaskId]
+      : undefined;
     if (!parent) {
       return [];
     }
@@ -2018,7 +2020,9 @@ export class CoreStateMachine {
     const directIds = getDirectLinkedTaskIds(parent, allTasks, { includeDone: true });
     const directTasks: TaskNode[] = [];
     for (const id of directIds) {
-      const child = this.current.tasks[id];
+      const child = Object.prototype.hasOwnProperty.call(this.current.tasks, id)
+        ? this.current.tasks[id]
+        : undefined;
       if (child) {
         directTasks.push(child);
       }
@@ -2034,7 +2038,9 @@ export class CoreStateMachine {
     taskId: string,
     currentTime: Date,
   ): EngineState {
-    const existing = this.current.tasks[taskId];
+    const existing = Object.prototype.hasOwnProperty.call(this.current.tasks, taskId)
+      ? this.current.tasks[taskId]
+      : undefined;
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
     }

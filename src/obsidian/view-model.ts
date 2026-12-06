@@ -96,6 +96,12 @@ export interface ObsidianViewSnapshot {
 
 export type ObsidianSnapshotListener = (snapshot: ObsidianViewSnapshot) => void;
 
+function getOwnTask(state: EngineState, taskId: string): TaskNode | undefined {
+  return Object.prototype.hasOwnProperty.call(state.tasks, taskId)
+    ? state.tasks[taskId]
+    : undefined;
+}
+
 /**
  * Resolves a horizontal touch/pointer drag delta into a Triage swipe decision:
  * - Swipe Right (`deltaX >= thresholdPx`) -> `'now'`
@@ -106,10 +112,17 @@ export function resolveSwipeDecision(
   deltaX: number,
   thresholdPx: number = DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx,
 ): 'now' | 'later' | null {
-  if (deltaX >= thresholdPx) {
+  if (typeof deltaX !== 'number' || !Number.isFinite(deltaX)) {
+    return null;
+  }
+  const threshold =
+    typeof thresholdPx === 'number' && Number.isFinite(thresholdPx) && thresholdPx > 0
+      ? thresholdPx
+      : DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx;
+  if (deltaX >= threshold) {
     return 'now';
   }
-  if (deltaX <= -thresholdPx) {
+  if (deltaX <= -threshold) {
     return 'later';
   }
   return null;
@@ -230,14 +243,19 @@ export class ObsidianViewModel {
   }
 
   private pruneSubAgendaStack(state: EngineState = this.engine.state): void {
+    if (state.phase !== 'agenda') {
+      this.subAgendaStack = [];
+      this.arrangeMode = false;
+      this.selectedTaskIds = [];
+      return;
+    }
     if (this.subAgendaStack.length === 0) {
       return;
     }
-    if (state.phase !== 'agenda') {
-      this.subAgendaStack = [];
-      return;
-    }
-    const missingIdx = this.subAgendaStack.findIndex((id) => !state.tasks[id]);
+    const missingIdx = this.subAgendaStack.findIndex((id) => {
+      const task = getOwnTask(state, id);
+      return !task || isExternalTask(task);
+    });
     if (missingIdx !== -1) {
       this.subAgendaStack = this.subAgendaStack.slice(0, missingIdx);
     }
@@ -251,7 +269,7 @@ export class ObsidianViewModel {
   }
 
   async openSubAgenda(taskId: string): Promise<void> {
-    const task = this.engine.state.tasks[taskId];
+    const task = getOwnTask(this.engine.state, taskId);
     if (!task) {
       return;
     }
@@ -261,8 +279,11 @@ export class ObsidianViewModel {
       );
       return;
     }
-    await this.engine.digestSubAgenda(taskId, this.nowFn());
-    const freshTask = this.engine.state.tasks[taskId] ?? task;
+    await this.engine.digestSubAgenda(taskId, this.getSafeNowDate());
+    const freshTask = getOwnTask(this.engine.state, taskId);
+    if (!freshTask || isExternalTask(freshTask)) {
+      return;
+    }
     const existingIdx = this.subAgendaStack.indexOf(taskId);
     if (existingIdx !== -1) {
       this.subAgendaStack = this.subAgendaStack.slice(0, existingIdx + 1);
@@ -290,7 +311,7 @@ export class ObsidianViewModel {
     const parentId = this.activeSubAgendaParentId;
     const tr = this.getTranslator();
     const target = parentId
-      ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
+      ? (getOwnTask(this.engine.state, parentId)?.title ?? 'Sub-agenda')
       : tr('phase.agenda');
     this.setStatus(tr('status.closedSubAgenda', { target }));
     this.emit();
@@ -299,6 +320,9 @@ export class ObsidianViewModel {
 
   jumpToSubAgendaDepth(depth: number): void {
     this.pruneSubAgendaStack();
+    if (typeof depth !== 'number' || !Number.isFinite(depth)) {
+      return;
+    }
     const clamped = Math.max(0, Math.min(this.subAgendaStack.length, Math.floor(depth)));
     if (clamped === this.subAgendaStack.length) {
       return;
@@ -308,7 +332,7 @@ export class ObsidianViewModel {
     const parentId = this.activeSubAgendaParentId;
     const tr = this.getTranslator();
     const target = parentId
-      ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
+      ? (getOwnTask(this.engine.state, parentId)?.title ?? 'Sub-agenda')
       : tr('phase.agenda');
     this.setStatus(tr('status.closedSubAgenda', { target }));
     this.emit();
@@ -322,8 +346,13 @@ export class ObsidianViewModel {
     return this.engine.timeOptions;
   }
 
+  private getSafeNowDate(): Date {
+    const raw = this.nowFn();
+    return raw instanceof Date && Number.isFinite(raw.getTime()) ? raw : new Date();
+  }
+
   getNow(): Date {
-    return floorToMinute(this.nowFn(), this.timeOptions);
+    return floorToMinute(this.getSafeNowDate(), this.timeOptions);
   }
 
   getSnapshot(): ObsidianViewSnapshot {
@@ -402,10 +431,10 @@ export class ObsidianViewModel {
       });
 
       const topTriageId = state.triageQueue[0];
-      const triageCard = topTriageId ? (state.tasks[topTriageId] ?? null) : null;
+      const triageCard = topTriageId ? (getOwnTask(state, topTriageId) ?? null) : null;
       const triageUpcoming: TaskNode[] = [];
       for (const id of state.triageQueue.slice(1, 6)) {
-        const task = state.tasks[id];
+        const task = getOwnTask(state, id);
         if (task) {
           triageUpcoming.push(task);
         }
@@ -413,7 +442,7 @@ export class ObsidianViewModel {
 
       const laterTasks: TaskNode[] = [];
       for (const id of state.laterOrder) {
-        const task = state.tasks[id];
+        const task = getOwnTask(state, id);
         if (task && task.status === 'todo') {
           laterTasks.push(task);
         }
@@ -421,7 +450,7 @@ export class ObsidianViewModel {
 
       const subAgendaTrail: SubAgendaBreadcrumb[] = this.subAgendaStack.map((id) => ({
         id,
-        title: state.tasks[id]?.title ?? id,
+        title: getOwnTask(state, id)?.title ?? id,
       }));
 
       derived = {
@@ -537,7 +566,7 @@ export class ObsidianViewModel {
       return null;
     }
     let emitted = false;
-    const task = await this.engine.captureThought(trimmed, this.nowFn(), (created) => {
+    const task = await this.engine.captureThought(trimmed, this.getSafeNowDate(), (created) => {
       emitted = true;
       this.setStatus(`Captured "${created.title}" → ${created.id}.md`);
       this.emit();
@@ -562,7 +591,7 @@ export class ObsidianViewModel {
     }
     if (this.triageBaselineNowIds !== null) {
       const baselineNowIds = this.triageBaselineNowIds.filter((id) =>
-        Boolean(this.engine.state.tasks[id]),
+        Boolean(getOwnTask(this.engine.state, id)),
       );
       const baselineSet = new Set(baselineNowIds);
       const newNowIds = this.engine.state.nowOrder.filter((id) => !baselineSet.has(id));
@@ -635,7 +664,7 @@ export class ObsidianViewModel {
       return false;
     }
     this.initTriageTracking();
-    const title = this.engine.state.tasks[topId]?.title ?? topId;
+    const title = getOwnTask(this.engine.state, topId)?.title ?? topId;
     let emitted = false;
     await this.engine.triageNext(decision, () => {
       emitted = true;
@@ -697,7 +726,7 @@ export class ObsidianViewModel {
         choice === 'replace-no-snapshot'
           ? null
           : await this.engine
-              .createAgendaSnapshot(this.nowFn(), prompt.baselineNowIds)
+              .createAgendaSnapshot(this.getSafeNowDate(), prompt.baselineNowIds)
               .catch(() => null);
       const statusText = snapshotPath
         ? `Replaced Agenda with ${prompt.newCount} item(s) (snapshot saved to ${snapshotPath}).`
@@ -737,7 +766,7 @@ export class ObsidianViewModel {
           afterTaskId: placement.afterTaskId,
           beforeTaskId: placement.beforeTaskId,
         },
-        this.nowFn(),
+        this.getSafeNowDate(),
         (created) => {
           emitted = true;
           this.setStatus(tr('status.addedSubtask', { title: created.title }));
@@ -751,7 +780,7 @@ export class ObsidianViewModel {
       return child;
     }
     let emitted = false;
-    const task = await this.engine.insertThought(trimmed, placement, this.nowFn(), (created) => {
+    const task = await this.engine.insertThought(trimmed, placement, this.getSafeNowDate(), (created) => {
       emitted = true;
       this.setStatus(formatQuickAddStatus(created.title, placement, tr));
       this.emit();
@@ -768,7 +797,7 @@ export class ObsidianViewModel {
     placement: QuickAddPlacement = { target: 'triage-next' },
     options?: { readonly reopen?: boolean },
   ): Promise<TaskNode | null> {
-    const task = this.engine.state.tasks[taskId];
+    const task = getOwnTask(this.engine.state, taskId);
     if (!task) {
       return null;
     }
@@ -794,7 +823,7 @@ export class ObsidianViewModel {
           this.setStatus(`Re-added "${task.title}" to sub-agenda.`);
           this.emit();
         }
-        return this.engine.state.tasks[taskId] ?? task;
+        return getOwnTask(this.engine.state, taskId) ?? task;
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : String(err), 'error');
         this.emit();
@@ -824,7 +853,7 @@ export class ObsidianViewModel {
       this.setStatus(`Re-added "${task.title}" to ${targetLabel}.`);
       this.emit();
     }
-    return this.engine.state.tasks[taskId] ?? task;
+    return getOwnTask(this.engine.state, taskId) ?? task;
   }
 
   async addExternalNote(
@@ -854,7 +883,7 @@ export class ObsidianViewModel {
         this.setStatus(`Added external note "${added.title}" to sub-agenda.`);
         this.emit();
       }
-      return this.engine.state.tasks[added.id] ?? added;
+      return getOwnTask(this.engine.state, added.id) ?? added;
     }
 
     let emitted = false;
@@ -883,7 +912,7 @@ export class ObsidianViewModel {
       this.setStatus(`Added "${node.title}" to ${targetLabel}.`);
       this.emit();
     }
-    return this.engine.state.tasks[node.id] ?? node;
+    return getOwnTask(this.engine.state, node.id) ?? node;
   }
 
   async reorderLiquid(
@@ -892,7 +921,7 @@ export class ObsidianViewModel {
     keyLabels?: { readonly setStoneTimeKey?: string; readonly toggleStoneKey?: string },
   ): Promise<void> {
     const state = this.engine.state;
-    const target = state.tasks[taskId];
+    const target = getOwnTask(state, taskId);
     if (!target) {
       return;
     }
@@ -950,10 +979,10 @@ export class ObsidianViewModel {
   }
 
   async stepDuration(taskId: string, direction: 'up' | 'down'): Promise<void> {
-    const prevDuration = this.engine.state.tasks[taskId]?.duration;
+    const prevDuration = getOwnTask(this.engine.state, taskId)?.duration;
     let emitted = false;
     const applyStatus = (): void => {
-      const updated = this.engine.state.tasks[taskId];
+      const updated = getOwnTask(this.engine.state, taskId);
       if (updated) {
         if (prevDuration !== undefined && updated.duration === prevDuration) {
           this.setStatus(
@@ -981,7 +1010,7 @@ export class ObsidianViewModel {
       const subParentId = this.activeSubAgendaParentId;
       let emitted = false;
       const applyStatus = (): void => {
-        const updated = this.engine.state.tasks[taskId];
+        const updated = getOwnTask(this.engine.state, taskId);
         const title = updated?.title ?? taskId;
         const hhmm = updated?.due
           ? formatHHMM(
@@ -1033,12 +1062,12 @@ export class ObsidianViewModel {
       let emitted = false;
       await this.engine.setAnchored(taskId, true, dueIso, () => {
         emitted = true;
-        const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+        const title = getOwnTask(this.engine.state, taskId)?.title ?? taskId;
         this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
         this.emit();
       });
       if (!emitted) {
-        const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+        const title = getOwnTask(this.engine.state, taskId)?.title ?? taskId;
         this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
         this.emit();
       }
@@ -1053,12 +1082,12 @@ export class ObsidianViewModel {
     let emitted = false;
     await this.engine.setAnchored(taskId, false, undefined, () => {
       emitted = true;
-      const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+      const title = getOwnTask(this.engine.state, taskId)?.title ?? taskId;
       this.setStatus(`Unanchored "${title}" back to Liquid.`);
       this.emit();
     });
     if (!emitted) {
-      const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+      const title = getOwnTask(this.engine.state, taskId)?.title ?? taskId;
       this.setStatus(`Unanchored "${title}" back to Liquid.`);
       this.emit();
     }
@@ -1077,10 +1106,10 @@ export class ObsidianViewModel {
           subParentId,
           ghost,
           rawTitle,
-          this.nowFn(),
+          this.getSafeNowDate(),
           onCreated,
         )
-      : await this.engine.materializeGhost(ghost, rawTitle, this.nowFn(), onCreated);
+      : await this.engine.materializeGhost(ghost, rawTitle, this.getSafeNowDate(), onCreated);
     if (!emitted) {
       onCreated(task);
     }
@@ -1095,7 +1124,7 @@ export class ObsidianViewModel {
     if (wasInTriage) {
       this.initTriageTracking();
     }
-    const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+    const title = getOwnTask(this.engine.state, taskId)?.title ?? taskId;
     let emitted = false;
     await this.engine.setStatus(
       taskId,
@@ -1108,7 +1137,7 @@ export class ObsidianViewModel {
         this.setStatus(status === 'done' ? `Marked "${title}" done.` : `Reopened "${title}".`);
         this.emit();
       },
-      this.nowFn(),
+      this.getSafeNowDate(),
     );
     if (!emitted) {
       if (wasInTriage) {
@@ -1150,7 +1179,7 @@ export class ObsidianViewModel {
   }
 
   toggleTaskSelection(taskId: string): boolean {
-    if (!this.engine.state.tasks[taskId]) {
+    if (!getOwnTask(this.engine.state, taskId)) {
       return false;
     }
     const idx = this.selectedTaskIds.indexOf(taskId);
@@ -1159,6 +1188,13 @@ export class ObsidianViewModel {
       this.selectedTaskIds = this.selectedTaskIds.filter((id) => id !== taskId);
       nowSelected = false;
     } else {
+      const snap = this.getSnapshot();
+      const isVisibleInAgenda =
+        snap.phase === 'agenda' &&
+        snap.timeline.some((s) => s.kind === 'task' && s.task.id === taskId);
+      if (!isVisibleInAgenda) {
+        return false;
+      }
       this.selectedTaskIds = [...this.selectedTaskIds, taskId];
       nowSelected = true;
     }
@@ -1187,7 +1223,7 @@ export class ObsidianViewModel {
     targetParentId: string,
   ): Promise<GroupTasksResult | null> {
     try {
-      const targetTitle = this.engine.state.tasks[targetParentId]?.title ?? targetParentId;
+      const targetTitle = getOwnTask(this.engine.state, targetParentId)?.title ?? targetParentId;
       let emitted = false;
       const result = await this.engine.groupTasksIntoParent(
         childTaskIds,
@@ -1233,7 +1269,7 @@ export class ObsidianViewModel {
         title,
         {
           sourceParentId: this.activeSubAgendaParentId,
-          timestamp: this.nowFn(),
+          timestamp: this.getSafeNowDate(),
         },
         (res) => {
           emitted = true;
@@ -1280,6 +1316,9 @@ export class ObsidianViewModel {
       this.setTransientStatus('Already at root Agenda.');
       return null;
     }
+    if (typeof targetDepth !== 'number' || !Number.isFinite(targetDepth)) {
+      return null;
+    }
     const clampedDepth = Math.max(0, Math.min(this.subAgendaStack.length - 1, Math.floor(targetDepth)));
     const targetParentId = clampedDepth > 0 ? this.subAgendaStack[clampedDepth - 1]! : null;
     const anchorInTarget = this.subAgendaStack[clampedDepth] ?? subParentId;
@@ -1287,7 +1326,7 @@ export class ObsidianViewModel {
       ? ({ target: 'parent', targetParentId, afterTaskId: anchorInTarget } as const)
       : ({ target: 'root', placement: 'after-parent', anchorTaskId: anchorInTarget } as const);
     const targetLabel = targetParentId
-      ? `"${this.engine.state.tasks[targetParentId]?.title ?? targetParentId}"`
+      ? `"${getOwnTask(this.engine.state, targetParentId)?.title ?? targetParentId}"`
       : 'root Agenda';
 
     try {
@@ -1367,7 +1406,7 @@ export class ObsidianViewModel {
   }
 
   async ungroupParentTask(parentTaskId: string): Promise<UngroupParentResult | null> {
-    const parentTitle = this.engine.state.tasks[parentTaskId]?.title ?? parentTaskId;
+    const parentTitle = getOwnTask(this.engine.state, parentTaskId)?.title ?? parentTaskId;
     try {
       let emitted = false;
       const result = await this.engine.ungroupParentTask(
@@ -1402,8 +1441,11 @@ export class ObsidianViewModel {
   }
 
   async reorderLiquidToSlot(taskId: string, dropBeforeSlotIndex: number): Promise<boolean> {
+    if (typeof dropBeforeSlotIndex !== 'number' || !Number.isFinite(dropBeforeSlotIndex)) {
+      return false;
+    }
     const state = this.engine.state;
-    const target = state.tasks[taskId];
+    const target = getOwnTask(state, taskId);
     if (!target || target.anchored || isPinnedDoneTask(target)) {
       return false;
     }
@@ -1421,7 +1463,7 @@ export class ObsidianViewModel {
 
     const subParentId = this.activeSubAgendaParentId;
     if (subParentId) {
-      const parent = state.tasks[subParentId];
+      const parent = getOwnTask(state, subParentId);
       if (!parent) {
         return false;
       }
@@ -1499,7 +1541,7 @@ export class ObsidianViewModel {
 
   async removeFromAgenda(taskId: string): Promise<void> {
     const subParentId = this.activeSubAgendaParentId;
-    const task = this.engine.state.tasks[taskId];
+    const task = getOwnTask(this.engine.state, taskId);
     const title = task?.title ?? taskId;
     let emitted = false;
     await this.engine.removeFromAgenda(taskId, subParentId, () => {
@@ -1526,7 +1568,7 @@ export class ObsidianViewModel {
       this.setTransientStatus(`Subtask is not in root Now agenda (${subAgendaBackKey} to return).`);
       return;
     }
-    const existing = this.engine.state.tasks[taskId];
+    const existing = getOwnTask(this.engine.state, taskId);
     if (existing?.status === 'done') {
       this.setTransientStatus(
         `Cannot defer completed task "${existing.title}" to Later (reopen or clear it instead).`,
@@ -1548,7 +1590,7 @@ export class ObsidianViewModel {
   }
 
   async promoteToNow(taskId: string): Promise<void> {
-    const title = this.engine.state.tasks[taskId]?.title ?? taskId;
+    const title = getOwnTask(this.engine.state, taskId)?.title ?? taskId;
     let emitted = false;
     await this.engine.promoteLaterToNow(taskId, () => {
       emitted = true;
@@ -1564,7 +1606,7 @@ export class ObsidianViewModel {
   async renameTask(taskId: string, rawTitle: string): Promise<void> {
     try {
       const trimmed = rawTitle.trim();
-      const existing = this.engine.state.tasks[taskId];
+      const existing = getOwnTask(this.engine.state, taskId);
       if (existing && existing.title === trimmed) {
         this.emit();
         return;
@@ -1662,11 +1704,14 @@ export class ObsidianViewModel {
           }
         : undefined,
       undefined,
-      this.nowFn(),
+      this.getSafeNowDate(),
     );
     if (result.applied !== false) {
       this.subAgendaStack = [];
       this.selectedTaskIds = [];
+      if (targetPhase !== 'agenda') {
+        this.arrangeMode = false;
+      }
       this.triageBaselineNowIds = null;
       const appliedIds = result.appliedTaskIds ?? [];
       if (shouldPromptReplaceOrAppend && appliedIds.length > 0) {

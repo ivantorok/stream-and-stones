@@ -15,6 +15,7 @@ import * as obsidianBarrel from '../../src/obsidian/index.js';
 import { sortMarkdownFilesForLoadPicker } from '../../src/obsidian/load-file-picker.js';
 import {
   formatMobileBenchmarkMarkdown,
+  isolateFromObsidianSync,
   runMobileBenchmark,
 } from '../../src/obsidian/mobile-benchmark.js';
 import {
@@ -744,6 +745,139 @@ describe('Obsidian Units & Modular Primitives', () => {
         expect(computeNextTickDelayMs(new Date(2026, 10, 19, 17, 23, 30, 0), 120_000, true)).toBe(
           120_000,
         );
+      });
+
+      it('clamps hostile intervals and handles Invalid Date safely without returning NaN or non-positive delays', () => {
+        expect(computeNextTickDelayMs(new Date(NaN), 5_000, true)).toBe(5_000);
+        expect(computeNextTickDelayMs(new Date(2026, 10, 19, 17, 23, 30, 0), NaN, false)).toBe(
+          DEFAULT_OBSIDIAN_SETTINGS.tickIntervalMs,
+        );
+        expect(computeNextTickDelayMs(new Date(2026, 10, 19, 17, 23, 30, 0), -50, false)).toBe(
+          MIN_TICK_INTERVAL_MS,
+        );
+        expect(computeNextTickDelayMs(new Date(2026, 10, 19, 17, 23, 30, 0), Infinity, false)).toBe(
+          DEFAULT_OBSIDIAN_SETTINGS.tickIntervalMs,
+        );
+      });
+    });
+
+    describe('Hardening regressions (154)', () => {
+      it('rejects empty root paths in isDirectChildInFolder and strips leading slashes in joinVaultPath', () => {
+        expect(isDirectChildInFolder('', '')).toBe(false);
+        expect(isDirectChildInFolder('/', '')).toBe(false);
+        expect(isDirectChildInFolder('///', '')).toBe(false);
+        expect(joinVaultPath('Tasks', '/note.md')).toBe('Tasks/note.md');
+        expect(joinVaultPath('', '/note.md')).toBe('note.md');
+      });
+
+      it('guards resolveSwipeDecision against non-positive or non-finite thresholds and NaN deltas', () => {
+        expect(resolveSwipeDecision(0, 0)).toBeNull();
+        expect(resolveSwipeDecision(0, -50)).toBeNull();
+        expect(resolveSwipeDecision(NaN, 72)).toBeNull();
+        expect(resolveSwipeDecision(Infinity, 72)).toBeNull();
+        expect(resolveSwipeDecision(DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx, NaN)).toBe('now');
+        expect(resolveSwipeDecision(-DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx, -10)).toBe('later');
+      });
+
+      it('sorts load-picker files deterministically even when mtime is NaN or Infinity', () => {
+        const makeF = (path: string, mtime: number): ObsidianTFile => ({
+          path,
+          name: path,
+          basename: path.replace(/\.md$/i, ''),
+          extension: 'md',
+          stat: { mtime, size: 10 },
+        });
+        const list = [
+          makeF('b-note.md', NaN),
+          makeF('a-note.md', Infinity),
+          makeF('c-note.md', 500),
+          makeF('agenda-1.md', NaN),
+        ];
+        const sortedA = sortMarkdownFilesForLoadPicker(list).map((f) => f.path);
+        const sortedB = sortMarkdownFilesForLoadPicker([...list].reverse()).map((f) => f.path);
+        expect(sortedA).toEqual(sortedB);
+        expect(sortedA[0]).toBe('agenda-1.md');
+        expect(sortedA[1]).toBe('c-note.md');
+      });
+
+      it('guards isolateFromObsidianSync against empty tempFolder and throwing clearCache', () => {
+        const ignoreFolders = ['UserKeep', '_sns_stale'];
+        const app = {
+          internalPlugins: {
+            plugins: {
+              sync: {
+                enabled: true,
+                instance: {
+                  pause: false,
+                  filter: {
+                    ignoreFolders,
+                    clearCache: () => {
+                      throw new Error('sync cache err');
+                    },
+                  },
+                },
+              },
+            },
+          },
+        };
+        const guard = isolateFromObsidianSync('///', app);
+        expect(guard.excluded).toBe(false);
+        expect(ignoreFolders).toEqual(['UserKeep']);
+        expect(() => guard.restore()).not.toThrow();
+      });
+
+      it('sanitizes hostile timestampIso in formatMobileBenchmarkMarkdown YAML frontmatter', () => {
+        const md = formatMobileBenchmarkMarkdown({
+          passed: true,
+          environment: {
+            timestampIso: '2026-12-06"\nevil: true\n---',
+            userAgent: 'Bad\nUA',
+            viewportWidth: 360,
+            viewportHeight: 800,
+            devicePixelRatio: 3,
+            isMobileBodyClass: true,
+            isPhoneBodyClass: true,
+            isTabletBodyClass: false,
+            isCoarseTouch: true,
+            safeAreaBottom: '0px',
+            navbarHeight: '48px',
+            navbarBottomOffset: '0px',
+          },
+          storage: {
+            taskCount: 10,
+            singleCreateMs: 1,
+            batchCaptureTotalMs: 5,
+            avgCapturePerTaskMs: 0.5,
+            coldLoadTasksMs: 2,
+            warmStatGatedLoadMs: 0.1,
+            echoGuardCheckMs: 0.1,
+            agendaExportWriteMs: 1,
+          },
+          uiEngine: {
+            optimisticDumpUiLatencyMs: 0.5,
+            optimisticTriageSwipeUiLatencyMs: 0.5,
+            agendaTimelineComputeMs: 0.5,
+            stepDurationUiLatencyMs: 0.5,
+            stoneAnchorUiLatencyMs: 0.5,
+            ghostMaterializeMs: 1,
+            clockTickFastPathMs: 0.1,
+            undoRedoRoundTripMs: 1,
+          },
+          domGeometry: {
+            liveViewMounted: false,
+            headerHeightPx: null,
+            headerSingleRowPass: true,
+            footerTopPx: null,
+            footerBottomPx: null,
+            navbarTopPx: null,
+            navbarBottomPx: null,
+            footerClearsNavbarPass: true,
+            cardOverflowCount: 0,
+          },
+          notes: ['OK'],
+        });
+        const fm = md.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? '';
+        expect(fm).not.toContain('\nevil: true');
       });
     });
   });

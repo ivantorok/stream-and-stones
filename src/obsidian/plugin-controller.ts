@@ -1,7 +1,9 @@
 import {
+  AGENDA_HISTORY_FILENAME,
   buildAgendaExportFilename,
   createTranslator,
   mergeKeybindings,
+  WORKSPACE_META_FILENAME,
   type SingleLayerLinkResult,
   type TaskNode,
   type VaultPathIndexEntry,
@@ -16,6 +18,8 @@ import {
 } from './mobile-benchmark.js';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
+  MAX_TICK_INTERVAL_MS,
+  MIN_TICK_INTERVAL_MS,
   sanitizeObsidianSettings,
   type DomDocument,
   type DomElement,
@@ -81,8 +85,17 @@ export function computeNextTickDelayMs(
   configuredIntervalMs: number,
   alignToMinute: boolean,
 ): number {
-  if (!alignToMinute || configuredIntervalMs > 60_000) {
-    return configuredIntervalMs;
+  const safeInterval =
+    typeof configuredIntervalMs === 'number' && Number.isFinite(configuredIntervalMs)
+      ? Math.min(MAX_TICK_INTERVAL_MS, Math.max(MIN_TICK_INTERVAL_MS, Math.floor(configuredIntervalMs)))
+      : DEFAULT_OBSIDIAN_SETTINGS.tickIntervalMs;
+  if (
+    !alignToMinute ||
+    safeInterval > 60_000 ||
+    !(now instanceof Date) ||
+    !Number.isFinite(now.getTime())
+  ) {
+    return safeInterval;
   }
   const msIntoMinute = now.getSeconds() * 1_000 + now.getMilliseconds();
   return Math.max(250, 60_000 - msIntoMinute + 50);
@@ -108,6 +121,7 @@ export class StreamAndStonesPluginController {
   private layoutReady = false;
   private workspaceInitSeq = 0;
   private workspaceInitQueue: Promise<void> = Promise.resolve();
+  private settingsSaveQueue: Promise<void> = Promise.resolve();
   private readonly alignTicksToMinute: boolean;
 
   constructor(private readonly options: PluginControllerOptions) {
@@ -330,35 +344,48 @@ export class StreamAndStonesPluginController {
       swipeThresholdPx: mergedMobile.swipeThresholdPx,
     });
     this._settings = next;
-    await this.options.saveSettings(next);
+    const queuedSave = this.settingsSaveQueue.then(
+      () => this.options.saveSettings(this._settings),
+      () => this.options.saveSettings(this._settings),
+    );
+    this.settingsSaveQueue = queuedSave.catch(() => {});
+    await queuedSave;
+    if (this.unloaded) {
+      return this._settings;
+    }
 
-    if (next.tasksFolder !== prev.tasksFolder) {
+    const active = this._settings;
+    if (this._repository !== null && active.tasksFolder !== this._repository.tasksFolder) {
       await this.initializeWorkspace();
-    } else {
-      if (next.defaultDurationMinutes !== prev.defaultDurationMinutes) {
-        this._engine?.setDefaultDurationMinutes(next.defaultDurationMinutes);
+      if (this.unloaded) {
+        return this._settings;
       }
-      if (next.timeZone !== prev.timeZone) {
-        this._engine?.setTimeZone(next.timeZone);
+    } else if (this._engine !== null) {
+      if (active.defaultDurationMinutes !== prev.defaultDurationMinutes) {
+        this._engine.setDefaultDurationMinutes(active.defaultDurationMinutes);
+      }
+      if (active.timeZone !== this._engine.timeZone) {
+        this._engine.setTimeZone(active.timeZone);
         this._viewModel?.refresh();
       }
-      if (next.locale !== prev.locale) {
-        this._engine?.setLocale(next.locale);
+      if (active.locale !== this._engine.locale) {
+        this._engine.setLocale(active.locale);
         this._viewModel?.refresh();
       }
-      if (next.recordAgendaHistory !== prev.recordAgendaHistory) {
-        this._engine?.setRecordAgendaHistory(next.recordAgendaHistory);
+      if (active.recordAgendaHistory !== prev.recordAgendaHistory) {
+        this._engine.setRecordAgendaHistory(active.recordAgendaHistory);
       }
     }
-    if (next.tickIntervalMs !== prev.tickIntervalMs) {
+    const latest = this._settings;
+    if (latest.tickIntervalMs !== prev.tickIntervalMs) {
       this.scheduleNextTick();
     }
     for (const view of this.mountedViews) {
       view.updateOptions({
-        swipeThresholdPx: next.swipeThresholdPx,
-        keybindings: next.keybindings,
-        mouse: next.mouse,
-        mobile: next.mobile,
+        swipeThresholdPx: latest.swipeThresholdPx,
+        keybindings: latest.keybindings,
+        mouse: latest.mouse,
+        mobile: latest.mobile,
       });
     }
 
@@ -413,7 +440,11 @@ export class StreamAndStonesPluginController {
   }
 
   getTaskFilePath(taskId: string): string {
-    const extPath = this.engine?.state.tasks[taskId]?.externalPath;
+    const tasks = this._engine?.state.tasks;
+    const extPath =
+      tasks && Object.prototype.hasOwnProperty.call(tasks, taskId)
+        ? tasks[taskId]?.externalPath
+        : undefined;
     if (extPath) {
       return extPath;
     }
@@ -442,6 +473,29 @@ export class StreamAndStonesPluginController {
     await this.viewModel.reloadFromVault();
   }
 
+  private assertNotReservedExportPath(targetPath: string): void {
+    const cleanTarget = targetPath.replace(/^\/+/, '').replace(/^(?:\.\/)+/, '');
+    const normalizedTarget = cleanTarget.toLowerCase().endsWith('.md')
+      ? cleanTarget
+      : `${cleanTarget}.md`;
+    const resolvedTarget =
+      normalizedTarget.includes('/') || this.repository.tasksFolder.length === 0
+        ? normalizedTarget
+        : joinVaultPath(this.repository.tasksFolder, normalizedTarget);
+    const resolvedLower = resolvedTarget.toLowerCase();
+    const basenameLower = resolvedLower.split('/').pop() ?? '';
+    if (
+      resolvedLower === this.repository.getMetaPath().toLowerCase() ||
+      resolvedLower === this.repository.getHistoryPath().toLowerCase() ||
+      basenameLower === WORKSPACE_META_FILENAME ||
+      basenameLower === AGENDA_HISTORY_FILENAME
+    ) {
+      throw new Error(
+        `Refusing to overwrite reserved workspace file "${resolvedTarget}" with an export.`,
+      );
+    }
+  }
+
   /**
    * Exports the current Agenda timeline into a standalone Markdown file in the Vault
    * so the user can return to it later and load it into Triage or Agenda.
@@ -462,6 +516,7 @@ export class StreamAndStonesPluginController {
         ? joinVaultPath(this._settings.exportFolder, defaultFilename)
         : defaultFilename;
     const targetPath = vaultPath?.trim() || defaultPath;
+    this.assertNotReservedExportPath(targetPath);
     const count =
       snapshot.timeline.filter((s) => s.kind === 'task').length + snapshot.hiddenDoneCount;
     const markdown = this.viewModel.exportAgendaMarkdown(title);
@@ -519,6 +574,7 @@ export class StreamAndStonesPluginController {
         ? joinVaultPath(this._settings.exportFolder, defaultFilename)
         : defaultFilename;
     const targetPath = vaultPath?.trim() || defaultPath;
+    this.assertNotReservedExportPath(targetPath);
     const writtenPath = await this.repository.writeMarkdownFile(targetPath, markdown);
     this.viewModel.setTransientStatus(
       `Mobile benchmark (${report.passed ? 'PASS' : 'WARN'}) exported → ${writtenPath}`,

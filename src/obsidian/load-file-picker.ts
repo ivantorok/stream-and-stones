@@ -11,6 +11,8 @@ const AGENDA_FILE_PATTERN = /^agenda-/i;
  */
 export function sortMarkdownFilesForLoadPicker<T extends ObsidianTFile>(files: readonly T[]): T[] {
   const isAgenda = (f: T): boolean => AGENDA_FILE_PATTERN.test(f.basename || f.name);
+  const safeMtime = (f: T): number =>
+    typeof f.stat?.mtime === 'number' && Number.isFinite(f.stat.mtime) ? f.stat.mtime : 0;
   return files
     .filter((f) => {
       const lower = f.name.toLowerCase();
@@ -21,7 +23,7 @@ export function sortMarkdownFilesForLoadPicker<T extends ObsidianTFile>(files: r
       if (agendaDiff !== 0) {
         return agendaDiff;
       }
-      const mtimeDiff = (b.stat?.mtime ?? 0) - (a.stat?.mtime ?? 0);
+      const mtimeDiff = safeMtime(b) - safeMtime(a);
       return mtimeDiff !== 0 ? mtimeDiff : a.path.localeCompare(b.path);
     });
 }
