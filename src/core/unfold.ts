@@ -1,8 +1,13 @@
 import { getDirectLinkedTaskIds } from './list-file.js';
-import { buildTaskLinkIndex, toTaskMap, type TaskCollection } from './graph.js';
+import {
+  buildTaskLinkIndex,
+  toTaskMap,
+  type TaskCollection,
+  type TaskLinkIndex,
+} from './graph.js';
 import { calculateTimeline } from './timeline.js';
 import type { TimeFormatOptions } from './time.js';
-import type { TaskNode, TimelineSlot } from './types.js';
+import { normalizeDuration, type TaskNode, type TimelineSlot } from './types.js';
 
 const MS_PER_MINUTE = 60_000;
 
@@ -34,6 +39,10 @@ export function buildChildRowKey(parentId: string, taskId: string): string {
   return `sub:${parentId}>${taskId}`;
 }
 
+function hasPotentialLinks(task: TaskNode): boolean {
+  return task.links.length > 0 || (task.body !== undefined && task.body.length > 0);
+}
+
 /**
  * Pure view projection for in-place Sub-Agenda disclosure (`I003`, Option B/C foundation).
  *
@@ -41,8 +50,10 @@ export function buildChildRowKey(parentId: string, taskId: string): string {
  *   shifts root start/end times or Ghost gaps).
  * - Each unfolded root task row is followed by its direct linked subtasks, laid out by
  *   `calculateTimeline` starting at `parentSlot.start + parent own duration`.
- * - Depth is capped at 1; a child that is also a root task or the parent itself is never repeated.
- * - Performs one shared `TaskLinkIndex` build (O(V + E)), no disk IO, no mutation.
+ * - Depth is capped at 1; self-links are ignored, while a child that also appears at root receives
+ *   an instance-scoped child row key (`sub:<parentId>><id>`) to avoid key collisions.
+ * - Shares at most one lazily-built `TaskLinkIndex` across all parents and nested `calculateTimeline`
+ *   calls (strict `O(V + E)`), with zero disk IO and zero input mutation.
  */
 export function projectUnfoldedAgenda(
   rootSlots: readonly TimelineSlot[],
@@ -51,8 +62,13 @@ export function projectUnfoldedAgenda(
   options: ProjectUnfoldedAgendaOptions = {},
 ): UnfoldedAgendaRow[] {
   const taskMap = toTaskMap(tasks);
-  const allTasks = [...taskMap.values()];
-  const linkIndex = buildTaskLinkIndex(taskMap);
+  let sharedLinkIndex: TaskLinkIndex | undefined;
+  const getLinkIndex = (): TaskLinkIndex => {
+    if (!sharedLinkIndex) {
+      sharedLinkIndex = buildTaskLinkIndex(taskMap);
+    }
+    return sharedLinkIndex;
+  };
   const rows: UnfoldedAgendaRow[] = [];
 
   for (const slot of rootSlots) {
@@ -69,7 +85,9 @@ export function projectUnfoldedAgenda(
     }
 
     const parent = slot.task;
-    const childIds = getDirectLinkedTaskIds(parent, taskMap, { includeDone: true, linkIndex });
+    const childIds = hasPotentialLinks(parent)
+      ? getDirectLinkedTaskIds(parent, taskMap, { includeDone: true, linkIndex: getLinkIndex() })
+      : [];
     const expanded = childIds.length > 0 && unfoldedTaskIds.has(parent.id);
     rows.push({
       rowKey: buildRootRowKey(parent.id),
@@ -90,9 +108,15 @@ export function projectUnfoldedAgenda(
         children.push(child);
       }
     }
-    const ownMinutes = parent.status === 'todo' ? parent.duration : 0;
+    const ownMinutes = parent.status === 'todo' ? normalizeDuration(parent.duration) : 0;
     const childStart = new Date(slot.start.getTime() + ownMinutes * MS_PER_MINUTE);
-    const childSlots = calculateTimeline(children, childStart, allTasks, options.timeOptions);
+    const childSlots = calculateTimeline(
+      children,
+      childStart,
+      taskMap,
+      options.timeOptions,
+      getLinkIndex(),
+    );
     for (const childSlot of childSlots) {
       rows.push({
         rowKey:

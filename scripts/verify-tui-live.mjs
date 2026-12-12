@@ -533,10 +533,27 @@ async function run() {
       assert(!groupedFrame.text.includes('+30m'), 'Misleading +30m rollup still shown');
       assert(!groupedFrame.text.includes('1 links'), 'Plural typo "1 links" still shown');
 
-      // Exit Arrange Mode, open Sub-Agenda (>), elevate Beta writeup (U), exit Sub-Agenda (<)
+      // Exit Arrange Mode, open Inspector (i) to verify read-only timed Sub-Agenda preview (170/172),
+      // close Inspector (i), open Sub-Agenda (>), elevate Beta writeup (U), exit Sub-Agenda (<)
       session.send('\x1b');
       await session.waitForFrame((f) => f.text.includes('Scroll mode restored.'), {
         label: 'exit Arrange mode',
+      });
+      session.send('i');
+      const previewFrame = await session.waitForFrame(
+        (f) =>
+          f.text.includes('Inspector — Sprint Group') &&
+          f.text.includes('Sub-Agenda preview:') &&
+          f.text.includes('Beta writeup (30m)'),
+        { label: 'Inspector read-only Sub-Agenda preview on Sprint Group' },
+      );
+      assert(
+        previewFrame.lines.length === 24,
+        `Expected 24 rows with Inspector Sub-Agenda preview, got ${previewFrame.lines.length}`,
+      );
+      session.send('i');
+      await session.waitForFrame((f) => !f.text.includes('Inspector — Sprint Group'), {
+        label: 'close Inspector before opening Sub-Agenda',
       });
       session.send('>');
       await session.waitForFrame(
@@ -552,7 +569,7 @@ async function run() {
         (f) => f.text.includes('Returned to Agenda.') && f.text.includes('Beta writeup'),
         { label: 'return to root Agenda' },
       );
-      return `Arrange banner+≡/· handles, locked-slot skip, "(30m · 1 link)", Sub-Agenda & Elevate verified`;
+      return `Arrange banner+≡/· handles, locked-slot skip, "(30m · 1 link)", Inspector Sub-Agenda preview, Sub-Agenda & Elevate verified`;
     });
 
     await check(5, 'Load File fuzzy + ^t folder tree (132) + Replace prompt (122) + timestamped snapshot (131)', async () => {

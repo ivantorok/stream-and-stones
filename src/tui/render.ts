@@ -622,6 +622,7 @@ function renderInspector(
   cols: number,
   keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
   timeOptions?: TimeFormatOptions,
+  hideDone = false,
 ): string[] {
   if (!slot) {
     return [horizontalRule(cols), `${ANSI.gray}${truncate('Inspector: no slot selected.', cols)}${ANSI.reset}`];
@@ -638,7 +639,7 @@ function renderInspector(
   }
 
   const lines = renderTaskInspector(taskMap, slot.task, slot.durationMinutes, cols);
-  const preview = renderSubAgendaPreview(taskMap, slot, cols, timeOptions);
+  const preview = renderSubAgendaPreview(taskMap, slot, cols, timeOptions, hideDone);
   if (preview) {
     lines.push(preview);
   }
@@ -654,13 +655,25 @@ function renderSubAgendaPreview(
   slot: Extract<TimelineSlot, { kind: 'task' }>,
   cols: number,
   timeOptions?: TimeFormatOptions,
+  hideDone = false,
 ): string | null {
-  if (slot.task.links.length === 0) {
+  if (slot.task.links.length === 0 && !slot.task.body) {
     return null;
   }
-  const children = projectUnfoldedAgenda([slot], taskMap, new Set([slot.task.id]), {
-    timeOptions,
-  }).filter((row) => row.depth === 1 && row.slot.kind === 'task');
+  let projected;
+  try {
+    projected = projectUnfoldedAgenda([slot], taskMap, new Set([slot.task.id]), {
+      timeOptions,
+    });
+  } catch {
+    return null;
+  }
+  const children = projected.filter(
+    (row) =>
+      row.depth === 1 &&
+      row.slot.kind === 'task' &&
+      (!hideDone || row.slot.task.status !== 'done'),
+  );
   if (children.length === 0) {
     return null;
   }
@@ -668,7 +681,8 @@ function renderSubAgendaPreview(
     .slice(0, 3)
     .map((row) => {
       const child = row.slot as Extract<TimelineSlot, { kind: 'task' }>;
-      return `${formatHHMM(child.start, timeOptions)} ${sanitizeTerminalText(child.task.title)} (${formatDuration(child.durationMinutes)})`;
+      const doneMark = child.task.status === 'done' ? '✓ ' : '';
+      return `${formatHHMM(child.start, timeOptions)} ${doneMark}${sanitizeTerminalText(child.task.title)} (${formatDuration(child.durationMinutes)})`;
     })
     .join(' · ');
   const more = children.length > 3 ? ` +${children.length - 3} more` : '';
@@ -923,7 +937,14 @@ function renderAgendaPhase(
 
   const taskMap = ui.showInspector ? toTaskMap(Object.values(state.tasks)) : null;
   const inspectorLines = ui.showInspector && taskMap
-    ? renderInspector(taskMap, slots[ui.selectedIndex], cols, keybindings, timeOptions)
+    ? renderInspector(
+        taskMap,
+        slots[ui.selectedIndex],
+        cols,
+        keybindings,
+        timeOptions,
+        ui.hideDone,
+      )
     : [];
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
   const maxTextWidth = Math.max(10, cols - 4);

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildChildRowKey,
+  buildRootRowKey,
   calculateTimeline,
+  DEFAULT_DURATION_MINUTES,
   projectUnfoldedAgenda,
   type TaskNode,
 } from '../../src/core/index.js';
@@ -18,6 +21,17 @@ function fixture(): TaskNode[] {
     task('c', { duration: 15, status: 'done', completedAt: '2026-12-12T08:00:00' }),
     task('d', { duration: 30 }),
   ];
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 describe('projectUnfoldedAgenda (I003 view projection)', () => {
@@ -73,5 +87,168 @@ describe('projectUnfoldedAgenda (I003 view projection)', () => {
     const roots = calculateTimeline([tasks[0]!], NOW, tasks);
     const rows = projectUnfoldedAgenda(roots, tasks, new Set(['x', 'y']));
     expect(rows.map((r) => r.rowKey)).toEqual(['task:x', 'sub:x>y']);
+  });
+
+  it('normalizes hostile parent durations and starts done-parent children at parent slot start', () => {
+    const child = task('child', { duration: 15 });
+    const nanParent = task('nan-parent', { duration: Number.NaN, links: ['child'] });
+    const negParent = task('neg-parent', { duration: -25, links: ['child'] });
+    const doneParent = task('done-parent', {
+      status: 'done',
+      duration: 45,
+      completedAt: '2026-12-12T08:30:00',
+      links: ['child'],
+    });
+    const all = [nanParent, negParent, doneParent, child];
+    const roots = calculateTimeline([nanParent, negParent, doneParent], NOW, all);
+    const rows = projectUnfoldedAgenda(
+      roots,
+      all,
+      new Set(['nan-parent', 'neg-parent', 'done-parent']),
+    );
+
+    const nanRoot = rows.find((r) => r.rowKey === buildRootRowKey('nan-parent'))!;
+    const nanChild = rows.find((r) => r.rowKey === buildChildRowKey('nan-parent', 'child'))!;
+    expect(nanChild.slot.start.getTime()).toBe(
+      nanRoot.slot.start.getTime() + DEFAULT_DURATION_MINUTES * 60_000,
+    );
+
+    const negRoot = rows.find((r) => r.rowKey === buildRootRowKey('neg-parent'))!;
+    const negChild = rows.find((r) => r.rowKey === buildChildRowKey('neg-parent', 'child'))!;
+    expect(negChild.slot.start.getTime()).toBe(
+      negRoot.slot.start.getTime() + DEFAULT_DURATION_MINUTES * 60_000,
+    );
+
+    const doneRoot = rows.find((r) => r.rowKey === buildRootRowKey('done-parent'))!;
+    const doneChild = rows.find((r) => r.rowKey === buildChildRowKey('done-parent', 'child'))!;
+    expect(doneChild.slot.start.getTime()).toBe(doneRoot.slot.start.getTime());
+  });
+
+  it('preserves root Ghost slots and inline child Stone + Ghost rows without shifting root envelope', () => {
+    const childLiquid = task('sub-liq', { duration: 30 });
+    const childStone = task('sub-stone', {
+      anchored: true,
+      due: '2026-12-12T09:20:00',
+      duration: 15,
+    });
+    const parent = task('parent', { duration: 10, links: ['sub-liq', 'sub-stone'] });
+    const rootStone = task('root-stone', {
+      anchored: true,
+      due: '2026-12-12T10:30:00',
+      duration: 20,
+    });
+    const trailing = task('trailing', { duration: 40 });
+    const all = [parent, childLiquid, childStone, rootStone, trailing];
+    const roots = calculateTimeline([parent, rootStone, trailing], NOW, all);
+    expect(roots.some((s) => s.kind === 'ghost')).toBe(true);
+
+    const rows = projectUnfoldedAgenda(roots, all, new Set(['parent']));
+    expect(rows.filter((r) => r.depth === 0).map((r) => r.slot)).toEqual(roots);
+    const rootGhost = rows.find((r) => r.depth === 0 && r.slot.kind === 'ghost')!;
+    expect(rootGhost.expandable).toBe(false);
+    expect(rootGhost.expanded).toBe(false);
+
+    const childRows = rows.filter((r) => r.containerParentId === 'parent');
+    expect(childRows.some((r) => r.slot.kind === 'ghost')).toBe(true);
+    expect(childRows.map((r) => r.rowKey)).toContain(buildChildRowKey('parent', 'sub-stone'));
+    expect(childRows.map((r) => r.rowKey)).toContain(buildChildRowKey('parent', 'sub-liq'));
+  });
+
+  it('preserves invariants across seeded random DAG/cyclic/stone/hostile-duration graphs (fuzz)', () => {
+    const rand = mulberry32(0x172f00d);
+    const protoIds = ['constructor', 'toString', '__proto__', 'valueOf'];
+    const durations = [0, 5, 10, 15, 30, 60, -5, Number.NaN, Number.POSITIVE_INFINITY];
+
+    for (let trial = 0; trial < 120; trial++) {
+      const count = 2 + Math.floor(rand() * 14);
+      const ids: string[] = [];
+      for (let i = 0; i < count; i++) {
+        ids.push(i < protoIds.length && rand() < 0.25 ? protoIds[i]! : `t${trial}-${i}`);
+      }
+      const uniqueIds = [...new Set(ids)];
+      const tasks: TaskNode[] = uniqueIds.map((id, idx) => {
+        const isDone = rand() < 0.25;
+        const isStone = rand() < 0.2;
+        const dueMin = 9 * 60 + Math.floor(rand() * 180);
+        const due = `2026-12-12T${String(Math.floor(dueMin / 60)).padStart(2, '0')}:${String(dueMin % 60).padStart(2, '0')}:00`;
+        const completedMin = 8 * 60 + Math.floor(rand() * 60);
+        const completedAt = `2026-12-12T${String(Math.floor(completedMin / 60)).padStart(2, '0')}:${String(completedMin % 60).padStart(2, '0')}:00`;
+
+        const links: string[] = [];
+        const bodyLines: string[] = [];
+        const edgeCount = Math.floor(rand() * 4);
+        for (let e = 0; e < edgeCount; e++) {
+          const target = uniqueIds[Math.floor(rand() * uniqueIds.length)]!;
+          if (rand() < 0.5) {
+            links.push(target);
+          } else {
+            bodyLines.push(`- [${rand() < 0.5 ? ' ' : 'x'}] [[${target}]]`);
+          }
+        }
+        return {
+          id,
+          title: `Task ${idx}`,
+          status: isDone ? 'done' : 'todo',
+          anchored: isStone,
+          ...(isStone ? { due } : {}),
+          ...(isDone && rand() < 0.6 ? { completedAt } : {}),
+          duration: durations[Math.floor(rand() * durations.length)]!,
+          links,
+          ...(bodyLines.length > 0 ? { body: bodyLines.join('\n') } : {}),
+        };
+      });
+
+      const rootTasks = tasks.filter(() => rand() < 0.55);
+      const rootSlots = calculateTimeline(rootTasks, NOW, tasks);
+      const unfolded = new Set(tasks.filter(() => rand() < 0.5).map((t) => t.id));
+      const beforeTasks = JSON.stringify(tasks);
+      const beforeRoots = rootSlots.map((s) => ({
+        kind: s.kind,
+        start: s.start.getTime(),
+        end: s.end.getTime(),
+        dur: s.durationMinutes,
+        id: s.kind === 'task' ? s.task.id : s.beforeStoneTaskId,
+      }));
+
+      const rows = projectUnfoldedAgenda(rootSlots, tasks, unfolded);
+      const rowsAgain = projectUnfoldedAgenda(rootSlots, tasks, unfolded);
+
+      // Zero input mutation & deterministic output
+      expect(JSON.stringify(tasks)).toBe(beforeTasks);
+      expect(rows.map((r) => r.rowKey)).toEqual(rowsAgain.map((r) => r.rowKey));
+
+      // Envelope invariance: depth-0 rows match rootSlots identically
+      const depth0 = rows.filter((r) => r.depth === 0);
+      expect(depth0.map((r) => r.slot)).toEqual(rootSlots);
+      expect(
+        depth0.map((r) => ({
+          kind: r.slot.kind,
+          start: r.slot.start.getTime(),
+          end: r.slot.end.getTime(),
+          dur: r.slot.durationMinutes,
+          id: r.slot.kind === 'task' ? r.slot.task.id : r.slot.beforeStoneTaskId,
+        })),
+      ).toEqual(beforeRoots);
+
+      // Unique instance-scoped keys, strict depth <= 1, parent ordering, no self-links
+      const seenKeys = new Set<string>();
+      let activeParentId: string | null = null;
+      for (const row of rows) {
+        expect(seenKeys.has(row.rowKey)).toBe(false);
+        seenKeys.add(row.rowKey);
+        if (row.depth === 0) {
+          expect(row.containerParentId).toBeNull();
+          activeParentId = row.slot.kind === 'task' && row.expanded ? row.slot.task.id : null;
+        } else {
+          expect(row.depth).toBe(1);
+          expect(row.expandable).toBe(false);
+          expect(row.expanded).toBe(false);
+          expect(row.containerParentId).toBe(activeParentId);
+          if (row.slot.kind === 'task') {
+            expect(row.slot.task.id).not.toBe(row.containerParentId);
+          }
+        }
+      }
+    }
   });
 });

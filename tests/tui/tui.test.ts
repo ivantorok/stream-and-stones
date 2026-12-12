@@ -5,13 +5,17 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
 import {
+  calculateTimeline,
   DEFAULT_CORE_SETTINGS,
   formatTimeline,
   parseWorkspaceMetaMarkdown,
   stringDisplayWidth,
   WORKSPACE_META_FILENAME,
+  type EngineState,
+  type TaskNode,
 } from '../../src/core/index.js';
 import {
+  createInitialUiState,
   parseDueInput,
   renderTui,
   runTuiApp,
@@ -1126,6 +1130,102 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(out).toContain('Inspector — Parent');
     expect(out).toMatch(/Sub-Agenda preview: \d{2}:\d{2} Subtask \(30m\)/);
     expect(JSON.stringify(engine.state.nowOrder)).toBe(before);
+  });
+
+  it('shows body-only linked subtasks, marks completed subtasks with ✓, respects Hide Done, and guards corrupt child Stones in Sub-Agenda preview (172)', async () => {
+    const subTodo: TaskNode = {
+      id: '2026-11-19-1723-p721-todo',
+      title: 'Draft notes',
+      status: 'todo',
+      anchored: false,
+      duration: 15,
+      links: [],
+    };
+    const subDone: TaskNode = {
+      id: '2026-11-19-1723-p722-done',
+      title: 'Done prep',
+      status: 'done',
+      completedAt: '2026-11-19T17:10:00',
+      anchored: false,
+      duration: 10,
+      links: [],
+    };
+    const parentBodyOnly: TaskNode = {
+      id: '2026-11-19-1723-p723-parent',
+      title: 'Body Linked Parent',
+      status: 'todo',
+      anchored: false,
+      duration: 20,
+      links: [], // Intentionally empty frontmatter links; subtasks only in Markdown body
+      body: `- [ ] [[${subTodo.id}]]\n- [x] [[${subDone.id}]]`,
+    };
+    const state: EngineState = {
+      phase: 'agenda',
+      tasks: {
+        [subTodo.id]: subTodo,
+        [subDone.id]: subDone,
+        [parentBodyOnly.id]: parentBodyOnly,
+      },
+      triageQueue: [],
+      nowOrder: [parentBodyOnly.id],
+      laterOrder: [],
+    };
+    const timeline = calculateTimeline([parentBodyOnly], at(17, 23), Object.values(state.tasks));
+    const uiBase = { ...createInitialUiState(), showInspector: true, selectedIndex: 0 };
+
+    const shownAll = stripAnsi(
+      renderTui(state, uiBase, timeline, at(17, 23), false, false, { cols: 100, rows: 24 }),
+    );
+    expect(shownAll).toContain('Inspector — Body Linked Parent');
+    expect(shownAll).toContain('Sub-Agenda preview:');
+    expect(shownAll).toContain('✓ Done prep (0m)');
+    expect(shownAll).toContain('Draft notes (15m)');
+
+    const hiddenDone = stripAnsi(
+      renderTui(
+        state,
+        { ...uiBase, hideDone: true },
+        timeline,
+        at(17, 23),
+        false,
+        false,
+        { cols: 100, rows: 24 },
+      ),
+    );
+    expect(hiddenDone).toContain('Sub-Agenda preview:');
+    expect(hiddenDone).toContain('Draft notes (15m)');
+    expect(hiddenDone).not.toContain('Done prep');
+
+    // Corrupt unscheduled Stone child (missing due) must never crash Inspector render
+    const badStoneChild: TaskNode = {
+      id: '2026-11-19-1723-p724-bad',
+      title: 'Corrupt Stone',
+      status: 'todo',
+      anchored: true,
+      duration: 10,
+      links: [],
+    };
+    const corruptState: EngineState = {
+      ...state,
+      tasks: {
+        ...state.tasks,
+        [badStoneChild.id]: badStoneChild,
+        [parentBodyOnly.id]: { ...parentBodyOnly, links: [badStoneChild.id], body: undefined },
+      },
+    };
+    const corruptTimeline = calculateTimeline(
+      [corruptState.tasks[parentBodyOnly.id]!],
+      at(17, 23),
+      Object.values(corruptState.tasks),
+    );
+    const safeOut = stripAnsi(
+      renderTui(corruptState, uiBase, corruptTimeline, at(17, 23), false, false, {
+        cols: 100,
+        rows: 24,
+      }),
+    );
+    expect(safeOut).toContain('Inspector — Body Linked Parent');
+    expect(safeOut).not.toContain('Sub-Agenda preview:');
   });
 
   it('supports Later rollup badges, ArrowRight promote, Later Inspector, closed-Ghost prompt label, and short-terminal height bounds', async () => {

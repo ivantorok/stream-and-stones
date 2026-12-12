@@ -3,6 +3,7 @@ import {
   CoreStateMachine,
   calculateTimeline,
   parseTaskMarkdown,
+  projectUnfoldedAgenda,
   serializeTaskMarkdown,
   type EngineState,
   type TaskNode,
@@ -89,5 +90,56 @@ describe('Performance budgets (coarse, local-only)', () => {
     }));
     calculateTimeline(linkedTasks, now); // warm-up
     expect(time(() => calculateTimeline(linkedTasks, now))).toBeLessThan(500);
+  });
+
+  it('projectUnfoldedAgenda over 2,400-task depth-3 tree with all 200 parents unfolded stays O(V+E) within budget (172)', () => {
+    const parents: TaskNode[] = [];
+    const all: TaskNode[] = [];
+    for (let p = 0; p < 200; p++) {
+      const childIds: string[] = [];
+      for (let c = 0; c < 3; c++) {
+        const grandChildIds: string[] = [];
+        for (let g = 0; g < 3; g++) {
+          const gId = `g-${p}-${c}-${g}`;
+          grandChildIds.push(gId);
+          all.push({
+            id: gId,
+            title: `Grandchild ${p}-${c}-${g}`,
+            status: 'todo',
+            anchored: false,
+            duration: 5,
+            links: [],
+          });
+        }
+        const cId = `c-${p}-${c}`;
+        childIds.push(cId);
+        all.push({
+          id: cId,
+          title: `Child ${p}-${c}`,
+          status: 'todo',
+          anchored: false,
+          duration: 10,
+          links: grandChildIds,
+        });
+      }
+      const pNode: TaskNode = {
+        id: `p-${p}`,
+        title: `Parent ${p}`,
+        status: 'todo',
+        anchored: false,
+        duration: 15,
+        links: childIds,
+      };
+      parents.push(pNode);
+      all.push(pNode);
+    }
+    const rootSlots = calculateTimeline(parents, now, all);
+    const unfolded = new Set(parents.map((p) => p.id));
+    projectUnfoldedAgenda(rootSlots, all, unfolded); // warm-up
+    const elapsed = time(() => {
+      const rows = projectUnfoldedAgenda(rootSlots, all, unfolded);
+      expect(rows.length).toBe(200 + 200 * 3);
+    });
+    expect(elapsed).toBeLessThan(500);
   });
 });

@@ -155,6 +155,7 @@ export function calculateTimeline(
   currentTime: Date,
   taskLookup?: TaskCollection,
   timeOptions?: TimeFormatOptions,
+  precomputedLinkIndex?: TaskLinkIndex,
 ): TimelineSlot[] {
   const nowMs = currentTime.getTime();
   if (Number.isNaN(nowMs)) {
@@ -172,7 +173,7 @@ export function calculateTimeline(
   const liquidTasks: LiquidEntry[] = [];
   const pinnedDoneTasks: PinnedDoneEntry[] = [];
   const taskIndexMap = new Map<string, number>();
-  let linkIndex: TaskLinkIndex | undefined;
+  let linkIndex: TaskLinkIndex | undefined = precomputedLinkIndex;
   const getLinkIndex = (): TaskLinkIndex => {
     if (!linkIndex) {
       linkIndex = buildTaskLinkIndex(lookupMap);
