@@ -1091,6 +1091,43 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(controller.ui.helpScrollOffset).toBe(0);
   });
 
+  it('shows a read-only timed Sub-Agenda preview in the Agenda inspector (I003 foundation)', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-11-19-1723-p37${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(17, 23));
+
+    await typeText(controller, 'Subtask');
+    await press(controller, { name: 'return' });
+    const subId = engine.state.triageQueue[0]!;
+    await typeText(controller, `Parent [[${subId}]]`);
+    await press(controller, { name: 'return' });
+    await press(controller, { name: 'tab' });
+    await press(controller, { sequence: 'h' }); // Subtask -> Later (not a root row)
+    await press(controller, { sequence: 'l' }); // Parent -> Now
+    await press(controller, { sequence: 'i' });
+
+    const frame = (): string =>
+      stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          controller.getNow(),
+          engine.canUndo,
+          engine.canRedo,
+          { cols: 90, rows: 24 },
+        ),
+      );
+    const before = JSON.stringify(engine.state.nowOrder);
+    const out = frame();
+    expect(out).toContain('Inspector — Parent');
+    expect(out).toMatch(/Sub-Agenda preview: \d{2}:\d{2} Subtask \(30m\)/);
+    expect(JSON.stringify(engine.state.nowOrder)).toBe(before);
+  });
+
   it('supports Later rollup badges, ArrowRight promote, Later Inspector, closed-Ghost prompt label, and short-terminal height bounds', async () => {
     let seq = 0;
     let currentTime = at(17, 23);

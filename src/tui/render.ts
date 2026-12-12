@@ -18,6 +18,7 @@ import {
   type TaskNode,
   type TimeFormatOptions,
   type TimelineSlot,
+  projectUnfoldedAgenda,
 } from '../core/index.js';
 import {
   clampUiSelection,
@@ -636,7 +637,42 @@ function renderInspector(
     ];
   }
 
-  return renderTaskInspector(taskMap, slot.task, slot.durationMinutes, cols);
+  const lines = renderTaskInspector(taskMap, slot.task, slot.durationMinutes, cols);
+  const preview = renderSubAgendaPreview(taskMap, slot, cols, timeOptions);
+  if (preview) {
+    lines.push(preview);
+  }
+  return lines;
+}
+
+/**
+ * Read-only, envelope-invariant preview of the selected task's unfolded Sub-Agenda (`I003`
+ * foundation): direct children timed from `parent.start + parent own duration`. One line, no state.
+ */
+function renderSubAgendaPreview(
+  taskMap: ReadonlyMap<string, TaskNode>,
+  slot: Extract<TimelineSlot, { kind: 'task' }>,
+  cols: number,
+  timeOptions?: TimeFormatOptions,
+): string | null {
+  if (slot.task.links.length === 0) {
+    return null;
+  }
+  const children = projectUnfoldedAgenda([slot], taskMap, new Set([slot.task.id]), {
+    timeOptions,
+  }).filter((row) => row.depth === 1 && row.slot.kind === 'task');
+  if (children.length === 0) {
+    return null;
+  }
+  const shown = children
+    .slice(0, 3)
+    .map((row) => {
+      const child = row.slot as Extract<TimelineSlot, { kind: 'task' }>;
+      return `${formatHHMM(child.start, timeOptions)} ${sanitizeTerminalText(child.task.title)} (${formatDuration(child.durationMinutes)})`;
+    })
+    .join(' · ');
+  const more = children.length > 3 ? ` +${children.length - 3} more` : '';
+  return `${ANSI.gray}${truncate(`Sub-Agenda preview: ${shown}${more}`, cols)}${ANSI.reset}`;
 }
 
 interface LocalizedTimelineTags {
