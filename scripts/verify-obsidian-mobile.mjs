@@ -1141,7 +1141,125 @@ try {
     `handle=${arrangeSetup.handle.w}x${arrangeSetup.handle.h}px inline, touch reorder+group OK, prompt maxRight=${Math.max(...afterTouchGroupAndPrompt.promptBtns.map((b) => b.right))}px <= 360px, hu/de 0 overflow`,
   );
 
-  // 9. Mobile Performance Stress Test under 4x CPU Throttling + Simulated 15ms Capacitor Flash Storage Latency
+  // 9. Mobile 360x800 & 390x440 IME Read-Only Task Inspector & Sub-Agenda Preview Geometry (173/174)
+  await setPhoneViewport(360, 800, 3, true);
+  const mobileInspector360 = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    await vm.setPhase('agenda');
+    await new Promise((r) => setTimeout(r, 80));
+    const liquidIds = vm.engine.state.nowOrder.filter((id) => {
+      const t = vm.engine.state.tasks[id];
+      return t && !t.anchored && t.status === 'todo';
+    });
+    const childIds = liquidIds.slice(0, 2);
+    const grouped = await vm.groupTasksIntoNewParent(childIds, 'Mobile Inspector Parent');
+    await new Promise((r) => setTimeout(r, 100));
+    const parentId = grouped?.parentTaskId;
+    const parentCard = document.querySelector('.sns-root .sns-slot-card[data-task-id="' + parentId + '"]');
+    parentCard?.click();
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Verify 5-button minimal mobile action bar stayed <= 5 buttons (zero extra Inspector button added)
+    const selectedActionCount = document.querySelectorAll(
+      '.sns-root .sns-slot-card.is-selected .sns-slot-actions button',
+    ).length;
+
+    // Open Inspector via task.inspect (i)
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'i', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+
+    const inspector = document.querySelector('.sns-root [data-role="task-inspector"]');
+    const body = document.querySelector('.sns-root .sns-body');
+    const footer = document.querySelector('.sns-root .sns-footer');
+    const navbar = document.querySelector('.mobile-navbar');
+    const iRect = inspector?.getBoundingClientRect();
+    const bRect = body?.getBoundingClientRect();
+    const fRect = footer?.getBoundingClientRect();
+    const nRect = navbar?.getBoundingClientRect();
+    const previewText = inspector?.querySelector('[data-role="sub-agenda-preview"]')?.textContent ?? '';
+    const footerClearsNavbar =
+      fRect && nRect && nRect.height > 0 ? fRect.bottom <= nRect.top + 1.5 : Boolean(fRect && fRect.bottom <= 801);
+
+    // Switch card in-place without tearing down .sns-body
+    const cards = [...document.querySelectorAll('.sns-root .sns-slot-card')];
+    const otherCard = cards.find((c) => c.getAttribute('data-task-id') !== parentId);
+    otherCard?.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const sameBodyOnSwitch = document.querySelector('.sns-root .sns-body') === body;
+    const switchedTitle =
+      document.querySelector('.sns-root [data-role="inspector-title"]')?.textContent ?? '';
+
+    // Select parent back for IME viewport check
+    document.querySelector('.sns-root .sns-slot-card[data-task-id="' + parentId + '"]')?.click();
+    await new Promise((r) => setTimeout(r, 60));
+
+    return JSON.stringify({
+      parentId,
+      selectedActionCount,
+      hasInspector: Boolean(inspector),
+      inspectorHeight: Math.round(iRect?.height ?? 0),
+      inspectorRight: Math.round(iRect?.right ?? 0),
+      inspectorOverflowX: Boolean(inspector && inspector.scrollWidth > inspector.clientWidth + 1),
+      aboveFooter: Boolean(iRect && fRect && iRect.bottom <= fRect.top + 2),
+      footerClearsNavbar,
+      bodyHeight: Math.round(bRect?.height ?? 0),
+      previewText,
+      sameBodyOnSwitch,
+      switchedTitle,
+    });
+  `);
+
+  // Check compact 390x440 IME height breakpoint (`@media (max-height: 480px)`)
+  await setPhoneViewport(390, 440, 3, true);
+  const mobileInspectorIme = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    const inspector = document.querySelector('.sns-root [data-role="task-inspector"]');
+    const footer = document.querySelector('.sns-root .sns-footer');
+    const iRect = inspector?.getBoundingClientRect();
+    const fRect = footer?.getBoundingClientRect();
+    const closeBtn = inspector?.querySelector('[data-action="close-inspector"]');
+    closeBtn?.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const closedCount = document.querySelectorAll('.sns-root [data-role="task-inspector"]').length;
+    await vm.undo();
+    await new Promise((r) => setTimeout(r, 140));
+    return JSON.stringify({
+      imeHeight: Math.round(iRect?.height ?? 0),
+      imeOverflowX: Boolean(inspector && inspector.scrollWidth > inspector.clientWidth + 1),
+      imeFooterBottom: Math.round(fRect?.bottom ?? 0),
+      closedCount,
+    });
+  `);
+  await setPhoneViewport(390, 844, 3, true);
+
+  assert(
+    mobileInspector360.selectedActionCount <= 5 &&
+      mobileInspector360.hasInspector &&
+      mobileInspector360.inspectorHeight > 40 &&
+      mobileInspector360.inspectorRight <= 360 &&
+      !mobileInspector360.inspectorOverflowX &&
+      mobileInspector360.aboveFooter &&
+      mobileInspector360.footerClearsNavbar &&
+      mobileInspector360.bodyHeight >= 120 &&
+      mobileInspector360.previewText.includes('Sub-Agenda preview:') &&
+      mobileInspector360.sameBodyOnSwitch &&
+      mobileInspector360.switchedTitle.startsWith('Inspector — ') &&
+      !mobileInspector360.switchedTitle.includes('Mobile Inspector Parent') &&
+      mobileInspectorIme.imeHeight > 30 &&
+      mobileInspectorIme.imeHeight <= 165 &&
+      !mobileInspectorIme.imeOverflowX &&
+      mobileInspectorIme.imeFooterBottom <= 441 &&
+      mobileInspectorIme.closedCount === 0,
+    `Mobile Task Inspector geometry check failed: 360=${JSON.stringify(mobileInspector360)}, ime=${JSON.stringify(mobileInspectorIme)}`,
+  );
+  pass(
+    '9. Mobile 360x800 & 390x440 IME Task Inspector & Sub-Agenda Preview',
+    `360px h=${mobileInspector360.inspectorHeight}px clears .mobile-navbar (bar=${mobileInspector360.selectedActionCount}<=5, in-place switch OK), IME h=${mobileInspectorIme.imeHeight}px <= 165px`,
+  );
+
+  // 10. Mobile Performance Stress Test under 4x CPU Throttling + Simulated 15ms Capacitor Flash Storage Latency
   cdp('Emulation.setCPUThrottlingRate', { rate: 4 });
   cdp('Performance.enable');
 
@@ -1170,14 +1288,14 @@ try {
 
       const taskId = vm.engine.state.nowOrder[0];
 
-      // 8a. Optimistic UI update on duration step under 4x CPU + 15ms flash write
+      // 10a. Optimistic UI update on duration step under 4x CPU + 15ms flash write
       const tDur0 = performance.now();
       const durPromise = vm.stepDuration(taskId, 'up');
       const durOptimisticUiMs = Math.round((uiUpdatedAt - tDur0) * 100) / 100;
       await durPromise;
       const durSettleMs = Math.round((performance.now() - tDur0) * 100) / 100;
 
-      // 8b. Parallel task + workspace meta write on quick-add under 4x CPU + 15ms flash write
+      // 10b. Parallel task + workspace meta write on quick-add under 4x CPU + 15ms flash write
       const writesBeforeAdd = bridgeWriteCalls;
       const tAdd0 = performance.now();
       const addPromise = vm.appendThought('Throttled mobile thought', { target: 'now-after', afterTaskId: taskId });
@@ -1186,7 +1304,7 @@ try {
       const addSettleMs = Math.round((performance.now() - tAdd0) * 100) / 100;
       const writesForAdd = bridgeWriteCalls - writesBeforeAdd;
 
-      // 8c. Echo guard hit on newly created task (0 redundant reads)
+      // 10c. Echo guard hit on newly created task (0 redundant reads)
       const echoHit = await plugin.controller.repository.hasUnchangedCachedFiles([
         plugin.controller.getTaskFilePath(created.id),
       ]);
@@ -1194,7 +1312,7 @@ try {
       // Allow Obsidian's background MetadataCache indexer to finish indexing the newly created file before Undo deletes it
       await new Promise((r) => setTimeout(r, 150));
 
-      // 8d. Undo the added task
+      // 10d. Undo the added task
       await vm.undo();
       unsub();
 
@@ -1221,7 +1339,7 @@ try {
     `Mobile 4x CPU + 15ms Flash I/O performance stress check failed: ${JSON.stringify(perfStress)}`,
   );
   pass(
-    '9. 4x CPU Throttling + 15ms Flash Storage Stress Test',
+    '10. 4x CPU Throttling + 15ms Flash Storage Stress Test',
     `optimistic UI update=${perfStress.addOptimisticUiMs}ms while 2 parallel flash writes settled in ${perfStress.addSettleMs}ms; echoHit=true`,
   );
 
@@ -1229,7 +1347,7 @@ try {
     obs(['dev:screenshot', `path=${resolve(opts.screenshotsDir, 'mobile-03-agenda.png')}`]);
   }
 
-  // 10. Run built-in On-Device Mobile Benchmark & Diagnostics command (runMobileBenchmarkAndExport)
+  // 11. Run built-in On-Device Mobile Benchmark & Diagnostics command (runMobileBenchmarkAndExport)
   const benchOut = evalObs(`
     const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
     const { path, report } = await plugin.controller.runMobileBenchmarkAndExport();
@@ -1252,11 +1370,11 @@ try {
     `In-app mobile benchmark command failed: ${JSON.stringify(benchOut)}`,
   );
   pass(
-    '10. In-App Mobile Benchmark Report exported to Vault',
+    '11. In-App Mobile Benchmark Report exported to Vault',
     `${benchOut.path} (PASS, dumpUI=${benchOut.optimisticDumpMs}ms, warmLoad=${benchOut.warmLoadMs}ms, echoCached=true)`,
   );
 
-  // 11. Zero runtime errors in Obsidian console
+  // 12. Zero runtime errors in Obsidian console
   const errorsOut = obs(['dev:errors']);
   const unexpectedErrors = errorsOut
     .split(/\r?\n/)
@@ -1275,9 +1393,9 @@ try {
     unexpectedErrors.length === 0,
     `Obsidian Mobile runtime errors captured:\n${unexpectedErrors.join('\n')}`,
   );
-  pass('11. Zero Obsidian Mobile runtime errors', 'dev:errors clean');
+  pass('12. Zero Obsidian Mobile runtime errors', 'dev:errors clean');
 
-  process.stdout.write('\nALL 11/11 LIVE OBSIDIAN MOBILE + CDP VERIFICATION CHECKS PASSED!\n');
+  process.stdout.write('\nALL 12/12 LIVE OBSIDIAN MOBILE + CDP VERIFICATION CHECKS PASSED!\n');
 } finally {
   try {
     cdp('Emulation.setCPUThrottlingRate', { rate: 1 });

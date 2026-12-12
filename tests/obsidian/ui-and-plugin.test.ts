@@ -4580,6 +4580,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     const vault = new InMemoryVault();
     const doc = new FakeDocument();
     const container = doc.createElement('div');
+    container.isRootContainer = true;
     let simClock = at(10, 0);
 
     let lastMenuActions: ReadonlyArray<{ id: string; label: string; action: () => void }> = [];
@@ -4727,6 +4728,107 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     const css = await readFile(resolve(process.cwd(), 'obsidian/styles.css'), 'utf8');
     expect(css).toMatch(/\.sns-inspector\s*\{[\s\S]*?flex-shrink:\s*0;/);
     expect(css).toMatch(/\.sns-inspector-preview\s*\{/);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
+
+  it('hardens Task Inspector: in-place Local Menu switch, missing-card guard, and Fast Path 0 updates in Later & closing Ghost (174)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = doc.createElement('div');
+    container.isRootContainer = true;
+    let simClock = at(10, 0);
+
+    let lastMenuActions: ReadonlyArray<{ id: string; label: string; action: () => void }> = [];
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => sanitizeObsidianSettings(undefined),
+      saveSettings: async () => {},
+      nowFn: () => simClock,
+      onShowTaskMenu: (_task, _pos, actions) => {
+        lastMenuActions = actions ?? [];
+      },
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const t1 = (await controller.viewModel.submitDumpLine('Alpha Task'))!;
+    const t2 = (await controller.viewModel.submitDumpLine('Beta Task'))!;
+    const stone = (await controller.viewModel.submitDumpLine('Fixed Stone'))!;
+    const deferred = (await controller.viewModel.submitDumpLine('Deferred Spec'))!;
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await controller.viewModel.anchorStone(stone.id, '11:15');
+    await controller.viewModel.deferToLater(deferred.id);
+    await controller.viewModel.flush();
+    await flushMicrotasks();
+
+    const press = async (key: string): Promise<void> => {
+      container.dispatch('keydown', { key, target: container });
+      await flushMicrotasks();
+    };
+
+    // 1. Open Inspector on Card 0, then switch to Card 1 via Local Menu WITHOUT tearing down `.sns-body`
+    await press('i');
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Alpha Task');
+    const bodyBeforeSwitch = container.queryOne((el) => el.classList.contains('sns-body'));
+    const menuBtns = container.queryAll((el) => el.getAttribute('data-action') === 'task-menu');
+    menuBtns[1]!.dispatch('click', { clientX: 40, clientY: 80 });
+    const switchAction = lastMenuActions.find((a) => a.id === 'toggle-inspector')!;
+    expect(switchAction.label).toBe('Inspect task');
+    switchAction.action();
+    await flushMicrotasks();
+    expect(container.queryOne((el) => el.classList.contains('sns-body'))).toBe(bodyBeforeSwitch);
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Beta Task');
+
+    // 2. Stale Local Menu `Inspect task` after target card was removed from Agenda must be a safe no-op
+    await press('Escape');
+    const staleMenuBtns = container.queryAll((el) => el.getAttribute('data-action') === 'task-menu');
+    staleMenuBtns[1]!.dispatch('click', { clientX: 40, clientY: 80 });
+    const staleInspect = lastMenuActions.find((a) => a.id === 'toggle-inspector')!;
+    await controller.viewModel.removeFromAgenda(t2.id);
+    await flushMicrotasks();
+    staleInspect.action();
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'task-inspector')).toHaveLength(0);
+
+    // 3. Fast Path 0 (inline Ghost fill open): when advancing time closes the Ghost gap,
+    //    Inspector updates in-place to `(closed)` without unmounting the active Ghost input
+    await press('i');
+    await press('g'); // Alpha Task (index 0)
+    await press('j'); // select Ghost slot (10:30 - 11:15)
+    expect(container.byRole('inspector-title').textContent).toContain('Ephemeral Ghost Slot (45m)');
+    await press('Enter'); // open inline Ghost input
+    const ghostInput = container.byRole('ghost-input');
+    expect(ghostInput.isConnected).toBe(true);
+    simClock = at(11, 0); // 11:00 + 30m Alpha = 11:30 > 11:15 Stone -> Ghost disappears!
+    controller.viewModel.tick();
+    await flushMicrotasks();
+    expect(ghostInput.isConnected).toBe(true);
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Ephemeral Ghost Slot (closed)');
+    expect(container.byRole('inspector-ghost-window').textContent).toContain('closed');
+    ghostInput.dispatch('keydown', { key: 'Escape', target: ghostInput });
+    await flushMicrotasks();
+
+    // 4. Fast Path 0 in Later drawer (opened from Triage, so phase !== 'agenda'):
+    //    external duration edit refreshes visible Inspector in-place without tearing down inline Rename input
+    await controller.viewModel.appendThought('Pending Triage Item', { target: 'triage-next' });
+    await press('2'); // Triage (non-empty triageQueue so reload preserves phase === 'triage')
+    await controller.viewModel.flush();
+    await press('L'); // Later drawer
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Deferred Spec');
+    expect(container.byRole('inspector-duration').textContent).toContain('own 30m');
+    await press('r'); // open inline Rename on Deferred Spec
+    const renameInput = container.byRole('rename-input');
+    expect(renameInput.isConnected).toBe(true);
+    const deferredPath = controller.repository.getTaskPath(deferred.id);
+    const rawDeferred = vault.files.get(deferredPath)!;
+    vault.files.set(deferredPath, rawDeferred.replace('duration: 30', 'duration: 45'));
+    await controller.viewModel.reloadFromVault();
+    await flushMicrotasks();
+    expect(renameInput.isConnected).toBe(true);
+    expect(container.byRole('inspector-duration').textContent).toContain('own 45m');
 
     controller.unmountView(mounted);
     controller.unload();

@@ -11,6 +11,7 @@ import {
   type MouseControlSettings,
   type NormalizedKeyInput,
   type QuickAddPlacement,
+  type TaskLinkIndex,
   type TaskNode,
   type VaultPathIndexEntry,
   type WorkflowPhase,
@@ -231,6 +232,10 @@ export interface RendererHost {
   toggleLaterDrawer(snapshot?: ObsidianViewSnapshot): void;
   toggleInspector(snapshot?: ObsidianViewSnapshot): void;
   toggleHelpOverlay(snapshot?: ObsidianViewSnapshot): void;
+  getInspectorLookup(): {
+    readonly taskMap: ReadonlyMap<string, TaskNode>;
+    readonly linkIndex: TaskLinkIndex;
+  };
   clearInlineEditors(): void;
   hasOpenInlineEditor(): boolean;
 }

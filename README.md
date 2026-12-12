@@ -98,7 +98,7 @@ node dist/tui/cli.js ./tasks --show-settings
 npm run obsidian:deploy -- --open
 ```
 
-Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obsidian` to execute a full 10-check live end-to-end verification (DOM, flat `.md` creation, pointer swipe triage, Ghost/Stone/Rollup, `obsidian property:set` external Vault sync, Ghost materialization + Undo, Arrange/Grouping/Elevation, Hide Done + `agenda-history.md`, Replace snapshot, Vault-scoped external Quick-Add, `hu`/`de` locales, CSS/layout checks, and zero `dev:errors`) inside your running Obsidian instance using an isolated temporary folder that is cleaned up automatically.
+Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obsidian` to execute a full 11-check live end-to-end verification (DOM, flat `.md` creation, pointer swipe triage, Ghost/Stone/Rollup, `obsidian property:set` external Vault sync, Ghost materialization + Undo, Arrange/Grouping/Elevation, Hide Done + `agenda-history.md`, Replace snapshot, Vault-scoped external Quick-Add, `hu`/`de` locales, read-only Task Inspector & timed `Sub-Agenda preview:`, CSS/layout checks, and zero `dev:errors`) inside your running Obsidian instance using an isolated temporary folder that is cleaned up automatically.
 
 **Manual installation:** Run `npm run build:obsidian` and copy `dist/obsidian-plugin/` into `<your-vault>/.obsidian/plugins/stream-and-stones/`. Enable **Stream & Stones** in Obsidian Settings → Community Plugins.
 

@@ -3814,7 +3814,7 @@ ${block}`;
   }
   function projectUnfoldedAgenda(rootSlots, tasks, unfoldedTaskIds, options = {}) {
     const taskMap = toTaskMap(tasks);
-    let sharedLinkIndex;
+    let sharedLinkIndex = options.linkIndex;
     const getLinkIndex = () => {
       if (!sharedLinkIndex) {
         sharedLinkIndex = buildTaskLinkIndex(taskMap);
@@ -3885,7 +3885,8 @@ ${block}`;
     let projected;
     try {
       projected = projectUnfoldedAgenda([slot], tasks, /* @__PURE__ */ new Set([slot.task.id]), {
-        timeOptions: options.timeOptions
+        timeOptions: options.timeOptions,
+        linkIndex: options.linkIndex
       });
     } catch {
       return null;
@@ -13843,9 +13844,11 @@ ${block}`;
     const metaLines = [];
     const appendTaskDetails = (task, agendaSlot) => {
       titleText = `Inspector \u2014 ${task.title}`;
-      const needsTaskMap = task.links.length > 0 || agendaSlot !== void 0 && Boolean(task.body && task.body.length > 0);
-      const taskMap = needsTaskMap ? toTaskMap(Object.values(host.viewModel.engine.state.tasks)) : null;
-      const summary = taskMap && task.links.length > 0 ? calculateRollupSummary(task.id, taskMap) : null;
+      const needsLookup = task.links.length > 0 || agendaSlot !== void 0 && Boolean(task.body && task.body.length > 0);
+      const lookup = needsLookup ? host.getInspectorLookup() : null;
+      const taskMap = lookup?.taskMap ?? null;
+      const linkIndex = lookup?.linkIndex;
+      const summary = taskMap && task.links.length > 0 ? calculateRollupSummary(task.id, taskMap, linkIndex) : null;
       const ownMinutes = normalizeDuration(task.duration);
       const savedRollup = summary ? summary.rollupMinutes : ownMinutes;
       const childSum = Math.max(0, savedRollup - ownMinutes);
@@ -13874,7 +13877,8 @@ ${block}`;
       if (agendaSlot && taskMap) {
         const preview = buildSubAgendaPreview(toCoreTaskSlot(agendaSlot), taskMap, {
           timeOptions: host.viewModel.timeOptions,
-          hideDone: snapshot.hideDone
+          hideDone: snapshot.hideDone,
+          linkIndex
         });
         if (preview) {
           const shown = preview.items.map((item) => {
@@ -13890,7 +13894,9 @@ ${block}`;
       }
     };
     if (host.laterDrawerOpen) {
-      const task = snapshot.laterTasks[host.laterSelectedIndex];
+      const rawLaterIdx = Number.isFinite(host.laterSelectedIndex) ? Math.trunc(host.laterSelectedIndex) : 0;
+      const clampedLaterIdx = snapshot.laterTasks.length > 0 ? Math.max(0, Math.min(snapshot.laterTasks.length - 1, rawLaterIdx)) : -1;
+      const task = clampedLaterIdx >= 0 ? snapshot.laterTasks[clampedLaterIdx] : void 0;
       if (task) {
         appendTaskDetails(task);
       } else {
@@ -13903,20 +13909,38 @@ ${block}`;
         metaLines.push({ text: "Triage queue is clear." });
       }
     } else if (snapshot.phase === "agenda") {
-      const slot = snapshot.timeline[host.selectedIndex];
-      if (!slot) {
-        metaLines.push({ text: "No Agenda slot selected." });
-      } else if (slot.kind === "ghost") {
-        titleText = `Inspector \u2014 Ephemeral Ghost Slot (${formatDuration(slot.durationMinutes)})`;
+      let slot = host.materializingGhostKey !== null ? snapshot.timeline.find(
+        (s) => s.kind === "ghost" && ghostKey(s.ghost) === host.materializingGhostKey
+      ) : host.selectedSlotKey ? snapshot.timeline.find((s) => slotKey(s) === host.selectedSlotKey) : void 0;
+      if (!slot && host.materializingGhostKey !== null) {
+        titleText = "Inspector \u2014 Ephemeral Ghost Slot (closed)";
         metaLines.push({
-          text: `Window: ${slot.startFormatted} \u2013 ${slot.endFormatted} \xB7 Precedes stone: ${slot.ghost.beforeStoneTaskId}`,
+          text: "Window: closed \xB7 Gap absorbed by advancing time.",
           role: "inspector-ghost-window"
         });
         metaLines.push({
-          text: `Press ${k("ghost.materialize", 2)} to materialize into a flat .md task file.`
+          text: "Press Enter to add task or Escape to cancel."
         });
       } else {
-        appendTaskDetails(slot.task, slot);
+        if (!slot && snapshot.timeline.length > 0) {
+          const rawIdx = Number.isFinite(host.selectedIndex) ? Math.trunc(host.selectedIndex) : 0;
+          const clampedIdx = Math.max(0, Math.min(snapshot.timeline.length - 1, rawIdx));
+          slot = snapshot.timeline[clampedIdx];
+        }
+        if (!slot) {
+          metaLines.push({ text: "No Agenda slot selected." });
+        } else if (slot.kind === "ghost") {
+          titleText = `Inspector \u2014 Ephemeral Ghost Slot (${formatDuration(slot.durationMinutes)})`;
+          metaLines.push({
+            text: `Window: ${slot.startFormatted} \u2013 ${slot.endFormatted} \xB7 Precedes stone: ${slot.ghost.beforeStoneTaskId}`,
+            role: "inspector-ghost-window"
+          });
+          metaLines.push({
+            text: `Press ${k("ghost.materialize", 2)} to materialize into a flat .md task file.`
+          });
+        } else {
+          appendTaskDetails(slot.task, slot);
+        }
       }
     }
     head.appendChild(
@@ -14943,6 +14967,7 @@ ${block}`;
     isDraggingCard = false;
     swipeRafId = null;
     deferredSnapshot = null;
+    inspectorLookupCache = null;
     host;
     boundKeyDown = (ev) => {
       handleRendererKeyDown(this.host, ev);
@@ -15188,6 +15213,7 @@ ${block}`;
         toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
         toggleInspector: (snap) => self.toggleInspector(snap),
         toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
+        getInspectorLookup: () => self.getInspectorLookup(),
         clearInlineEditors: () => self.clearInlineEditors(),
         hasOpenInlineEditor: () => self.hasOpenInlineEditor()
       };
@@ -15341,6 +15367,16 @@ ${block}`;
     isInspectorVisible(snapshot) {
       return this.inspectorOpen && (this.laterDrawerOpen || snapshot.phase !== "dump");
     }
+    getInspectorLookup() {
+      const state = this.viewModel.engine.state;
+      if (this.inspectorLookupCache && this.inspectorLookupCache.state === state) {
+        return this.inspectorLookupCache;
+      }
+      const taskMap = toTaskMap(Object.values(state.tasks));
+      const linkIndex = buildTaskLinkIndex(taskMap);
+      this.inspectorLookupCache = { state, taskMap, linkIndex };
+      return this.inspectorLookupCache;
+    }
     toggleInspector(snapshot = this.viewModel.getSnapshot()) {
       this.runDomCleanups();
       this.clearInlineEditors();
@@ -15402,6 +15438,7 @@ ${block}`;
       this.laterSelectedIndex = 0;
       this.isDraggingCard = false;
       this.deferredSnapshot = null;
+      this.inspectorLookupCache = null;
       this.viewModel = nextViewModel;
       this.unsubscribe = this.viewModel.subscribe((snapshot) => {
         this.render(snapshot);
@@ -15418,6 +15455,7 @@ ${block}`;
         this.swipeRafId = null;
       }
       this.deferredSnapshot = null;
+      this.inspectorLookupCache = null;
       this.resetDomRefs();
       this.container.removeEventListener("keydown", this.boundKeyDown);
       if (this.unsubscribe) {
@@ -15826,19 +15864,24 @@ ${block}`;
               (s) => s.kind === "task" && s.task.id === liveSlot.task.id
             );
             const sameSelected = this.inspectorOpen && this.getSelectedTaskId() === liveSlot.task.id;
-            if (idx !== -1) {
-              this.selectedIndex = idx;
-              this.selectedSlotKey = `task:${liveSlot.task.id}`;
-            }
             if (sameSelected) {
               this.toggleInspector(fresh);
-            } else {
-              this.runDomCleanups();
-              this.clearInlineEditors();
-              this.inspectorOpen = true;
-              this.pendingFocusTarget = "root";
-              this.render(fresh);
+              return;
             }
+            if (idx === -1) {
+              return;
+            }
+            if (this.inspectorOpen && !this.laterDrawerOpen && !this.hasOpenInlineEditor()) {
+              this.selectSlotAt(idx, fresh);
+              return;
+            }
+            this.selectedIndex = idx;
+            this.selectedSlotKey = `task:${liveSlot.task.id}`;
+            this.runDomCleanups();
+            this.clearInlineEditors();
+            this.inspectorOpen = true;
+            this.pendingFocusTarget = "root";
+            this.render(fresh);
           }
         },
         ...inRootNowOrder && !isDone ? [
@@ -16022,6 +16065,8 @@ ${block}`;
       if (sameChrome && this.hasOpenInlineEditor() && !inlineEditorTargetMissing && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && this.pendingFocusTarget === null) {
         if (snapshot.phase === "agenda") {
           updateAgendaClockInPlace(this.dom, snapshot);
+        }
+        if (inspectorVisible) {
           updateTaskInspectorInPlace(this.host, snapshot);
         }
         updateHeaderChromeInPlace(this.host, snapshot);

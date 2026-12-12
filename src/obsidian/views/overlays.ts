@@ -25,8 +25,10 @@ import type { ObsidianTaskSlotView, ObsidianViewSnapshot } from '../view-model.j
 import {
   clearElement,
   getAltPhaseShortcut,
+  ghostKey,
   handleInlineInputEditShortcuts,
   isCoarseTouchDevice,
+  slotKey,
   type RendererHost,
   type ShortcutHint,
 } from './dom-utils.js';
@@ -1125,13 +1127,13 @@ function populateTaskInspectorPanel(
 
   const appendTaskDetails = (task: TaskNode, agendaSlot?: ObsidianTaskSlotView): void => {
     titleText = `Inspector — ${task.title}`;
-    const needsTaskMap =
+    const needsLookup =
       task.links.length > 0 || (agendaSlot !== undefined && Boolean(task.body && task.body.length > 0));
-    const taskMap = needsTaskMap
-      ? toTaskMap(Object.values(host.viewModel.engine.state.tasks))
-      : null;
+    const lookup = needsLookup ? host.getInspectorLookup() : null;
+    const taskMap = lookup?.taskMap ?? null;
+    const linkIndex = lookup?.linkIndex;
     const summary =
-      taskMap && task.links.length > 0 ? calculateRollupSummary(task.id, taskMap) : null;
+      taskMap && task.links.length > 0 ? calculateRollupSummary(task.id, taskMap, linkIndex) : null;
     const ownMinutes = normalizeDuration(task.duration);
     const savedRollup = summary ? summary.rollupMinutes : ownMinutes;
     const childSum = Math.max(0, savedRollup - ownMinutes);
@@ -1172,6 +1174,7 @@ function populateTaskInspectorPanel(
       const preview = buildSubAgendaPreview(toCoreTaskSlot(agendaSlot), taskMap, {
         timeOptions: host.viewModel.timeOptions,
         hideDone: snapshot.hideDone,
+        linkIndex,
       });
       if (preview) {
         const shown = preview.items
@@ -1190,7 +1193,14 @@ function populateTaskInspectorPanel(
   };
 
   if (host.laterDrawerOpen) {
-    const task = snapshot.laterTasks[host.laterSelectedIndex];
+    const rawLaterIdx = Number.isFinite(host.laterSelectedIndex)
+      ? Math.trunc(host.laterSelectedIndex)
+      : 0;
+    const clampedLaterIdx =
+      snapshot.laterTasks.length > 0
+        ? Math.max(0, Math.min(snapshot.laterTasks.length - 1, rawLaterIdx))
+        : -1;
+    const task = clampedLaterIdx >= 0 ? snapshot.laterTasks[clampedLaterIdx] : undefined;
     if (task) {
       appendTaskDetails(task);
     } else {
@@ -1203,20 +1213,43 @@ function populateTaskInspectorPanel(
       metaLines.push({ text: 'Triage queue is clear.' });
     }
   } else if (snapshot.phase === 'agenda') {
-    const slot = snapshot.timeline[host.selectedIndex];
-    if (!slot) {
-      metaLines.push({ text: 'No Agenda slot selected.' });
-    } else if (slot.kind === 'ghost') {
-      titleText = `Inspector — Ephemeral Ghost Slot (${formatDuration(slot.durationMinutes)})`;
+    let slot =
+      host.materializingGhostKey !== null
+        ? snapshot.timeline.find(
+            (s) => s.kind === 'ghost' && ghostKey(s.ghost) === host.materializingGhostKey,
+          )
+        : host.selectedSlotKey
+          ? snapshot.timeline.find((s) => slotKey(s) === host.selectedSlotKey)
+          : undefined;
+    if (!slot && host.materializingGhostKey !== null) {
+      titleText = 'Inspector — Ephemeral Ghost Slot (closed)';
       metaLines.push({
-        text: `Window: ${slot.startFormatted} – ${slot.endFormatted} · Precedes stone: ${slot.ghost.beforeStoneTaskId}`,
+        text: 'Window: closed · Gap absorbed by advancing time.',
         role: 'inspector-ghost-window',
       });
       metaLines.push({
-        text: `Press ${k('ghost.materialize', 2)} to materialize into a flat .md task file.`,
+        text: 'Press Enter to add task or Escape to cancel.',
       });
     } else {
-      appendTaskDetails(slot.task, slot);
+      if (!slot && snapshot.timeline.length > 0) {
+        const rawIdx = Number.isFinite(host.selectedIndex) ? Math.trunc(host.selectedIndex) : 0;
+        const clampedIdx = Math.max(0, Math.min(snapshot.timeline.length - 1, rawIdx));
+        slot = snapshot.timeline[clampedIdx];
+      }
+      if (!slot) {
+        metaLines.push({ text: 'No Agenda slot selected.' });
+      } else if (slot.kind === 'ghost') {
+        titleText = `Inspector — Ephemeral Ghost Slot (${formatDuration(slot.durationMinutes)})`;
+        metaLines.push({
+          text: `Window: ${slot.startFormatted} – ${slot.endFormatted} · Precedes stone: ${slot.ghost.beforeStoneTaskId}`,
+          role: 'inspector-ghost-window',
+        });
+        metaLines.push({
+          text: `Press ${k('ghost.materialize', 2)} to materialize into a flat .md task file.`,
+        });
+      } else {
+        appendTaskDetails(slot.task, slot);
+      }
     }
   }
 

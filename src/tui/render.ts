@@ -1,4 +1,6 @@
 import {
+  buildSubAgendaPreview,
+  buildTaskLinkIndex,
   calculateRollupSummary,
   codePointDisplayWidth,
   createTranslator,
@@ -9,16 +11,17 @@ import {
   formatKeySpecCompact,
   getDirectLinkedTaskIds,
   isPinnedDoneTask,
+  normalizeDuration,
   sliceVisibleInputWindow,
   stringDisplayWidth,
   toTaskMap,
   type ControlActionId,
   type EngineState,
   type KeybindingMap,
+  type TaskLinkIndex,
   type TaskNode,
   type TimeFormatOptions,
   type TimelineSlot,
-  buildSubAgendaPreview,
 } from '../core/index.js';
 import {
   clampUiSelection,
@@ -578,13 +581,15 @@ function renderTaskInspector(
   rollupDuration: number,
   cols: number,
   precomputedDescendants?: readonly string[],
+  linkIndex?: TaskLinkIndex,
 ): string[] {
   const lines: string[] = [horizontalRule(cols)];
   const summary =
-    task.links.length > 0 ? calculateRollupSummary(task.id, taskMap) : null;
+    task.links.length > 0 ? calculateRollupSummary(task.id, taskMap, linkIndex) : null;
   const descendants = precomputedDescendants ?? (summary ? summary.descendants : []);
-  const savedRollup = summary ? summary.rollupMinutes : task.duration;
-  const childSum = savedRollup - task.duration;
+  const ownMinutes = normalizeDuration(task.duration);
+  const savedRollup = summary ? summary.rollupMinutes : ownMinutes;
+  const childSum = Math.max(0, savedRollup - ownMinutes);
   const stoneInfo = task.anchored && task.due ? ` · Stone due: ${task.due}` : ' · Liquid';
   const doneInfo =
     task.status === 'done' ? ` · Done (0m in Agenda; saved ${formatDuration(savedRollup)})` : '';
@@ -596,7 +601,7 @@ function renderTaskInspector(
   lines.push(`${ANSI.cyan}${ANSI.bold}${truncate(`Inspector — ${safeTitle}`, cols)}${ANSI.reset}`);
   lines.push(`${ANSI.gray}${truncate(`File: ${fileLabel}`, cols)}${ANSI.reset}`);
   lines.push(
-    `${ANSI.gray}${truncate(`Duration: own ${formatDuration(task.duration)} + ${formatDuration(childSum)} children = ${formatDuration(savedRollup)} rollup${stoneInfo}${doneInfo}`, cols)}${ANSI.reset}`,
+    `${ANSI.gray}${truncate(`Duration: own ${formatDuration(ownMinutes)} + ${formatDuration(childSum)} children = ${formatDuration(savedRollup)} rollup${stoneInfo}${doneInfo}`, cols)}${ANSI.reset}`,
   );
   if (descendants.length > 0) {
     const childTitles = descendants
@@ -638,8 +643,25 @@ function renderInspector(
     ];
   }
 
-  const lines = renderTaskInspector(taskMap, slot.task, slot.durationMinutes, cols);
-  const preview = renderSubAgendaPreview(taskMap, slot, cols, timeOptions, hideDone);
+  const hasPotentialLinks =
+    slot.task.links.length > 0 || (slot.task.body !== undefined && slot.task.body.length > 0);
+  const sharedLinkIndex = hasPotentialLinks ? buildTaskLinkIndex(taskMap) : undefined;
+  const lines = renderTaskInspector(
+    taskMap,
+    slot.task,
+    slot.durationMinutes,
+    cols,
+    undefined,
+    sharedLinkIndex,
+  );
+  const preview = renderSubAgendaPreview(
+    taskMap,
+    slot,
+    cols,
+    timeOptions,
+    hideDone,
+    sharedLinkIndex,
+  );
   if (preview) {
     lines.push(preview);
   }
@@ -656,8 +678,9 @@ function renderSubAgendaPreview(
   cols: number,
   timeOptions?: TimeFormatOptions,
   hideDone = false,
+  linkIndex?: TaskLinkIndex,
 ): string | null {
-  const preview = buildSubAgendaPreview(slot, taskMap, { timeOptions, hideDone });
+  const preview = buildSubAgendaPreview(slot, taskMap, { timeOptions, hideDone, linkIndex });
   if (!preview) {
     return null;
   }

@@ -3,9 +3,11 @@ import {
   buildChildRowKey,
   buildRootRowKey,
   buildSubAgendaPreview,
+  buildTaskLinkIndex,
   calculateTimeline,
   DEFAULT_DURATION_MINUTES,
   projectUnfoldedAgenda,
+  toTaskMap,
   type TaskNode,
 } from '../../src/core/index.js';
 
@@ -308,5 +310,30 @@ describe('projectUnfoldedAgenda (I003 view projection)', () => {
     expect(
       buildSubAgendaPreview(badSlot as Extract<typeof badSlot, { kind: 'task' }>, [badParent, badStone]),
     ).toBeNull();
+  });
+
+  it('reuses caller-supplied TaskLinkIndex in projectUnfoldedAgenda and buildSubAgendaPreview with identical output (174)', () => {
+    const child = task('c-title', { title: 'Linked Child Title', duration: 15 });
+    const parent = task('p-title', {
+      title: 'Title Link Parent',
+      duration: 10,
+      links: ['Linked Child Title'],
+    });
+    const all = [parent, child];
+    const taskMap = toTaskMap(all);
+    const linkIndex = buildTaskLinkIndex(taskMap);
+    const roots = calculateTimeline([parent], NOW, taskMap, undefined, linkIndex);
+
+    const projectedDefault = projectUnfoldedAgenda(roots, taskMap, new Set(['p-title']));
+    const projectedShared = projectUnfoldedAgenda(roots, taskMap, new Set(['p-title']), {
+      linkIndex,
+    });
+    expect(projectedShared).toEqual(projectedDefault);
+
+    const parentSlot = roots[0] as Extract<(typeof roots)[number], { kind: 'task' }>;
+    const previewDefault = buildSubAgendaPreview(parentSlot, taskMap);
+    const previewShared = buildSubAgendaPreview(parentSlot, taskMap, { linkIndex });
+    expect(previewShared).toEqual(previewDefault);
+    expect(previewShared?.items[0]?.title).toBe('Linked Child Title');
   });
 });

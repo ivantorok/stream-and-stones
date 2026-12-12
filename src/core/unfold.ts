@@ -30,6 +30,8 @@ export interface UnfoldedAgendaRow {
 
 export interface ProjectUnfoldedAgendaOptions {
   readonly timeOptions?: TimeFormatOptions;
+  /** Optional pre-built `TaskLinkIndex` to share across repeated projections on the same state. */
+  readonly linkIndex?: TaskLinkIndex;
 }
 
 export function buildRootRowKey(taskId: string): string {
@@ -63,7 +65,7 @@ export function projectUnfoldedAgenda(
   options: ProjectUnfoldedAgendaOptions = {},
 ): UnfoldedAgendaRow[] {
   const taskMap = toTaskMap(tasks);
-  let sharedLinkIndex: TaskLinkIndex | undefined;
+  let sharedLinkIndex: TaskLinkIndex | undefined = options.linkIndex;
   const getLinkIndex = (): TaskLinkIndex => {
     if (!sharedLinkIndex) {
       sharedLinkIndex = buildTaskLinkIndex(taskMap);
@@ -154,6 +156,8 @@ export interface BuildSubAgendaPreviewOptions {
   readonly timeOptions?: TimeFormatOptions;
   readonly hideDone?: boolean;
   readonly maxItems?: number;
+  /** Optional pre-built `TaskLinkIndex` to reuse in hot UI loops (selection/tick updates). */
+  readonly linkIndex?: TaskLinkIndex;
 }
 
 const DEFAULT_SUB_AGENDA_PREVIEW_LIMIT = 3;
@@ -178,6 +182,7 @@ export function buildSubAgendaPreview(
   try {
     projected = projectUnfoldedAgenda([slot], tasks, new Set([slot.task.id]), {
       timeOptions: options.timeOptions,
+      linkIndex: options.linkIndex,
     });
   } catch {
     return null;

@@ -1,4 +1,5 @@
 import {
+  buildTaskLinkIndex,
   createTranslator,
   cycleWorkflowPhase,
   DEFAULT_KEYBINDINGS,
@@ -14,11 +15,14 @@ import {
   resolveNextSearchMatchIndex,
   sanitizeMobileGestures,
   sanitizeMouseControls,
+  toTaskMap,
+  type EngineState,
   type KeybindingMap,
   type KeybindingOverrides,
   type MobileGestureSettings,
   type MouseControlSettings,
   type QuickAddPlacement,
+  type TaskLinkIndex,
   type TaskNode,
   type VaultPathIndexEntry,
   type WorkflowPhase,
@@ -149,6 +153,11 @@ export class StreamAndStonesViewRenderer {
   private isDraggingCard = false;
   private swipeRafId: number | null = null;
   private deferredSnapshot: ObsidianViewSnapshot | null = null;
+  private inspectorLookupCache: {
+    readonly state: EngineState;
+    readonly taskMap: ReadonlyMap<string, TaskNode>;
+    readonly linkIndex: TaskLinkIndex;
+  } | null = null;
 
   private readonly host: RendererHost;
 
@@ -430,6 +439,7 @@ export class StreamAndStonesViewRenderer {
       toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
       toggleInspector: (snap) => self.toggleInspector(snap),
       toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
+      getInspectorLookup: () => self.getInspectorLookup(),
       clearInlineEditors: () => self.clearInlineEditors(),
       hasOpenInlineEditor: () => self.hasOpenInlineEditor(),
     };
@@ -615,6 +625,20 @@ export class StreamAndStonesViewRenderer {
     return this.inspectorOpen && (this.laterDrawerOpen || snapshot.phase !== 'dump');
   }
 
+  private getInspectorLookup(): {
+    readonly taskMap: ReadonlyMap<string, TaskNode>;
+    readonly linkIndex: TaskLinkIndex;
+  } {
+    const state = this.viewModel.engine.state;
+    if (this.inspectorLookupCache && this.inspectorLookupCache.state === state) {
+      return this.inspectorLookupCache;
+    }
+    const taskMap = toTaskMap(Object.values(state.tasks));
+    const linkIndex = buildTaskLinkIndex(taskMap);
+    this.inspectorLookupCache = { state, taskMap, linkIndex };
+    return this.inspectorLookupCache;
+  }
+
   private toggleInspector(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
     this.runDomCleanups();
     this.clearInlineEditors();
@@ -689,6 +713,7 @@ export class StreamAndStonesViewRenderer {
     this.laterSelectedIndex = 0;
     this.isDraggingCard = false;
     this.deferredSnapshot = null;
+    this.inspectorLookupCache = null;
     this.viewModel = nextViewModel;
     this.unsubscribe = this.viewModel.subscribe((snapshot) => {
       this.render(snapshot);
@@ -706,6 +731,7 @@ export class StreamAndStonesViewRenderer {
       this.swipeRafId = null;
     }
     this.deferredSnapshot = null;
+    this.inspectorLookupCache = null;
     this.resetDomRefs();
     this.container.removeEventListener('keydown', this.boundKeyDown);
     if (this.unsubscribe) {
@@ -1179,19 +1205,24 @@ export class StreamAndStonesViewRenderer {
             (s) => s.kind === 'task' && s.task.id === liveSlot.task.id,
           );
           const sameSelected = this.inspectorOpen && this.getSelectedTaskId() === liveSlot.task.id;
-          if (idx !== -1) {
-            this.selectedIndex = idx;
-            this.selectedSlotKey = `task:${liveSlot.task.id}`;
-          }
           if (sameSelected) {
             this.toggleInspector(fresh);
-          } else {
-            this.runDomCleanups();
-            this.clearInlineEditors();
-            this.inspectorOpen = true;
-            this.pendingFocusTarget = 'root';
-            this.render(fresh);
+            return;
           }
+          if (idx === -1) {
+            return;
+          }
+          if (this.inspectorOpen && !this.laterDrawerOpen && !this.hasOpenInlineEditor()) {
+            this.selectSlotAt(idx, fresh);
+            return;
+          }
+          this.selectedIndex = idx;
+          this.selectedSlotKey = `task:${liveSlot.task.id}`;
+          this.runDomCleanups();
+          this.clearInlineEditors();
+          this.inspectorOpen = true;
+          this.pendingFocusTarget = 'root';
+          this.render(fresh);
         },
       },
       ...(inRootNowOrder && !isDone
@@ -1460,6 +1491,8 @@ export class StreamAndStonesViewRenderer {
     ) {
       if (snapshot.phase === 'agenda') {
         updateAgendaClockInPlace(this.dom, snapshot);
+      }
+      if (inspectorVisible) {
         updateTaskInspectorInPlace(this.host, snapshot);
       }
       updateHeaderChromeInPlace(this.host, snapshot);

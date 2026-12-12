@@ -1042,7 +1042,114 @@ try {
     `handles=${decFeaturesCheck.arrangeHandleCount}, 0m-group+elevate OK, snapshots=${decFeaturesCheck.snapshotCount}, extReadOnly=true, hu/de OK`,
   );
 
-  // 10. Verify zero runtime errors in Obsidian console
+  // 10. Read-Only Task Inspector (`i`) + Timed `Sub-Agenda preview:` + In-Place Selection (173/174)
+  const inspectorCheck = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const vm = plugin.controller.viewModel;
+    await vm.setPhase('agenda');
+    await new Promise((r) => setTimeout(r, 80));
+    const closedByDefault = document.querySelectorAll('.sns-root [data-role="task-inspector"]').length;
+
+    const liquidIds = vm.engine.state.nowOrder.filter((id) => {
+      const t = vm.engine.state.tasks[id];
+      return t && !t.anchored && t.status === 'todo';
+    });
+    const childIds = liquidIds.slice(0, 2);
+    const grouped = await vm.groupTasksIntoNewParent(childIds, 'Live Inspector Parent');
+    await new Promise((r) => setTimeout(r, 100));
+    const parentId = grouped?.parentTaskId;
+    await vm.setTaskStatus(childIds[0], 'done');
+    await new Promise((r) => setTimeout(r, 100));
+    await vm.flush();
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Select the parent card and record pre-inspect vault files & nowOrder
+    const parentCard = document.querySelector('.sns-root .sns-slot-card[data-task-id="' + parentId + '"]');
+    parentCard?.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const filesBefore = app.vault.getFiles().filter((f) => f.path.startsWith(${JSON.stringify(`${tempFolder}/`)})).length;
+    const nowOrderBefore = [...vm.engine.state.nowOrder];
+
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'i', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+
+    const inspector = document.querySelector('.sns-root [data-role="task-inspector"]');
+    const footer = document.querySelector('.sns-root .sns-footer');
+    const iRect = inspector?.getBoundingClientRect();
+    const fRect = footer?.getBoundingClientRect();
+    const titleText = inspector?.querySelector('[data-role="inspector-title"]')?.textContent ?? '';
+    const previewText = inspector?.querySelector('[data-role="sub-agenda-preview"]')?.textContent ?? '';
+    const filesAfter = app.vault.getFiles().filter((f) => f.path.startsWith(${JSON.stringify(`${tempFolder}/`)})).length;
+    const nowOrderAfter = [...vm.engine.state.nowOrder];
+
+    // Hide Done (H) hides the done subtask inside Sub-Agenda preview too
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'H', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    const previewHideDone =
+      document.querySelector('.sns-root [data-role="sub-agenda-preview"]')?.textContent ?? '';
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'H', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Selection (j) updates Inspector strictly in-place without tearing down .sns-body
+    const bodyBeforeMove = document.querySelector('.sns-root .sns-body');
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    const sameBodyAfterMove = document.querySelector('.sns-root .sns-body') === bodyBeforeMove;
+    const titleAfterMove =
+      document.querySelector('.sns-root [data-role="inspector-title"]')?.textContent ?? '';
+
+    // Escape closes Inspector without leaving Agenda
+    document.querySelector('.sns-root').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    const closedAfterEsc = document.querySelectorAll('.sns-root [data-role="task-inspector"]').length;
+    const phaseAfterEsc = vm.getSnapshot().phase;
+
+    // Undo setTaskStatus + groupTasksIntoNewParent to restore clean baseline
+    await vm.undo();
+    await new Promise((r) => setTimeout(r, 120));
+    await vm.undo();
+    await new Promise((r) => setTimeout(r, 140));
+
+    return JSON.stringify({
+      closedByDefault,
+      hasInspector: Boolean(inspector),
+      aboveFooter: Boolean(iRect && fRect && iRect.bottom <= fRect.top + 2),
+      footerInViewport: Boolean(fRect && fRect.bottom <= window.innerHeight + 1),
+      noHorizontalOverflow: Boolean(inspector && inspector.scrollWidth <= inspector.clientWidth + 1),
+      titleText,
+      previewText,
+      previewHideDone,
+      zeroDiskWrites: filesAfter === filesBefore && JSON.stringify(nowOrderAfter) === JSON.stringify(nowOrderBefore),
+      sameBodyAfterMove,
+      titleChangedOnMove: titleAfterMove !== titleText && titleAfterMove.startsWith('Inspector — '),
+      closedAfterEsc,
+      phaseAfterEsc,
+    });
+  `);
+  assert(
+    inspectorCheck.closedByDefault === 0 &&
+      inspectorCheck.hasInspector &&
+      inspectorCheck.aboveFooter &&
+      inspectorCheck.footerInViewport &&
+      inspectorCheck.noHorizontalOverflow &&
+      inspectorCheck.titleText.includes('Live Inspector Parent') &&
+      inspectorCheck.previewText.includes('Sub-Agenda preview:') &&
+      inspectorCheck.previewText.includes('✓') &&
+      inspectorCheck.previewHideDone.includes('Sub-Agenda preview:') &&
+      !inspectorCheck.previewHideDone.includes('✓') &&
+      inspectorCheck.zeroDiskWrites &&
+      inspectorCheck.sameBodyAfterMove &&
+      inspectorCheck.titleChangedOnMove &&
+      inspectorCheck.closedAfterEsc === 0 &&
+      inspectorCheck.phaseAfterEsc === 'agenda',
+    `Live Desktop Task Inspector check failed: ${JSON.stringify(inspectorCheck)}`,
+  );
+  pass(
+    '10. Read-Only Task Inspector (i) & Timed Sub-Agenda Preview',
+    'in-place j/k update (same .sns-body), Hide Done sync, zero disk writes, Esc dismissal OK',
+  );
+
+  // 11. Verify zero runtime errors in Obsidian console
   const errorsOut = obs(['dev:errors']);
   const unexpectedErrors = errorsOut
     .split(/\r?\n/)
@@ -1060,9 +1167,9 @@ try {
     unexpectedErrors.length === 0,
     `Obsidian runtime errors captured:\n${unexpectedErrors.join('\n')}`,
   );
-  pass('10. Zero Obsidian runtime errors', 'dev:errors clean');
+  pass('11. Zero Obsidian runtime errors', 'dev:errors clean');
 
-  process.stdout.write('\nALL 10/10 LIVE OBSIDIAN CLI VERIFICATION CHECKS PASSED!\n');
+  process.stdout.write('\nALL 11/11 LIVE OBSIDIAN CLI VERIFICATION CHECKS PASSED!\n');
 } finally {
   clearDesktopViewport();
   // Always restore user settings (with retries), detach temporary test tab, and delete isolated temp folder

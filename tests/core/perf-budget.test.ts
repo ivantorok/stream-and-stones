@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildSubAgendaPreview,
+  buildTaskLinkIndex,
   CoreStateMachine,
   calculateTimeline,
   parseTaskMarkdown,
   projectUnfoldedAgenda,
   serializeTaskMarkdown,
+  toTaskMap,
   type EngineState,
   type TaskNode,
+  type TimelineSlot,
 } from '../../src/core/index.js';
 
 /**
@@ -141,5 +145,19 @@ describe('Performance budgets (coarse, local-only)', () => {
       expect(rows.length).toBe(200 + 200 * 3);
     });
     expect(elapsed).toBeLessThan(500);
+
+    // Simulates 200 consecutive j/k Inspector selections sharing one cached TaskLinkIndex (174)
+    const taskMap = toTaskMap(all);
+    const sharedIndex = buildTaskLinkIndex(taskMap);
+    const taskSlots = rootSlots.filter(
+      (s): s is Extract<TimelineSlot, { kind: 'task' }> => s.kind === 'task',
+    );
+    const previewElapsed = time(() => {
+      for (const slot of taskSlots) {
+        const preview = buildSubAgendaPreview(slot, taskMap, { linkIndex: sharedIndex });
+        expect(preview?.totalCount).toBe(3);
+      }
+    });
+    expect(previewElapsed).toBeLessThan(500);
   });
 });
