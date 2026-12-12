@@ -122,6 +122,8 @@ npm run tui -- ./demo-tasks            # Opens the interactive Vim TUI
 
 ![TUI Agenda and Task Inspector](media/tui-03-agenda-inspector.png)
 
+For a task with linked subtasks, the Inspector also shows a read-only, timed one-line preview, e.g. `Sub-Agenda preview: 14:20 Draft notes (15m) · 14:35 Send mail (15m) · … +2 more`. Children start after the parent's own duration; the root timeline is unchanged, and nothing is written to disk. Press `O` / `>` to open the full Sub-Agenda.
+
 #### Printable TUI Keybinding Cheat Sheet
 
 | Scope | Key | Action |

@@ -111,7 +111,7 @@ Each story below describes a real everyday goal in plain English, along with exa
 
 - **Try it:**
   - *Browser Playground*: Load **Stream & Stones Showcase**. Look at `Ship v1 announcement` — its badge reads **`50m (20m + 2)`**. Click its title to see its two `[[wikilinks]]` in the Vault Inspector.
-  - *TUI*: Highlight `Ship v1 announcement` and press `i` to open the Task Inspector.
+  - *TUI*: Highlight `Ship v1 announcement` and press `i` to open the Task Inspector; its last line shows a read-only `Sub-Agenda preview:` with each linked subtask's start time and duration.
 - **How you know it worked:**
   - The parent shows `50m` (`20m` own + `15m` + `15m` linked todo subtasks), while its YAML still cleanly preserves `duration: 20`.
   - Open the **Later** drawer and mark one linked subtask done (`✓`) — the parent immediately drops to `35m (20m + 1)`.

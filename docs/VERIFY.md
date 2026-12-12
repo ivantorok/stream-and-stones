@@ -60,7 +60,7 @@ npm run tui -- ./demo-tasks
 ```
 
 Quick checks inside the TUI:
-- [ ] Press `j` / `k` to move through slots and `i` to open the **Task Inspector** (shows linked subtasks & rollup math).
+- [ ] Press `j` / `k` to move through slots and `i` to open the **Task Inspector** (shows linked subtasks, rollup math, and a read-only `Sub-Agenda preview:` line with child start times).
 - [ ] Press `+` / `-` to step a task's duration and watch timestamps recalculate live.
 - [ ] Highlight a `[GHOST]` slot and press `m` to materialize it; press `u` to undo.
 - [ ] Press `L` to open the **Later** drawer and `l` to promote a task to Now.
