@@ -948,6 +948,18 @@ export default class StreamAndStonesPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: 'toggle-task-inspector',
+      name: 'Toggle Task Inspector',
+      callback: async () => {
+        await this.activateView();
+        const result = this.controller.toggleInspector();
+        if (result === 'unavailable') {
+          new Notice('Switch to Triage, Agenda, or Later to inspect a task.');
+        }
+      },
+    });
+
+    this.addCommand({
       id: 'clear-completed-from-agenda',
       name: 'Clear completed (done) tasks from Agenda',
       callback: async () => {

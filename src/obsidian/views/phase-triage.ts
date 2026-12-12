@@ -3,7 +3,6 @@ import {
   formatActionKeyLabel,
   formatDuration,
   formatDurationBadge,
-  toTaskMap,
   type TaskNode,
 } from '../../core/index.js';
 import type { DomElement, DomPointerEvent } from '../types.js';
@@ -163,8 +162,8 @@ export function renderSwipeCard(
 
   let durLabel = formatDuration(task.duration);
   if (task.links.length > 0) {
-    const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
-    const summary = calculateRollupSummary(task.id, taskMap);
+    const { taskMap, linkIndex } = host.getStateLookup();
+    const summary = calculateRollupSummary(task.id, taskMap, linkIndex);
     durLabel =
       formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount) ||
       formatDuration(task.duration);

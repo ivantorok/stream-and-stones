@@ -4833,4 +4833,106 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('supports Toggle Task Inspector command across Dump/Triage/Later/Agenda and normalizes corrupt child durations (176)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = doc.createElement('div');
+    container.isRootContainer = true;
+    const simClock = at(14, 0);
+
+    let lastMenuActions: ReadonlyArray<{ id: string; label: string; action: () => void }> = [];
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => sanitizeObsidianSettings(undefined),
+      saveSettings: async () => {},
+      nowFn: () => simClock,
+      onShowTaskMenu: (_task, _pos, actions) => {
+        lastMenuActions = actions ?? [];
+      },
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const parent = (await controller.viewModel.submitDumpLine('Inspect Parent'))!;
+    const child = (await controller.viewModel.submitDumpLine('Inspect Child'))!;
+    const leaf = (await controller.viewModel.submitDumpLine('Leaf Task'))!;
+    await controller.viewModel.flush();
+    await flushMicrotasks();
+
+    // 1. In Brain Dump (Later closed), toggleInspector command returns 'unavailable' and keeps Inspector hidden
+    expect(controller.toggleInspector()).toBe('unavailable');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'task-inspector')).toHaveLength(0);
+
+    // 2. Finish Dump -> Triage (`Inspect Parent` at top), defer `Inspect Parent` to Later,
+    //    then test Later drawer from Brain Dump AND Triage phase
+    await controller.viewModel.finishDump();
+    await controller.viewModel.triageDecision('later'); // parent -> Later
+    await controller.viewModel.flush();
+    await flushMicrotasks();
+
+    // Triage phase: command toggles Inspector open on current triage card (`Inspect Child`), then closed
+    expect(controller.toggleInspector()).toBe('opened');
+    await flushMicrotasks();
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Inspect Child');
+    expect(controller.toggleInspector()).toBe('closed');
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'task-inspector')).toHaveLength(0);
+
+    // Later drawer (opened even while phase is 'dump'): command opens Inspector on deferred `Inspect Parent`
+    await controller.viewModel.setPhase('dump');
+    await flushMicrotasks();
+    container.dispatch('keydown', { key: 'L', target: container });
+    await flushMicrotasks();
+    expect(controller.toggleInspector()).toBe('opened');
+    await flushMicrotasks();
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Inspect Parent');
+    expect(controller.toggleInspector()).toBe('closed');
+    await flushMicrotasks();
+    container.dispatch('keydown', { key: 'L', target: container });
+    await flushMicrotasks();
+
+    // Promote parent + triage remaining (`child`, `leaf`) into Agenda, then group `child` into `parent`
+    await controller.viewModel.setPhase('triage');
+    await controller.viewModel.acceptAllTriage();
+    await controller.viewModel.promoteToNow(parent.id);
+    await controller.viewModel.groupTasksIntoParent([child.id], parent.id);
+    await controller.viewModel.flush();
+    await flushMicrotasks();
+    const rawChild = controller.viewModel.engine.state.tasks[child.id]!;
+    (rawChild as { duration: number }).duration = -15;
+
+    // Open Help overlay, then invoke toggleInspector command -> closes Help and opens Inspector cleanly
+    container.dispatch('keydown', { key: '?', target: container });
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'help-overlay')).toHaveLength(1);
+
+    // Move selection to parent in Agenda, open Inspector via command
+    const snap = controller.viewModel.getSnapshot();
+    const parentIdx = snap.timeline.findIndex((s) => s.kind === 'task' && s.task.id === parent.id);
+    expect(parentIdx).toBeGreaterThanOrEqual(0);
+    // Close help via toggleInspector command
+    expect(controller.toggleInspector()).toBe('opened');
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'help-overlay')).toHaveLength(0);
+    for (let step = 0; step < parentIdx; step++) {
+      container.dispatch('keydown', { key: 'j', target: container });
+      await flushMicrotasks();
+    }
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Inspect Parent');
+    // Corrupt child duration (-15) must normalize to 30m in BOTH duration math and descendant list
+    expect(container.byRole('inspector-duration').textContent).toContain('+ 30m children');
+    expect(container.byRole('inspector-links').textContent).toContain('Inspect Child (30m)');
+
+    // Leaf vs parent Local Menu actions (`ungroup-subtasks` only on parent, zero-alloc guard on leaf)
+    const menuBtns = container.queryAll((el) => el.getAttribute('data-action') === 'task-menu');
+    const leafIdx = snap.timeline.findIndex((s) => s.kind === 'task' && s.task.id === leaf.id);
+    menuBtns[leafIdx]!.dispatch('click', { clientX: 40, clientY: 80 });
+    expect(lastMenuActions.some((a) => a.id === 'ungroup-subtasks')).toBe(false);
+    menuBtns[parentIdx]!.dispatch('click', { clientX: 40, clientY: 80 });
+    expect(lastMenuActions.some((a) => a.id === 'ungroup-subtasks')).toBe(true);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

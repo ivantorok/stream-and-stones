@@ -195,6 +195,7 @@ try {
     `${PLUGIN_ID}:open-triage`,
     `${PLUGIN_ID}:open-agenda`,
     `${PLUGIN_ID}:reload-from-vault`,
+    `${PLUGIN_ID}:toggle-task-inspector`,
   ]) {
     assert(commands.includes(expectedCmd), `Missing Obsidian command: ${expectedCmd}`);
   }

@@ -232,7 +232,7 @@ export interface RendererHost {
   toggleLaterDrawer(snapshot?: ObsidianViewSnapshot): void;
   toggleInspector(snapshot?: ObsidianViewSnapshot): void;
   toggleHelpOverlay(snapshot?: ObsidianViewSnapshot): void;
-  getInspectorLookup(): {
+  getStateLookup(): {
     readonly taskMap: ReadonlyMap<string, TaskNode>;
     readonly linkIndex: TaskLinkIndex;
   };

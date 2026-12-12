@@ -443,6 +443,16 @@ export class StreamAndStonesPluginController {
     return false;
   }
 
+  toggleInspector(): 'opened' | 'closed' | 'unavailable' {
+    for (const view of this.mountedViews) {
+      const result = view.toggleInspectorFromCommand();
+      if (result !== 'unavailable') {
+        return result;
+      }
+    }
+    return 'unavailable';
+  }
+
   getTaskFilePath(taskId: string): string {
     const tasks = this._engine?.state.tasks;
     const extPath =

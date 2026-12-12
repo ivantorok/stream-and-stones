@@ -18,6 +18,7 @@ import {
   type ControlActionId,
   type EngineState,
   type KeybindingMap,
+  type RollupSummary,
   type TaskLinkIndex,
   type TaskNode,
   type TimeFormatOptions,
@@ -445,11 +446,13 @@ function renderTriagePhase(
   const cardWidth = Math.min(cols, Math.max(Math.min(36, cols), cols - 8), 72);
   const border = '─'.repeat(Math.max(2, cardWidth - 2));
 
-  const needsTaskMap = Boolean(task && (ui.showInspector || task.links.length > 0));
+  const hasLinks = Boolean(task && task.links.length > 0);
+  const needsTaskMap = Boolean(task && (ui.showInspector || hasLinks));
   const taskMap = needsTaskMap ? toTaskMap(Object.values(state.tasks)) : null;
+  const linkIndex = taskMap && hasLinks ? buildTaskLinkIndex(taskMap) : undefined;
   const summary =
-    task && taskMap && task.links.length > 0
-      ? calculateRollupSummary(task.id, taskMap)
+    task && taskMap && hasLinks
+      ? calculateRollupSummary(task.id, taskMap, linkIndex)
       : null;
   const durLabel =
     task && summary
@@ -461,13 +464,7 @@ function renderTriagePhase(
   lines.push(`${ANSI.gray}${truncate(`1 / ${queue.length}  ·  ${durLabel}${stoneLabel}`, cols)}${ANSI.reset}`);
   const inspectorLines =
     ui.showInspector && task && taskMap
-      ? renderTaskInspector(
-          taskMap,
-          task,
-          summary ? summary.rollupMinutes : task.duration,
-          cols,
-          summary?.descendants,
-        )
+      ? renderTaskInspector(taskMap, task, cols, summary, linkIndex)
       : [];
   const innerWidth = Math.max(10, cardWidth - 4);
   const maxTitleLines = Math.max(
@@ -578,15 +575,18 @@ function computeScrollWindow(total: number, selectedIndex: number, maxVisible: n
 function renderTaskInspector(
   taskMap: ReadonlyMap<string, TaskNode>,
   task: TaskNode,
-  rollupDuration: number,
   cols: number,
-  precomputedDescendants?: readonly string[],
+  precomputedSummary?: RollupSummary | null,
   linkIndex?: TaskLinkIndex,
 ): string[] {
   const lines: string[] = [horizontalRule(cols)];
   const summary =
-    task.links.length > 0 ? calculateRollupSummary(task.id, taskMap, linkIndex) : null;
-  const descendants = precomputedDescendants ?? (summary ? summary.descendants : []);
+    precomputedSummary !== undefined
+      ? precomputedSummary
+      : task.links.length > 0
+        ? calculateRollupSummary(task.id, taskMap, linkIndex)
+        : null;
+  const descendants = summary ? summary.descendants : [];
   const ownMinutes = normalizeDuration(task.duration);
   const savedRollup = summary ? summary.rollupMinutes : ownMinutes;
   const childSum = Math.max(0, savedRollup - ownMinutes);
@@ -608,7 +608,9 @@ function renderTaskInspector(
       .slice(0, 4)
       .map((id) => {
         const child = taskMap.get(id);
-        return child ? `${sanitizeTerminalText(child.title)} (${formatDuration(child.duration)})` : sanitizeTerminalText(id);
+        return child
+          ? `${sanitizeTerminalText(child.title)} (${formatDuration(normalizeDuration(child.duration))})`
+          : sanitizeTerminalText(id);
       })
       .join(', ');
     const more = descendants.length > 4 ? ` +${descendants.length - 4} more` : '';
@@ -628,6 +630,7 @@ function renderInspector(
   keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
   timeOptions?: TimeFormatOptions,
   hideDone = false,
+  existingLinkIndex?: TaskLinkIndex,
 ): string[] {
   if (!slot) {
     return [horizontalRule(cols), `${ANSI.gray}${truncate('Inspector: no slot selected.', cols)}${ANSI.reset}`];
@@ -645,11 +648,11 @@ function renderInspector(
 
   const hasPotentialLinks =
     slot.task.links.length > 0 || (slot.task.body !== undefined && slot.task.body.length > 0);
-  const sharedLinkIndex = hasPotentialLinks ? buildTaskLinkIndex(taskMap) : undefined;
+  const sharedLinkIndex =
+    existingLinkIndex ?? (hasPotentialLinks ? buildTaskLinkIndex(taskMap) : undefined);
   const lines = renderTaskInspector(
     taskMap,
     slot.task,
-    slot.durationMinutes,
     cols,
     undefined,
     sharedLinkIndex,
@@ -729,18 +732,24 @@ function getLocalizedTimelineTags(timeOptions?: TimeFormatOptions): LocalizedTim
   };
 }
 
-function countHiddenDoneTasks(state: EngineState, ui: TuiUiState): number {
+function countHiddenDoneTasks(
+  state: EngineState,
+  ui: TuiUiState,
+  taskMap?: ReadonlyMap<string, TaskNode>,
+  linkIndex?: TaskLinkIndex,
+): number {
   if (!ui.hideDone) {
     return 0;
   }
   if (ui.subAgendaStack.length > 0) {
     const parentId = ui.subAgendaStack[ui.subAgendaStack.length - 1]!;
     const parent = getOwnTask(state, parentId);
-    if (!parent) {
+    if (!parent || (parent.links.length === 0 && !(parent.body && parent.body.length > 0))) {
       return 0;
     }
-    return getDirectLinkedTaskIds(parent, Object.values(state.tasks), {
+    return getDirectLinkedTaskIds(parent, taskMap ?? Object.values(state.tasks), {
       includeDone: true,
+      linkIndex,
     }).filter((id) => getOwnTask(state, id)?.status === 'done').length;
   }
   let count = 0;
@@ -889,7 +898,25 @@ function renderAgendaPhase(
   const tags = getLocalizedTimelineTags(timeOptions);
   const backKey = k('subAgenda.back');
   const markedSet = new Set(ui.selectedTaskIds);
-  const hiddenDoneCount = countHiddenDoneTasks(state, ui);
+  const subAgendaParent =
+    ui.hideDone && ui.subAgendaStack.length > 0
+      ? getOwnTask(state, ui.subAgendaStack[ui.subAgendaStack.length - 1]!)
+      : undefined;
+  const subAgendaParentHasLinks = Boolean(
+    subAgendaParent &&
+      (subAgendaParent.links.length > 0 ||
+        (subAgendaParent.body !== undefined && subAgendaParent.body.length > 0)),
+  );
+  const sharedTaskMap =
+    ui.showInspector || subAgendaParentHasLinks ? toTaskMap(Object.values(state.tasks)) : null;
+  const sharedLinkIndex =
+    sharedTaskMap && subAgendaParentHasLinks ? buildTaskLinkIndex(sharedTaskMap) : undefined;
+  const hiddenDoneCount = countHiddenDoneTasks(
+    state,
+    ui,
+    sharedTaskMap ?? undefined,
+    sharedLinkIndex,
+  );
   const lines: string[] = [];
   const arrangeBadge = ui.arrangeMode ? ' [ARRANGE]' : '';
   const markedBadge =
@@ -940,17 +967,18 @@ function renderAgendaPhase(
     return lines;
   }
 
-  const taskMap = ui.showInspector ? toTaskMap(Object.values(state.tasks)) : null;
-  const inspectorLines = ui.showInspector && taskMap
-    ? renderInspector(
-        taskMap,
-        slots[ui.selectedIndex],
-        cols,
-        keybindings,
-        timeOptions,
-        ui.hideDone,
-      )
-    : [];
+  const inspectorLines =
+    ui.showInspector && sharedTaskMap
+      ? renderInspector(
+          sharedTaskMap,
+          slots[ui.selectedIndex],
+          cols,
+          keybindings,
+          timeOptions,
+          ui.hideDone,
+          sharedLinkIndex,
+        )
+      : [];
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
   const maxTextWidth = Math.max(10, cols - 4);
   const selectedSlot = slots[ui.selectedIndex];
@@ -1079,25 +1107,20 @@ function renderLaterDrawer(
     return lines;
   }
 
-  const needsLinkLookup =
-    ui.showInspector || laterIds.some((id) => (getOwnTask(state, id)?.links.length ?? 0) > 0);
+  const hasAnyLaterLinks = laterIds.some((id) => (getOwnTask(state, id)?.links.length ?? 0) > 0);
+  const needsLinkLookup = ui.showInspector || hasAnyLaterLinks;
   const taskMap = needsLinkLookup ? toTaskMap(Object.values(state.tasks)) : null;
+  const linkIndex = taskMap && hasAnyLaterLinks ? buildTaskLinkIndex(taskMap) : undefined;
 
   const selectedLaterId = laterIds[ui.laterSelectedIndex];
   const selectedLaterTask = selectedLaterId ? getOwnTask(state, selectedLaterId) : undefined;
   const selectedLaterSummary =
     taskMap && selectedLaterTask && selectedLaterTask.links.length > 0
-      ? calculateRollupSummary(selectedLaterTask.id, taskMap)
+      ? calculateRollupSummary(selectedLaterTask.id, taskMap, linkIndex)
       : null;
   const inspectorLines =
     ui.showInspector && taskMap && selectedLaterTask
-      ? renderTaskInspector(
-          taskMap,
-          selectedLaterTask,
-          selectedLaterSummary ? selectedLaterSummary.rollupMinutes : selectedLaterTask.duration,
-          cols,
-          selectedLaterSummary?.descendants,
-        )
+      ? renderTaskInspector(taskMap, selectedLaterTask, cols, selectedLaterSummary, linkIndex)
       : [];
 
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);
@@ -1143,7 +1166,7 @@ function renderLaterDrawer(
       const summary =
         id === selectedLaterId && selectedLaterSummary
           ? selectedLaterSummary
-          : calculateRollupSummary(task.id, taskMap);
+          : calculateRollupSummary(task.id, taskMap, linkIndex);
       durLabel =
         formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount) ||
         formatDuration(task.duration);

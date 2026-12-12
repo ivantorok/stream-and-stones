@@ -1624,7 +1624,7 @@ describe('Fuzz: src/obsidian/ UI, DOM views, gestures, fast paths & plugin shell
     await flushMicrotasks();
 
     expect(plugin.registeredViews.has(STREAM_AND_STONES_VIEW_TYPE)).toBe(true);
-    expect(plugin.commands.size).toBe(20);
+    expect(plugin.commands.size).toBe(21);
     expect(plugin.settingTabs.length).toBe(1);
 
     // Open view via ribbon + test double onOpen() idempotency on ItemView
@@ -1745,6 +1745,7 @@ describe('Fuzz: src/obsidian/ UI, DOM views, gestures, fast paths & plugin shell
       'export-agenda-markdown',
       'toggle-hide-done-in-agenda',
       'toggle-arrange-mode-in-agenda',
+      'toggle-task-inspector',
       'clear-completed-from-agenda',
       'group-selected-into-sub-agenda',
       'elevate-selected-up',

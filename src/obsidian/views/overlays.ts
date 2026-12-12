@@ -1,6 +1,5 @@
 import {
   buildSubAgendaPreview,
-  buildTaskLinkIndex,
   calculateRollupSummary,
   createTranslator,
   fastSearchVaultIndex,
@@ -11,7 +10,6 @@ import {
   fuzzySearchTasks,
   isExternalTask,
   normalizeDuration,
-  toTaskMap,
   type ControlActionId,
   type FuzzyTaskMatch,
   type GroupParentCandidate,
@@ -929,10 +927,9 @@ export function renderLaterDrawer(
   const list = host.el('div', 'sns-later-list');
   const needle = host.searchQuery.toLowerCase();
   const needsLinkLookup = laterTasks.some((t) => t.links.length > 0);
-  const taskMap = needsLinkLookup
-    ? toTaskMap(Object.values(host.viewModel.engine.state.tasks))
-    : null;
-  const linkIndex = taskMap ? buildTaskLinkIndex(taskMap) : undefined;
+  const lookup = needsLinkLookup ? host.getStateLookup() : null;
+  const taskMap = lookup?.taskMap ?? null;
+  const linkIndex = lookup?.linkIndex;
   for (let i = 0; i < laterTasks.length; i++) {
     const task = laterTasks[i]!;
     const isSelected = i === host.laterSelectedIndex;
@@ -1129,7 +1126,7 @@ function populateTaskInspectorPanel(
     titleText = `Inspector — ${task.title}`;
     const needsLookup =
       task.links.length > 0 || (agendaSlot !== undefined && Boolean(task.body && task.body.length > 0));
-    const lookup = needsLookup ? host.getInspectorLookup() : null;
+    const lookup = needsLookup ? host.getStateLookup() : null;
     const taskMap = lookup?.taskMap ?? null;
     const linkIndex = lookup?.linkIndex;
     const summary =
@@ -1158,7 +1155,7 @@ function populateTaskInspectorPanel(
         .slice(0, 4)
         .map((id) => {
           const child = taskMap.get(id);
-          return child ? `${child.title} (${formatDuration(child.duration)})` : id;
+          return child ? `${child.title} (${formatDuration(normalizeDuration(child.duration))})` : id;
         })
         .join(', ');
       const more = descendants.length > 4 ? ` +${descendants.length - 4} more` : '';

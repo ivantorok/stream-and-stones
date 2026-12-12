@@ -153,7 +153,7 @@ export class StreamAndStonesViewRenderer {
   private isDraggingCard = false;
   private swipeRafId: number | null = null;
   private deferredSnapshot: ObsidianViewSnapshot | null = null;
-  private inspectorLookupCache: {
+  private stateLookupCache: {
     readonly state: EngineState;
     readonly taskMap: ReadonlyMap<string, TaskNode>;
     readonly linkIndex: TaskLinkIndex;
@@ -439,7 +439,7 @@ export class StreamAndStonesViewRenderer {
       toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
       toggleInspector: (snap) => self.toggleInspector(snap),
       toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
-      getInspectorLookup: () => self.getInspectorLookup(),
+      getStateLookup: () => self.getStateLookup(),
       clearInlineEditors: () => self.clearInlineEditors(),
       hasOpenInlineEditor: () => self.hasOpenInlineEditor(),
     };
@@ -599,6 +599,21 @@ export class StreamAndStonesViewRenderer {
     return true;
   }
 
+  toggleInspectorFromCommand(): 'opened' | 'closed' | 'unavailable' {
+    if (this.disposed) {
+      return 'unavailable';
+    }
+    const snapshot = this.viewModel.getSnapshot();
+    if (!this.laterDrawerOpen && snapshot.phase === 'dump') {
+      return 'unavailable';
+    }
+    if (!this.inspectorOpen && this.helpOpen) {
+      this.helpOpen = false;
+    }
+    this.toggleInspector(snapshot);
+    return this.inspectorOpen ? 'opened' : 'closed';
+  }
+
   private switchToPhase(phase: WorkflowPhase): void {
     this.runDomCleanups();
     this.laterDrawerOpen = false;
@@ -625,18 +640,18 @@ export class StreamAndStonesViewRenderer {
     return this.inspectorOpen && (this.laterDrawerOpen || snapshot.phase !== 'dump');
   }
 
-  private getInspectorLookup(): {
+  private getStateLookup(): {
     readonly taskMap: ReadonlyMap<string, TaskNode>;
     readonly linkIndex: TaskLinkIndex;
   } {
     const state = this.viewModel.engine.state;
-    if (this.inspectorLookupCache && this.inspectorLookupCache.state === state) {
-      return this.inspectorLookupCache;
+    if (this.stateLookupCache && this.stateLookupCache.state === state) {
+      return this.stateLookupCache;
     }
     const taskMap = toTaskMap(Object.values(state.tasks));
     const linkIndex = buildTaskLinkIndex(taskMap);
-    this.inspectorLookupCache = { state, taskMap, linkIndex };
-    return this.inspectorLookupCache;
+    this.stateLookupCache = { state, taskMap, linkIndex };
+    return this.stateLookupCache;
   }
 
   private toggleInspector(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
@@ -713,7 +728,7 @@ export class StreamAndStonesViewRenderer {
     this.laterSelectedIndex = 0;
     this.isDraggingCard = false;
     this.deferredSnapshot = null;
-    this.inspectorLookupCache = null;
+    this.stateLookupCache = null;
     this.viewModel = nextViewModel;
     this.unsubscribe = this.viewModel.subscribe((snapshot) => {
       this.render(snapshot);
@@ -731,7 +746,7 @@ export class StreamAndStonesViewRenderer {
       this.swipeRafId = null;
     }
     this.deferredSnapshot = null;
-    this.inspectorLookupCache = null;
+    this.stateLookupCache = null;
     this.resetDomRefs();
     this.container.removeEventListener('keydown', this.boundKeyDown);
     if (this.unsubscribe) {
@@ -1000,11 +1015,18 @@ export class StreamAndStonesViewRenderer {
     const liveSnap = this.viewModel.getSnapshot();
     const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(liveSlot.task.id);
     const inSubAgenda = Boolean(liveSnap.activeSubAgendaParentId);
-    const directSubtasks = getDirectLinkedTaskIds(
-      liveSlot.task,
-      Object.values(this.viewModel.engine.state.tasks),
-      { includeDone: true },
-    );
+    const hasPotentialDirectLinks =
+      liveSlot.task.links.length > 0 ||
+      (liveSlot.task.body !== undefined && liveSlot.task.body.length > 0);
+    const directSubtasks = hasPotentialDirectLinks
+      ? (() => {
+          const { taskMap, linkIndex } = this.getStateLookup();
+          return getDirectLinkedTaskIds(liveSlot.task, taskMap, {
+            includeDone: true,
+            linkIndex,
+          });
+        })()
+      : [];
     const groupBatch = liveSnap.selectedTaskIds.includes(liveSlot.task.id)
       ? liveSnap.selectedTaskIds
       : [liveSlot.task.id];

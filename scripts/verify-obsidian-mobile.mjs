@@ -270,6 +270,7 @@ try {
     `${PLUGIN_ID}:open-brain-dump`,
     `${PLUGIN_ID}:open-triage`,
     `${PLUGIN_ID}:open-agenda`,
+    `${PLUGIN_ID}:toggle-task-inspector`,
     `${PLUGIN_ID}:run-mobile-benchmark`,
   ]) {
     assert(commands.includes(expectedCmd), `Missing Obsidian command: ${expectedCmd}`);

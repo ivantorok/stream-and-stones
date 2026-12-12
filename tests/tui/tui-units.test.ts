@@ -897,6 +897,86 @@ describe('TUI Units & Barrel Parity', () => {
       expect(normalizeWatchFilename('././agenda-history.md')).toBe('agenda-history.md');
       expect(normalizeWatchFilename('././')).toBeNull();
     });
+
+    it('normalizes corrupt child durations in TUI Inspector across Agenda, Triage, and Later, and shares TaskLinkIndex across large Later drawers (176)', () => {
+      const now = new Date(2026, 11, 13, 10, 0);
+      const corruptChild: TaskNode = {
+        id: 'child-corrupt',
+        title: 'Corrupt Child',
+        status: 'todo',
+        anchored: false,
+        duration: -10,
+        links: [],
+      };
+      const parentTask: TaskNode = {
+        id: 'parent-task',
+        title: 'Parent Task',
+        status: 'todo',
+        anchored: false,
+        duration: 15,
+        links: ['Corrupt Child'],
+      };
+
+      // Triage & Later Inspector must agree on normalized 30m child duration (15m + 30m = 45m)
+      const ui = createInitialUiState('/tmp/ws');
+      ui.showInspector = true;
+      const triageState = makeEngineState({
+        phase: 'triage',
+        tasks: { [parentTask.id]: parentTask, [corruptChild.id]: corruptChild },
+        triageQueue: [parentTask.id],
+      });
+      const triageOut = stripAnsi(renderTui(triageState, ui, [], now, false, false, { cols: 120, rows: 24 }));
+      expect(triageOut).toContain('Duration: own 15m + 30m children = 45m rollup');
+      expect(triageOut).toContain('Corrupt Child (30m)');
+
+      ui.showLater = true;
+      const laterState = makeEngineState({
+        phase: 'agenda',
+        tasks: { [parentTask.id]: parentTask, [corruptChild.id]: corruptChild },
+        laterOrder: [parentTask.id],
+      });
+      const laterOut = stripAnsi(renderTui(laterState, ui, [], now, false, false, { cols: 120, rows: 24 }));
+      expect(laterOut).toContain('Duration: own 15m + 30m children = 45m rollup');
+      expect(laterOut).toContain('Corrupt Child (30m)');
+
+      // Large Later drawer with title + unresolved wikilinks over a 1,500-task vault must stay O(V+E)
+      const bigTasks: Record<string, TaskNode> = {};
+      const laterOrder: string[] = [];
+      for (let i = 0; i < 1_500; i++) {
+        const id = `bulk-${i}`;
+        const isLater = i < 120;
+        bigTasks[id] = {
+          id,
+          title: `Bulk Task ${i}`,
+          status: 'todo',
+          anchored: false,
+          duration: 15,
+          links: isLater
+            ? [`Unresolved Prose ${i}`, `Bulk Task ${i + 200}`]
+            : [],
+        };
+        if (isLater) {
+          laterOrder.push(id);
+        }
+      }
+      const bigState = makeEngineState({
+        phase: 'agenda',
+        tasks: bigTasks,
+        laterOrder,
+      });
+      const bigUi = createInitialUiState('/tmp/ws');
+      bigUi.showLater = true;
+      bigUi.showInspector = true;
+      // Warm up
+      renderTui(bigState, bigUi, [], now, false, false, { cols: 100, rows: 140 });
+      const t0 = performance.now();
+      const bigOut = stripAnsi(
+        renderTui(bigState, bigUi, [], now, false, false, { cols: 100, rows: 140 }),
+      );
+      const elapsed = performance.now() - t0;
+      expect(bigOut).toContain('Bulk Task 0 (30m (15m + 1))');
+      expect(elapsed).toBeLessThan(350);
+    });
   });
 
   describe('src/tui/time.ts re-exports', () => {

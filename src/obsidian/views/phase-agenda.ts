@@ -1,5 +1,4 @@
 import {
-  buildTaskLinkIndex,
   canReorderLiquidTask,
   canReorderSubAgendaLiquidTask,
   computeArrangeCardDropZone,
@@ -12,7 +11,6 @@ import {
   isPinnedDoneTask,
   stepDurationDown,
   stepDurationUp,
-  toTaskMap,
   wouldCreateTaskCycle,
   type ControlActionId,
   type MobileAgendaLongPressAction,
@@ -442,11 +440,21 @@ export function renderAgendaPhase(
     Object.prototype.hasOwnProperty.call(engineState.tasks, subParentId)
       ? engineState.tasks[subParentId]
       : undefined;
-  const subDirectIds = subParentNode
-    ? getDirectLinkedTaskIds(subParentNode, Object.values(engineState.tasks), {
+  let subDirectIds: readonly string[] | undefined;
+  if (subParentNode) {
+    if (
+      subParentNode.links.length > 0 ||
+      (subParentNode.body !== undefined && subParentNode.body.length > 0)
+    ) {
+      const { taskMap, linkIndex } = host.getStateLookup();
+      subDirectIds = getDirectLinkedTaskIds(subParentNode, taskMap, {
         includeDone: true,
-      })
-    : undefined;
+        linkIndex,
+      });
+    } else {
+      subDirectIds = [];
+    }
+  }
 
   for (let i = 0; i < snapshot.timeline.length; i++) {
     const slot = snapshot.timeline[i]!;
@@ -786,8 +794,7 @@ export function renderTaskCard(
         dragCache.canGroupCache.set(targetTask.id, allowed);
         return allowed;
       }
-      const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
-      const linkIndex = buildTaskLinkIndex(taskMap);
+      const { taskMap, linkIndex } = host.getStateLookup();
       return !draggedBatch.some((childId) =>
         wouldCreateTaskCycle(targetTask.id, childId, taskMap, linkIndex),
       );
@@ -1549,13 +1556,13 @@ export function renderTaskCard(
       arrangeDropTarget = { kind: 'reorder', beforeSlotIndex: index };
       const dragSnap = host.viewModel.getSnapshot();
       const draggedBatch = getDraggedBatchIds();
-      const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+      const { taskMap, linkIndex } = host.getStateLookup();
       arrangeDragCache = {
         timeline: dragSnap.timeline,
         draggedBatch,
         draggedSet: new Set(draggedBatch),
         taskMap,
-        linkIndex: buildTaskLinkIndex(taskMap),
+        linkIndex,
         canGroupCache: new Map<string, boolean>(),
       };
       host.isDraggingCard = true;

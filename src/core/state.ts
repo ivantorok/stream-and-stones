@@ -2422,7 +2422,7 @@ export class CoreStateMachine {
     const next = cloneState(this.current);
     let updatedTarget = cloneTaskNode(targetParent);
     const existingTargetChildren = new Set(
-      getDirectLinkedTaskIds(targetParent, allCurrentTasks, { includeDone: true }),
+      getDirectLinkedTaskIds(targetParent, allTasksMap, { includeDone: true, linkIndex }),
     );
     let targetChanged = false;
 
@@ -2596,8 +2596,10 @@ export class CoreStateMachine {
     }
 
     const allCurrentTasks = Object.values(this.current.tasks);
+    const allTasksMap = toTaskMap(allCurrentTasks);
+    const linkIndex = buildTaskLinkIndex(allTasksMap);
     const directSet = new Set(
-      getDirectLinkedTaskIds(sourceParent, allCurrentTasks, { includeDone: true }),
+      getDirectLinkedTaskIds(sourceParent, allTasksMap, { includeDone: true, linkIndex }),
     );
     const ordered = this.orderBatchInSource(taskIds, sourceParentId).filter((id) =>
       directSet.has(id),
@@ -2605,9 +2607,6 @@ export class CoreStateMachine {
     if (ordered.length === 0) {
       return { elevatedTaskIds: [], destination };
     }
-
-    const allTasksMap = toTaskMap(allCurrentTasks);
-    const linkIndex = buildTaskLinkIndex(allTasksMap);
 
     if (destination.target === 'parent') {
       const targetParent = this.current.tasks[destination.targetParentId];
@@ -2644,7 +2643,7 @@ export class CoreStateMachine {
       let updatedTarget = cloneTaskNode(next.tasks[destination.targetParentId]!);
       const nextMap = toTaskMap(Object.values(next.tasks));
       const existingTargetDirect = new Set(
-        getDirectLinkedTaskIds(updatedTarget, Object.values(next.tasks), { includeDone: true }),
+        getDirectLinkedTaskIds(updatedTarget, nextMap, { includeDone: true }),
       );
       let afterId: string | null = destination.afterTaskId ?? sourceParentId;
       for (const childId of ordered) {

@@ -891,7 +891,7 @@ export function findGroupParentCandidates(
   if (sourceParentId) {
     const sourceParent = getOwnTask(state.tasks, sourceParentId);
     currentOrder = sourceParent
-      ? getDirectLinkedTaskIds(sourceParent, allTasks, { includeDone: true })
+      ? getDirectLinkedTaskIds(sourceParent, taskMap, { includeDone: true, linkIndex })
       : [];
   } else {
     currentOrder = state.nowOrder;

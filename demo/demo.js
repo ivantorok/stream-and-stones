@@ -3454,7 +3454,7 @@ ${block}`;
     let currentOrder;
     if (sourceParentId) {
       const sourceParent = getOwnTask2(state.tasks, sourceParentId);
-      currentOrder = sourceParent ? getDirectLinkedTaskIds(sourceParent, allTasks, { includeDone: true }) : [];
+      currentOrder = sourceParent ? getDirectLinkedTaskIds(sourceParent, taskMap, { includeDone: true, linkIndex }) : [];
     } else {
       currentOrder = state.nowOrder;
     }
@@ -6367,7 +6367,7 @@ ${block}`;
       const next = cloneState(this.current);
       let updatedTarget = cloneTaskNode(targetParent);
       const existingTargetChildren = new Set(
-        getDirectLinkedTaskIds(targetParent, allCurrentTasks, { includeDone: true })
+        getDirectLinkedTaskIds(targetParent, allTasksMap, { includeDone: true, linkIndex })
       );
       let targetChanged = false;
       for (const childId of ordered) {
@@ -6512,8 +6512,10 @@ ${block}`;
         );
       }
       const allCurrentTasks = Object.values(this.current.tasks);
+      const allTasksMap = toTaskMap(allCurrentTasks);
+      const linkIndex = buildTaskLinkIndex(allTasksMap);
       const directSet = new Set(
-        getDirectLinkedTaskIds(sourceParent, allCurrentTasks, { includeDone: true })
+        getDirectLinkedTaskIds(sourceParent, allTasksMap, { includeDone: true, linkIndex })
       );
       const ordered = this.orderBatchInSource(taskIds, sourceParentId).filter(
         (id) => directSet.has(id)
@@ -6521,8 +6523,6 @@ ${block}`;
       if (ordered.length === 0) {
         return { elevatedTaskIds: [], destination };
       }
-      const allTasksMap = toTaskMap(allCurrentTasks);
-      const linkIndex = buildTaskLinkIndex(allTasksMap);
       if (destination.target === "parent") {
         const targetParent = this.current.tasks[destination.targetParentId];
         if (!targetParent) {
@@ -6556,7 +6556,7 @@ ${block}`;
         let updatedTarget = cloneTaskNode(next.tasks[destination.targetParentId]);
         const nextMap = toTaskMap(Object.values(next.tasks));
         const existingTargetDirect = new Set(
-          getDirectLinkedTaskIds(updatedTarget, Object.values(next.tasks), { includeDone: true })
+          getDirectLinkedTaskIds(updatedTarget, nextMap, { includeDone: true })
         );
         let afterId = destination.afterTaskId ?? sourceParentId;
         for (const childId of ordered) {
@@ -11469,9 +11469,18 @@ ${block}`;
     const subParentId = snapshot.activeSubAgendaParentId;
     const engineState = host.viewModel.engine.state;
     const subParentNode = isSubAgenda && subParentId && Object.prototype.hasOwnProperty.call(engineState.tasks, subParentId) ? engineState.tasks[subParentId] : void 0;
-    const subDirectIds = subParentNode ? getDirectLinkedTaskIds(subParentNode, Object.values(engineState.tasks), {
-      includeDone: true
-    }) : void 0;
+    let subDirectIds;
+    if (subParentNode) {
+      if (subParentNode.links.length > 0 || subParentNode.body !== void 0 && subParentNode.body.length > 0) {
+        const { taskMap, linkIndex } = host.getStateLookup();
+        subDirectIds = getDirectLinkedTaskIds(subParentNode, taskMap, {
+          includeDone: true,
+          linkIndex
+        });
+      } else {
+        subDirectIds = [];
+      }
+    }
     for (let i = 0; i < snapshot.timeline.length; i++) {
       const slot = snapshot.timeline[i];
       const isSelected = !host.laterDrawerOpen && i === host.selectedIndex;
@@ -11737,8 +11746,7 @@ ${block}`;
           dragCache.canGroupCache.set(targetTask.id, allowed);
           return allowed;
         }
-        const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
-        const linkIndex = buildTaskLinkIndex(taskMap);
+        const { taskMap, linkIndex } = host.getStateLookup();
         return !draggedBatch.some(
           (childId) => wouldCreateTaskCycle(targetTask.id, childId, taskMap, linkIndex)
         );
@@ -12429,13 +12437,13 @@ ${block}`;
         arrangeDropTarget = { kind: "reorder", beforeSlotIndex: index };
         const dragSnap = host.viewModel.getSnapshot();
         const draggedBatch = getDraggedBatchIds();
-        const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
+        const { taskMap, linkIndex } = host.getStateLookup();
         arrangeDragCache = {
           timeline: dragSnap.timeline,
           draggedBatch,
           draggedSet: new Set(draggedBatch),
           taskMap,
-          linkIndex: buildTaskLinkIndex(taskMap),
+          linkIndex,
           canGroupCache: /* @__PURE__ */ new Map()
         };
         host.isDraggingCard = true;
@@ -13665,8 +13673,9 @@ ${block}`;
     const list = host.el("div", "sns-later-list");
     const needle = host.searchQuery.toLowerCase();
     const needsLinkLookup = laterTasks.some((t2) => t2.links.length > 0);
-    const taskMap = needsLinkLookup ? toTaskMap(Object.values(host.viewModel.engine.state.tasks)) : null;
-    const linkIndex = taskMap ? buildTaskLinkIndex(taskMap) : void 0;
+    const lookup = needsLinkLookup ? host.getStateLookup() : null;
+    const taskMap = lookup?.taskMap ?? null;
+    const linkIndex = lookup?.linkIndex;
     for (let i = 0; i < laterTasks.length; i++) {
       const task = laterTasks[i];
       const isSelected = i === host.laterSelectedIndex;
@@ -13845,7 +13854,7 @@ ${block}`;
     const appendTaskDetails = (task, agendaSlot) => {
       titleText = `Inspector \u2014 ${task.title}`;
       const needsLookup = task.links.length > 0 || agendaSlot !== void 0 && Boolean(task.body && task.body.length > 0);
-      const lookup = needsLookup ? host.getInspectorLookup() : null;
+      const lookup = needsLookup ? host.getStateLookup() : null;
       const taskMap = lookup?.taskMap ?? null;
       const linkIndex = lookup?.linkIndex;
       const summary = taskMap && task.links.length > 0 ? calculateRollupSummary(task.id, taskMap, linkIndex) : null;
@@ -13864,7 +13873,7 @@ ${block}`;
       if (descendants.length > 0 && taskMap) {
         const childTitles = descendants.slice(0, 4).map((id) => {
           const child = taskMap.get(id);
-          return child ? `${child.title} (${formatDuration(child.duration)})` : id;
+          return child ? `${child.title} (${formatDuration(normalizeDuration(child.duration))})` : id;
         }).join(", ");
         const more = descendants.length > 4 ? ` +${descendants.length - 4} more` : "";
         metaLines.push({
@@ -14643,8 +14652,8 @@ ${block}`;
     });
     let durLabel = formatDuration(task.duration);
     if (task.links.length > 0) {
-      const taskMap = toTaskMap(Object.values(host.viewModel.engine.state.tasks));
-      const summary = calculateRollupSummary(task.id, taskMap);
+      const { taskMap, linkIndex } = host.getStateLookup();
+      const summary = calculateRollupSummary(task.id, taskMap, linkIndex);
       durLabel = formatDurationBadge(task.duration, summary.rollupMinutes, summary.linkedTodoCount) || formatDuration(task.duration);
     }
     const stoneSuffix = task.anchored ? "  \xB7  \u25C6" : "";
@@ -14967,7 +14976,7 @@ ${block}`;
     isDraggingCard = false;
     swipeRafId = null;
     deferredSnapshot = null;
-    inspectorLookupCache = null;
+    stateLookupCache = null;
     host;
     boundKeyDown = (ev) => {
       handleRendererKeyDown(this.host, ev);
@@ -15213,7 +15222,7 @@ ${block}`;
         toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
         toggleInspector: (snap) => self.toggleInspector(snap),
         toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
-        getInspectorLookup: () => self.getInspectorLookup(),
+        getStateLookup: () => self.getStateLookup(),
         clearInlineEditors: () => self.clearInlineEditors(),
         hasOpenInlineEditor: () => self.hasOpenInlineEditor()
       };
@@ -15347,6 +15356,20 @@ ${block}`;
       this.openGroupEditor(batch, snapshot);
       return true;
     }
+    toggleInspectorFromCommand() {
+      if (this.disposed) {
+        return "unavailable";
+      }
+      const snapshot = this.viewModel.getSnapshot();
+      if (!this.laterDrawerOpen && snapshot.phase === "dump") {
+        return "unavailable";
+      }
+      if (!this.inspectorOpen && this.helpOpen) {
+        this.helpOpen = false;
+      }
+      this.toggleInspector(snapshot);
+      return this.inspectorOpen ? "opened" : "closed";
+    }
     switchToPhase(phase) {
       this.runDomCleanups();
       this.laterDrawerOpen = false;
@@ -15367,15 +15390,15 @@ ${block}`;
     isInspectorVisible(snapshot) {
       return this.inspectorOpen && (this.laterDrawerOpen || snapshot.phase !== "dump");
     }
-    getInspectorLookup() {
+    getStateLookup() {
       const state = this.viewModel.engine.state;
-      if (this.inspectorLookupCache && this.inspectorLookupCache.state === state) {
-        return this.inspectorLookupCache;
+      if (this.stateLookupCache && this.stateLookupCache.state === state) {
+        return this.stateLookupCache;
       }
       const taskMap = toTaskMap(Object.values(state.tasks));
       const linkIndex = buildTaskLinkIndex(taskMap);
-      this.inspectorLookupCache = { state, taskMap, linkIndex };
-      return this.inspectorLookupCache;
+      this.stateLookupCache = { state, taskMap, linkIndex };
+      return this.stateLookupCache;
     }
     toggleInspector(snapshot = this.viewModel.getSnapshot()) {
       this.runDomCleanups();
@@ -15438,7 +15461,7 @@ ${block}`;
       this.laterSelectedIndex = 0;
       this.isDraggingCard = false;
       this.deferredSnapshot = null;
-      this.inspectorLookupCache = null;
+      this.stateLookupCache = null;
       this.viewModel = nextViewModel;
       this.unsubscribe = this.viewModel.subscribe((snapshot) => {
         this.render(snapshot);
@@ -15455,7 +15478,7 @@ ${block}`;
         this.swipeRafId = null;
       }
       this.deferredSnapshot = null;
-      this.inspectorLookupCache = null;
+      this.stateLookupCache = null;
       this.resetDomRefs();
       this.container.removeEventListener("keydown", this.boundKeyDown);
       if (this.unsubscribe) {
@@ -15685,11 +15708,14 @@ ${block}`;
       const liveSnap = this.viewModel.getSnapshot();
       const inRootNowOrder = this.viewModel.engine.state.nowOrder.includes(liveSlot.task.id);
       const inSubAgenda = Boolean(liveSnap.activeSubAgendaParentId);
-      const directSubtasks = getDirectLinkedTaskIds(
-        liveSlot.task,
-        Object.values(this.viewModel.engine.state.tasks),
-        { includeDone: true }
-      );
+      const hasPotentialDirectLinks = liveSlot.task.links.length > 0 || liveSlot.task.body !== void 0 && liveSlot.task.body.length > 0;
+      const directSubtasks = hasPotentialDirectLinks ? (() => {
+        const { taskMap, linkIndex } = this.getStateLookup();
+        return getDirectLinkedTaskIds(liveSlot.task, taskMap, {
+          includeDone: true,
+          linkIndex
+        });
+      })() : [];
       const groupBatch = liveSnap.selectedTaskIds.includes(liveSlot.task.id) ? liveSnap.selectedTaskIds : [liveSlot.task.id];
       const actions = [
         {
