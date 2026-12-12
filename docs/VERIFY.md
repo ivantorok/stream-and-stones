@@ -37,7 +37,7 @@ Open **`http://127.0.0.1:4173/`** (or open [`demo/index.html`](../demo/index.htm
   - `17:23` `Review release notes` (`30m`)
   - `17:53` dashed yellow **Ghost (7m)**
   - `18:00` purple **`[STONE] Team sync meeting`** (`30m`)
-  - `18:30` `Ship v1 announcement` **`50m (20m + 2)`** (automatic subtask rollup!)
+  - `18:30` `Ship v1 announcement` **`50m (20m + 2)`** (automatic subtask rollup! Press **`i`** on it to toggle the read-only **Task Inspector** with timed `Sub-Agenda preview:`.)
 - [ ] **4. 1-Click Ghost Materialization + Undo:** Click the yellow **Ghost (7m)** card, type `Quick inbox check`, press **Enter**. Watch the Ghost become a real `.md` file in the right panel. Click **Undo** — watch the `.md` file vanish and the 7m Ghost return!
 - [ ] **5. Present-Time Primacy:** Click **`+15m`** three times in the top clock bar (advancing past `18:00`). Watch the Ghost shrink and absorb, and watch the `[STONE]` Stone shift forward to start at the current simulated clock!
 - [ ] **6. External Markdown Sync:** Click `Review release notes`, edit `duration: 30` → `duration: 15` in the right-hand YAML editor, and click **Save External Edit**. Watch the Agenda immediately update to `15m`!

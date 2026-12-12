@@ -4197,7 +4197,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       .queryAll((el) => el.classList.contains('sns-kbd'))
       .map((el) => el.textContent ?? '');
     expect(helpKeys).toContain('Z / W');
-    expect(helpKeys).toContain('F2 / D');
+    expect(helpKeys).toContain('F2 / i / D');
     expect(helpKeys).toContain('Y / q / Q');
 
     controller.unmountView(mounted);
@@ -4571,6 +4571,162 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     );
     expect(mounted.selectedSlotKey).toBe(`task:${ext.id}`);
     expect(controller.viewModel.getSnapshot().selectedTaskIds).toEqual([tEditable.id]);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
+
+  it('toggles read-only Task Inspector (i / Local Menu) with timed Sub-Agenda preview, in-place selection/tick updates, and zero disk writes (173)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = doc.createElement('div');
+    let simClock = at(10, 0);
+
+    let lastMenuActions: ReadonlyArray<{ id: string; label: string; action: () => void }> = [];
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => sanitizeObsidianSettings(undefined),
+      saveSettings: async () => {},
+      nowFn: () => simClock,
+      onShowTaskMenu: (_task, _pos, actions) => {
+        lastMenuActions = actions ?? [];
+      },
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // Seed parent with 2 subtasks (1 todo, 1 done) + body-only linked parent + Stone to create a Ghost gap + Later task
+    const parent = (await controller.viewModel.submitDumpLine('Launch Feature'))!;
+    const subTodo = (await controller.viewModel.submitDumpLine('Draft Docs'))!;
+    const subDone = (await controller.viewModel.submitDumpLine('Setup CI'))!;
+    const bodyParent = (await controller.viewModel.submitDumpLine('Body Link Parent'))!;
+    const bodyChild = (await controller.viewModel.submitDumpLine('Body Child'))!;
+    const meeting = (await controller.viewModel.submitDumpLine('Design Review'))!;
+    const deferred = (await controller.viewModel.submitDumpLine('Backlog Idea'))!;
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+
+    await controller.viewModel.setTaskStatus(subDone.id, 'done');
+    await controller.viewModel.groupTasksIntoParent([subTodo.id, subDone.id], parent.id);
+    await controller.viewModel.removeFromAgenda(bodyChild.id);
+    await controller.viewModel.updateTaskBody(bodyParent.id, `- [ ] [[${bodyChild.id}|Body Child]]`);
+    await controller.viewModel.anchorStone(meeting.id, '12:30');
+    await controller.viewModel.deferToLater(deferred.id);
+    await controller.viewModel.flush();
+    await flushMicrotasks();
+
+    const press = async (key: string): Promise<void> => {
+      container.dispatch('keydown', { key, target: container });
+      await flushMicrotasks();
+    };
+
+    // Closed by default: zero inspector DOM nodes
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'task-inspector')).toHaveLength(0);
+
+    const filesBefore = new Map(vault.files);
+    const nowOrderBefore = [...controller.viewModel.engine.state.nowOrder];
+
+    // Open Inspector with `i` on `Launch Feature` (index 0)
+    await press('i');
+    const inspector = container.byRole('task-inspector');
+    expect(inspector.byRole('inspector-title').textContent).toBe('Inspector — Launch Feature');
+    expect(inspector.byRole('inspector-duration').textContent).toContain('own 30m + 30m children = 60m rollup');
+    expect(inspector.byRole('inspector-links').textContent).toContain('Linked todo subtasks (1): Draft Docs (30m)');
+    // Sub-Agenda preview pins completed child at its completedAt (10:00) with ✓ and starts todo children after parent's own 30m (10:30)
+    const previewText = inspector.byRole('sub-agenda-preview').textContent ?? '';
+    expect(previewText).toContain('Sub-Agenda preview:');
+    expect(previewText).toContain('10:00 ✓ Setup CI (0m)');
+    expect(previewText).toContain('10:30 Draft Docs (30m)');
+
+    // Zero disk writes and root nowOrder untouched
+    expect(controller.viewModel.engine.state.nowOrder).toEqual(nowOrderBefore);
+    expect([...vault.files.entries()]).toEqual([...filesBefore.entries()]);
+
+    // Hide Done (`H`) hides the completed child from Sub-Agenda preview too
+    await press('H');
+    const previewAfterHide = container.byRole('sub-agenda-preview').textContent ?? '';
+    expect(previewAfterHide).toContain('10:30 Draft Docs (30m)');
+    expect(previewAfterHide).not.toContain('Setup CI');
+    await press('H');
+
+    // Fast-path selection (`j`) updates Inspector in-place WITHOUT tearing down `.sns-body`
+    const bodyBeforeMove = container.queryOne((el) => el.classList.contains('sns-body'));
+    await press('j'); // selects `Body Link Parent`
+    expect(container.queryOne((el) => el.classList.contains('sns-body'))).toBe(bodyBeforeMove);
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Body Link Parent');
+    expect(container.byRole('sub-agenda-preview').textContent).toContain('11:30 Body Child (30m)');
+
+    // Move onto Ghost slot -> Inspector shows Ghost window without tearing down `.sns-body`
+    await press('j');
+    expect(container.queryOne((el) => el.classList.contains('sns-body'))).toBe(bodyBeforeMove);
+    expect(container.byRole('inspector-title').textContent).toContain('Ephemeral Ghost Slot');
+    expect(container.byRole('inspector-ghost-window').textContent).toContain('12:00 – 12:30');
+
+    // Minute tick updates Agenda & Inspector in-place (Fast Path 1b) without tearing down `.sns-body`
+    await press('k'); // back on Body Link Parent
+    simClock = at(10, 5);
+    controller.viewModel.tick();
+    await flushMicrotasks();
+    expect(container.queryOne((el) => el.classList.contains('sns-body'))).toBe(bodyBeforeMove);
+    expect(container.byRole('sub-agenda-preview').textContent).toContain('11:35 Body Child (30m)');
+
+    // Escape closes Inspector without leaving Agenda
+    await press('Escape');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'task-inspector')).toHaveLength(0);
+
+    // Local Menu (`···`) offers `Inspect task` and switches target cleanly when invoked on another card
+    const menuBtns = container.queryAll((el) => el.getAttribute('data-action') === 'task-menu');
+    expect(menuBtns.length).toBeGreaterThanOrEqual(2);
+    menuBtns[0]!.dispatch('click', { clientX: 50, clientY: 50 });
+    const inspectMenuItem = lastMenuActions.find((a) => a.id === 'toggle-inspector');
+    expect(inspectMenuItem?.label).toBe('Inspect task');
+    inspectMenuItem!.action();
+    await flushMicrotasks();
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Launch Feature');
+
+    // Invoking Local Menu on the second card while Inspector is open on card 0 keeps Inspector open & switches to card 1
+    const secondRenderMenuBtns = container.queryAll(
+      (el) => el.getAttribute('data-action') === 'task-menu',
+    );
+    secondRenderMenuBtns[1]!.dispatch('click', { clientX: 50, clientY: 90 });
+    const switchMenuItem = lastMenuActions.find((a) => a.id === 'toggle-inspector');
+    expect(switchMenuItem?.label).toBe('Inspect task');
+    switchMenuItem!.action();
+    await flushMicrotasks();
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Body Link Parent');
+
+    // Invoking Local Menu on the already-inspected card offers `Hide task inspector` and closes it
+    const freshMenuBtns = container.queryAll((el) => el.getAttribute('data-action') === 'task-menu');
+    freshMenuBtns[1]!.dispatch('click', { clientX: 50, clientY: 90 });
+    const hideMenuItem = lastMenuActions.find((a) => a.id === 'toggle-inspector');
+    expect(hideMenuItem?.label).toBe('Hide task inspector');
+    hideMenuItem!.action();
+    await flushMicrotasks();
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'task-inspector')).toHaveLength(0);
+
+    // Later drawer: `L` -> `i` opens Inspector, `Escape` closes Inspector first before closing Later drawer
+    await press('L');
+    await press('i');
+    expect(container.byRole('inspector-title').textContent).toBe('Inspector — Backlog Idea');
+    await press('Escape');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'task-inspector')).toHaveLength(0);
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'later-drawer')).toHaveLength(1);
+    await press('Escape');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'later-drawer')).toHaveLength(0);
+
+    // Brain Dump Normal mode: `i` enters typing mode instead of toggling Inspector
+    await press('1');
+    const dumpInput = container.byRole('dump-input');
+    dumpInput.dispatch('keydown', { key: 'Escape', target: dumpInput });
+    await flushMicrotasks();
+    await press('i');
+    expect(container.queryAll((el) => el.getAttribute('data-role') === 'task-inspector')).toHaveLength(0);
+    expect(container.byRole('dump-prompt').getAttribute('data-dump-mode')).toBe('insert');
+
+    // Stylesheet defines read-only inspector rules
+    const css = await readFile(resolve(process.cwd(), 'obsidian/styles.css'), 'utf8');
+    expect(css).toMatch(/\.sns-inspector\s*\{[\s\S]*?flex-shrink:\s*0;/);
+    expect(css).toMatch(/\.sns-inspector-preview\s*\{/);
 
     controller.unmountView(mounted);
     controller.unload();

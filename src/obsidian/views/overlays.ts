@@ -1,4 +1,5 @@
 import {
+  buildSubAgendaPreview,
   buildTaskLinkIndex,
   calculateRollupSummary,
   createTranslator,
@@ -9,16 +10,18 @@ import {
   formatDurationBadge,
   fuzzySearchTasks,
   isExternalTask,
+  normalizeDuration,
   toTaskMap,
   type ControlActionId,
   type FuzzyTaskMatch,
   type GroupParentCandidate,
   type TaskNode,
+  type TimelineSlot,
   type VaultPathIndexEntry,
   type VaultPathSearchMatch,
 } from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
-import type { ObsidianViewSnapshot } from '../view-model.js';
+import type { ObsidianTaskSlotView, ObsidianViewSnapshot } from '../view-model.js';
 import {
   clearElement,
   getAltPhaseShortcut,
@@ -1085,6 +1088,191 @@ export function renderLaterDrawer(
   return drawer;
 }
 
+function toCoreTaskSlot(slot: ObsidianTaskSlotView): Extract<TimelineSlot, { kind: 'task' }> {
+  return {
+    kind: 'task',
+    task: slot.task,
+    start: slot.start,
+    end: slot.end,
+    durationMinutes: slot.rollupDurationMinutes,
+    linkedTodoCount: slot.linkedTodoCount,
+    anchored: slot.anchored,
+  };
+}
+
+function populateTaskInspectorPanel(
+  container: DomElement,
+  host: RendererHost,
+  snapshot: ObsidianViewSnapshot,
+): void {
+  clearElement(container);
+  const k = (action: ControlActionId, maxSpecs = 1): string =>
+    formatActionKeyLabel(host.keybindings, action, maxSpecs, ' / ');
+
+  const head = host.el('div', 'sns-inspector-header');
+  const closeBtn = host.button(
+    '×',
+    'sns-ghost-icon',
+    'close-inspector',
+    () => {
+      host.toggleInspector(host.viewModel.getSnapshot());
+    },
+    { title: `Close inspector (Esc / ${k('task.inspect')})` },
+  );
+
+  let titleText = 'Inspector — No task selected';
+  const metaLines: Array<{ text: string; role?: string }> = [];
+
+  const appendTaskDetails = (task: TaskNode, agendaSlot?: ObsidianTaskSlotView): void => {
+    titleText = `Inspector — ${task.title}`;
+    const needsTaskMap =
+      task.links.length > 0 || (agendaSlot !== undefined && Boolean(task.body && task.body.length > 0));
+    const taskMap = needsTaskMap
+      ? toTaskMap(Object.values(host.viewModel.engine.state.tasks))
+      : null;
+    const summary =
+      taskMap && task.links.length > 0 ? calculateRollupSummary(task.id, taskMap) : null;
+    const ownMinutes = normalizeDuration(task.duration);
+    const savedRollup = summary ? summary.rollupMinutes : ownMinutes;
+    const childSum = Math.max(0, savedRollup - ownMinutes);
+    const stoneInfo = task.anchored && task.due ? ` · Stone due: ${task.due}` : ' · Liquid';
+    const doneInfo =
+      task.status === 'done'
+        ? ` · Done (0m in Agenda; saved ${formatDuration(savedRollup)})`
+        : '';
+    const fileLabel = task.externalPath
+      ? `${task.externalPath} (read-only)`
+      : `${task.id}.md`;
+
+    metaLines.push({ text: `File: ${fileLabel}`, role: 'inspector-file' });
+    metaLines.push({
+      text: `Duration: own ${formatDuration(ownMinutes)} + ${formatDuration(childSum)} children = ${formatDuration(savedRollup)} rollup${stoneInfo}${doneInfo}`,
+      role: 'inspector-duration',
+    });
+
+    const descendants = summary ? summary.descendants : [];
+    if (descendants.length > 0 && taskMap) {
+      const childTitles = descendants
+        .slice(0, 4)
+        .map((id) => {
+          const child = taskMap.get(id);
+          return child ? `${child.title} (${formatDuration(child.duration)})` : id;
+        })
+        .join(', ');
+      const more = descendants.length > 4 ? ` +${descendants.length - 4} more` : '';
+      metaLines.push({
+        text: `Linked todo subtasks (${descendants.length}): ${childTitles}${more}`,
+        role: 'inspector-links',
+      });
+    } else {
+      metaLines.push({ text: 'Linked todo subtasks: none', role: 'inspector-links' });
+    }
+
+    if (agendaSlot && taskMap) {
+      const preview = buildSubAgendaPreview(toCoreTaskSlot(agendaSlot), taskMap, {
+        timeOptions: host.viewModel.timeOptions,
+        hideDone: snapshot.hideDone,
+      });
+      if (preview) {
+        const shown = preview.items
+          .map((item) => {
+            const doneMark = item.isDone ? '✓ ' : '';
+            return `${item.startFormatted} ${doneMark}${item.title} (${item.durationFormatted})`;
+          })
+          .join(' · ');
+        const more = preview.hiddenMoreCount > 0 ? ` +${preview.hiddenMoreCount} more` : '';
+        metaLines.push({
+          text: `Sub-Agenda preview: ${shown}${more}`,
+          role: 'sub-agenda-preview',
+        });
+      }
+    }
+  };
+
+  if (host.laterDrawerOpen) {
+    const task = snapshot.laterTasks[host.laterSelectedIndex];
+    if (task) {
+      appendTaskDetails(task);
+    } else {
+      metaLines.push({ text: 'No deferred task selected.' });
+    }
+  } else if (snapshot.phase === 'triage') {
+    if (snapshot.triageCard) {
+      appendTaskDetails(snapshot.triageCard);
+    } else {
+      metaLines.push({ text: 'Triage queue is clear.' });
+    }
+  } else if (snapshot.phase === 'agenda') {
+    const slot = snapshot.timeline[host.selectedIndex];
+    if (!slot) {
+      metaLines.push({ text: 'No Agenda slot selected.' });
+    } else if (slot.kind === 'ghost') {
+      titleText = `Inspector — Ephemeral Ghost Slot (${formatDuration(slot.durationMinutes)})`;
+      metaLines.push({
+        text: `Window: ${slot.startFormatted} – ${slot.endFormatted} · Precedes stone: ${slot.ghost.beforeStoneTaskId}`,
+        role: 'inspector-ghost-window',
+      });
+      metaLines.push({
+        text: `Press ${k('ghost.materialize', 2)} to materialize into a flat .md task file.`,
+      });
+    } else {
+      appendTaskDetails(slot.task, slot);
+    }
+  }
+
+  head.appendChild(
+    host.el('span', 'sns-inspector-title', titleText, { 'data-role': 'inspector-title' }),
+  );
+  head.appendChild(closeBtn);
+  container.appendChild(head);
+
+  const meta = host.el('div', 'sns-inspector-meta');
+  for (const line of metaLines) {
+    meta.appendChild(
+      host.el(
+        'div',
+        line.role === 'sub-agenda-preview'
+          ? 'sns-inspector-line sns-inspector-preview'
+          : 'sns-inspector-line',
+        line.text,
+        line.role ? { 'data-role': line.role } : undefined,
+      ),
+    );
+  }
+  container.appendChild(meta);
+}
+
+/**
+ * Renders the read-only Task Inspector panel (mirroring TUI `i` Inspector + `Sub-Agenda preview:`).
+ * Zero disk writes, zero timeline mutation, and zero cost when closed.
+ */
+export function renderTaskInspectorPanel(
+  host: RendererHost,
+  snapshot: ObsidianViewSnapshot,
+): DomElement {
+  const panel = host.el('section', 'sns-inspector', undefined, {
+    'data-role': 'task-inspector',
+    'data-ignore-swipe': 'true',
+  });
+  host.dom.inspectorEl = panel;
+  populateTaskInspectorPanel(panel, host, snapshot);
+  return panel;
+}
+
+/**
+ * Updates the mounted Task Inspector panel in place (used by selection and minute-tick fast paths
+ * so `.sns-body` DOM and scroll position stay completely untouched).
+ */
+export function updateTaskInspectorInPlace(
+  host: RendererHost,
+  snapshot: ObsidianViewSnapshot,
+): void {
+  if (!host.inspectorOpen || !host.dom.inspectorEl) {
+    return;
+  }
+  populateTaskInspectorPanel(host.dom.inspectorEl, host, snapshot);
+}
+
 export function getContextualHints(
   host: RendererHost,
   snapshot: ObsidianViewSnapshot,
@@ -1480,7 +1668,7 @@ export function renderHelpOverlay(host: RendererHost): DomElement {
         [`${k('task.reorderDown')} / ${k('task.reorderUp')}`, 'Reorder liquid task'],
         [`${k('task.durationUp')} / ${k('task.durationDown')}`, 'Step duration'],
         [`${k('task.toggleStone')} / ${k('task.setStoneTime')}`, 'Toggle Stone at position / Set time'],
-        [`${k('task.rename')} / ${k('task.defer')}`, 'Rename / Defer to Later'],
+        [`${k('task.rename')} / ${k('task.inspect')} / ${k('task.defer')}`, 'Rename / Inspect / Defer to Later'],
         [`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')}`, 'Toggle done / Clear done / Remove'],
         [`${k('agenda.toggleHideDone')} / ${k('agenda.toggleArrangeMode')}`, 'Hide done / Arrange mode'],
         [

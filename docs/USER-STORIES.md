@@ -110,7 +110,7 @@ Each story below describes a real everyday goal in plain English, along with exa
 **So that** my schedule reflects the true total effort without manually re-summing numbers.
 
 - **Try it:**
-  - *Browser Playground*: Load **Stream & Stones Showcase**. Look at `Ship v1 announcement` — its badge reads **`50m (20m + 2)`**. Click its title to see its two `[[wikilinks]]` in the Vault Inspector.
+  - *Browser Playground / Obsidian*: Load **Stream & Stones Showcase**. Look at `Ship v1 announcement` — its badge reads **`50m (20m + 2)`**. Press **`i`** (or open **··· → Inspect task** on mobile) to view its read-only Task Inspector & timed `Sub-Agenda preview:`, or click its title to inspect its two `[[wikilinks]]`.
   - *TUI*: Highlight `Ship v1 announcement` and press `i` to open the Task Inspector; its last line shows a read-only `Sub-Agenda preview:` with each linked subtask's start time and duration.
 - **How you know it worked:**
   - The parent shows `50m` (`20m` own + `15m` + `15m` linked todo subtasks), while its YAML still cleanly preserves `duration: 20`.

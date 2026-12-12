@@ -18,7 +18,7 @@ import {
   type TaskNode,
   type TimeFormatOptions,
   type TimelineSlot,
-  projectUnfoldedAgenda,
+  buildSubAgendaPreview,
 } from '../core/index.js';
 import {
   clampUiSelection,
@@ -657,35 +657,17 @@ function renderSubAgendaPreview(
   timeOptions?: TimeFormatOptions,
   hideDone = false,
 ): string | null {
-  if (slot.task.links.length === 0 && !slot.task.body) {
+  const preview = buildSubAgendaPreview(slot, taskMap, { timeOptions, hideDone });
+  if (!preview) {
     return null;
   }
-  let projected;
-  try {
-    projected = projectUnfoldedAgenda([slot], taskMap, new Set([slot.task.id]), {
-      timeOptions,
-    });
-  } catch {
-    return null;
-  }
-  const children = projected.filter(
-    (row) =>
-      row.depth === 1 &&
-      row.slot.kind === 'task' &&
-      (!hideDone || row.slot.task.status !== 'done'),
-  );
-  if (children.length === 0) {
-    return null;
-  }
-  const shown = children
-    .slice(0, 3)
-    .map((row) => {
-      const child = row.slot as Extract<TimelineSlot, { kind: 'task' }>;
-      const doneMark = child.task.status === 'done' ? '✓ ' : '';
-      return `${formatHHMM(child.start, timeOptions)} ${doneMark}${sanitizeTerminalText(child.task.title)} (${formatDuration(child.durationMinutes)})`;
+  const shown = preview.items
+    .map((item) => {
+      const doneMark = item.isDone ? '✓ ' : '';
+      return `${item.startFormatted} ${doneMark}${sanitizeTerminalText(item.title)} (${item.durationFormatted})`;
     })
     .join(' · ');
-  const more = children.length > 3 ? ` +${children.length - 3} more` : '';
+  const more = preview.hiddenMoreCount > 0 ? ` +${preview.hiddenMoreCount} more` : '';
   return `${ANSI.gray}${truncate(`Sub-Agenda preview: ${shown}${more}`, cols)}${ANSI.reset}`;
 }
 

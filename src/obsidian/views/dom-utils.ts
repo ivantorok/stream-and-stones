@@ -70,6 +70,7 @@ export interface RendererDomRefs {
   subAgendaDropTargets: Array<{ readonly el: DomElement; readonly targetDepth: number }>;
   laterItemEls: DomElement[];
   laterDrawerEl: DomElement | null;
+  inspectorEl: DomElement | null;
   triagePromptBannerEl: DomElement | null;
   helpDialogEl: DomElement | null;
   keyhintsEl: DomElement | null;
@@ -77,6 +78,7 @@ export interface RendererDomRefs {
   lastRenderedState: EngineState | null;
   lastRenderedSubAgendaParentId: string | null;
   lastRenderedLaterOpen: boolean;
+  lastRenderedInspectorOpen: boolean;
   lastRenderedHelpOpen: boolean;
   lastRenderedArrangeMode: boolean;
   lastRenderedHideDone: boolean;
@@ -113,6 +115,7 @@ export function createEmptyDomRefs(): RendererDomRefs {
     subAgendaDropTargets: [],
     laterItemEls: [],
     laterDrawerEl: null,
+    inspectorEl: null,
     triagePromptBannerEl: null,
     helpDialogEl: null,
     keyhintsEl: null,
@@ -120,6 +123,7 @@ export function createEmptyDomRefs(): RendererDomRefs {
     lastRenderedState: null,
     lastRenderedSubAgendaParentId: null,
     lastRenderedLaterOpen: false,
+    lastRenderedInspectorOpen: false,
     lastRenderedHelpOpen: false,
     lastRenderedArrangeMode: false,
     lastRenderedHideDone: false,
@@ -155,6 +159,7 @@ export interface RendererHost {
   selectedSlotKey: string | null;
   laterDrawerOpen: boolean;
   laterSelectedIndex: number;
+  inspectorOpen: boolean;
   helpOpen: boolean;
   appendOpen: boolean;
   groupOpen: boolean;
@@ -224,6 +229,7 @@ export interface RendererHost {
   closeSubAgenda(): void;
   jumpToSubAgendaDepth(depth: number): void;
   toggleLaterDrawer(snapshot?: ObsidianViewSnapshot): void;
+  toggleInspector(snapshot?: ObsidianViewSnapshot): void;
   toggleHelpOverlay(snapshot?: ObsidianViewSnapshot): void;
   clearInlineEditors(): void;
   hasOpenInlineEditor(): boolean;

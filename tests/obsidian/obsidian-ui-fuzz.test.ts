@@ -1139,6 +1139,7 @@ describe('Fuzz: src/obsidian/ UI, DOM views, gestures, fast paths & plugin shell
             'a',
             'A',
             'h',
+            'i',
             'l',
             'L',
             '?',

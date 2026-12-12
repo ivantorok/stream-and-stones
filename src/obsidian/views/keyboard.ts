@@ -363,7 +363,17 @@ function handleLaterKeyDown(
       host.renderSnapshot(snapshot);
       return;
     }
+    if (host.inspectorOpen) {
+      host.toggleInspector(snapshot);
+      return;
+    }
     host.toggleLaterDrawer(snapshot);
+    return;
+  }
+
+  if (matchesDomAction(host, ev, 'task.inspect')) {
+    ev.preventDefault();
+    host.toggleInspector(snapshot);
     return;
   }
 
@@ -493,6 +503,18 @@ function handleTriageKeyDown(
   snapshot: ObsidianViewSnapshot,
 ): void {
   const key = ev.key;
+
+  if (key === 'Escape' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && host.inspectorOpen) {
+    ev.preventDefault();
+    host.toggleInspector(snapshot);
+    return;
+  }
+
+  if (matchesDomAction(host, ev, 'task.inspect')) {
+    ev.preventDefault();
+    host.toggleInspector(snapshot);
+    return;
+  }
 
   if (matchesDomAction(host, ev, 'triage.now')) {
     ev.preventDefault();
@@ -647,11 +669,22 @@ function handleAgendaKeyDown(
       host.viewModel.setArrangeMode(false);
       return;
     }
+    if (host.inspectorOpen) {
+      ev.preventDefault();
+      host.toggleInspector(snapshot);
+      return;
+    }
     if (snapshot.activeSubAgendaParentId) {
       ev.preventDefault();
       host.closeSubAgenda();
       return;
     }
+  }
+
+  if (matchesDomAction(host, ev, 'task.inspect')) {
+    ev.preventDefault();
+    host.toggleInspector(snapshot);
+    return;
   }
 
   if (matchesDomAction(host, ev, 'subAgenda.back') && snapshot.activeSubAgendaParentId) {

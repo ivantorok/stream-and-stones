@@ -63,8 +63,12 @@ export {
 export {
   buildChildRowKey,
   buildRootRowKey,
+  buildSubAgendaPreview,
   projectUnfoldedAgenda,
+  type BuildSubAgendaPreviewOptions,
   type ProjectUnfoldedAgendaOptions,
+  type SubAgendaPreview,
+  type SubAgendaPreviewItem,
   type UnfoldedAgendaRow,
 } from './unfold.js';
 

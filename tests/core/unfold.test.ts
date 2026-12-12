@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildChildRowKey,
   buildRootRowKey,
+  buildSubAgendaPreview,
   calculateTimeline,
   DEFAULT_DURATION_MINUTES,
   projectUnfoldedAgenda,
@@ -250,5 +251,62 @@ describe('projectUnfoldedAgenda (I003 view projection)', () => {
         }
       }
     }
+  });
+
+  it('buildSubAgendaPreview formats timed direct children, respects hideDone & maxItems, and guards corrupt child Stones', () => {
+    const c1 = task('c1', { title: 'Draft', duration: 15 });
+    const c2 = task('c2', { title: 'Review', duration: 10, status: 'done', completedAt: '2026-12-12T08:30:00' });
+    const c3 = task('c3', { title: 'Polish', duration: 20 });
+    const c4 = task('c4', { title: 'Ship', duration: 5 });
+    const parent = task('parent', {
+      title: 'Release',
+      duration: 10,
+      links: [],
+      body: '- [ ] [[c1]]\n- [x] [[c2]]\n- [ ] [[c3]]\n- [ ] [[c4]]',
+    });
+    const leaf = task('leaf', { title: 'Solo', duration: 15 });
+    const all = [parent, c1, c2, c3, c4, leaf];
+    const [parentSlot, leafSlot] = calculateTimeline([parent, leaf], NOW, all);
+
+    expect(buildSubAgendaPreview(leafSlot as Extract<typeof leafSlot, { kind: 'task' }>, all)).toBeNull();
+
+    const fullPreview = buildSubAgendaPreview(
+      parentSlot as Extract<typeof parentSlot, { kind: 'task' }>,
+      all,
+      { maxItems: 3 },
+    )!;
+    expect(fullPreview.totalCount).toBe(4);
+    expect(fullPreview.hiddenMoreCount).toBe(1);
+    expect(fullPreview.items.map((it) => `${it.startFormatted} ${it.isDone ? '✓ ' : ''}${it.title} (${it.durationFormatted})`)).toEqual([
+      '08:30 ✓ Review (0m)',
+      '09:10 Draft (15m)',
+      '09:25 Polish (20m)',
+    ]);
+
+    const hiddenDonePreview = buildSubAgendaPreview(
+      parentSlot as Extract<typeof parentSlot, { kind: 'task' }>,
+      all,
+      { hideDone: true, maxItems: Number.NaN },
+    )!;
+    expect(hiddenDonePreview.totalCount).toBe(3);
+    expect(hiddenDonePreview.hiddenMoreCount).toBe(0);
+    expect(hiddenDonePreview.items.every((it) => !it.isDone)).toBe(true);
+
+    // All children done + hideDone => null
+    const doneOnlyParent = task('done-only', { duration: 10, links: ['c2'] });
+    const [doneOnlySlot] = calculateTimeline([doneOnlyParent], NOW, [doneOnlyParent, c2]);
+    expect(
+      buildSubAgendaPreview(doneOnlySlot as Extract<typeof doneOnlySlot, { kind: 'task' }>, [doneOnlyParent, c2], {
+        hideDone: true,
+      }),
+    ).toBeNull();
+
+    // Corrupt unscheduled child Stone must fail gracefully to null instead of throwing
+    const badStone = task('bad-stone', { anchored: true, due: undefined });
+    const badParent = task('bad-parent', { duration: 10, links: ['bad-stone'] });
+    const [badSlot] = calculateTimeline([badParent], NOW, [badParent, badStone]);
+    expect(
+      buildSubAgendaPreview(badSlot as Extract<typeof badSlot, { kind: 'task' }>, [badParent, badStone]),
+    ).toBeNull();
   });
 });

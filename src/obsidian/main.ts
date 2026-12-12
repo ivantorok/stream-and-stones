@@ -691,6 +691,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       ['task.openEdit', 'Open task for editing'],
       ['task.openSubAgenda', 'Open task as sub-agenda'],
       ['subAgenda.back', 'Return from sub-agenda'],
+      ['task.inspect', 'Toggle read-only Task Inspector'],
       ['task.done', 'Mark task done / Reopen'],
       ['agenda.clearDone', 'Clear completed tasks from Agenda'],
       ['agenda.toggleHideDone', 'Hide / show completed tasks in Agenda'],

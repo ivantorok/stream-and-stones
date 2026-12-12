@@ -3640,7 +3640,7 @@ ${block}`;
     }
     return slot;
   }
-  function calculateTimeline(tasks, currentTime, taskLookup, timeOptions) {
+  function calculateTimeline(tasks, currentTime, taskLookup, timeOptions, precomputedLinkIndex) {
     const nowMs = currentTime.getTime();
     if (Number.isNaN(nowMs)) {
       throw new Error("Invalid currentTime provided to calculateTimeline.");
@@ -3650,7 +3650,7 @@ ${block}`;
     const liquidTasks = [];
     const pinnedDoneTasks = [];
     const taskIndexMap = /* @__PURE__ */ new Map();
-    let linkIndex;
+    let linkIndex = precomputedLinkIndex;
     const getLinkIndex = () => {
       if (!linkIndex) {
         linkIndex = buildTaskLinkIndex(lookupMap);
@@ -3799,6 +3799,121 @@ ${block}`;
       stoneIdx++;
     }
     return mergePinnedDoneSlots(slots, pinnedDoneTasks, taskIndexMap);
+  }
+
+  // src/core/unfold.ts
+  var MS_PER_MINUTE2 = 6e4;
+  function buildRootRowKey(taskId) {
+    return `task:${taskId}`;
+  }
+  function buildChildRowKey(parentId, taskId) {
+    return `sub:${parentId}>${taskId}`;
+  }
+  function hasPotentialLinks(task) {
+    return task.links.length > 0 || task.body !== void 0 && task.body.length > 0;
+  }
+  function projectUnfoldedAgenda(rootSlots, tasks, unfoldedTaskIds, options = {}) {
+    const taskMap = toTaskMap(tasks);
+    let sharedLinkIndex;
+    const getLinkIndex = () => {
+      if (!sharedLinkIndex) {
+        sharedLinkIndex = buildTaskLinkIndex(taskMap);
+      }
+      return sharedLinkIndex;
+    };
+    const rows = [];
+    for (const slot of rootSlots) {
+      if (slot.kind === "ghost") {
+        rows.push({
+          rowKey: `ghost:${slot.beforeStoneTaskId}:${slot.start.getTime()}`,
+          containerParentId: null,
+          depth: 0,
+          slot,
+          expandable: false,
+          expanded: false
+        });
+        continue;
+      }
+      const parent = slot.task;
+      const childIds = hasPotentialLinks(parent) ? getDirectLinkedTaskIds(parent, taskMap, { includeDone: true, linkIndex: getLinkIndex() }) : [];
+      const expanded = childIds.length > 0 && unfoldedTaskIds.has(parent.id);
+      rows.push({
+        rowKey: buildRootRowKey(parent.id),
+        containerParentId: null,
+        depth: 0,
+        slot,
+        expandable: childIds.length > 0,
+        expanded
+      });
+      if (!expanded) {
+        continue;
+      }
+      const children = [];
+      for (const id of childIds) {
+        const child = taskMap.get(id);
+        if (child) {
+          children.push(child);
+        }
+      }
+      const ownMinutes = parent.status === "todo" ? normalizeDuration(parent.duration) : 0;
+      const childStart = new Date(slot.start.getTime() + ownMinutes * MS_PER_MINUTE2);
+      const childSlots = calculateTimeline(
+        children,
+        childStart,
+        taskMap,
+        options.timeOptions,
+        getLinkIndex()
+      );
+      for (const childSlot of childSlots) {
+        rows.push({
+          rowKey: childSlot.kind === "task" ? buildChildRowKey(parent.id, childSlot.task.id) : `sub:${parent.id}>ghost:${childSlot.beforeStoneTaskId}:${childSlot.start.getTime()}`,
+          containerParentId: parent.id,
+          depth: 1,
+          slot: childSlot,
+          expandable: false,
+          expanded: false
+        });
+      }
+    }
+    return rows;
+  }
+  var DEFAULT_SUB_AGENDA_PREVIEW_LIMIT = 3;
+  function buildSubAgendaPreview(slot, tasks, options = {}) {
+    if (!hasPotentialLinks(slot.task)) {
+      return null;
+    }
+    let projected;
+    try {
+      projected = projectUnfoldedAgenda([slot], tasks, /* @__PURE__ */ new Set([slot.task.id]), {
+        timeOptions: options.timeOptions
+      });
+    } catch {
+      return null;
+    }
+    const hideDone = Boolean(options.hideDone);
+    const children = projected.filter(
+      (row) => row.depth === 1 && row.slot.kind === "task" && (!hideDone || row.slot.task.status !== "done")
+    );
+    if (children.length === 0) {
+      return null;
+    }
+    const rawLimit = options.maxItems;
+    const maxItems = typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.floor(rawLimit) : DEFAULT_SUB_AGENDA_PREVIEW_LIMIT;
+    const items = children.slice(0, maxItems).map((row) => {
+      const child = row.slot;
+      return {
+        taskId: child.task.id,
+        title: child.task.title,
+        startFormatted: formatHHMM(child.start, options.timeOptions),
+        durationFormatted: formatDuration(child.durationMinutes),
+        isDone: child.task.status === "done"
+      };
+    });
+    return {
+      items,
+      totalCount: children.length,
+      hiddenMoreCount: Math.max(0, children.length - items.length)
+    };
   }
 
   // src/core/body-sync.ts
@@ -9936,6 +10051,7 @@ ${block}`;
       subAgendaDropTargets: [],
       laterItemEls: [],
       laterDrawerEl: null,
+      inspectorEl: null,
       triagePromptBannerEl: null,
       helpDialogEl: null,
       keyhintsEl: null,
@@ -9943,6 +10059,7 @@ ${block}`;
       lastRenderedState: null,
       lastRenderedSubAgendaParentId: null,
       lastRenderedLaterOpen: false,
+      lastRenderedInspectorOpen: false,
       lastRenderedHelpOpen: false,
       lastRenderedArrangeMode: false,
       lastRenderedHideDone: false,
@@ -10426,7 +10543,16 @@ ${block}`;
         host.renderSnapshot(snapshot);
         return;
       }
+      if (host.inspectorOpen) {
+        host.toggleInspector(snapshot);
+        return;
+      }
       host.toggleLaterDrawer(snapshot);
+      return;
+    }
+    if (matchesDomAction(host, ev, "task.inspect")) {
+      ev.preventDefault();
+      host.toggleInspector(snapshot);
       return;
     }
     if (matchesDomAction(host, ev, "view.search")) {
@@ -10534,6 +10660,16 @@ ${block}`;
   }
   function handleTriageKeyDown(host, ev, snapshot) {
     const key = ev.key;
+    if (key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && host.inspectorOpen) {
+      ev.preventDefault();
+      host.toggleInspector(snapshot);
+      return;
+    }
+    if (matchesDomAction(host, ev, "task.inspect")) {
+      ev.preventDefault();
+      host.toggleInspector(snapshot);
+      return;
+    }
     if (matchesDomAction(host, ev, "triage.now")) {
       ev.preventDefault();
       if (snapshot.triageCard) {
@@ -10658,11 +10794,21 @@ ${block}`;
         host.viewModel.setArrangeMode(false);
         return;
       }
+      if (host.inspectorOpen) {
+        ev.preventDefault();
+        host.toggleInspector(snapshot);
+        return;
+      }
       if (snapshot.activeSubAgendaParentId) {
         ev.preventDefault();
         host.closeSubAgenda();
         return;
       }
+    }
+    if (matchesDomAction(host, ev, "task.inspect")) {
+      ev.preventDefault();
+      host.toggleInspector(snapshot);
+      return;
     }
     if (matchesDomAction(host, ev, "subAgenda.back") && snapshot.activeSubAgendaParentId) {
       ev.preventDefault();
@@ -13669,6 +13815,143 @@ ${block}`;
     drawer.appendChild(list);
     return drawer;
   }
+  function toCoreTaskSlot(slot) {
+    return {
+      kind: "task",
+      task: slot.task,
+      start: slot.start,
+      end: slot.end,
+      durationMinutes: slot.rollupDurationMinutes,
+      linkedTodoCount: slot.linkedTodoCount,
+      anchored: slot.anchored
+    };
+  }
+  function populateTaskInspectorPanel(container, host, snapshot) {
+    clearElement(container);
+    const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs, " / ");
+    const head = host.el("div", "sns-inspector-header");
+    const closeBtn = host.button(
+      "\xD7",
+      "sns-ghost-icon",
+      "close-inspector",
+      () => {
+        host.toggleInspector(host.viewModel.getSnapshot());
+      },
+      { title: `Close inspector (Esc / ${k("task.inspect")})` }
+    );
+    let titleText = "Inspector \u2014 No task selected";
+    const metaLines = [];
+    const appendTaskDetails = (task, agendaSlot) => {
+      titleText = `Inspector \u2014 ${task.title}`;
+      const needsTaskMap = task.links.length > 0 || agendaSlot !== void 0 && Boolean(task.body && task.body.length > 0);
+      const taskMap = needsTaskMap ? toTaskMap(Object.values(host.viewModel.engine.state.tasks)) : null;
+      const summary = taskMap && task.links.length > 0 ? calculateRollupSummary(task.id, taskMap) : null;
+      const ownMinutes = normalizeDuration(task.duration);
+      const savedRollup = summary ? summary.rollupMinutes : ownMinutes;
+      const childSum = Math.max(0, savedRollup - ownMinutes);
+      const stoneInfo = task.anchored && task.due ? ` \xB7 Stone due: ${task.due}` : " \xB7 Liquid";
+      const doneInfo = task.status === "done" ? ` \xB7 Done (0m in Agenda; saved ${formatDuration(savedRollup)})` : "";
+      const fileLabel = task.externalPath ? `${task.externalPath} (read-only)` : `${task.id}.md`;
+      metaLines.push({ text: `File: ${fileLabel}`, role: "inspector-file" });
+      metaLines.push({
+        text: `Duration: own ${formatDuration(ownMinutes)} + ${formatDuration(childSum)} children = ${formatDuration(savedRollup)} rollup${stoneInfo}${doneInfo}`,
+        role: "inspector-duration"
+      });
+      const descendants = summary ? summary.descendants : [];
+      if (descendants.length > 0 && taskMap) {
+        const childTitles = descendants.slice(0, 4).map((id) => {
+          const child = taskMap.get(id);
+          return child ? `${child.title} (${formatDuration(child.duration)})` : id;
+        }).join(", ");
+        const more = descendants.length > 4 ? ` +${descendants.length - 4} more` : "";
+        metaLines.push({
+          text: `Linked todo subtasks (${descendants.length}): ${childTitles}${more}`,
+          role: "inspector-links"
+        });
+      } else {
+        metaLines.push({ text: "Linked todo subtasks: none", role: "inspector-links" });
+      }
+      if (agendaSlot && taskMap) {
+        const preview = buildSubAgendaPreview(toCoreTaskSlot(agendaSlot), taskMap, {
+          timeOptions: host.viewModel.timeOptions,
+          hideDone: snapshot.hideDone
+        });
+        if (preview) {
+          const shown = preview.items.map((item) => {
+            const doneMark = item.isDone ? "\u2713 " : "";
+            return `${item.startFormatted} ${doneMark}${item.title} (${item.durationFormatted})`;
+          }).join(" \xB7 ");
+          const more = preview.hiddenMoreCount > 0 ? ` +${preview.hiddenMoreCount} more` : "";
+          metaLines.push({
+            text: `Sub-Agenda preview: ${shown}${more}`,
+            role: "sub-agenda-preview"
+          });
+        }
+      }
+    };
+    if (host.laterDrawerOpen) {
+      const task = snapshot.laterTasks[host.laterSelectedIndex];
+      if (task) {
+        appendTaskDetails(task);
+      } else {
+        metaLines.push({ text: "No deferred task selected." });
+      }
+    } else if (snapshot.phase === "triage") {
+      if (snapshot.triageCard) {
+        appendTaskDetails(snapshot.triageCard);
+      } else {
+        metaLines.push({ text: "Triage queue is clear." });
+      }
+    } else if (snapshot.phase === "agenda") {
+      const slot = snapshot.timeline[host.selectedIndex];
+      if (!slot) {
+        metaLines.push({ text: "No Agenda slot selected." });
+      } else if (slot.kind === "ghost") {
+        titleText = `Inspector \u2014 Ephemeral Ghost Slot (${formatDuration(slot.durationMinutes)})`;
+        metaLines.push({
+          text: `Window: ${slot.startFormatted} \u2013 ${slot.endFormatted} \xB7 Precedes stone: ${slot.ghost.beforeStoneTaskId}`,
+          role: "inspector-ghost-window"
+        });
+        metaLines.push({
+          text: `Press ${k("ghost.materialize", 2)} to materialize into a flat .md task file.`
+        });
+      } else {
+        appendTaskDetails(slot.task, slot);
+      }
+    }
+    head.appendChild(
+      host.el("span", "sns-inspector-title", titleText, { "data-role": "inspector-title" })
+    );
+    head.appendChild(closeBtn);
+    container.appendChild(head);
+    const meta = host.el("div", "sns-inspector-meta");
+    for (const line of metaLines) {
+      meta.appendChild(
+        host.el(
+          "div",
+          line.role === "sub-agenda-preview" ? "sns-inspector-line sns-inspector-preview" : "sns-inspector-line",
+          line.text,
+          line.role ? { "data-role": line.role } : void 0
+        )
+      );
+    }
+    container.appendChild(meta);
+  }
+  function renderTaskInspectorPanel(host, snapshot) {
+    const panel = host.el("section", "sns-inspector", void 0, {
+      "data-role": "task-inspector",
+      "data-ignore-swipe": "true"
+    });
+    host.dom.inspectorEl = panel;
+    populateTaskInspectorPanel(panel, host, snapshot);
+    return panel;
+  }
+  function updateTaskInspectorInPlace(host, snapshot) {
+    if (!host.inspectorOpen || !host.dom.inspectorEl) {
+      return;
+    }
+    populateTaskInspectorPanel(host.dom.inspectorEl, host, snapshot);
+  }
   function getContextualHints(host, snapshot) {
     const k = (action, maxSpecs = 1) => formatActionKeyLabel(host.keybindings, action, maxSpecs);
     const navPair = `${k("nav.down")}/${k("nav.up")}`;
@@ -14020,7 +14303,7 @@ ${block}`;
           [`${k("task.reorderDown")} / ${k("task.reorderUp")}`, "Reorder liquid task"],
           [`${k("task.durationUp")} / ${k("task.durationDown")}`, "Step duration"],
           [`${k("task.toggleStone")} / ${k("task.setStoneTime")}`, "Toggle Stone at position / Set time"],
-          [`${k("task.rename")} / ${k("task.defer")}`, "Rename / Defer to Later"],
+          [`${k("task.rename")} / ${k("task.inspect")} / ${k("task.defer")}`, "Rename / Inspect / Defer to Later"],
           [`${k("task.done", 2)} / ${k("agenda.clearDone")} / ${k("agenda.remove")}`, "Toggle done / Clear done / Remove"],
           [`${k("agenda.toggleHideDone")} / ${k("agenda.toggleArrangeMode")}`, "Hide done / Arrange mode"],
           [
@@ -14633,6 +14916,7 @@ ${block}`;
     selectedSlotKey = null;
     laterDrawerOpen = false;
     laterSelectedIndex = 0;
+    inspectorOpen = false;
     helpOpen = false;
     appendOpen = false;
     groupOpen = false;
@@ -14728,6 +15012,12 @@ ${block}`;
         },
         set laterSelectedIndex(v) {
           self.laterSelectedIndex = v;
+        },
+        get inspectorOpen() {
+          return self.inspectorOpen;
+        },
+        set inspectorOpen(v) {
+          self.inspectorOpen = v;
         },
         get helpOpen() {
           return self.helpOpen;
@@ -14896,6 +15186,7 @@ ${block}`;
         closeSubAgenda: () => self.closeSubAgenda(),
         jumpToSubAgendaDepth: (depth) => self.jumpToSubAgendaDepth(depth),
         toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
+        toggleInspector: (snap) => self.toggleInspector(snap),
         toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
         clearInlineEditors: () => self.clearInlineEditors(),
         hasOpenInlineEditor: () => self.hasOpenInlineEditor()
@@ -15047,6 +15338,16 @@ ${block}`;
       this.pendingFocusTarget = !this.laterDrawerOpen && !this.helpOpen && snapshot.phase === "dump" && !this.dumpNormalMode ? "dump" : "root";
       this.render(snapshot);
     }
+    isInspectorVisible(snapshot) {
+      return this.inspectorOpen && (this.laterDrawerOpen || snapshot.phase !== "dump");
+    }
+    toggleInspector(snapshot = this.viewModel.getSnapshot()) {
+      this.runDomCleanups();
+      this.clearInlineEditors();
+      this.inspectorOpen = !this.inspectorOpen;
+      this.pendingFocusTarget = "root";
+      this.render(snapshot);
+    }
     toggleHelpOverlay(snapshot = this.viewModel.getSnapshot()) {
       this.runDomCleanups();
       this.clearInlineEditors();
@@ -15091,6 +15392,7 @@ ${block}`;
       }
       this.resetDomRefs();
       this.laterDrawerOpen = false;
+      this.inspectorOpen = false;
       this.helpOpen = false;
       this.dumpDraft = "";
       this.dumpNormalMode = false;
@@ -15188,9 +15490,10 @@ ${block}`;
      * (e.g. Open Phase 1/2/3 or Load Markdown file) so the target phase is never hidden behind Later/Help.
      */
     dismissOverlaysForNavigation(rerender = false) {
-      const hadOverlay = this.isDraggingCard || this.laterDrawerOpen || this.helpOpen || this.searchQuery.length > 0 || this.hasOpenInlineEditor();
+      const hadOverlay = this.isDraggingCard || this.laterDrawerOpen || this.inspectorOpen || this.helpOpen || this.searchQuery.length > 0 || this.hasOpenInlineEditor();
       this.runDomCleanups();
       this.laterDrawerOpen = false;
+      this.inspectorOpen = false;
       this.helpOpen = false;
       this.searchQuery = "";
       this.dumpNormalMode = false;
@@ -15234,6 +15537,7 @@ ${block}`;
         nextCard.setAttribute("data-selected", "true");
         scrollElementIntoContainer(this.dom.bodyEl, nextCard);
         refreshKeyhintsInPlace(this.host, snapshot);
+        updateTaskInspectorInPlace(this.host, snapshot);
         this.dom.rootEl?.focus?.({ preventScroll: true });
         return;
       }
@@ -15265,6 +15569,7 @@ ${block}`;
         nextRow.classList.add("is-selected");
         nextRow.setAttribute("data-selected", "true");
         scrollElementIntoContainer(this.dom.bodyEl, nextRow);
+        updateTaskInspectorInPlace(this.host, snapshot);
         this.dom.rootEl?.focus?.({ preventScroll: true });
         return;
       }
@@ -15511,6 +15816,31 @@ ${block}`;
             }
           }
         ] : [],
+        {
+          id: "toggle-inspector",
+          label: this.inspectorOpen && this.getSelectedTaskId() === liveSlot.task.id ? "Hide task inspector" : "Inspect task",
+          icon: "info",
+          action: () => {
+            const fresh = this.viewModel.getSnapshot();
+            const idx = fresh.timeline.findIndex(
+              (s) => s.kind === "task" && s.task.id === liveSlot.task.id
+            );
+            const sameSelected = this.inspectorOpen && this.getSelectedTaskId() === liveSlot.task.id;
+            if (idx !== -1) {
+              this.selectedIndex = idx;
+              this.selectedSlotKey = `task:${liveSlot.task.id}`;
+            }
+            if (sameSelected) {
+              this.toggleInspector(fresh);
+            } else {
+              this.runDomCleanups();
+              this.clearInlineEditors();
+              this.inspectorOpen = true;
+              this.pendingFocusTarget = "root";
+              this.render(fresh);
+            }
+          }
+        },
         ...inRootNowOrder && !isDone ? [
           {
             id: "defer",
@@ -15677,7 +16007,8 @@ ${block}`;
       const currentLocale = this.viewModel.timeOptions.locale;
       const currentTimeZone = this.viewModel.timeOptions.timeZone;
       const selectedTaskIdsKey = snapshot.selectedTaskIds.join("\0");
-      const sameChrome = !forceRebuild && sameScrollContext && currentLocale === this.dom.lastRenderedLocale && currentTimeZone === this.dom.lastRenderedTimeZone && this.helpOpen === this.dom.lastRenderedHelpOpen && snapshot.arrangeMode === this.dom.lastRenderedArrangeMode && snapshot.hideDone === this.dom.lastRenderedHideDone && selectedTaskIdsKey === this.dom.lastRenderedSelectedTaskIdsKey && arePendingTriagePromptsEqual(
+      const inspectorVisible = this.isInspectorVisible(snapshot);
+      const sameChrome = !forceRebuild && sameScrollContext && currentLocale === this.dom.lastRenderedLocale && currentTimeZone === this.dom.lastRenderedTimeZone && inspectorVisible === this.dom.lastRenderedInspectorOpen && this.helpOpen === this.dom.lastRenderedHelpOpen && snapshot.arrangeMode === this.dom.lastRenderedArrangeMode && snapshot.hideDone === this.dom.lastRenderedHideDone && selectedTaskIdsKey === this.dom.lastRenderedSelectedTaskIdsKey && arePendingTriagePromptsEqual(
         this.dom.lastRenderedPendingTriagePrompt,
         snapshot.pendingTriagePrompt
       );
@@ -15691,6 +16022,7 @@ ${block}`;
       if (sameChrome && this.hasOpenInlineEditor() && !inlineEditorTargetMissing && this.dom.activeInlineInputEl !== null && this.dom.activeInlineInputEl.isConnected !== false && this.pendingFocusTarget === null) {
         if (snapshot.phase === "agenda") {
           updateAgendaClockInPlace(this.dom, snapshot);
+          updateTaskInspectorInPlace(this.host, snapshot);
         }
         updateHeaderChromeInPlace(this.host, snapshot);
         if (this.materializingGhostKey) {
@@ -15743,6 +16075,7 @@ ${block}`;
       }
       if (sameChrome && this.dom.clockEl !== null && engineState === this.dom.lastRenderedState && snapshot.phase === "agenda" && !this.hasOpenInlineEditor() && this.pendingFocusTarget === null && updateAgendaClockInPlace(this.dom, snapshot)) {
         updateHeaderChromeInPlace(this.host, snapshot);
+        updateTaskInspectorInPlace(this.host, snapshot);
         if (!snapshot.pendingTriagePrompt && this.dom.triagePromptBannerEl) {
           if (typeof this.dom.triagePromptBannerEl.remove === "function") {
             this.dom.triagePromptBannerEl.remove();
@@ -15886,6 +16219,9 @@ ${block}`;
       if (this.laterDrawerOpen) {
         body.appendChild(renderLaterDrawer(this.host, snapshot.laterTasks, focusTargets));
       }
+      if (inspectorVisible) {
+        shell.appendChild(renderTaskInspectorPanel(this.host, snapshot));
+      }
       shell.appendChild(renderFooter(this.host, snapshot));
       if (this.helpOpen) {
         root.appendChild(renderHelpOverlay(this.host));
@@ -15898,6 +16234,7 @@ ${block}`;
       this.dom.lastRenderedState = engineState;
       this.dom.lastRenderedSubAgendaParentId = snapshot.activeSubAgendaParentId;
       this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
+      this.dom.lastRenderedInspectorOpen = inspectorVisible;
       this.dom.lastRenderedHelpOpen = this.helpOpen;
       this.dom.lastRenderedArrangeMode = snapshot.arrangeMode;
       this.dom.lastRenderedHideDone = snapshot.hideDone;

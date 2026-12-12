@@ -59,8 +59,10 @@ import {
   renderLaterDrawer,
   renderQuickAppendBar,
   renderSearchBar,
+  renderTaskInspectorPanel,
   updateFooterStatusInPlace,
   updateHeaderChromeInPlace,
+  updateTaskInspectorInPlace,
 } from './views/overlays.js';
 import { renderAgendaPhase, updateAgendaClockInPlace } from './views/phase-agenda.js';
 import { renderDumpPhase, updateDumpPhaseInPlace } from './views/phase-dump.js';
@@ -119,6 +121,7 @@ export class StreamAndStonesViewRenderer {
   private selectedSlotKey: string | null = null;
   private laterDrawerOpen = false;
   private laterSelectedIndex = 0;
+  private inspectorOpen = false;
   private helpOpen = false;
   private appendOpen = false;
   private groupOpen = false;
@@ -247,6 +250,12 @@ export class StreamAndStonesViewRenderer {
       },
       set laterSelectedIndex(v) {
         self.laterSelectedIndex = v;
+      },
+      get inspectorOpen() {
+        return self.inspectorOpen;
+      },
+      set inspectorOpen(v) {
+        self.inspectorOpen = v;
       },
       get helpOpen() {
         return self.helpOpen;
@@ -419,6 +428,7 @@ export class StreamAndStonesViewRenderer {
       closeSubAgenda: () => self.closeSubAgenda(),
       jumpToSubAgendaDepth: (depth) => self.jumpToSubAgendaDepth(depth),
       toggleLaterDrawer: (snap) => self.toggleLaterDrawer(snap),
+      toggleInspector: (snap) => self.toggleInspector(snap),
       toggleHelpOverlay: (snap) => self.toggleHelpOverlay(snap),
       clearInlineEditors: () => self.clearInlineEditors(),
       hasOpenInlineEditor: () => self.hasOpenInlineEditor(),
@@ -601,6 +611,18 @@ export class StreamAndStonesViewRenderer {
     this.render(snapshot);
   }
 
+  private isInspectorVisible(snapshot: ObsidianViewSnapshot): boolean {
+    return this.inspectorOpen && (this.laterDrawerOpen || snapshot.phase !== 'dump');
+  }
+
+  private toggleInspector(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
+    this.runDomCleanups();
+    this.clearInlineEditors();
+    this.inspectorOpen = !this.inspectorOpen;
+    this.pendingFocusTarget = 'root';
+    this.render(snapshot);
+  }
+
   private toggleHelpOverlay(snapshot: ObsidianViewSnapshot = this.viewModel.getSnapshot()): void {
     this.runDomCleanups();
     this.clearInlineEditors();
@@ -657,6 +679,7 @@ export class StreamAndStonesViewRenderer {
     }
     this.resetDomRefs();
     this.laterDrawerOpen = false;
+    this.inspectorOpen = false;
     this.helpOpen = false;
     this.dumpDraft = '';
     this.dumpNormalMode = false;
@@ -764,11 +787,13 @@ export class StreamAndStonesViewRenderer {
     const hadOverlay =
       this.isDraggingCard ||
       this.laterDrawerOpen ||
+      this.inspectorOpen ||
       this.helpOpen ||
       this.searchQuery.length > 0 ||
       this.hasOpenInlineEditor();
     this.runDomCleanups();
     this.laterDrawerOpen = false;
+    this.inspectorOpen = false;
     this.helpOpen = false;
     this.searchQuery = '';
     this.dumpNormalMode = false;
@@ -821,6 +846,7 @@ export class StreamAndStonesViewRenderer {
       nextCard.setAttribute('data-selected', 'true');
       scrollElementIntoContainer(this.dom.bodyEl, nextCard);
       refreshKeyhintsInPlace(this.host, snapshot);
+      updateTaskInspectorInPlace(this.host, snapshot);
       this.dom.rootEl?.focus?.({ preventScroll: true });
       return;
     }
@@ -856,6 +882,7 @@ export class StreamAndStonesViewRenderer {
       nextRow.classList.add('is-selected');
       nextRow.setAttribute('data-selected', 'true');
       scrollElementIntoContainer(this.dom.bodyEl, nextRow);
+      updateTaskInspectorInPlace(this.host, snapshot);
       this.dom.rootEl?.focus?.({ preventScroll: true });
       return;
     }
@@ -1139,6 +1166,34 @@ export class StreamAndStonesViewRenderer {
             },
           ]
         : []),
+      {
+        id: 'toggle-inspector',
+        label:
+          this.inspectorOpen && this.getSelectedTaskId() === liveSlot.task.id
+            ? 'Hide task inspector'
+            : 'Inspect task',
+        icon: 'info',
+        action: () => {
+          const fresh = this.viewModel.getSnapshot();
+          const idx = fresh.timeline.findIndex(
+            (s) => s.kind === 'task' && s.task.id === liveSlot.task.id,
+          );
+          const sameSelected = this.inspectorOpen && this.getSelectedTaskId() === liveSlot.task.id;
+          if (idx !== -1) {
+            this.selectedIndex = idx;
+            this.selectedSlotKey = `task:${liveSlot.task.id}`;
+          }
+          if (sameSelected) {
+            this.toggleInspector(fresh);
+          } else {
+            this.runDomCleanups();
+            this.clearInlineEditors();
+            this.inspectorOpen = true;
+            this.pendingFocusTarget = 'root';
+            this.render(fresh);
+          }
+        },
+      },
       ...(inRootNowOrder && !isDone
         ? [
             {
@@ -1336,11 +1391,13 @@ export class StreamAndStonesViewRenderer {
     const currentLocale = this.viewModel.timeOptions.locale;
     const currentTimeZone = this.viewModel.timeOptions.timeZone;
     const selectedTaskIdsKey = snapshot.selectedTaskIds.join('\0');
+    const inspectorVisible = this.isInspectorVisible(snapshot);
     const sameChrome =
       !forceRebuild &&
       sameScrollContext &&
       currentLocale === this.dom.lastRenderedLocale &&
       currentTimeZone === this.dom.lastRenderedTimeZone &&
+      inspectorVisible === this.dom.lastRenderedInspectorOpen &&
       this.helpOpen === this.dom.lastRenderedHelpOpen &&
       snapshot.arrangeMode === this.dom.lastRenderedArrangeMode &&
       snapshot.hideDone === this.dom.lastRenderedHideDone &&
@@ -1403,6 +1460,7 @@ export class StreamAndStonesViewRenderer {
     ) {
       if (snapshot.phase === 'agenda') {
         updateAgendaClockInPlace(this.dom, snapshot);
+        updateTaskInspectorInPlace(this.host, snapshot);
       }
       updateHeaderChromeInPlace(this.host, snapshot);
       if (this.materializingGhostKey) {
@@ -1474,6 +1532,7 @@ export class StreamAndStonesViewRenderer {
       updateAgendaClockInPlace(this.dom, snapshot)
     ) {
       updateHeaderChromeInPlace(this.host, snapshot);
+      updateTaskInspectorInPlace(this.host, snapshot);
       if (!snapshot.pendingTriagePrompt && this.dom.triagePromptBannerEl) {
         if (typeof this.dom.triagePromptBannerEl.remove === 'function') {
           this.dom.triagePromptBannerEl.remove();
@@ -1666,6 +1725,10 @@ export class StreamAndStonesViewRenderer {
       body.appendChild(renderLaterDrawer(this.host, snapshot.laterTasks, focusTargets));
     }
 
+    if (inspectorVisible) {
+      shell.appendChild(renderTaskInspectorPanel(this.host, snapshot));
+    }
+
     shell.appendChild(renderFooter(this.host, snapshot));
 
     if (this.helpOpen) {
@@ -1683,6 +1746,7 @@ export class StreamAndStonesViewRenderer {
     this.dom.lastRenderedState = engineState;
     this.dom.lastRenderedSubAgendaParentId = snapshot.activeSubAgendaParentId;
     this.dom.lastRenderedLaterOpen = this.laterDrawerOpen;
+    this.dom.lastRenderedInspectorOpen = inspectorVisible;
     this.dom.lastRenderedHelpOpen = this.helpOpen;
     this.dom.lastRenderedArrangeMode = snapshot.arrangeMode;
     this.dom.lastRenderedHideDone = snapshot.hideDone;

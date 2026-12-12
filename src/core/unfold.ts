@@ -6,7 +6,8 @@ import {
   type TaskLinkIndex,
 } from './graph.js';
 import { calculateTimeline } from './timeline.js';
-import type { TimeFormatOptions } from './time.js';
+import { formatDuration } from './interactions.js';
+import { formatHHMM, type TimeFormatOptions } from './time.js';
 import { normalizeDuration, type TaskNode, type TimelineSlot } from './types.js';
 
 const MS_PER_MINUTE = 60_000;
@@ -133,4 +134,82 @@ export function projectUnfoldedAgenda(
   }
 
   return rows;
+}
+
+export interface SubAgendaPreviewItem {
+  readonly taskId: string;
+  readonly title: string;
+  readonly startFormatted: string;
+  readonly durationFormatted: string;
+  readonly isDone: boolean;
+}
+
+export interface SubAgendaPreview {
+  readonly items: readonly SubAgendaPreviewItem[];
+  readonly totalCount: number;
+  readonly hiddenMoreCount: number;
+}
+
+export interface BuildSubAgendaPreviewOptions {
+  readonly timeOptions?: TimeFormatOptions;
+  readonly hideDone?: boolean;
+  readonly maxItems?: number;
+}
+
+const DEFAULT_SUB_AGENDA_PREVIEW_LIMIT = 3;
+
+/**
+ * Pure, read-only timed preview of a single Agenda task slot's direct linked subtasks
+ * (`I003` foundation shared by TUI and Obsidian Task Inspectors).
+ *
+ * - Returns `null` when the task has no resolvable direct subtasks (or all are hidden via
+ *   `hideDone`), or if a child Stone has a malformed/unscheduled timestamp.
+ * - Never mutates inputs or performs disk IO.
+ */
+export function buildSubAgendaPreview(
+  slot: Extract<TimelineSlot, { kind: 'task' }>,
+  tasks: TaskCollection,
+  options: BuildSubAgendaPreviewOptions = {},
+): SubAgendaPreview | null {
+  if (!hasPotentialLinks(slot.task)) {
+    return null;
+  }
+  let projected: UnfoldedAgendaRow[];
+  try {
+    projected = projectUnfoldedAgenda([slot], tasks, new Set([slot.task.id]), {
+      timeOptions: options.timeOptions,
+    });
+  } catch {
+    return null;
+  }
+  const hideDone = Boolean(options.hideDone);
+  const children = projected.filter(
+    (row) =>
+      row.depth === 1 &&
+      row.slot.kind === 'task' &&
+      (!hideDone || row.slot.task.status !== 'done'),
+  );
+  if (children.length === 0) {
+    return null;
+  }
+  const rawLimit = options.maxItems;
+  const maxItems =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.floor(rawLimit)
+      : DEFAULT_SUB_AGENDA_PREVIEW_LIMIT;
+  const items: SubAgendaPreviewItem[] = children.slice(0, maxItems).map((row) => {
+    const child = row.slot as Extract<TimelineSlot, { kind: 'task' }>;
+    return {
+      taskId: child.task.id,
+      title: child.task.title,
+      startFormatted: formatHHMM(child.start, options.timeOptions),
+      durationFormatted: formatDuration(child.durationMinutes),
+      isDone: child.task.status === 'done',
+    };
+  });
+  return {
+    items,
+    totalCount: children.length,
+    hiddenMoreCount: Math.max(0, children.length - items.length),
+  };
 }
