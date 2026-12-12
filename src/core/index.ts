@@ -61,6 +61,14 @@ export {
 } from './list-file.js';
 
 export {
+  buildChildRowKey,
+  buildRootRowKey,
+  projectUnfoldedAgenda,
+  type ProjectUnfoldedAgendaOptions,
+  type UnfoldedAgendaRow,
+} from './unfold.js';
+
+export {
   calculateTimeline,
   formatTimeline,
   type FormatTimelineOptions,
