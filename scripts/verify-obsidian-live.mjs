@@ -141,15 +141,49 @@ const restoreRealSettingsLive = () =>
     ...(settingsGuard.original ?? {}),
   });
 settingsGuard.installSignalHandlers(() => {
+  clearDesktopViewport();
   if (previousSettings) {
     restoreRealSettingsLive();
   }
 });
 
+// Desktop E2E baseline viewport. High Obsidian zoom factors or small displays can shrink the CSS viewport
+// below the `@media (max-height: 480px)` compact/IME breakpoint, which intentionally re-flows the Brain Dump
+// footer (`156`). Pin a deterministic 1280x800 desktop viewport via CDP for the run and always clear it.
+const DESKTOP_VIEWPORT = { width: 1280, height: 800 };
+let desktopViewportOverridden = false;
+function cdp(method, params) {
+  const args = ['dev:cdp', `method=${method}`];
+  if (params !== undefined) {
+    args.push(`params=${JSON.stringify(params)}`);
+  }
+  return obs(args);
+}
+function clearDesktopViewport() {
+  if (!desktopViewportOverridden) return;
+  desktopViewportOverridden = false;
+  try {
+    cdp('Emulation.clearDeviceMetricsOverride');
+  } catch {}
+}
+
 try {
   // 1. Attach debugger, clear errors, verify plugin & commands
   obs(['dev:debug', 'on']);
   obs(['dev:errors', 'clear']);
+
+  const nativeViewport = evalObs(`return JSON.stringify({ w: innerWidth, h: innerHeight, zoom: devicePixelRatio });`);
+  if (nativeViewport.w < DESKTOP_VIEWPORT.width || nativeViewport.h < DESKTOP_VIEWPORT.height) {
+    cdp('Emulation.setDeviceMetricsOverride', {
+      ...DESKTOP_VIEWPORT,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    desktopViewportOverridden = true;
+    process.stdout.write(
+      `Native CSS viewport ${nativeViewport.w}x${nativeViewport.h} (zoom ${Number(nativeViewport.zoom).toFixed(2)}) is below the desktop baseline; pinned ${DESKTOP_VIEWPORT.width}x${DESKTOP_VIEWPORT.height} via CDP for this run.\n\n`,
+    );
+  }
 
   const commands = obs(['commands', `filter=${PLUGIN_ID}`])
     .split(/\r?\n/)
@@ -212,6 +246,17 @@ try {
     if (!initialInput) throw new Error('Missing dump-input');
     const initialRect = initialInput.getBoundingClientRect();
     const rootRect = root.getBoundingClientRect();
+    const layoutOf = () => {
+      const out = {};
+      for (const sel of ['.sns-header', '.sns-body', '.sns-footer', '.sns-dump-section', '[data-role="dump-view"]', '[data-role="dump-queue-count"]']) {
+        const el = root.querySelector(sel);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        out[sel] = { top: Math.round(r.top * 10) / 10, h: Math.round(r.height * 10) / 10, pos: getComputedStyle(el).position };
+      }
+      return out;
+    };
+    const layoutBefore = layoutOf();
 
     async function dumpThought(text) {
       const input = document.querySelector('.sns-root [data-role="dump-input"]');
@@ -234,8 +279,17 @@ try {
     const inputTextAlign = getComputedStyle(initialInput).textAlign;
     const queueText = document.querySelector('.sns-root [data-role="dump-queue-count"]')?.textContent ?? '';
 
+    const layoutAfter = layoutOf();
+    const layoutDelta = {};
+    for (const key of Object.keys(layoutAfter)) {
+      const b = layoutBefore[key];
+      const a = layoutAfter[key];
+      if (!b || b.top !== a.top || b.h !== a.h) layoutDelta[key] = { before: b ?? null, after: a };
+    }
+
     return JSON.stringify({
       queueText,
+      layoutDelta,
       sameNode: afterSubmitInput === initialInput,
       quietListsInDump,
       inputTextAlign,
@@ -1010,6 +1064,7 @@ try {
 
   process.stdout.write('\nALL 10/10 LIVE OBSIDIAN CLI VERIFICATION CHECKS PASSED!\n');
 } finally {
+  clearDesktopViewport();
   // Always restore user settings (with retries), detach temporary test tab, and delete isolated temp folder
   if (previousSettings) {
     restoreRealSettingsLive();
