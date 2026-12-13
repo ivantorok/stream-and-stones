@@ -429,6 +429,7 @@ export class StreamAndStonesViewRenderer {
       openRenameEditorForTask: (task, selectAgendaSlot) =>
         self.openRenameEditorForTask(task, selectAgendaSlot),
       openTaskMenu: (slot, pos) => self.openTaskMenu(slot, pos),
+      openLaterTaskMenu: (task, pos) => self.openLaterTaskMenu(task, pos),
       openGhostEditor: (slot) => self.openGhostEditor(slot),
       openSearchEditor: () => self.openSearchEditor(),
       openAppendEditor: (snap) => self.openAppendEditor(snap),
@@ -1321,6 +1322,163 @@ export class StreamAndStonesViewRenderer {
     ];
 
     this.onShowTaskMenu?.(liveSlot.task, pos, actions);
+  }
+
+  private openLaterTaskMenu(task: TaskNode, pos?: { x: number; y: number }): void {
+    const hasOwnTask = (id: string): boolean =>
+      Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, id);
+    const resolveFreshTask = (): TaskNode | null =>
+      hasOwnTask(task.id) ? this.viewModel.engine.state.tasks[task.id]! : null;
+    const liveTask = resolveFreshTask() ?? task;
+    const isDone = liveTask.status === 'done';
+    const isExt = isExternalTask(liveTask);
+    const actions: TaskMenuAction[] = [
+      {
+        id: 'promote',
+        label: 'Back to Agenda (Now)',
+        icon: 'arrow-left',
+        action: () => {
+          if (!resolveFreshTask()) {
+            return;
+          }
+          this.clearInlineEditors();
+          this.pendingFocusTarget = 'root';
+          this.runAsync(() => this.viewModel.promoteToNow(liveTask.id));
+        },
+      },
+      {
+        id: 'toggle-done',
+        label: isDone ? 'Reopen task' : 'Mark done',
+        icon: isDone ? 'rotate-ccw' : 'check',
+        action: () => {
+          const curTask = resolveFreshTask();
+          if (!curTask) {
+            return;
+          }
+          this.clearInlineEditors();
+          this.pendingFocusTarget = 'root';
+          this.runAsync(() =>
+            this.viewModel.setTaskStatus(
+              liveTask.id,
+              curTask.status === 'done' ? 'todo' : 'done',
+            ),
+          );
+        },
+      },
+      ...(liveTask.anchored
+        ? [
+            {
+              id: 'unanchor-stone',
+              label: 'Unanchor Stone',
+              icon: 'sun',
+              action: () => {
+                const curTask = resolveFreshTask();
+                if (!curTask || !curTask.anchored) {
+                  return;
+                }
+                this.clearInlineEditors();
+                this.pendingFocusTarget = 'root';
+                this.runAsync(() => this.viewModel.unanchorStone(liveTask.id));
+              },
+            },
+          ]
+        : []),
+      ...(!isExt
+        ? [
+            {
+              id: 'open-sub-agenda',
+              label: 'Open sub-agenda',
+              icon: 'folder-tree',
+              action: () => {
+                if (resolveFreshTask()) {
+                  this.openSubAgenda(liveTask.id);
+                }
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'quick-add',
+        label: 'Add deferred task below…',
+        icon: 'plus',
+        action: () => {
+          const fresh = this.viewModel.getSnapshot();
+          const idx = fresh.laterTasks.findIndex((t) => t.id === liveTask.id);
+          if (idx !== -1) {
+            this.laterDrawerOpen = true;
+            this.selectLaterAt(idx, fresh);
+          }
+          this.openAppendEditor(fresh);
+        },
+      },
+      {
+        id: 'rename',
+        label: 'Rename…',
+        icon: 'pencil',
+        action: () => {
+          const curTask = resolveFreshTask();
+          if (curTask) {
+            this.openRenameEditorForTask(curTask, false);
+          }
+        },
+      },
+      ...(this.onOpenTask
+        ? [
+            {
+              id: 'open-note',
+              label: 'Open note',
+              icon: 'file-text',
+              action: () => {
+                this.runAsync(async () => this.onOpenTask!(liveTask.id));
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'toggle-inspector',
+        label:
+          this.inspectorOpen && this.getSelectedLaterTaskId() === liveTask.id
+            ? 'Hide task inspector'
+            : 'Inspect task',
+        icon: 'info',
+        action: () => {
+          const fresh = this.viewModel.getSnapshot();
+          const idx = fresh.laterTasks.findIndex((t) => t.id === liveTask.id);
+          const sameSelected =
+            this.inspectorOpen && this.getSelectedLaterTaskId() === liveTask.id;
+          if (sameSelected) {
+            this.toggleInspector(fresh);
+            return;
+          }
+          if (idx === -1) {
+            return;
+          }
+          if (this.inspectorOpen && this.laterDrawerOpen && !this.hasOpenInlineEditor()) {
+            this.selectLaterAt(idx, fresh);
+            return;
+          }
+          this.laterDrawerOpen = true;
+          this.laterSelectedIndex = idx;
+          this.runDomCleanups();
+          this.clearInlineEditors();
+          this.inspectorOpen = true;
+          this.pendingFocusTarget = 'root';
+          this.render(fresh);
+        },
+      },
+      {
+        id: 'remove',
+        label: 'Remove from Later',
+        icon: 'trash',
+        action: () => {
+          this.clearInlineEditors();
+          this.pendingFocusTarget = 'root';
+          this.runAsync(() => this.viewModel.removeFromLater(liveTask.id));
+        },
+      },
+    ];
+
+    this.onShowTaskMenu?.(liveTask, pos, actions);
   }
 
   private openGhostEditor(slot: ObsidianGhostSlotView): void {

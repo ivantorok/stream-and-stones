@@ -13,19 +13,26 @@ import {
   type ControlActionId,
   type FuzzyTaskMatch,
   type GroupParentCandidate,
+  type MobileLaterLongPressAction,
+  type MobileLaterSwipeAction,
   type TaskNode,
   type TimelineSlot,
   type VaultPathIndexEntry,
   type VaultPathSearchMatch,
 } from '../../core/index.js';
-import type { DomElement, DomEvent, DomKeyboardEvent } from '../types.js';
+import type { DomElement, DomEvent, DomKeyboardEvent, DomPointerEvent } from '../types.js';
 import type { ObsidianTaskSlotView, ObsidianViewSnapshot } from '../view-model.js';
 import {
   clearElement,
   getAltPhaseShortcut,
+  getSwipeToneForAction,
   ghostKey,
   handleInlineInputEditShortcuts,
+  isClientXAtScreenEdge,
   isCoarseTouchDevice,
+  isTouchEdgeGesture,
+  safeReleasePointerCapture,
+  safeSetPointerCapture,
   slotKey,
   type RendererHost,
   type ShortcutHint,
@@ -893,6 +900,60 @@ export function renderSearchBar(host: RendererHost): { bar: DomElement; input: D
   return { bar, input };
 }
 
+function executeLaterGestureAction(
+  host: RendererHost,
+  task: TaskNode,
+  action: MobileLaterSwipeAction | MobileLaterLongPressAction,
+  pos?: { x: number; y: number },
+): void {
+  switch (action) {
+    case 'promote': {
+      host.clearInlineEditors();
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.promoteToNow(task.id));
+      break;
+    }
+    case 'remove': {
+      host.clearInlineEditors();
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.removeFromLater(task.id));
+      break;
+    }
+    case 'done': {
+      const nextStatus = task.status === 'done' ? 'todo' : 'done';
+      host.clearInlineEditors();
+      host.pendingFocusTarget = 'root';
+      host.runAsync(() => host.viewModel.setTaskStatus(task.id, nextStatus));
+      break;
+    }
+    case 'rename': {
+      host.openRenameEditorForTask(task, false);
+      break;
+    }
+    case 'open-sub-agenda': {
+      host.openSubAgenda(task.id);
+      break;
+    }
+    case 'quick-add': {
+      const fresh = host.viewModel.getSnapshot();
+      const idx = fresh.laterTasks.findIndex((t) => t.id === task.id);
+      if (idx !== -1) {
+        host.laterDrawerOpen = true;
+        host.selectLaterAt(idx, fresh);
+      }
+      host.openAppendEditor(fresh);
+      break;
+    }
+    case 'menu': {
+      host.openLaterTaskMenu(task, pos);
+      break;
+    }
+    case 'none':
+    default:
+      break;
+  }
+}
+
 export function renderLaterDrawer(
   host: RendererHost,
   laterTasks: readonly TaskNode[],
@@ -949,10 +1010,98 @@ export function renderLaterDrawer(
     const row = host.el('div', rowClass, undefined, {
       'data-task-id': task.id,
       'data-selected': String(isSelected),
+      'data-ignore-swipe': 'true',
     });
     host.dom.laterItemEls.push(row);
 
-    row.addEventListener('click', () => {
+    let activePointerId: number | null = null;
+    let longPressPointerId: number | null = null;
+    let activeTouchAllowed = false;
+    let startX = 0;
+    let startY = 0;
+    let lastClientX = 0;
+    let lastClientY = 0;
+    let pendingDeltaX = 0;
+    let dragLock: 'pending' | 'horizontal' | 'vertical' = 'pending';
+    let longPressTriggered = false;
+    let horizontalDragCommitted = false;
+    let rowConsumed = false;
+    let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+    let gestureResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearLongPress = (): void => {
+      if (longPressTimer !== null) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+
+    const clearGestureResetTimer = (): void => {
+      if (gestureResetTimer !== null) {
+        clearTimeout(gestureResetTimer);
+        gestureResetTimer = null;
+      }
+    };
+
+    const scheduleGestureFlagReset = (): void => {
+      clearGestureResetTimer();
+      gestureResetTimer = setTimeout(() => {
+        gestureResetTimer = null;
+        longPressTriggered = false;
+        horizontalDragCommitted = false;
+      }, 60);
+    };
+
+    const cancelSwipeRaf = (): void => {
+      if (host.swipeRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(host.swipeRafId);
+        host.swipeRafId = null;
+      }
+    };
+
+    host.dom?.cleanupCallbacks?.push(() => {
+      clearLongPress();
+      clearGestureResetTimer();
+      cancelSwipeRaf();
+      if (activePointerId !== null) {
+        if (dragLock === 'horizontal') {
+          safeReleasePointerCapture(row, activePointerId);
+        }
+        activePointerId = null;
+      }
+      longPressPointerId = null;
+      dragLock = 'pending';
+      longPressTriggered = false;
+      horizontalDragCommitted = false;
+    });
+
+    const applyLaterDragFrame = (dx: number): void => {
+      const rightAction = host.mobile.laterSwipeRightAction;
+      const leftAction = host.mobile.laterSwipeLeftAction;
+      const rightEnabled = rightAction !== 'none';
+      const leftEnabled = leftAction !== 'none';
+      const visualDx = (dx > 0 && !rightEnabled) || (dx < 0 && !leftEnabled) ? 0 : dx;
+      const rightActive = rightEnabled && dx >= host.swipeThresholdPx;
+      const leftActive = leftEnabled && dx <= -host.swipeThresholdPx;
+      const activeTone = rightActive
+        ? getSwipeToneForAction(rightAction)
+        : leftActive
+          ? getSwipeToneForAction(leftAction)
+          : null;
+      row.style.transform = visualDx === 0 ? '' : `translate3d(${visualDx}px, 0, 0)`;
+      row.classList.toggle('swipe-right-active', rightActive);
+      row.classList.toggle('swipe-left-active', leftActive);
+      row.classList.toggle('swipe-tone-positive', activeTone === 'positive');
+      row.classList.toggle('swipe-tone-destructive', activeTone === 'destructive');
+      row.classList.toggle('swipe-tone-accent', activeTone === 'accent');
+    };
+
+    row.addEventListener('click', (ev: DomEvent) => {
+      if (longPressTriggered || horizontalDragCommitted) {
+        ev.stopPropagation?.();
+        ev.preventDefault?.();
+        return;
+      }
       if (!host.disposed && !isRenaming && (host.laterSelectedIndex !== i || host.hasOpenInlineEditor())) {
         host.selectLaterAt(i, host.viewModel.getSnapshot());
       }
@@ -971,6 +1120,7 @@ export function renderLaterDrawer(
       const titleBtn = host.el('button', 'sns-slot-title', task.title, {
         'data-action': 'open-task',
         'data-task-id': task.id,
+        'data-ignore-swipe': 'true',
       });
       titleBtn.type = 'button';
       const fileDisplay = task.externalPath ?? `${task.id}.md`;
@@ -978,6 +1128,9 @@ export function renderLaterDrawer(
       titleBtn.addEventListener('click', (ev: DomEvent) => {
         ev.preventDefault();
         ev.stopPropagation();
+        if (longPressTriggered || horizontalDragCommitted) {
+          return;
+        }
         const wasSelected = host.laterSelectedIndex === i;
         host.selectLaterAt(i, host.viewModel.getSnapshot());
         if (isCoarseTouchDevice()) {
@@ -1000,7 +1153,7 @@ export function renderLaterDrawer(
       titleBtn.addEventListener('dblclick', (ev: DomEvent) => {
         ev.preventDefault();
         ev.stopPropagation();
-        if (host.disposed || isCoarseTouchDevice()) {
+        if (host.disposed || isCoarseTouchDevice() || longPressTriggered || horizontalDragCommitted) {
           return;
         }
         const action = host.mouse.titleDoubleClickAction;
@@ -1082,7 +1235,289 @@ export function renderLaterDrawer(
         { title: `Done (${k('task.done')})`, extraAttrs: { 'data-task-id': task.id } },
       ),
     );
+    actions.appendChild(
+      host.button(
+        '×',
+        'sns-icon-btn',
+        'remove-from-later',
+        () => {
+          host.clearInlineEditors();
+          host.pendingFocusTarget = 'root';
+          host.runAsync(() => host.viewModel.removeFromLater(task.id));
+        },
+        {
+          title: `Remove from Later (${k('agenda.remove')})`,
+          extraAttrs: { 'data-task-id': task.id },
+        },
+      ),
+    );
+    actions.appendChild(
+      host.button(
+        '···',
+        'sns-icon-btn',
+        'later-menu',
+        (ev) => {
+          const mouseEv = ev as { clientX?: number; clientY?: number };
+          const pos =
+            typeof mouseEv?.clientX === 'number' && typeof mouseEv?.clientY === 'number'
+              ? { x: mouseEv.clientX, y: mouseEv.clientY }
+              : undefined;
+          host.openLaterTaskMenu(task, pos);
+        },
+        {
+          title: 'Task actions menu (…)',
+          extraAttrs: { 'data-task-id': task.id },
+        },
+      ),
+    );
     row.appendChild(actions);
+
+    // Touch and pointer gestures on Later rows: long-press + horizontal swipe with scroll & edge protection
+    row.addEventListener(
+      'touchstart',
+      (ev: {
+        touches?: ArrayLike<{ clientX: number }>;
+        stopPropagation?: () => void;
+      }) => {
+        if (isRenaming || rowConsumed) {
+          activeTouchAllowed = false;
+          return;
+        }
+        const firstTouch = ev.touches && ev.touches.length > 0 ? ev.touches[0] : null;
+        if (firstTouch && isClientXAtScreenEdge(firstTouch.clientX, host.mobile.touchEdgeGuardPx)) {
+          activeTouchAllowed = false;
+          return;
+        }
+        activeTouchAllowed = true;
+        ev.stopPropagation?.();
+      },
+    );
+
+    row.addEventListener(
+      'touchmove',
+      (ev: { stopPropagation?: () => void; preventDefault?: () => void }) => {
+        if (!activeTouchAllowed) {
+          return;
+        }
+        ev.stopPropagation?.();
+        if (dragLock === 'horizontal') {
+          ev.preventDefault?.();
+        }
+      },
+    );
+
+    row.addEventListener('touchend', (ev: { stopPropagation?: () => void }) => {
+      if (!activeTouchAllowed) {
+        return;
+      }
+      activeTouchAllowed = false;
+      ev.stopPropagation?.();
+    });
+
+    row.addEventListener('touchcancel', (ev: { stopPropagation?: () => void }) => {
+      if (!activeTouchAllowed) {
+        return;
+      }
+      activeTouchAllowed = false;
+      clearLongPress();
+      ev.stopPropagation?.();
+    });
+
+    row.addEventListener('pointerdown', (ev: DomPointerEvent) => {
+      if (isRenaming || rowConsumed || activePointerId !== null || !Number.isFinite(ev.clientX)) {
+        return;
+      }
+      if (ev.button !== undefined && ev.button !== 0) {
+        return;
+      }
+      const target = ev.target as { closest?: (s: string) => unknown } | undefined;
+      if (
+        target &&
+        typeof target.closest === 'function' &&
+        (target.closest('.sns-later-actions button') ||
+          target.closest('input') ||
+          target.closest('form'))
+      ) {
+        return;
+      }
+      if (isTouchEdgeGesture(ev, host.mobile.touchEdgeGuardPx)) {
+        return;
+      }
+
+      ev.stopPropagation?.();
+      clearGestureResetTimer();
+      activePointerId = ev.pointerId;
+      longPressPointerId = null;
+      startX = ev.clientX;
+      startY = typeof ev.clientY === 'number' && Number.isFinite(ev.clientY) ? ev.clientY : 0;
+      lastClientX = startX;
+      lastClientY = startY;
+      pendingDeltaX = 0;
+      dragLock = 'pending';
+      longPressTriggered = false;
+      horizontalDragCommitted = false;
+
+      clearLongPress();
+      if (host.mobile.laterLongPressAction !== 'none') {
+        longPressTimer = setTimeout(() => {
+          longPressTimer = null;
+          if (
+            activePointerId !== null &&
+            dragLock === 'pending' &&
+            !host.disposed &&
+            !rowConsumed &&
+            row.parentElement !== null &&
+            row.isConnected !== false &&
+            host.mobile.laterLongPressAction !== 'none'
+          ) {
+            const action = host.mobile.laterLongPressAction;
+            longPressTriggered = true;
+            longPressPointerId = activePointerId;
+            activePointerId = null;
+            if (action === 'promote' || action === 'remove' || action === 'done') {
+              rowConsumed = true;
+            }
+            executeLaterGestureAction(host, task, action, { x: lastClientX, y: lastClientY });
+          }
+        }, 400);
+      }
+    });
+
+    row.addEventListener('pointermove', (ev: DomPointerEvent) => {
+      if (
+        activePointerId === null ||
+        ev.pointerId !== activePointerId ||
+        !Number.isFinite(ev.clientX)
+      ) {
+        return;
+      }
+      ev.stopPropagation?.();
+      lastClientX = ev.clientX;
+      lastClientY =
+        typeof ev.clientY === 'number' && Number.isFinite(ev.clientY) ? ev.clientY : lastClientY;
+      const dx = ev.clientX - startX;
+      const dy =
+        (typeof ev.clientY === 'number' && Number.isFinite(ev.clientY) ? ev.clientY : startY) -
+        startY;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+
+      if (absX > host.mobile.dragStartSlopPx || absY > host.mobile.dragStartSlopPx) {
+        clearLongPress();
+      }
+
+      if (dragLock === 'pending') {
+        const slop = host.mobile.dragStartSlopPx;
+        if (absX < slop && absY < slop) {
+          return;
+        }
+        const hasAnySwipeAction =
+          host.mobile.laterSwipeRightAction !== 'none' ||
+          host.mobile.laterSwipeLeftAction !== 'none';
+        if (absY >= absX || !hasAnySwipeAction) {
+          dragLock = 'vertical';
+          activePointerId = null;
+          return;
+        }
+        dragLock = 'horizontal';
+        host.isDraggingCard = true;
+        row.classList.add('is-dragging');
+        safeSetPointerCapture(row, ev.pointerId);
+      }
+
+      if (dragLock === 'horizontal') {
+        pendingDeltaX = dx;
+        if (typeof globalThis.requestAnimationFrame === 'function') {
+          if (host.swipeRafId === null) {
+            host.swipeRafId = globalThis.requestAnimationFrame(() => {
+              host.swipeRafId = null;
+              if (!host.disposed && activePointerId !== null && dragLock === 'horizontal') {
+                applyLaterDragFrame(pendingDeltaX);
+              }
+            });
+          }
+        } else {
+          applyLaterDragFrame(pendingDeltaX);
+        }
+      }
+    });
+
+    const finishLaterDrag = (ev: DomPointerEvent, cancelled: boolean): void => {
+      clearLongPress();
+      if (longPressPointerId !== null && ev.pointerId === longPressPointerId) {
+        longPressPointerId = null;
+        scheduleGestureFlagReset();
+        return;
+      }
+      if (activePointerId === null || ev.pointerId !== activePointerId) {
+        return;
+      }
+      const wasHorizontal = dragLock === 'horizontal';
+      const deltaX =
+        cancelled || !wasHorizontal || !Number.isFinite(ev.clientX) ? 0 : ev.clientX - startX;
+      const pointerId = activePointerId;
+      activePointerId = null;
+      dragLock = 'pending';
+
+      if (wasHorizontal) {
+        cancelSwipeRaf();
+        host.isDraggingCard = false;
+        safeReleasePointerCapture(row, pointerId);
+        row.classList.remove(
+          'is-dragging',
+          'swipe-right-active',
+          'swipe-left-active',
+          'swipe-tone-positive',
+          'swipe-tone-destructive',
+          'swipe-tone-accent',
+        );
+        row.style.transform = '';
+        horizontalDragCommitted = true;
+        scheduleGestureFlagReset();
+
+        const pending = host.deferredSnapshot;
+        host.deferredSnapshot = null;
+
+        let committed = false;
+        const gesturePos =
+          Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)
+            ? { x: ev.clientX, y: ev.clientY }
+            : undefined;
+        if (!cancelled && !rowConsumed) {
+          if (deltaX >= host.swipeThresholdPx && host.mobile.laterSwipeRightAction !== 'none') {
+            const action = host.mobile.laterSwipeRightAction;
+            committed = true;
+            if (action === 'promote' || action === 'remove' || action === 'done') {
+              rowConsumed = true;
+            }
+            executeLaterGestureAction(host, task, action, gesturePos);
+          } else if (
+            deltaX <= -host.swipeThresholdPx &&
+            host.mobile.laterSwipeLeftAction !== 'none'
+          ) {
+            const action = host.mobile.laterSwipeLeftAction;
+            committed = true;
+            if (action === 'promote' || action === 'remove' || action === 'done') {
+              rowConsumed = true;
+            }
+            executeLaterGestureAction(host, task, action, gesturePos);
+          }
+        }
+        if (!committed && pending && !host.disposed) {
+          host.renderSnapshot(pending);
+        }
+      }
+    };
+
+    row.addEventListener('pointerup', (ev: DomPointerEvent) => finishLaterDrag(ev, false));
+    row.addEventListener('pointercancel', (ev: DomPointerEvent) => finishLaterDrag(ev, true));
+    row.addEventListener('lostpointercapture', (ev: { target?: unknown } & DomPointerEvent) => {
+      if (ev.target && ev.target !== row) {
+        return;
+      }
+      finishLaterDrag(ev, true);
+    });
+
     list.appendChild(row);
   }
 
@@ -1325,6 +1760,7 @@ export function getContextualHints(
       { key: durPair, label: 'dur' },
       { key: k('task.rename'), label: 'rename' },
       { key: k('task.done'), label: 'done' },
+      { key: k('agenda.remove'), label: 'remove' },
       { key: 'Esc', label: 'close' },
     ];
   }

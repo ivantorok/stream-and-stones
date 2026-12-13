@@ -608,6 +608,24 @@ try {
     await new Promise((r) => setTimeout(r, 40));
     const laterLongBtnSelected = document.querySelector('.sns-root .sns-later-item[data-task-id="' + created.id + '"] button.sns-slot-title');
     const laterSelectedWs = laterLongBtnSelected ? getComputedStyle(laterLongBtnSelected).whiteSpace : '';
+    // Verify 178 Later drawer Local Menu (···) and non-destructive × removal + Undo
+    const laterMenuBtn = document.querySelector('.sns-root .sns-later-item[data-task-id="' + created.id + '"] [data-action="later-menu"]');
+    laterMenuBtn?.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const laterMenuTexts = [...document.querySelectorAll('.menu .menu-item')].map((el) => el.textContent ?? '');
+    const laterMenuHasRemove = laterMenuTexts.some((t) => t.includes('Remove from Later'));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 60));
+    const laterRemoveBtn = document.querySelector('.sns-root .sns-later-item[data-task-id="' + created.id + '"] [data-action="remove-from-later"]');
+    laterRemoveBtn?.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const laterRemovedNonDestructive =
+      !vm.engine.state.laterOrder.includes(created.id) &&
+      vm.engine.state.tasks[created.id]?.status === 'todo' &&
+      Boolean(app.vault.getAbstractFileByPath(plugin.controller.getTaskFilePath(created.id)));
+    await vm.undo(); // undo removeFromLater
+    await new Promise((r) => setTimeout(r, 60));
+    const laterRestoredByUndo = vm.engine.state.laterOrder.includes(created.id);
     document.querySelector('.sns-root [data-action="close-later"]')?.click();
     await new Promise((r) => setTimeout(r, 60));
 
@@ -621,6 +639,9 @@ try {
       selectedHeight,
       laterUnselectedWs,
       laterSelectedWs,
+      laterMenuHasRemove,
+      laterRemovedNonDestructive,
+      laterRestoredByUndo,
     });
   `);
   assert(
@@ -628,8 +649,11 @@ try {
       desktopWrapCheck.selectedWs === 'normal' &&
       desktopWrapCheck.selectedHeight > desktopWrapCheck.unselectedHeight + 10 &&
       desktopWrapCheck.laterUnselectedWs === 'nowrap' &&
-      desktopWrapCheck.laterSelectedWs === 'normal',
-    `Desktop selected title wrapping check failed: ${JSON.stringify(desktopWrapCheck)}`,
+      desktopWrapCheck.laterSelectedWs === 'normal' &&
+      desktopWrapCheck.laterMenuHasRemove &&
+      desktopWrapCheck.laterRemovedNonDestructive &&
+      desktopWrapCheck.laterRestoredByUndo,
+    `Desktop selected title wrapping / Later curation check failed: ${JSON.stringify(desktopWrapCheck)}`,
   );
 
   assert(

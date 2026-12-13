@@ -26,6 +26,7 @@ import type {
 } from '../view-model.js';
 import {
   getAltPhaseShortcut,
+  getSwipeToneForAction,
   ghostKey,
   handleInlineInputEditShortcuts,
   isClientXAtScreenEdge,
@@ -935,13 +936,25 @@ export function renderTaskCard(
   });
 
   const applyAgendaDragFrame = (dx: number): void => {
-    const rightEnabled = host.mobile.agendaSwipeRightAction !== 'none';
-    const leftEnabled = host.mobile.agendaSwipeLeftAction !== 'none';
+    const rightAction = host.mobile.agendaSwipeRightAction;
+    const leftAction = host.mobile.agendaSwipeLeftAction;
+    const rightEnabled = rightAction !== 'none';
+    const leftEnabled = leftAction !== 'none';
     const visualDx =
       (dx > 0 && !rightEnabled) || (dx < 0 && !leftEnabled) ? 0 : dx;
+    const rightActive = rightEnabled && dx >= host.swipeThresholdPx;
+    const leftActive = leftEnabled && dx <= -host.swipeThresholdPx;
+    const activeTone = rightActive
+      ? getSwipeToneForAction(rightAction)
+      : leftActive
+        ? getSwipeToneForAction(leftAction)
+        : null;
     card.style.transform = visualDx === 0 ? '' : `translate3d(${visualDx}px, 0, 0)`;
-    card.classList.toggle('swipe-right-active', rightEnabled && dx >= host.swipeThresholdPx);
-    card.classList.toggle('swipe-left-active', leftEnabled && dx <= -host.swipeThresholdPx);
+    card.classList.toggle('swipe-right-active', rightActive);
+    card.classList.toggle('swipe-left-active', leftActive);
+    card.classList.toggle('swipe-tone-positive', activeTone === 'positive');
+    card.classList.toggle('swipe-tone-destructive', activeTone === 'destructive');
+    card.classList.toggle('swipe-tone-accent', activeTone === 'accent');
   };
 
   card.addEventListener('click', (ev: DomEvent) => {
@@ -1524,7 +1537,7 @@ export function renderTaskCard(
     if (
       target &&
       typeof target.closest === 'function' &&
-      (target.closest('.sns-slot-actions') ||
+      (target.closest('.sns-slot-actions button') ||
         target.closest('.sns-mark-btn') ||
         target.closest('input') ||
         target.closest('form'))
@@ -1778,7 +1791,14 @@ export function renderTaskCard(
       cancelSwipeRaf();
       host.isDraggingCard = false;
       safeReleasePointerCapture(card, pointerId);
-      card.classList.remove('is-dragging', 'swipe-right-active', 'swipe-left-active');
+      card.classList.remove(
+        'is-dragging',
+        'swipe-right-active',
+        'swipe-left-active',
+        'swipe-tone-positive',
+        'swipe-tone-destructive',
+        'swipe-tone-accent',
+      );
       card.style.transform = '';
       // Suppress synthetic post-pointerup click even on cancelled / sub-threshold horizontal drags
       horizontalDragCommitted = true;

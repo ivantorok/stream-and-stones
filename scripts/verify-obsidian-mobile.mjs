@@ -871,9 +871,118 @@ try {
     `Agenda card touch swipe right failed: ${JSON.stringify(cardSwipeAudit)}`,
   );
 
+  // Test 178 Later Drawer Touch Swipe Left (default: 'promote' -> back to Agenda), Swipe Right (default: 'remove' -> non-destructive), and Local Menu (···)
+  const laterSwipePrep = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const prevLaterLp = plugin.controller.settings.mobile.laterLongPressAction;
+    await plugin.controller.updateSettings({
+      mobile: { ...plugin.controller.settings.mobile, laterLongPressAction: 'none' },
+    });
+    document.querySelector('.sns-root [data-action="toggle-later"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    const laterRow = document.querySelector('.sns-root .sns-later-item');
+    const laterTaskId = laterRow?.getAttribute('data-task-id') ?? null;
+    const rect = laterRow?.getBoundingClientRect();
+    const rowCy = rect ? Math.round(rect.top + rect.height / 2) : 0;
+    const rowLeft = rect ? Math.round(rect.left) : 0;
+    const rowRight = rect ? Math.round(rect.right) : 0;
+    return JSON.stringify({ prevLaterLp, laterTaskId, rowCy, rowLeft, rowRight });
+  `);
+  assert(
+    laterSwipePrep.laterTaskId && laterSwipePrep.rowCy > 0,
+    `Later drawer did not render a swipeable row on mobile: ${JSON.stringify(laterSwipePrep)}`,
+  );
+
+  // Swipe LEFT on Later item -> promotes back to active Agenda (nowOrder)
+  await dispatchTouchSwipe(
+    Math.min(310, laterSwipePrep.rowRight - 30),
+    laterSwipePrep.rowCy,
+    Math.max(40, laterSwipePrep.rowLeft + 20),
+    laterSwipePrep.rowCy,
+    2,
+  );
+  const laterSwipeLeftAudit = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const id = ${JSON.stringify(laterSwipePrep.laterTaskId)};
+    const inNowAfterLeft = plugin.controller.engine.state.nowOrder.includes(id);
+    const inLaterAfterLeft = plugin.controller.engine.state.laterOrder.includes(id);
+    await plugin.controller.viewModel.undo();
+    await new Promise((r) => setTimeout(r, 100));
+    const inLaterAfterUndo = plugin.controller.engine.state.laterOrder.includes(id);
+    const row = document.querySelector('.sns-root .sns-later-item[data-task-id="' + id + '"]');
+    const titleEl = row?.querySelector('button.sns-slot-title');
+    const rect = titleEl?.getBoundingClientRect() ?? row?.getBoundingClientRect();
+    const rowCy = rect ? Math.round(rect.top + rect.height / 2) : 0;
+    return JSON.stringify({ inNowAfterLeft, inLaterAfterLeft, inLaterAfterUndo, rowCy });
+  `);
+  assert(
+    laterSwipeLeftAudit.inNowAfterLeft &&
+      !laterSwipeLeftAudit.inLaterAfterLeft &&
+      laterSwipeLeftAudit.inLaterAfterUndo &&
+      laterSwipeLeftAudit.rowCy > 0,
+    `Later drawer touch swipe left (promote) failed: ${JSON.stringify(laterSwipeLeftAudit)}`,
+  );
+
+  // Swipe RIGHT on Later item -> non-destructively removes from Later (.md intact, status !== done)
+  await dispatchTouchSwipe(
+    Math.max(60, laterSwipePrep.rowLeft + 30),
+    laterSwipeLeftAudit.rowCy,
+    Math.min(340, laterSwipePrep.rowRight - 20),
+    laterSwipeLeftAudit.rowCy,
+    2,
+  );
+  const laterSwipeRightAudit = evalObs(`
+    const plugin = app.plugins.getPlugin(${JSON.stringify(PLUGIN_ID)});
+    const id = ${JSON.stringify(laterSwipePrep.laterTaskId)};
+    const inLaterAfterRight = plugin.controller.engine.state.laterOrder.includes(id);
+    const inNowAfterRight = plugin.controller.engine.state.nowOrder.includes(id);
+    const statusAfterRight = plugin.controller.engine.state.tasks[id]?.status ?? null;
+    const fileStillExists = Boolean(app.vault.getAbstractFileByPath(plugin.controller.getTaskFilePath(id)));
+    await plugin.controller.viewModel.undo();
+    await new Promise((r) => setTimeout(r, 100));
+    const inLaterAfterUndo = plugin.controller.engine.state.laterOrder.includes(id);
+
+    // Tap Later row to select, open Local Menu (···), verify Later actions, then dismiss & close Later drawer
+    const laterRow = document.querySelector('.sns-root .sns-later-item[data-task-id="' + id + '"]');
+    laterRow?.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const menuBtn = laterRow?.querySelector('[data-action="later-menu"]');
+    menuBtn?.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const menuItems = [...document.querySelectorAll('.menu .menu-item')].map((el) => el.textContent ?? '');
+    const hasLaterMenuPromote = menuItems.some((t) => t.includes('Back to Agenda'));
+    const hasLaterMenuRemove = menuItems.some((t) => t.includes('Remove from Later'));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 60));
+    document.querySelector('.sns-root [data-action="close-later"]')?.click();
+    await new Promise((r) => setTimeout(r, 60));
+    await plugin.controller.updateSettings({
+      mobile: { ...plugin.controller.settings.mobile, laterLongPressAction: ${JSON.stringify(laterSwipePrep.prevLaterLp)} },
+    });
+    return JSON.stringify({
+      inLaterAfterRight,
+      inNowAfterRight,
+      statusAfterRight,
+      fileStillExists,
+      inLaterAfterUndo,
+      hasLaterMenuPromote,
+      hasLaterMenuRemove,
+    });
+  `);
+  assert(
+    !laterSwipeRightAudit.inLaterAfterRight &&
+      !laterSwipeRightAudit.inNowAfterRight &&
+      laterSwipeRightAudit.statusAfterRight === 'todo' &&
+      laterSwipeRightAudit.fileStillExists &&
+      laterSwipeRightAudit.inLaterAfterUndo &&
+      laterSwipeRightAudit.hasLaterMenuPromote &&
+      laterSwipeRightAudit.hasLaterMenuRemove,
+    `Later drawer touch swipe right (remove) / Local Menu failed: ${JSON.stringify(laterSwipeRightAudit)}`,
+  );
+
   pass(
-    '6. Mobile Two-Tap Title Open, Minimal 5-Button Action Strip (>=44x38px), Local Menu & Card Swipe Gestures',
-    `5 buttons (min ${agendaTouchAudit.minBtnWidth}x${agendaTouchAudit.minBtnHeight}px); Local Menu & rename verified; swipe right (done) + undo OK`,
+    '6. Mobile Two-Tap Title Open, Minimal 5-Button Action Strip (>=44x38px), Local Menu & Agenda/Later Swipe Gestures',
+    `5 buttons (min ${agendaTouchAudit.minBtnWidth}x${agendaTouchAudit.minBtnHeight}px); Agenda swipe right (done) & Later swipe left (promote) / right (remove) + Local Menu + Undo OK`,
   );
 
   // 7. Overflowing 25-task Mobile Agenda scroll with pinned header/footer above .mobile-navbar

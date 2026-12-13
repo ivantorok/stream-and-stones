@@ -111,7 +111,7 @@ Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obs
 | Global | `1` / `2` / `3` & `Alt+1/2/3` | Switch phase (Brain Dump / Triage / Agenda); `Alt+1/2/3` works even while typing |
 | Global | `Tab` / `Shift+Tab` | Cycle phase forward / backward from anywhere |
 | Global | `u` / `Ctrl+r` | Undo / Redo (synced to `.md` files) |
-| Global | `L` / `R` | Toggle Later drawer / Reload Markdown tasks from disk |
+| Global | `L` / `R` | Toggle Later drawer (`l`/`→`/`Enter` promote, `D`/`Delete` remove non-destructively) / Reload Markdown tasks from disk |
 | Global | `?` / `q` / `Ctrl+c` | Toggle Help / Quit (with `[y/N]` confirmation) / Immediate quit |
 | Brain Dump | `Enter` / `Ctrl+w` / `Ctrl+u` | Capture thought as `.md` / Delete word / Clear line |
 | Brain Dump | `Esc` → `2`/`3` (`i` to resume) | Exit typing into Normal mode (preserve draft, switch phase, `L`, `?`, `q`) |
@@ -131,7 +131,7 @@ Pass `--vault "<VaultName>"` to target a specific vault. Run `npm run verify:obs
 | Agenda | `v` / `p` / `U` / `T` | Mark tasks / Group into existing or new sub-agenda / Elevate up (or ungroup at root) / Elevate to top of root |
 | Agenda | `M` | Toggle Arrange & Group mode (drag `≡` to reorder, drop onto card to group, drop onto breadcrumb to elevate; TUI `→`/`←` quick-nest & elevate) |
 | Agenda | `m` / `Enter` | Materialize Ghost gap (or open/inspect task) |
-| Agenda | `x` / `Space` / `X` / `H` / `d` | Toggle task done (0m in Agenda) / Clear completed tasks / Toggle Hide Done / Defer to Later |
+| Agenda | `x` / `Space` / `X` / `H` / `d` / `D` | Toggle task done (0m in Agenda) / Clear completed tasks / Toggle Hide Done / Defer to Later / Remove from Agenda or Later |
 | Global / Agenda | `E` / `f` / `F` | Export Agenda to standalone `.md` / Load `.md` link file into Agenda (`f`) or Triage (`F`) |
 
 ### TUI Platform Support (Linux, macOS, Windows)

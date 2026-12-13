@@ -914,6 +914,21 @@ body.is-mobile .sns-root button.sns-drag-handle {
   border-color: var(--color-red, var(--text-error));
 }
 
+.sns-slot-card.swipe-tone-positive,
+.sns-later-item.swipe-tone-positive {
+  border-color: var(--color-green);
+}
+
+.sns-slot-card.swipe-tone-destructive,
+.sns-later-item.swipe-tone-destructive {
+  border-color: var(--color-red, var(--text-error));
+}
+
+.sns-slot-card.swipe-tone-accent,
+.sns-later-item.swipe-tone-accent {
+  border-color: var(--interactive-accent);
+}
+
 .sns-slot-card::before {
   content: '';
   position: absolute;
@@ -1202,6 +1217,10 @@ body.is-mobile .sns-root button.sns-drag-handle {
     flex-wrap: wrap;
   }
 
+  .sns-later-item:not(.is-selected) .sns-later-actions {
+    display: none;
+  }
+
   .sns-later-item.is-selected:not(.is-editing) .sns-later-actions {
     flex: 1 1 100%;
     justify-content: flex-end;
@@ -1261,6 +1280,10 @@ body.is-mobile .sns-later-item {
   min-height: 44px;
   box-sizing: border-box;
   flex-wrap: wrap;
+}
+
+body.is-mobile .sns-later-item:not(.is-selected) .sns-later-actions {
+  display: none;
 }
 
 body.is-mobile .sns-later-item.is-selected:not(.is-editing) .sns-later-actions {
@@ -1389,8 +1412,17 @@ body.is-mobile .sns-triage-actions button.sns-ghost-btn {
   padding: 6px 10px 6px 14px;
   border-radius: 6px;
   border: 1px solid transparent;
+  overflow: hidden;
   contain: layout style;
-  transition: background-color 100ms ease;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 120ms ease-out, background-color 100ms ease, border-color 100ms ease;
+}
+
+.sns-later-item.is-dragging {
+  will-change: transform;
+  transition: none;
 }
 
 .sns-later-item::before {

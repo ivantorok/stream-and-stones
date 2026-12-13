@@ -24,6 +24,8 @@ import {
   type ControlActionId,
   type MobileAgendaLongPressAction,
   type MobileAgendaSwipeAction,
+  type MobileLaterLongPressAction,
+  type MobileLaterSwipeAction,
   type MobileSwipeAction,
   type MobileTapTitleAction,
   type MouseMiddleClickAction,
@@ -673,6 +675,76 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName('Later swipe left action')
+      .setDesc('Action triggered when swiping a Later drawer task to the left.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('promote', 'Back to Agenda (Now)')
+          .addOption('remove', 'Remove from Later')
+          .addOption('done', 'Mark done')
+          .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('quick-add', 'Quick-add deferred task below')
+          .addOption('menu', 'Open Local Menu')
+          .addOption('none', 'Disabled')
+          .setValue(this.controller.settings.mobile.laterSwipeLeftAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mobile: {
+                ...this.controller.settings.mobile,
+                laterSwipeLeftAction: value as MobileLaterSwipeAction,
+              },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Later swipe right action')
+      .setDesc('Action triggered when swiping a Later drawer task to the right.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('remove', 'Remove from Later')
+          .addOption('promote', 'Back to Agenda (Now)')
+          .addOption('done', 'Mark done')
+          .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('quick-add', 'Quick-add deferred task below')
+          .addOption('menu', 'Open Local Menu')
+          .addOption('none', 'Disabled')
+          .setValue(this.controller.settings.mobile.laterSwipeRightAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mobile: {
+                ...this.controller.settings.mobile,
+                laterSwipeRightAction: value as MobileLaterSwipeAction,
+              },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Later long-press action')
+      .setDesc('Action triggered when holding down a Later drawer task on mobile touchscreens.')
+      .addDropdown?.((dd) =>
+        dd
+          .addOption('menu', 'Open Local Menu')
+          .addOption('promote', 'Back to Agenda (Now)')
+          .addOption('remove', 'Remove from Later')
+          .addOption('done', 'Mark done')
+          .addOption('rename', 'Rename task')
+          .addOption('open-sub-agenda', 'Open sub-agenda')
+          .addOption('quick-add', 'Quick-add deferred task below')
+          .addOption('none', 'Disabled')
+          .setValue(this.controller.settings.mobile.laterLongPressAction)
+          .onChange(async (value) => {
+            await this.controller.updateSettings({
+              mobile: {
+                ...this.controller.settings.mobile,
+                laterLongPressAction: value as MobileLaterLongPressAction,
+              },
+            });
+          }),
+      );
+
+    new Setting(containerEl)
       .setName('Record Agenda History (agenda-history.md)')
       .setDesc('Append timestamped actions (add, move, done, remove) to agenda-history.md in your tasks folder.')
       .addToggle?.((toggle) =>
@@ -700,7 +772,7 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       ['task.group', 'Group selected task(s) into sub-agenda'],
       ['task.elevate', 'Elevate selected task(s) up one level (or ungroup subtasks at root)'],
       ['task.elevateToRoot', 'Elevate selected task(s) to top of root Agenda'],
-      ['agenda.remove', 'Remove task from Agenda'],
+      ['agenda.remove', 'Remove task from Agenda / Later'],
       ['task.toggleStone', 'Toggle Stone at current position'],
       ['task.setStoneTime', 'Set / reschedule Stone time'],
       ['task.quickAdd', 'Quick-add task'],

@@ -59,7 +59,7 @@ When we switched the live Obsidian instance into phone emulation (`390x844` @ `3
 3. Single-row header (`<= 48px`) and zero `.mobile-navbar` footer occlusion (verified via bounding boxes and `document.elementFromPoint()`) at both `390x844` and `360x640`.
 4. Virtual keyboard (`390x440` IME) Brain Dump ergonomics and in-place input reuse across 5 thoughts.
 5. Real Chromium compositor touch physics (`Input.dispatchTouchEvent`): screen-edge deadzone guard (`x = 18` blocked), vertical scroll drag lock, `+ Add` touch quick-add in Triage, and 3 swipe-right (`Now`) + 2 swipe-left (`Later`).
-6. Touch-safe two-tap title open (`twoTapTitleOpen`), minimal 5-button touch action strip (`>= 44x38px`, single row on phone viewports with zero horizontal overflow), Obsidian native Local Menu (`···` including `Add task below…` and `Add linked subtask…`), `+ Quick-add task` bottom Agenda button, checkbox/title sub-agenda wikilink resolution (`- [ ] [[Title]]`), horizontal Agenda card swipe gestures (`agendaSwipeRightAction` / `agendaSwipeLeftAction`), full-width inline rename (`>= 180px`), compact sub-agenda navigation (`<= 44px`), and parent cursor restoration.
+6. Touch-safe two-tap title open (`twoTapTitleOpen`), minimal 5-button touch action strip (`>= 44x38px`, single row on phone viewports with zero horizontal overflow), Obsidian native Local Menu (`···` including `Add task below…` and `Add linked subtask…`), `+ Quick-add task` bottom Agenda button, checkbox/title sub-agenda wikilink resolution (`- [ ] [[Title]]`), horizontal Agenda card swipe gestures (`agendaSwipeRightAction` / `agendaSwipeLeftAction`) and separately configurable Later drawer swipe gestures (`laterSwipeLeftAction` default `promote` → back to Agenda, `laterSwipeRightAction` default `remove` → non-destructive removal with `.md` intact, plus Later `···` Local Menu), full-width inline rename (`>= 180px`), compact sub-agenda navigation (`<= 44px`), and parent cursor restoration.
 7. Overflowing 25-task mobile Agenda scroll inside `.sns-body` with pinned `.sns-header` and `.sns-footer` above `.mobile-navbar`.
 8. `4x` CPU throttling + `10 ms` simulated Capacitor flash storage latency stress test (`< 16 ms` optimistic UI update + parallel task/meta writes + echo cache hit).
 9. Live execution of the built-in On-Device Mobile Benchmark command (`runMobileBenchmarkAndExport`) exporting `StreamAndStones-Mobile-Report.md`.
@@ -79,8 +79,8 @@ When we switched the live Obsidian instance into phone emulation (`390x844` @ `3
 ```bash
 npm test                     # Unit & integration test suite (Vitest)
 npm run verify               # End-to-end verification of US-01..US-10 on real flat .md files
-npm run verify:obsidian      # Live Obsidian Desktop E2E verification (9 checks via Obsidian CLI)
-npm run verify:mobile        # Live Obsidian Mobile + CDP Touch/Viewport/CPU/Flash-I/O verification (11 checks)
+npm run verify:obsidian      # Live Obsidian Desktop E2E verification (11 checks via Obsidian CLI)
+npm run verify:mobile        # Live Obsidian Mobile + CDP Touch/Viewport/CPU/Flash-I/O verification (12 checks)
 npm run release:brat         # Bump patch version, build, validate & publish GitHub Release for BRAT
 npm run release:brat:dry     # Build & validate BRAT release assets without pushing
 ```

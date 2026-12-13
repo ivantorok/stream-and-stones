@@ -1656,6 +1656,30 @@ describe('Fuzz: src/obsidian/ UI, DOM views, gestures, fast paths & plugin shell
     await inclText.onChange('Notes');
     expect(plugin.getExternalVaultIndex().map((e) => e.path)).toEqual(['Notes/Project Plan.md']);
 
+    // Verify 178 Later drawer gesture dropdowns exist with expected defaults and update independently
+    const laterLeftDd = obsidianMockState.settingsControls.dropdowns.find(
+      (d) => d.name === 'Later swipe left action',
+    )!;
+    const laterRightDd = obsidianMockState.settingsControls.dropdowns.find(
+      (d) => d.name === 'Later swipe right action',
+    )!;
+    const laterLpDd = obsidianMockState.settingsControls.dropdowns.find(
+      (d) => d.name === 'Later long-press action',
+    )!;
+    expect(laterLeftDd).toBeTruthy();
+    expect(laterRightDd).toBeTruthy();
+    expect(laterLpDd).toBeTruthy();
+    await laterLeftDd.onChange('remove');
+    await laterRightDd.onChange('promote');
+    await laterLpDd.onChange('rename');
+    expect(plugin.controller.settings.mobile.laterSwipeLeftAction).toBe('remove');
+    expect(plugin.controller.settings.mobile.laterSwipeRightAction).toBe('promote');
+    expect(plugin.controller.settings.mobile.laterLongPressAction).toBe('rename');
+    expect(plugin.controller.settings.mobile.agendaSwipeRightAction).toBe('done');
+    await laterLeftDd.onChange('promote');
+    await laterRightDd.onChange('remove');
+    await laterLpDd.onChange('menu');
+
     // Fuzz random SettingTab inputs (hostile numbers, timezones, locales, keybindings)
     for (const ctrl of obsidianMockState.settingsControls.texts) {
       if (ctrl.name === 'Tasks folder') continue;

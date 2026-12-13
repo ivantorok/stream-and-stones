@@ -5009,4 +5009,221 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('supports separately configurable Later drawer swipes/long-press, semantic swipe tones, Later Local Menu, and ×/D non-destructive removal (178)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = doc.createElement('div');
+    container.isRootContainer = true;
+    let simClock = at(15, 0);
+    const openedMenus: Array<{ taskId: string; actions: readonly TaskMenuAction[] }> = [];
+    const openedNotes: string[] = [];
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        tickIntervalMs: 60_000,
+        swipeThresholdPx: 60,
+      }),
+      saveSettings: async () => {},
+      openTaskFile: async (vaultPath) => {
+        openedNotes.push(vaultPath);
+      },
+      onShowTaskMenu: (task, _pos, actions) => {
+        openedMenus.push({ taskId: task.id, actions: actions ?? [] });
+      },
+      nowFn: () => simClock,
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const t1 = (await controller.viewModel.submitDumpLine('Later Alpha'))!;
+    const t2 = (await controller.viewModel.submitDumpLine('Later Beta'))!;
+    const t3 = (await controller.viewModel.submitDumpLine('Agenda Gamma'))!;
+    await controller.viewModel.finishDump();
+    await controller.viewModel.triageDecision('later'); // t1 -> later
+    await controller.viewModel.triageDecision('later'); // t2 -> later
+    await controller.viewModel.triageDecision('now'); // t3 -> now
+    await controller.viewModel.flush();
+    await flushMicrotasks();
+
+    // 1. Agenda card semantic swipe tones (default right=done -> positive, left=remove -> destructive; custom left=defer -> accent)
+    const agendaCard = container.queryOne(
+      (el) => el.classList.contains('sns-slot-card') && el.getAttribute('data-task-id') === t3.id,
+    );
+    agendaCard.dispatch('pointerdown', { pointerId: 1, clientX: 180, clientY: 100, pointerType: 'touch', button: 0 });
+    agendaCard.dispatch('pointermove', { pointerId: 1, clientX: 260, clientY: 101, pointerType: 'touch' });
+    expect(agendaCard.classList.contains('swipe-right-active')).toBe(true);
+    expect(agendaCard.classList.contains('swipe-tone-positive')).toBe(true);
+    expect(agendaCard.classList.contains('swipe-tone-destructive')).toBe(false);
+    agendaCard.dispatch('pointermove', { pointerId: 1, clientX: 100, clientY: 101, pointerType: 'touch' });
+    expect(agendaCard.classList.contains('swipe-left-active')).toBe(true);
+    expect(agendaCard.classList.contains('swipe-tone-destructive')).toBe(true);
+    expect(agendaCard.classList.contains('swipe-tone-positive')).toBe(false);
+    agendaCard.dispatch('pointercancel', { pointerId: 1, clientX: 100, clientY: 101, pointerType: 'touch' });
+    expect(agendaCard.classList.contains('swipe-tone-destructive')).toBe(false);
+
+    await controller.updateSettings({
+      mobile: { ...controller.settings.mobile, agendaSwipeLeftAction: 'defer' },
+    });
+    const agendaCardAccent = container.queryOne(
+      (el) => el.classList.contains('sns-slot-card') && el.getAttribute('data-task-id') === t3.id,
+    );
+    agendaCardAccent.dispatch('pointerdown', { pointerId: 2, clientX: 180, clientY: 100, pointerType: 'touch', button: 0 });
+    agendaCardAccent.dispatch('pointermove', { pointerId: 2, clientX: 100, clientY: 101, pointerType: 'touch' });
+    expect(agendaCardAccent.classList.contains('swipe-left-active')).toBe(true);
+    expect(agendaCardAccent.classList.contains('swipe-tone-accent')).toBe(true);
+    agendaCardAccent.dispatch('pointercancel', { pointerId: 2, clientX: 100, clientY: 101, pointerType: 'touch' });
+
+    // 2. Open Later drawer and test default swipe LEFT -> promote back to Agenda (green .swipe-tone-positive)
+    container.byAction('toggle-later').dispatch('click');
+    await flushMicrotasks();
+    const laterRow1 = container.queryOne(
+      (el) => el.classList.contains('sns-later-item') && el.getAttribute('data-task-id') === t1.id,
+    );
+    expect(laterRow1.getAttribute('data-ignore-swipe')).toBe('true');
+
+    // Touch inside edge deadzone (clientX <= 24) must NOT initiate swipe
+    laterRow1.dispatch('pointerdown', { pointerId: 10, clientX: 12, clientY: 120, pointerType: 'touch', button: 0 });
+    laterRow1.dispatch('pointermove', { pointerId: 10, clientX: 120, clientY: 120, pointerType: 'touch' });
+    expect(laterRow1.classList.contains('is-dragging')).toBe(false);
+
+    // Vertical scroll gesture yields cleanly without locking horizontal drag
+    laterRow1.dispatch('pointerdown', { pointerId: 11, clientX: 180, clientY: 120, pointerType: 'touch', button: 0 });
+    laterRow1.dispatch('pointermove', { pointerId: 11, clientX: 182, clientY: 150, pointerType: 'touch' });
+    expect(laterRow1.classList.contains('is-dragging')).toBe(false);
+
+    // Mid-swipe background tick defers render, and lostpointercapture recovers cleanly
+    laterRow1.dispatch('pointerdown', { pointerId: 12, clientX: 180, clientY: 120, pointerType: 'touch', button: 0 });
+    laterRow1.dispatch('pointermove', { pointerId: 12, clientX: 100, clientY: 121, pointerType: 'touch' });
+    expect(laterRow1.classList.contains('is-dragging')).toBe(true);
+    expect(laterRow1.classList.contains('swipe-left-active')).toBe(true);
+    expect(laterRow1.classList.contains('swipe-tone-positive')).toBe(true);
+    simClock = at(15, 1);
+    controller.viewModel.tick();
+    expect(laterRow1.isConnected).toBe(true);
+    laterRow1.dispatch('lostpointercapture', { pointerId: 12, target: laterRow1, clientX: 100, clientY: 121 });
+    expect(laterRow1.classList.contains('is-dragging')).toBe(false);
+    expect(laterRow1.classList.contains('swipe-tone-positive')).toBe(false);
+    expect(controller.engine.state.laterOrder).toEqual([t1.id, t2.id]);
+
+    // Actual left swipe past threshold promotes t1 back to Agenda (nowOrder)
+    const freshRow1 = container.queryOne(
+      (el) => el.classList.contains('sns-later-item') && el.getAttribute('data-task-id') === t1.id,
+    );
+    freshRow1.dispatch('pointerdown', { pointerId: 13, clientX: 200, clientY: 120, pointerType: 'touch', button: 0 });
+    freshRow1.dispatch('pointermove', { pointerId: 13, clientX: 110, clientY: 121, pointerType: 'touch' });
+    expect(freshRow1.classList.contains('swipe-left-active')).toBe(true);
+    expect(freshRow1.classList.contains('swipe-tone-positive')).toBe(true);
+    freshRow1.dispatch('pointerup', { pointerId: 13, clientX: 110, clientY: 121, pointerType: 'touch' });
+    await flushMicrotasks();
+    expect(controller.engine.state.laterOrder).toEqual([t2.id]);
+    expect(controller.engine.state.nowOrder).toContain(t1.id);
+
+    // Undo restores t1 to Later
+    await controller.viewModel.undo();
+    await flushMicrotasks();
+    expect(controller.engine.state.laterOrder).toEqual([t1.id, t2.id]);
+
+    // 3. Default swipe RIGHT -> non-destructive remove from Later (red .swipe-tone-destructive)
+    const row1Right = container.queryOne(
+      (el) => el.classList.contains('sns-later-item') && el.getAttribute('data-task-id') === t1.id,
+    );
+    row1Right.dispatch('pointerdown', { pointerId: 14, clientX: 120, clientY: 120, pointerType: 'touch', button: 0 });
+    row1Right.dispatch('pointermove', { pointerId: 14, clientX: 210, clientY: 121, pointerType: 'touch' });
+    expect(row1Right.classList.contains('swipe-right-active')).toBe(true);
+    expect(row1Right.classList.contains('swipe-tone-destructive')).toBe(true);
+    row1Right.dispatch('pointerup', { pointerId: 14, clientX: 210, clientY: 121, pointerType: 'touch' });
+    await flushMicrotasks();
+    expect(controller.engine.state.laterOrder).toEqual([t2.id]);
+    expect(controller.engine.state.nowOrder).not.toContain(t1.id);
+    expect(controller.engine.state.tasks[t1.id]?.status).toBe('todo');
+    expect(vault.getAbstractFileByPath(controller.getTaskFilePath(t1.id))).toBeTruthy();
+
+    // Undo restores t1 to Later
+    await controller.viewModel.undo();
+    await flushMicrotasks();
+    expect(controller.engine.state.laterOrder).toEqual([t1.id, t2.id]);
+
+    // 4. Custom Later gestures (independent of Agenda): swap left=remove, right=promote, long-press=rename
+    await controller.updateSettings({
+      mobile: {
+        ...controller.settings.mobile,
+        laterSwipeLeftAction: 'remove',
+        laterSwipeRightAction: 'promote',
+        laterLongPressAction: 'rename',
+      },
+    });
+    const customRow1 = container.queryOne(
+      (el) => el.classList.contains('sns-later-item') && el.getAttribute('data-task-id') === t1.id,
+    );
+    customRow1.dispatch('pointerdown', { pointerId: 15, clientX: 180, clientY: 120, pointerType: 'touch', button: 0 });
+    customRow1.dispatch('pointermove', { pointerId: 15, clientX: 100, clientY: 121, pointerType: 'touch' });
+    expect(customRow1.classList.contains('swipe-left-active')).toBe(true);
+    expect(customRow1.classList.contains('swipe-tone-destructive')).toBe(true);
+    customRow1.dispatch('pointermove', { pointerId: 15, clientX: 260, clientY: 121, pointerType: 'touch' });
+    expect(customRow1.classList.contains('swipe-right-active')).toBe(true);
+    expect(customRow1.classList.contains('swipe-tone-positive')).toBe(true);
+    customRow1.dispatch('pointerup', { pointerId: 15, clientX: 260, clientY: 121, pointerType: 'touch' });
+    await flushMicrotasks();
+    expect(controller.engine.state.nowOrder).toContain(t1.id);
+    await controller.viewModel.undo();
+    await flushMicrotasks();
+
+    // 5. × remove button on Later row & Local Menu (···) with full Later actions + in-place Inspector
+    const laterMenuBtn = container.byAction('later-menu', t1.id);
+    laterMenuBtn.dispatch('click', { clientX: 220, clientY: 140 });
+    const menuCall = openedMenus.pop()!;
+    expect(menuCall.taskId).toBe(t1.id);
+    const menuIds = menuCall.actions.map((a) => a.id);
+    expect(menuIds).toContain('promote');
+    expect(menuIds).toContain('toggle-done');
+    expect(menuIds).toContain('open-sub-agenda');
+    expect(menuIds).toContain('quick-add');
+    expect(menuIds).toContain('rename');
+    expect(menuIds).toContain('open-note');
+    expect(menuIds).toContain('toggle-inspector');
+    expect(menuIds).toContain('remove');
+
+    // Open Task Inspector via Later Local Menu and verify in-place switch to t2
+    menuCall.actions.find((a) => a.id === 'toggle-inspector')!.action();
+    await flushMicrotasks();
+    expect(container.byRole('inspector-title').textContent).toContain('Later Alpha');
+    container.byAction('later-menu', t2.id).dispatch('click', { clientX: 220, clientY: 180 });
+    const menuCall2 = openedMenus.pop()!;
+    menuCall2.actions.find((a) => a.id === 'toggle-inspector')!.action();
+    await flushMicrotasks();
+    expect(container.byRole('inspector-title').textContent).toContain('Later Beta');
+
+    // Open note via Later Local Menu
+    menuCall2.actions.find((a) => a.id === 'open-note')!.action();
+    await flushMicrotasks();
+    expect(openedNotes).toContain(controller.getTaskFilePath(t2.id));
+
+    // × remove button removes t2 non-destructively, and getSelectedLaterTaskId tracks remaining item
+    container.byAction('remove-from-later', t2.id).dispatch('click');
+    await flushMicrotasks();
+    expect(controller.engine.state.laterOrder).toEqual([t1.id]);
+    expect(controller.engine.state.tasks[t2.id]?.status).toBe('todo');
+    expect(controller.getSelectedLaterTaskId()).toBe(t1.id);
+
+    // 400ms long-press on Later row triggers configured laterLongPressAction ('rename')
+    vi.useFakeTimers();
+    try {
+      const lpRow = container.queryOne(
+        (el) => el.classList.contains('sns-later-item') && el.getAttribute('data-task-id') === t1.id,
+      );
+      lpRow.dispatch('pointerdown', { pointerId: 16, clientX: 160, clientY: 120, pointerType: 'touch', button: 0 });
+      vi.advanceTimersByTime(420);
+      lpRow.dispatch('pointerup', { pointerId: 16, clientX: 160, clientY: 120, pointerType: 'touch' });
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushMicrotasks();
+    expect(container.byRole('rename-input')).toBeTruthy();
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

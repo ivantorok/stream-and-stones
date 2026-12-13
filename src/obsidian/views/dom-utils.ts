@@ -7,7 +7,9 @@ import {
   type GhostSlot,
   type KeybindingMap,
   type LocaleCode,
+  type MobileAgendaSwipeAction,
   type MobileGestureSettings,
+  type MobileLaterSwipeAction,
   type MouseControlSettings,
   type NormalizedKeyInput,
   type QuickAddPlacement,
@@ -222,6 +224,7 @@ export interface RendererHost {
   openRenameEditor(slot: ObsidianTaskSlotView): void;
   openRenameEditorForTask(task: TaskNode, selectAgendaSlot?: boolean): void;
   openTaskMenu(slot: ObsidianTaskSlotView, pos?: { x: number; y: number }): void;
+  openLaterTaskMenu(task: TaskNode, pos?: { x: number; y: number }): void;
   openGhostEditor(slot: ObsidianGhostSlotView): void;
   openSearchEditor(): void;
   openAppendEditor(snapshot?: ObsidianViewSnapshot): void;
@@ -238,6 +241,27 @@ export interface RendererHost {
   };
   clearInlineEditors(): void;
   hasOpenInlineEditor(): boolean;
+}
+
+export type SwipeTone = 'positive' | 'destructive' | 'accent';
+
+/**
+ * Maps an Agenda or Later horizontal swipe action to a semantic visual border tone
+ * so green always signals a positive action (`done`/`promote`), red signals removal (`remove`),
+ * and accent signals navigation/utility actions (`defer`, `menu`, `open-sub-agenda`, etc.).
+ */
+export function getSwipeToneForAction(
+  action: MobileAgendaSwipeAction | MobileLaterSwipeAction,
+): SwipeTone {
+  switch (action) {
+    case 'done':
+    case 'promote':
+      return 'positive';
+    case 'remove':
+      return 'destructive';
+    default:
+      return 'accent';
+  }
 }
 
 export function clearElement(el: DomElement): void {

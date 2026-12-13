@@ -63,7 +63,7 @@ Quick checks inside the TUI:
 - [ ] Press `j` / `k` to move through slots and `i` to open the **Task Inspector** (shows linked subtasks, rollup math, and a read-only `Sub-Agenda preview:` line with child start times).
 - [ ] Press `+` / `-` to step a task's duration and watch timestamps recalculate live.
 - [ ] Highlight a `[GHOST]` slot and press `m` to materialize it; press `u` to undo.
-- [ ] Press `L` to open the **Later** drawer and `l` to promote a task to Now.
+- [ ] Press `L` to open the **Later** drawer, `l` to promote a task to Now, or `D` / `Delete` to remove a deferred task non-destructively (`u` to undo).
 - [ ] Press `?` to view the full keybinding help screen, then `q` to quit.
 
 Or run the automated **9-check live PTY E2E suite** against the compiled TUI binary (`dist/tui/cli.js`):
