@@ -391,6 +391,64 @@ export function collectReachableTaskIds(
 }
 
 /**
+ * Collects every candidate child task ID `c` (inclusive of `parentId` itself) for which linking
+ * `c` under `parentId` would introduce a cycle (`wouldCreateTaskCycle(parentId, c, tasks, linkIndex) === true`),
+ * in a single O(V + E) reverse-BFS pass across all resolved links regardless of task status.
+ */
+export function collectCycleCreatingChildIds(
+  parentId: string,
+  tasks: TaskCollection,
+  linkIndex?: TaskLinkIndex,
+): Set<string> {
+  const blocked = new Set<string>([parentId]);
+  const taskMap = toTaskMap(tasks);
+  if (taskMap.size === 0) {
+    return blocked;
+  }
+
+  let activeIndex = linkIndex;
+  const reverseEdges = new Map<string, string[]>();
+  for (const task of taskMap.values()) {
+    if (task.links.length === 0) {
+      continue;
+    }
+    for (const rawLink of task.links) {
+      if (!activeIndex && !taskMap.has(rawLink)) {
+        activeIndex = buildTaskLinkIndex(taskMap);
+      }
+      const target = resolveLinkedTask(rawLink, taskMap, activeIndex);
+      if (!target) {
+        continue;
+      }
+      let parents = reverseEdges.get(target.id);
+      if (!parents) {
+        parents = [];
+        reverseEdges.set(target.id, parents);
+      }
+      parents.push(task.id);
+    }
+  }
+
+  const queue: string[] = [parentId];
+  let head = 0;
+  while (head < queue.length) {
+    const currentId = queue[head++]!;
+    const incoming = reverseEdges.get(currentId);
+    if (!incoming) {
+      continue;
+    }
+    for (const ancestorId of incoming) {
+      if (!blocked.has(ancestorId)) {
+        blocked.add(ancestorId);
+        queue.push(ancestorId);
+      }
+    }
+  }
+
+  return blocked;
+}
+
+/**
  * Returns `true` if linking `childId` as a direct subtask of `parentId` would introduce
  * a cycle (including self-links `parentId === childId` or indirect chains `child -> ... -> parent`).
  * Traverses all resolved links regardless of task status (`todo` or `done`) because link

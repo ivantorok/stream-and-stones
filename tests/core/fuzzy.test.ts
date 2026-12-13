@@ -10,6 +10,7 @@ import {
   fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
   normalizeVaultFolder,
+  scoreMarkdownFileSearchMatch,
   sortDirectoryEntries,
   sortMarkdownFileCandidates,
   splitPathPrefixQuery,
@@ -397,5 +398,102 @@ describe('Re-add existing tasks (src/core/state.ts)', () => {
     expect(fuzzySearchTasks(tasks, 'ext-a12c4e80').map((m) => m.task.id)).toEqual([extTask.id]);
     expect(fuzzySearchTasks(tasks, seedTask.id).map((m) => m.task.id)).toEqual([seedTask.id]);
     expect(fuzzySearchTasks(tasks, 't1').map((m) => m.task.id)).toEqual([customTask.id]);
+  });
+
+  it('ignores random ID suffixes, timestamps, and hex hashes on structured task .md filenames across Load-File & directory pickers (184)', () => {
+    const files = [
+      '2026-12-13-0619-aq4z-seed-task.md',
+      'StreamAndStones/2026-12-13-0619-bcde-q4-review.md',
+      'ext-a12c4e80-daily-notes.md',
+      'Exports/agenda-2026-12-13-08-30-00.md',
+      'Projects/Q4-Roadmap.md',
+    ];
+
+    // Short/subsequence queries must not match random 4-char ID suffix ("aq4z"), date digits ("19", "2026"), or hex hash ("a8") on task files
+    expect(fuzzySearchMarkdownFiles(files, 'q4').map((m) => m.name)).toEqual([
+      'StreamAndStones/2026-12-13-0619-bcde-q4-review.md',
+      'Projects/Q4-Roadmap.md',
+    ]);
+    expect(fuzzySearchMarkdownFiles(files, '19')).toEqual([]);
+    expect(fuzzySearchMarkdownFiles(files, 'c8')).toEqual([]);
+    expect(fuzzySearchMarkdownFiles(files, 'a8').map((m) => m.name)).toEqual([
+      'Exports/agenda-2026-12-13-08-30-00.md',
+    ]);
+    // Non-structured agenda snapshot filenames still match date digits normally
+    expect(fuzzySearchMarkdownFiles(files, '2026').map((m) => m.name)).toEqual([
+      'Exports/agenda-2026-12-13-08-30-00.md',
+    ]);
+
+    // Slug, folder prefix, .md extension, and >= 5-char literal ID substrings still match structured task files
+    expect(fuzzySearchMarkdownFiles(files, 'seed')[0]?.name).toBe(
+      '2026-12-13-0619-aq4z-seed-task.md',
+    );
+    expect(fuzzySearchMarkdownFiles(files, 'seed-task').map((m) => m.name)).toEqual([
+      '2026-12-13-0619-aq4z-seed-task.md',
+    ]);
+    expect(fuzzySearchMarkdownFiles(files, 'seed-task.md').map((m) => m.name)).toEqual([
+      '2026-12-13-0619-aq4z-seed-task.md',
+    ]);
+    expect(fuzzySearchMarkdownFiles(files, 'stream/q4').map((m) => m.name)).toEqual([
+      'StreamAndStones/2026-12-13-0619-bcde-q4-review.md',
+    ]);
+    expect(fuzzySearchMarkdownFiles(files, '0619-aq4z').map((m) => m.name)).toEqual([
+      '2026-12-13-0619-aq4z-seed-task.md',
+    ]);
+    expect(fuzzySearchMarkdownFiles(files, 'ext-a12c4e80').map((m) => m.name)).toEqual([
+      'ext-a12c4e80-daily-notes.md',
+    ]);
+
+    // Directory entries & scoreMarkdownFileSearchMatch (used by Browser Demo Load .md picker) uphold the same rules
+    const dirEntries: DirectoryEntry[] = [
+      { name: 'q4-docs', path: 'q4-docs', kind: 'dir' },
+      {
+        name: '2026-12-13-0619-aq4z-seed-task.md',
+        path: '2026-12-13-0619-aq4z-seed-task.md',
+        kind: 'file',
+      },
+      {
+        name: '2026-12-13-0619-bcde-q4-review.md',
+        path: '2026-12-13-0619-bcde-q4-review.md',
+        kind: 'file',
+      },
+    ];
+    expect(fuzzySearchDirectoryEntries(dirEntries, 'q4').map((m) => m.entry.name)).toEqual([
+      'q4-docs',
+      '2026-12-13-0619-bcde-q4-review.md',
+    ]);
+    expect(fuzzySearchDirectoryEntries(dirEntries, '19')).toEqual([]);
+
+    expect(scoreMarkdownFileSearchMatch('StreamAndStones/2026-12-13-0619-aq4z-seed-task.md', '')).toBe(
+      0,
+    );
+    expect(
+      scoreMarkdownFileSearchMatch(
+        'StreamAndStones/2026-12-13-0619-aq4z-seed-task.md',
+        'q4',
+        'Seed task',
+      ),
+    ).toBeNull();
+    expect(
+      scoreMarkdownFileSearchMatch(
+        'StreamAndStones/2026-12-13-0619-aq4z-seed-task.md',
+        '19',
+        'Seed task',
+      ),
+    ).toBeNull();
+    expect(
+      scoreMarkdownFileSearchMatch(
+        'StreamAndStones/2026-12-13-0619-aq4z-seed-task.md',
+        'seed',
+        'Seed task',
+      ),
+    ).toBeGreaterThan(0);
+    expect(
+      scoreMarkdownFileSearchMatch(
+        'StreamAndStones/2026-12-13-0619-abcd-cafe.md',
+        'café',
+        'Café Meeting',
+      ),
+    ).toBeGreaterThan(0);
   });
 });

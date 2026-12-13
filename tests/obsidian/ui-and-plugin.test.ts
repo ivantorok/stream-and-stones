@@ -5385,4 +5385,53 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('excludes unvisited graph-cycle ancestors from Sub-Agenda Quick-Add suggester when opened directly (184)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    let seq = 0;
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
+      saveSettings: async () => {},
+      nowFn: () => at(17, 23),
+      idGenerator: () => `2026-12-13-0855-c18${String(++seq)}-node`,
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const grandParent = (await controller.viewModel.submitDumpLine('Roadmap Grandparent'))!;
+    const parent = (await controller.viewModel.submitDumpLine('Roadmap Parent'))!;
+    const child = (await controller.viewModel.submitDumpLine('Roadmap Child'))!;
+    const unrelated = (await controller.viewModel.submitDumpLine('Roadmap Leaf'))!;
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+
+    await controller.engine.addExistingSubtaskToParent(grandParent.id, parent.id);
+    await controller.engine.addExistingSubtaskToParent(parent.id, child.id);
+
+    // Open `child` directly from root Agenda (so `subAgendaTrail` only contains `[child]`, not `grandParent` or `parent`)
+    await controller.viewModel.openSubAgenda(child.id);
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().subAgendaTrail.map((c) => c.id)).toEqual([child.id]);
+
+    // Trigger Quick-Add (`a`) inside `child`'s sub-agenda and search "Roadmap"
+    container.dispatch('keydown', { key: 'a', target: container });
+    await flushMicrotasks();
+    const appendInput = container.byRole('append-input');
+    appendInput.value = 'Roadmap';
+    appendInput.dispatch('input');
+    await flushMicrotasks();
+
+    const suggestedIds = container
+      .queryAll((el) => el.classList.contains('sns-fuzzy-item') && Boolean(el.getAttribute('data-task-id')))
+      .map((el) => el.getAttribute('data-task-id'));
+    expect(suggestedIds).toEqual([unrelated.id]);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

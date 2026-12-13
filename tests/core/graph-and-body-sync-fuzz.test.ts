@@ -3,6 +3,7 @@ import {
   buildTaskLinkIndex,
   calculateRollupDuration,
   calculateRollupSummary,
+  collectCycleCreatingChildIds,
   collectReachableTaskIds,
   createIncrementalTaskLinkIndex,
   extractWikilinks,
@@ -317,6 +318,20 @@ describe('Fuzz: core/graph link resolution, rollups, and cycle detection (seeded
           reachableIndexed.has(candidate.id),
           `iter=${iter} candidate=${candidate.id}`,
         ).toBe(expectedBlocked);
+      }
+
+      // Verify reverse-BFS collectCycleCreatingChildIds matches wouldCreateTaskCycle(targetParent, cand) (184)
+      const targetParent = pick(r, tasks);
+      const cycleChildrenUnindexed = collectCycleCreatingChildIds(targetParent.id, map);
+      const cycleChildrenIndexed = collectCycleCreatingChildIds(targetParent.id, map, index);
+      expect(cycleChildrenIndexed, `iter=${iter} cycleChildren indexed vs unindexed`).toEqual(
+        cycleChildrenUnindexed,
+      );
+      for (const candidate of tasks) {
+        expect(
+          cycleChildrenIndexed.has(candidate.id),
+          `iter=${iter} parent=${targetParent.id} child=${candidate.id}`,
+        ).toBe(wouldCreateTaskCycle(targetParent.id, candidate.id, map, index));
       }
 
       // Verify createIncrementalTaskLinkIndex matches fresh buildTaskLinkIndex on every append (177)

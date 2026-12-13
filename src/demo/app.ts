@@ -4,9 +4,9 @@ import {
   createTranslator,
   extractDigestCandidateTargets,
   formatHHMM,
-  fuzzyScore,
   isAgendaExportMarkdown,
   isLinkListMarkdown,
+  scoreMarkdownFileSearchMatch,
 } from '../core/index.js';
 import {
   ObsidianVaultRepository,
@@ -487,12 +487,8 @@ export async function bootstrapDemoApp(): Promise<DemoHandle> {
       } else {
         const scored: Array<{ item: DemoLoadCandidate; score: number }> = [];
         for (const item of allItems) {
-          const score = Math.max(
-            fuzzyScore(item.name, trimmed).score,
-            fuzzyScore(item.path, trimmed).score,
-            fuzzyScore(item.title, trimmed).score,
-          );
-          if (score > 0) {
+          const score = scoreMarkdownFileSearchMatch(item.path, trimmed, item.title);
+          if (score !== null && score > 0) {
             scored.push({ item, score });
           }
         }

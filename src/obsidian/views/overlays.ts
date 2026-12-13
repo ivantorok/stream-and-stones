@@ -1,6 +1,7 @@
 import {
   buildSubAgendaPreview,
   calculateRollupSummary,
+  collectCycleCreatingChildIds,
   createTranslator,
   fastSearchVaultIndex,
   findGroupParentCandidates,
@@ -300,9 +301,15 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     }
     const subParentId =
       host.appendPlacement.target === 'now-after' ? host.viewModel.activeSubAgendaParentId : null;
-    const excludeIds = subParentId
-      ? host.viewModel.getSnapshot().subAgendaTrail.map((c) => c.id)
-      : undefined;
+    let excludeIds: Iterable<string> | undefined;
+    if (subParentId) {
+      const { taskMap, linkIndex } = host.getStateLookup();
+      const blocked = collectCycleCreatingChildIds(subParentId, taskMap, linkIndex);
+      for (const crumb of host.viewModel.getSnapshot().subAgendaTrail) {
+        blocked.add(crumb.id);
+      }
+      excludeIds = blocked;
+    }
     const allTasks = Object.values(host.viewModel.engine.state.tasks);
     const taskMatches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
       limit: 5,

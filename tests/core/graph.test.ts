@@ -5,6 +5,7 @@ import {
   buildTaskLinkIndex,
   calculateRollupDuration,
   calculateRollupSummary,
+  collectCycleCreatingChildIds,
   collectReachableTaskIds,
   createIncrementalTaskLinkIndex,
   getReachableTodoDescendants,
@@ -33,6 +34,7 @@ describe('src/core/graph.ts — BFS Graph Walker, Link Resolution & O(N) Indexin
       expect(coreBarrel.toTaskMap).toBe(graphDirect.toTaskMap);
       expect(coreBarrel.buildTaskLinkIndex).toBe(graphDirect.buildTaskLinkIndex);
       expect(coreBarrel.createIncrementalTaskLinkIndex).toBe(graphDirect.createIncrementalTaskLinkIndex);
+      expect(coreBarrel.collectCycleCreatingChildIds).toBe(graphDirect.collectCycleCreatingChildIds);
       expect(coreBarrel.collectReachableTaskIds).toBe(graphDirect.collectReachableTaskIds);
       expect(coreBarrel.resolveLinkedTask).toBe(graphDirect.resolveLinkedTask);
       expect(coreBarrel.calculateRollupSummary).toBe(graphDirect.calculateRollupSummary);
@@ -488,6 +490,34 @@ describe('src/core/graph.ts — BFS Graph Walker, Link Resolution & O(N) Indexin
         );
         expect(blocked.has(candidate), `candidate=${candidate}`).toBe(expected);
       }
+    });
+
+    it('collectCycleCreatingChildIds matches wouldCreateTaskCycle(parentId, candidateId) across ancestors, cycles, done nodes, and title/path links (184)', () => {
+      const tasks: TaskNode[] = [
+        makeTask({ id: 'grandparent', title: 'Grandparent', links: ['Parent Title'] }),
+        makeTask({ id: 'done-parent', title: 'Done Parent', status: 'done', links: ['sub/child.md'] }),
+        makeTask({ id: 'parent', title: 'Parent Title', links: ['child'] }),
+        makeTask({ id: 'child', title: 'Child', links: ['leaf'] }),
+        makeTask({ id: 'leaf', title: 'Leaf', links: [] }),
+        makeTask({ id: 'cycle-a', title: 'Cycle A', links: ['cycle-b'] }),
+        makeTask({ id: 'cycle-b', title: 'Cycle B', links: ['cycle-a', 'child'] }),
+        makeTask({ id: 'unrelated', title: 'Unrelated', links: ['leaf'] }),
+      ];
+      const taskMap = toTaskMap(tasks);
+      const linkIndex = buildTaskLinkIndex(taskMap);
+
+      for (const parentId of [...tasks.map((t) => t.id), 'non-existent']) {
+        const blockedUnindexed = collectCycleCreatingChildIds(parentId, taskMap);
+        const blockedIndexed = collectCycleCreatingChildIds(parentId, taskMap, linkIndex);
+        expect(blockedIndexed, `parent=${parentId} indexed vs unindexed`).toEqual(blockedUnindexed);
+        for (const candidateId of [...tasks.map((t) => t.id), 'non-existent', 'other-missing']) {
+          expect(
+            blockedIndexed.has(candidateId),
+            `parent=${parentId} candidate=${candidateId}`,
+          ).toBe(wouldCreateTaskCycle(parentId, candidateId, taskMap, linkIndex));
+        }
+      }
+      expect(collectCycleCreatingChildIds('only', [])).toEqual(new Set(['only']));
     });
 
     it('createIncrementalTaskLinkIndex stays bit-for-bit aligned with buildTaskLinkIndex as tasks are appended (177)', () => {

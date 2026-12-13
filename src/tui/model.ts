@@ -1,5 +1,6 @@
 import {
   buildVisibleFileTreeRows,
+  collectCycleCreatingChildIds,
   fastSearchVaultIndex,
   findGroupParentCandidates,
   fuzzySearchDirectoryEntries,
@@ -233,9 +234,17 @@ export function resolveAppendPickerView(
       ? subAgendaStack[subAgendaStack.length - 1]!
       : null;
   const allTasks = Object.values(state.tasks);
+  let excludeIds: Iterable<string> | undefined;
+  if (subParentId) {
+    const blocked = collectCycleCreatingChildIds(subParentId, allTasks);
+    for (const id of subAgendaStack) {
+      blocked.add(id);
+    }
+    excludeIds = blocked;
+  }
   const taskMatches = fuzzySearchTasks(allTasks, q, state, {
     limit: 5,
-    excludeIds: subParentId ? [...subAgendaStack] : undefined,
+    excludeIds,
   });
 
   const combined: AppendCandidate[] = taskMatches.map((m) => ({

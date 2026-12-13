@@ -1136,4 +1136,51 @@ describe('TUI Units & Barrel Parity', () => {
       }
     });
   });
+
+  describe('Sub-Agenda Quick-Add graph-cycle ancestor exclusion (184)', () => {
+    it('excludes unvisited graph ancestors in resolveAppendPickerView when a Sub-Agenda is opened directly', () => {
+      const makeNode = (id: string, title: string, links: string[] = []): TaskNode => ({
+        id,
+        title,
+        status: 'todo',
+        anchored: false,
+        duration: 30,
+        links,
+      });
+      const grandParent = makeNode('gp', 'Alpha Grandparent', ['Parent Milestone']);
+      const parent = makeNode('parent', 'Parent Milestone', ['child']);
+      const child = makeNode('child', 'Alpha Child', []);
+      const validCandidate = makeNode('sibling', 'Alpha Sibling', []);
+      const state: EngineState = {
+        phase: 'agenda',
+        tasks: {
+          gp: grandParent,
+          parent,
+          child,
+          sibling: validCandidate,
+        },
+        triageQueue: [],
+        nowOrder: ['gp', 'child', 'sibling'],
+        laterOrder: [],
+        history: [],
+        future: [],
+      };
+
+      // User opened `child` directly from root Agenda (`subAgendaStack` = `['child']`, without `gp` or `parent` on stack)
+      const view = resolveAppendPickerView(
+        state,
+        {
+          kind: 'append',
+          buffer: 'Alpha',
+          cursor: 5,
+          placement: { target: 'now-after' },
+          promptLabel: 'Add subtask:',
+        },
+        ['child'],
+      );
+      expect(
+        view.candidates.map((c) => (c.kind === 'task' ? c.match.task.id : c.match.path)),
+      ).toEqual(['sibling']);
+    });
+  });
 });

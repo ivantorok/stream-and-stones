@@ -172,6 +172,83 @@ function stripMdExt(name: string): string {
   return name.toLowerCase().endsWith('.md') ? name.slice(0, -3) : name;
 }
 
+interface MarkdownPathScoreParts {
+  readonly stemScore: number;
+  readonly baseScore: number;
+  readonly fullScore: number;
+}
+
+function scoreMarkdownPathPartsLower(
+  rawPath: string,
+  needleLower: string,
+): MarkdownPathScoreParts {
+  const normalizedLower = rawPath.replace(/\\/g, '/').toLowerCase();
+  const slashIdx = normalizedLower.lastIndexOf('/');
+  const dirPrefixLower = slashIdx === -1 ? '' : normalizedLower.slice(0, slashIdx + 1);
+  const baseLower = slashIdx === -1 ? normalizedLower : normalizedLower.slice(slashIdx + 1);
+  const hasMdExt = baseLower.endsWith('.md');
+  const stemLower = hasMdExt ? baseLower.slice(0, -3) : baseLower;
+
+  const structuredMatch =
+    GENERATED_TASK_ID_RE.exec(stemLower) ?? EXTERNAL_TASK_ID_RE.exec(stemLower);
+  if (!structuredMatch) {
+    const stemScore = fuzzyScoreLower(stemLower, needleLower);
+    const baseScore = hasMdExt ? fuzzyScoreLower(baseLower, needleLower) : stemScore;
+    const rawLower = rawPath.toLowerCase();
+    const fullScore = rawLower === baseLower ? baseScore : fuzzyScoreLower(rawLower, needleLower);
+    return { stemScore, baseScore, fullScore };
+  }
+
+  const slugLower = structuredMatch[1] ?? '';
+  const searchableBaseLower = slugLower ? (hasMdExt ? `${slugLower}.md` : slugLower) : '';
+  const searchablePathLower = dirPrefixLower
+    ? `${dirPrefixLower}${searchableBaseLower}`
+    : searchableBaseLower;
+
+  let stemScore = slugLower ? fuzzyScoreLower(slugLower, needleLower) : 0;
+  let baseScore = searchableBaseLower ? fuzzyScoreLower(searchableBaseLower, needleLower) : 0;
+  let fullScore = searchablePathLower ? fuzzyScoreLower(searchablePathLower, needleLower) : 0;
+
+  if (needleLower.length >= MIN_LITERAL_STRUCTURED_ID_QUERY_LEN) {
+    const rawLower = rawPath.toLowerCase();
+    if (stemLower.includes(needleLower)) {
+      stemScore = Math.max(stemScore, fuzzyScoreLower(stemLower, needleLower));
+    }
+    if (baseLower.includes(needleLower)) {
+      baseScore = Math.max(baseScore, fuzzyScoreLower(baseLower, needleLower));
+    }
+    if (rawLower.includes(needleLower) || normalizedLower.includes(needleLower)) {
+      fullScore = Math.max(fullScore, fuzzyScoreLower(normalizedLower, needleLower));
+    }
+  }
+
+  return { stemScore, baseScore, fullScore };
+}
+
+/**
+ * Computes the combined search relevance score for a Markdown file path (and optional human title),
+ * ignoring random ID suffixes, creation timestamps, and hex hashes on structured task filenames
+ * while preserving slug, folder, `.md` extension, and `>= 5`-char literal ID matches.
+ * Returns `0` for an empty query, or `null` when neither the searchable path nor title matches.
+ */
+export function scoreMarkdownFileSearchMatch(
+  rawPath: string,
+  query: string,
+  title?: string,
+): number | null {
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) {
+    return 0;
+  }
+  const { stemScore, baseScore, fullScore } = scoreMarkdownPathPartsLower(rawPath, needle);
+  const pathScore = Math.max(stemScore * 1.15, baseScore * 1.1, fullScore);
+  const titleScore = title ? fuzzyScoreLower(title.toLowerCase(), needle) * 1.2 : 0;
+  if (pathScore === 0 && titleScore === 0) {
+    return null;
+  }
+  return Math.round(Math.max(titleScore, pathScore));
+}
+
 /**
  * Orders Markdown files for the Load-File picker: excludes internal workspace state files
  * (`stream-and-stones.md`, `agenda-history.md`) and hidden dotfiles, puts exported/snapshot
@@ -360,11 +437,17 @@ export function fuzzySearchDirectoryEntries(
   const scored: Array<FuzzyDirectoryEntryMatch & { readonly index: number }> = [];
   for (let i = 0; i < sorted.length; i++) {
     const entry = sorted[i]!;
-    const stem = entry.kind === 'file' ? stripMdExt(entry.name) : entry.name;
-    const nameScore = fuzzyScore(entry.name, q);
-    const stemScore = fuzzyScore(stem, q);
-    if (nameScore.matches || stemScore.matches) {
-      const best = Math.max(stemScore.score * 1.15, nameScore.score);
+    let best = 0;
+    if (entry.kind === 'dir') {
+      const dirScore = fuzzyScoreLower(entry.name.toLowerCase(), q);
+      if (dirScore > 0) {
+        best = dirScore * 1.15;
+      }
+    } else {
+      const { stemScore, baseScore } = scoreMarkdownPathPartsLower(entry.name, q);
+      best = Math.max(stemScore * 1.15, baseScore);
+    }
+    if (best > 0) {
       scored.push({
         entry,
         score: Math.round(best),
@@ -445,12 +528,9 @@ export function fuzzySearchMarkdownFiles(
   for (let i = 0; i < candidates.length; i++) {
     const name = candidates[i]!;
     const base = getFileBasename(name);
-    const stem = stripMdExt(base);
-    const fullScore = fuzzyScore(name, q);
-    const baseScore = fuzzyScore(base, q);
-    const stemScore = fuzzyScore(stem, q);
-    if (fullScore.matches || baseScore.matches || stemScore.matches) {
-      const best = Math.max(stemScore.score * 1.15, baseScore.score * 1.1, fullScore.score);
+    const { stemScore, baseScore, fullScore } = scoreMarkdownPathPartsLower(name, q);
+    if (fullScore > 0 || baseScore > 0 || stemScore > 0) {
+      const best = Math.max(stemScore * 1.15, baseScore * 1.1, fullScore);
       scored.push({
         name,
         score: Math.round(best),

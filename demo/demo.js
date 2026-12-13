@@ -852,6 +852,51 @@
     }
     return visited;
   }
+  function collectCycleCreatingChildIds(parentId, tasks, linkIndex) {
+    const blocked = /* @__PURE__ */ new Set([parentId]);
+    const taskMap = toTaskMap(tasks);
+    if (taskMap.size === 0) {
+      return blocked;
+    }
+    let activeIndex = linkIndex;
+    const reverseEdges = /* @__PURE__ */ new Map();
+    for (const task of taskMap.values()) {
+      if (task.links.length === 0) {
+        continue;
+      }
+      for (const rawLink of task.links) {
+        if (!activeIndex && !taskMap.has(rawLink)) {
+          activeIndex = buildTaskLinkIndex(taskMap);
+        }
+        const target = resolveLinkedTask(rawLink, taskMap, activeIndex);
+        if (!target) {
+          continue;
+        }
+        let parents = reverseEdges.get(target.id);
+        if (!parents) {
+          parents = [];
+          reverseEdges.set(target.id, parents);
+        }
+        parents.push(task.id);
+      }
+    }
+    const queue = [parentId];
+    let head = 0;
+    while (head < queue.length) {
+      const currentId = queue[head++];
+      const incoming = reverseEdges.get(currentId);
+      if (!incoming) {
+        continue;
+      }
+      for (const ancestorId of incoming) {
+        if (!blocked.has(ancestorId)) {
+          blocked.add(ancestorId);
+          queue.push(ancestorId);
+        }
+      }
+    }
+    return blocked;
+  }
   function wouldCreateTaskCycle(parentId, childId, tasks, linkIndex) {
     if (parentId === childId) {
       return true;
@@ -3112,14 +3157,6 @@ ${block}`;
     }
     return Math.max(min, Math.floor(raw));
   }
-  function fuzzyScore(target, query) {
-    const needle = query.trim().toLowerCase();
-    if (needle.length === 0) {
-      return { score: 0, matches: true };
-    }
-    const score = fuzzyScoreLower(target.toLowerCase(), needle);
-    return score > 0 ? { score, matches: true } : { score: 0, matches: false };
-  }
   var GENERATED_TASK_ID_RE = /^\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9]{4}(?:-(.+))?$/;
   var EXTERNAL_TASK_ID_RE = /^ext-[0-9a-f]{8}(?:-(.+))?$/;
   var MIN_LITERAL_STRUCTURED_ID_QUERY_LEN = 5;
@@ -3188,6 +3225,54 @@ ${block}`;
       return a.task.title.localeCompare(b.task.title);
     });
     return results.slice(0, limit);
+  }
+  function scoreMarkdownPathPartsLower(rawPath, needleLower) {
+    const normalizedLower = rawPath.replace(/\\/g, "/").toLowerCase();
+    const slashIdx = normalizedLower.lastIndexOf("/");
+    const dirPrefixLower = slashIdx === -1 ? "" : normalizedLower.slice(0, slashIdx + 1);
+    const baseLower = slashIdx === -1 ? normalizedLower : normalizedLower.slice(slashIdx + 1);
+    const hasMdExt = baseLower.endsWith(".md");
+    const stemLower = hasMdExt ? baseLower.slice(0, -3) : baseLower;
+    const structuredMatch = GENERATED_TASK_ID_RE.exec(stemLower) ?? EXTERNAL_TASK_ID_RE.exec(stemLower);
+    if (!structuredMatch) {
+      const stemScore2 = fuzzyScoreLower(stemLower, needleLower);
+      const baseScore2 = hasMdExt ? fuzzyScoreLower(baseLower, needleLower) : stemScore2;
+      const rawLower = rawPath.toLowerCase();
+      const fullScore2 = rawLower === baseLower ? baseScore2 : fuzzyScoreLower(rawLower, needleLower);
+      return { stemScore: stemScore2, baseScore: baseScore2, fullScore: fullScore2 };
+    }
+    const slugLower = structuredMatch[1] ?? "";
+    const searchableBaseLower = slugLower ? hasMdExt ? `${slugLower}.md` : slugLower : "";
+    const searchablePathLower = dirPrefixLower ? `${dirPrefixLower}${searchableBaseLower}` : searchableBaseLower;
+    let stemScore = slugLower ? fuzzyScoreLower(slugLower, needleLower) : 0;
+    let baseScore = searchableBaseLower ? fuzzyScoreLower(searchableBaseLower, needleLower) : 0;
+    let fullScore = searchablePathLower ? fuzzyScoreLower(searchablePathLower, needleLower) : 0;
+    if (needleLower.length >= MIN_LITERAL_STRUCTURED_ID_QUERY_LEN) {
+      const rawLower = rawPath.toLowerCase();
+      if (stemLower.includes(needleLower)) {
+        stemScore = Math.max(stemScore, fuzzyScoreLower(stemLower, needleLower));
+      }
+      if (baseLower.includes(needleLower)) {
+        baseScore = Math.max(baseScore, fuzzyScoreLower(baseLower, needleLower));
+      }
+      if (rawLower.includes(needleLower) || normalizedLower.includes(needleLower)) {
+        fullScore = Math.max(fullScore, fuzzyScoreLower(normalizedLower, needleLower));
+      }
+    }
+    return { stemScore, baseScore, fullScore };
+  }
+  function scoreMarkdownFileSearchMatch(rawPath, query, title) {
+    const needle = query.trim().toLowerCase();
+    if (needle.length === 0) {
+      return 0;
+    }
+    const { stemScore, baseScore, fullScore } = scoreMarkdownPathPartsLower(rawPath, needle);
+    const pathScore = Math.max(stemScore * 1.15, baseScore * 1.1, fullScore);
+    const titleScore = title ? fuzzyScoreLower(title.toLowerCase(), needle) * 1.2 : 0;
+    if (pathScore === 0 && titleScore === 0) {
+      return null;
+    }
+    return Math.round(Math.max(titleScore, pathScore));
   }
   function normalizeVaultFolder(folder) {
     const clean = folder.trim().replace(/\\/g, "/").replace(/^(?:\/+|\.\/)+/, "").replace(/\/+$/g, "");
@@ -13631,7 +13716,15 @@ ${block}`;
         return;
       }
       const subParentId = host.appendPlacement.target === "now-after" ? host.viewModel.activeSubAgendaParentId : null;
-      const excludeIds = subParentId ? host.viewModel.getSnapshot().subAgendaTrail.map((c) => c.id) : void 0;
+      let excludeIds;
+      if (subParentId) {
+        const { taskMap, linkIndex } = host.getStateLookup();
+        const blocked = collectCycleCreatingChildIds(subParentId, taskMap, linkIndex);
+        for (const crumb of host.viewModel.getSnapshot().subAgendaTrail) {
+          blocked.add(crumb.id);
+        }
+        excludeIds = blocked;
+      }
       const allTasks = Object.values(host.viewModel.engine.state.tasks);
       const taskMatches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
         limit: 5,
@@ -18249,12 +18342,8 @@ ${block}`;
         } else {
           const scored = [];
           for (const item of allItems) {
-            const score = Math.max(
-              fuzzyScore(item.name, trimmed).score,
-              fuzzyScore(item.path, trimmed).score,
-              fuzzyScore(item.title, trimmed).score
-            );
-            if (score > 0) {
+            const score = scoreMarkdownFileSearchMatch(item.path, trimmed, item.title);
+            if (score !== null && score > 0) {
               scored.push({ item, score });
             }
           }
