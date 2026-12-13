@@ -1,4 +1,4 @@
-import { fuzzyScore } from './fuzzy.js';
+import { scoreTaskSearchMatch } from './fuzzy.js';
 import {
   buildTaskLinkIndex,
   collectReachableTaskIds,
@@ -953,14 +953,12 @@ export function findGroupParentCandidates(
       continue;
     }
 
-    const titleScore = fuzzyScore(task.title, q);
-    const idScore = fuzzyScore(task.id, q);
-    if (titleScore.matches || idScore.matches) {
-      const base = Math.max(titleScore.score * 1.2, idScore.score);
+    const baseScore = scoreTaskSearchMatch(task.title, task.id, q);
+    if (baseScore !== null) {
       const localBoost = inCurrentAgenda ? 120 : 0;
       results.push({
         task,
-        score: Math.round(base + localBoost),
+        score: baseScore + localBoost,
         inCurrentAgenda,
         inAgenda: nowSet.has(task.id),
         inTriage: triageSet.has(task.id),

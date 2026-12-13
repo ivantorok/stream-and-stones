@@ -3120,6 +3120,31 @@ ${block}`;
     const score = fuzzyScoreLower(target.toLowerCase(), needle);
     return score > 0 ? { score, matches: true } : { score: 0, matches: false };
   }
+  var GENERATED_TASK_ID_RE = /^\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9]{4}(?:-(.+))?$/;
+  var EXTERNAL_TASK_ID_RE = /^ext-[0-9a-f]{8}(?:-(.+))?$/;
+  var MIN_LITERAL_STRUCTURED_ID_QUERY_LEN = 5;
+  function scoreTaskIdLower(idLower, needle) {
+    const structuredMatch = GENERATED_TASK_ID_RE.exec(idLower) ?? EXTERNAL_TASK_ID_RE.exec(idLower);
+    if (!structuredMatch) {
+      return fuzzyScoreLower(idLower, needle);
+    }
+    const slugLower = structuredMatch[1];
+    const slugScore = slugLower ? fuzzyScoreLower(slugLower, needle) : 0;
+    const literalIdScore = needle.length >= MIN_LITERAL_STRUCTURED_ID_QUERY_LEN && idLower.includes(needle) ? fuzzyScoreLower(idLower, needle) : 0;
+    return Math.max(slugScore, literalIdScore);
+  }
+  function scoreTaskSearchMatch(title, id, query) {
+    const needle = query.trim().toLowerCase();
+    if (needle.length === 0) {
+      return 0;
+    }
+    const titleScore = fuzzyScoreLower(title.toLowerCase(), needle);
+    const idScore = scoreTaskIdLower(id.toLowerCase(), needle);
+    if (titleScore === 0 && idScore === 0) {
+      return null;
+    }
+    return Math.round(Math.max(titleScore * 1.2, idScore));
+  }
   function fuzzySearchTasks(tasks, query, state, options) {
     const q = query.trim().toLowerCase();
     const limit = normalizeSearchLimit(options?.limit, 10, 0);
@@ -3142,13 +3167,11 @@ ${block}`;
         });
         continue;
       }
-      const titleScore = fuzzyScore(task.title, q);
-      const idScore = fuzzyScore(task.id, q);
-      if (titleScore.matches || idScore.matches) {
-        const best = Math.max(titleScore.score * 1.2, idScore.score);
+      const score = scoreTaskSearchMatch(task.title, task.id, q);
+      if (score !== null) {
         results.push({
           task,
-          score: Math.round(best),
+          score,
           inAgenda: nowSet.has(task.id),
           inTriage: triageSet.has(task.id),
           inLater: laterSet.has(task.id)
@@ -3634,14 +3657,12 @@ ${block}`;
         });
         continue;
       }
-      const titleScore = fuzzyScore(task.title, q);
-      const idScore = fuzzyScore(task.id, q);
-      if (titleScore.matches || idScore.matches) {
-        const base = Math.max(titleScore.score * 1.2, idScore.score);
+      const baseScore = scoreTaskSearchMatch(task.title, task.id, q);
+      if (baseScore !== null) {
         const localBoost = inCurrentAgenda ? 120 : 0;
         results.push({
           task,
-          score: Math.round(base + localBoost),
+          score: baseScore + localBoost,
           inCurrentAgenda,
           inAgenda: nowSet.has(task.id),
           inTriage: triageSet.has(task.id),

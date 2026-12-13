@@ -42,6 +42,43 @@ export function fuzzyScore(target: string, query: string): FuzzyScoreResult {
   return score > 0 ? { score, matches: true } : { score: 0, matches: false };
 }
 
+const GENERATED_TASK_ID_RE = /^\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9]{4}(?:-(.+))?$/;
+const EXTERNAL_TASK_ID_RE = /^ext-[0-9a-f]{8}(?:-(.+))?$/;
+const MIN_LITERAL_STRUCTURED_ID_QUERY_LEN = 5;
+
+function scoreTaskIdLower(idLower: string, needle: string): number {
+  const structuredMatch = GENERATED_TASK_ID_RE.exec(idLower) ?? EXTERNAL_TASK_ID_RE.exec(idLower);
+  if (!structuredMatch) {
+    return fuzzyScoreLower(idLower, needle);
+  }
+  const slugLower = structuredMatch[1];
+  const slugScore = slugLower ? fuzzyScoreLower(slugLower, needle) : 0;
+  // Avoid matching random ID suffixes, timestamps, or hex hashes on short/subsequence queries,
+  // while still matching explicit literal ID/date substrings (e.g. "2026-12-13" or "0619-aq4z").
+  const literalIdScore =
+    needle.length >= MIN_LITERAL_STRUCTURED_ID_QUERY_LEN && idLower.includes(needle)
+      ? fuzzyScoreLower(idLower, needle)
+      : 0;
+  return Math.max(slugScore, literalIdScore);
+}
+
+/**
+ * Computes the combined search relevance score for a task's title and ID.
+ * Returns `0` for an empty query, or `null` when neither the title nor searchable ID matches.
+ */
+export function scoreTaskSearchMatch(title: string, id: string, query: string): number | null {
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) {
+    return 0;
+  }
+  const titleScore = fuzzyScoreLower(title.toLowerCase(), needle);
+  const idScore = scoreTaskIdLower(id.toLowerCase(), needle);
+  if (titleScore === 0 && idScore === 0) {
+    return null;
+  }
+  return Math.round(Math.max(titleScore * 1.2, idScore));
+}
+
 export interface FuzzyTaskMatch {
   readonly task: TaskNode;
   readonly score: number;
@@ -86,14 +123,11 @@ export function fuzzySearchTasks(
       continue;
     }
 
-    const titleScore = fuzzyScore(task.title, q);
-    const idScore = fuzzyScore(task.id, q);
-
-    if (titleScore.matches || idScore.matches) {
-      const best = Math.max(titleScore.score * 1.2, idScore.score);
+    const score = scoreTaskSearchMatch(task.title, task.id, q);
+    if (score !== null) {
       results.push({
         task,
-        score: Math.round(best),
+        score,
         inAgenda: nowSet.has(task.id),
         inTriage: triageSet.has(task.id),
         inLater: laterSet.has(task.id),

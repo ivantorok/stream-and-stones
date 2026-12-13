@@ -368,4 +368,34 @@ describe('Re-add existing tasks (src/core/state.ts)', () => {
     expect(normalizeVaultFolder('.\\Notes\\Sub\\')).toBe('Notes/Sub');
     expect(normalizeVaultFolder('  ///A/B///  ')).toBe('A/B');
   });
+
+  it('ignores random ID suffixes, timestamps, and hex hashes in fuzzySearchTasks while matching slugs and literal IDs (183)', () => {
+    const seedTask = createMockTask('2026-12-13-0619-aq4z-seed-task', 'Seed task', 'todo');
+    const q4Task = createMockTask('2026-12-13-0619-bcde-q4-review', 'Q4 Review', 'todo');
+    const cafeTask = createMockTask('2026-12-13-0619-abcd-cafe-meeting', 'Café Meeting', 'todo');
+    const extTask = createMockTask('ext-a12c4e80-notes', 'Daily Notes', 'later');
+    const customTask = createMockTask('custom-t1-ref', 'Custom item', 'todo');
+    const tasks = [seedTask, q4Task, cafeTask, extTask, customTask];
+
+    // Random suffix ("aq4z"), date digits ("2026", "12", "13", "06"), and external hash ("ext", "a8", "c8") must not false-match
+    expect(fuzzySearchTasks(tasks, 'q4').map((m) => m.task.id)).toEqual([q4Task.id]);
+    expect(fuzzySearchTasks(tasks, '12')).toEqual([]);
+    expect(fuzzySearchTasks(tasks, '20')).toEqual([]);
+    expect(fuzzySearchTasks(tasks, '2026')).toEqual([]);
+    expect(fuzzySearchTasks(tasks, 'ext')).toEqual([]);
+    expect(fuzzySearchTasks(tasks, 'a8')).toEqual([]);
+    expect(fuzzySearchTasks(tasks, 'c8')).toEqual([]);
+
+    // Slug matching still preserves accent-insensitive hits and exact slug matches
+    expect(fuzzySearchTasks(tasks, 'cafe').map((m) => m.task.id)).toEqual([cafeTask.id]);
+    expect(fuzzySearchTasks(tasks, 'seed-task').map((m) => m.task.id)).toEqual([seedTask.id]);
+    expect(fuzzySearchTasks(tasks, 'notes').map((m) => m.task.id)).toEqual([extTask.id]);
+
+    // Explicit >=5-char literal ID / date lookups and custom non-generated IDs still match
+    expect(fuzzySearchTasks(tasks, '2026-12-13')).toHaveLength(3);
+    expect(fuzzySearchTasks(tasks, '0619-aq4z').map((m) => m.task.id)).toEqual([seedTask.id]);
+    expect(fuzzySearchTasks(tasks, 'ext-a12c4e80').map((m) => m.task.id)).toEqual([extTask.id]);
+    expect(fuzzySearchTasks(tasks, seedTask.id).map((m) => m.task.id)).toEqual([seedTask.id]);
+    expect(fuzzySearchTasks(tasks, 't1').map((m) => m.task.id)).toEqual([customTask.id]);
+  });
 });

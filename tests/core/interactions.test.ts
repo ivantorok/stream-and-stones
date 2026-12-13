@@ -27,6 +27,7 @@ import {
   moveCursorWordRight,
   resolveContextualQuickAdd,
   resolveNextSearchMatchIndex,
+  scoreTaskSearchMatch,
   sliceVisibleInputWindow,
   stepCursorLeft,
   stepCursorRight,
@@ -400,5 +401,36 @@ describe('Shared headless UI interaction helpers (TUI & Obsidian parity)', () =>
     expect(formatDurationBadge(0, 45, 2)).toBe('45m (2 links)');
     expect(formatDurationBadge(-10, 60, 1)).toBe('60m (1 link)');
     expect(formatDurationBadge(30, 60, Number.NaN)).toBe('60m');
+  });
+
+  it('scores tasks via scoreTaskSearchMatch and filters structured-ID noise in findGroupParentCandidates (183)', () => {
+    expect(scoreTaskSearchMatch('Seed task', '2026-12-13-0619-aq4z-seed-task', '   ')).toBe(0);
+    expect(scoreTaskSearchMatch('Seed task', '2026-12-13-0619-aq4z-seed-task', 'q4')).toBeNull();
+    expect(scoreTaskSearchMatch('Seed task', '2026-12-13-0619-aq4z-seed-task', '2026')).toBeNull();
+    expect(scoreTaskSearchMatch('Daily Notes', 'ext-a12c4e80-notes', 'ext')).toBeNull();
+    expect(scoreTaskSearchMatch('Seed task', '2026-12-13-0619-aq4z-seed-task', '0619-aq4z')).toBeGreaterThan(0);
+    expect(scoreTaskSearchMatch('Café Notes', '2026-12-13-0619-abcd-cafe-notes', 'cafe')).toBeGreaterThan(0);
+    expect(scoreTaskSearchMatch('Custom Item', 'custom-t1', 't1')).toBeGreaterThan(0);
+
+    const ids = [
+      '2026-12-13-0619-aq4z-seed-task',
+      '2026-12-13-0619-bcde-q4-planning',
+      '2026-12-13-0619-ffff-child-work',
+    ];
+    let nextId = 0;
+    const machine = new CoreStateMachine({ idGenerator: () => ids[nextId++]! });
+    const seed = machine.captureThought('Seed task');
+    const q4Plan = machine.captureThought('Q4 Planning');
+    const child = machine.captureThought('Child work');
+    machine.finishDump();
+    machine.acceptAllTriage();
+
+    expect(findGroupParentCandidates(machine.state, [child.id], 'q4').map((c) => c.task.id)).toEqual([
+      q4Plan.id,
+    ]);
+    expect(findGroupParentCandidates(machine.state, [child.id], '2026')).toEqual([]);
+    expect(findGroupParentCandidates(machine.state, [child.id], '0619-aq4z').map((c) => c.task.id)).toEqual([
+      seed.id,
+    ]);
   });
 });
