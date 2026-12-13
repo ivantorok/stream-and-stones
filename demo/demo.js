@@ -229,8 +229,8 @@
     }
   }
   function getDateTimeParts(date, options) {
-    const tz = options?.timeZone;
-    if (!tz || tz === "local") {
+    const tz = options?.timeZone?.trim();
+    if (!tz || tz === DEFAULT_TIME_ZONE) {
       return {
         year: date.getFullYear(),
         month: date.getMonth() + 1,
@@ -302,21 +302,35 @@
     const verify = new Date(Date.UTC(year, month - 1, day));
     return verify.getUTCFullYear() === year && verify.getUTCMonth() === month - 1 && verify.getUTCDate() === day;
   }
+  var ISO_TIMESTAMP_REGEX = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:[Zz]|([+-])(\d{2}):?(\d{2}))?)?$/;
   function isValidIsoTimestamp(raw) {
     const trimmed = raw.trim();
-    if (trimmed.length === 0 || Number.isNaN(Date.parse(trimmed))) {
+    const match = ISO_TIMESTAMP_REGEX.exec(trimmed);
+    if (!match) {
       return false;
     }
-    const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/);
-    if (ymdMatch) {
-      const year = Number(ymdMatch[1]);
-      const month = Number(ymdMatch[2]);
-      const day = Number(ymdMatch[3]);
-      if (!isValidCalendarDate(year, month, day)) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (!isValidCalendarDate(year, month, day)) {
+      return false;
+    }
+    if (match[4] !== void 0 && match[5] !== void 0) {
+      const hours = Number(match[4]);
+      const minutes = Number(match[5]);
+      const seconds = match[6] !== void 0 ? Number(match[6]) : 0;
+      if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
         return false;
       }
     }
-    return true;
+    if (match[8] !== void 0 && match[9] !== void 0) {
+      const offsetHours = Number(match[8]);
+      const offsetMinutes = Number(match[9]);
+      if (offsetHours > 23 || offsetMinutes > 59) {
+        return false;
+      }
+    }
+    return !Number.isNaN(Date.parse(trimmed));
   }
   function parseDueInput(raw, referenceDate, options) {
     const tr = options?.locale ? createTranslator(void 0, options.locale) : t;
@@ -363,7 +377,7 @@
       return `${formatLocalIsoDate(referenceDate, options)}T${pad2(hours2)}:00:00`;
     }
     const isoDateTimeMatch = trimmed.match(
-      /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/
+      /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:[Zz]|([+-])(\d{2}):?(\d{2}))?$/
     );
     if (!isoDateTimeMatch || !isoDateTimeMatch[1] || !isoDateTimeMatch[2] || !isoDateTimeMatch[3] || !isoDateTimeMatch[4] || !isoDateTimeMatch[5] || Number.isNaN(Date.parse(trimmed))) {
       throw new Error(tr("error.invalidDue", { input: trimmed }));
@@ -374,7 +388,9 @@
     const hours = Number(isoDateTimeMatch[4]);
     const minutes = Number(isoDateTimeMatch[5]);
     const seconds = isoDateTimeMatch[6] !== void 0 ? Number(isoDateTimeMatch[6]) : 0;
-    if (!isValidCalendarDate(year, month, day) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
+    const offsetHours = isoDateTimeMatch[8] !== void 0 ? Number(isoDateTimeMatch[8]) : 0;
+    const offsetMinutes = isoDateTimeMatch[9] !== void 0 ? Number(isoDateTimeMatch[9]) : 0;
+    if (!isValidCalendarDate(year, month, day) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59 || offsetHours > 23 || offsetMinutes > 59) {
       throw new Error(tr("error.invalidDue", { input: trimmed }));
     }
     return trimmed;
@@ -384,7 +400,7 @@
     if (!isValidIsoTimestamp(trimmed)) {
       return Number.NaN;
     }
-    const tz = options?.timeZone;
+    const tz = options?.timeZone?.trim();
     if (!tz || tz === DEFAULT_TIME_ZONE) {
       return Date.parse(trimmed);
     }
@@ -407,10 +423,13 @@
     if (!isValidCalendarDate(year, month, day) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
       return Number.NaN;
     }
+    const normalizedOptions = { ...options, timeZone: tz };
     const targetWallUtc = Date.UTC(year, month - 1, day, hours, minutes, seconds, ms);
     let instantMs = targetWallUtc;
-    for (let i = 0; i < 3; i++) {
-      const parts = getDateParts(new Date(instantMs), options);
+    const seen = /* @__PURE__ */ new Set();
+    for (let i = 0; i < 4; i++) {
+      seen.add(instantMs);
+      const parts = getDateParts(new Date(instantMs), normalizedOptions);
       const actualWallUtc = Date.UTC(
         parts.year,
         parts.month - 1,
@@ -424,7 +443,12 @@
       if (diff === 0) {
         break;
       }
-      instantMs += diff;
+      const nextMs = instantMs + diff;
+      if (seen.has(nextMs)) {
+        instantMs = Math.max(instantMs, nextMs);
+        break;
+      }
+      instantMs = nextMs;
     }
     return instantMs;
   }
@@ -551,6 +575,24 @@
     const code = suffix ?? generateRandomSuffix(4);
     const slug = sanitizeSlug(rawText);
     return `${yyyy}-${mm}-${dd}-${hh}${min}-${code}-${slug}`;
+  }
+  var RESERVED_MANAGED_FILENAMES = /* @__PURE__ */ new Set([
+    "stream-and-stones.md",
+    ".stream-and-stones.json",
+    "agenda-history.md"
+  ]);
+  function isSafeManagedTaskId(id) {
+    if (typeof id !== "string") {
+      return false;
+    }
+    const trimmed = id.trim();
+    if (trimmed.length === 0 || trimmed !== id) {
+      return false;
+    }
+    if (trimmed.startsWith(".") || /[/\\\x00-\x1f\x7f[\]|#]/.test(trimmed)) {
+      return false;
+    }
+    return !RESERVED_MANAGED_FILENAMES.has(toFilename(trimmed).toLowerCase());
   }
   function toFilename(taskId) {
     return taskId.endsWith(".md") ? taskId : `${taskId}.md`;
@@ -1315,7 +1357,7 @@
     const completedAt = parseOptionalIsoTimestampField(fields.completedAt, "completedAt", true);
     let duration = DEFAULT_DURATION_MINUTES;
     if (typeof fields.duration === "string" && fields.duration.length > 0) {
-      const rawDuration = unquoteYamlString(fields.duration);
+      const rawDuration = unquoteYamlString(fields.duration).trim();
       const lowerDuration = rawDuration.toLowerCase();
       if (rawDuration.length > 0 && lowerDuration !== "null" && lowerDuration !== "~") {
         const parsedDuration = Number(rawDuration);
@@ -1389,10 +1431,16 @@
     }
     let id = "";
     if (typeof fields.id === "string") {
-      id = unquoteYamlString(fields.id).trim();
+      const candidate = unquoteYamlString(fields.id).trim();
+      if (isSafeManagedTaskId(candidate)) {
+        id = candidate;
+      }
     }
     if (id.length === 0 && options.preferredId) {
-      id = options.preferredId.trim();
+      const candidate = options.preferredId.trim();
+      if (isSafeManagedTaskId(candidate)) {
+        id = candidate;
+      }
     }
     if (id.length === 0) {
       id = options.allocateId(title);
@@ -1407,10 +1455,13 @@
     }
     let duration = options.defaultDurationMinutes !== void 0 && Number.isFinite(options.defaultDurationMinutes) && options.defaultDurationMinutes >= 0 ? Math.round(options.defaultDurationMinutes) : DEFAULT_DURATION_MINUTES;
     if (typeof fields.duration === "string" && fields.duration.length > 0) {
-      const rawDuration = unquoteYamlString(fields.duration);
-      const parsedDuration = Number(rawDuration);
-      if (Number.isFinite(parsedDuration) && parsedDuration >= 0) {
-        duration = Math.round(parsedDuration);
+      const rawDuration = unquoteYamlString(fields.duration).trim();
+      const lowerDuration = rawDuration.toLowerCase();
+      if (rawDuration.length > 0 && lowerDuration !== "null" && lowerDuration !== "~") {
+        const parsedDuration = Number(rawDuration);
+        if (Number.isFinite(parsedDuration) && parsedDuration >= 0) {
+          duration = Math.round(parsedDuration);
+        }
       }
     }
     let anchored = false;
@@ -1886,7 +1937,7 @@
       return void 0;
     }
     const stem = filename.toLowerCase().endsWith(".md") ? filename.slice(0, -3).trim() : filename.trim();
-    if (stem.length === 0 || /[[\]|#/\\]/.test(stem)) {
+    if (!isSafeManagedTaskId(stem)) {
       return void 0;
     }
     return stem;
@@ -2664,7 +2715,7 @@
             ...targetField,
             detail: "from sub-agenda"
           });
-        } else if (prevLater.has(id) && !nextLater.has(id) && !nextTriage.has(id) && !isInNow && !isInSub) {
+        } else if (prevLater.has(id) && !nextLater.has(id) && !nextTriage.has(id) && !isInNow && !isInSub && nextTask.status !== "done") {
           events.push({
             timestamp,
             action: "removed",
@@ -3778,7 +3829,7 @@ ${block}`;
           task,
           durationMinutes: isDone ? 0 : summary.rollupMinutes,
           linkedTodoCount: summary.linkedTodoCount,
-          priorStoneIds: [...currentPriorStoneIds]
+          priorStoneCount: currentPriorStoneIds.length
         });
       }
     }
@@ -3807,18 +3858,18 @@ ${block}`;
       resolvedStoneMap.set(entry.task.id, resolved);
       stoneCursorMs = endMs;
     }
+    const priorStoneMaxEndMs = new Array(currentPriorStoneIds.length + 1);
+    priorStoneMaxEndMs[0] = nowMs;
+    for (let k = 0; k < currentPriorStoneIds.length; k++) {
+      const stone = resolvedStoneMap.get(currentPriorStoneIds[k]);
+      priorStoneMaxEndMs[k + 1] = Math.max(priorStoneMaxEndMs[k], stone ? stone.endMs : nowMs);
+    }
     const slots = [];
     let cursorMs = nowMs;
     let stoneIdx = 0;
     for (const liquid of liquidTasks) {
       const liquidDurationMs = liquid.durationMinutes * MS_PER_MINUTE;
-      let minStartMs = nowMs;
-      for (const stoneId of liquid.priorStoneIds) {
-        const stone = resolvedStoneMap.get(stoneId);
-        if (stone && stone.endMs > minStartMs) {
-          minStartMs = stone.endMs;
-        }
-      }
+      const minStartMs = priorStoneMaxEndMs[liquid.priorStoneCount];
       while (stoneIdx < resolvedStones.length) {
         const stone = resolvedStones[stoneIdx];
         if (cursorMs >= stone.startMs) {
@@ -3898,7 +3949,7 @@ ${block}`;
     return `sub:${parentId}>${taskId}`;
   }
   function hasPotentialLinks(task) {
-    return task.links.length > 0 || task.body !== void 0 && task.body.length > 0;
+    return task.links.length > 0 || task.body !== void 0 && task.body.includes("[");
   }
   function projectUnfoldedAgenda(rootSlots, tasks, unfoldedTaskIds, options = {}) {
     const taskMap = toTaskMap(tasks);
@@ -4007,8 +4058,27 @@ ${block}`;
 
   // src/core/body-sync.ts
   var CHECKBOX_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/;
+  var PLAIN_CHECKBOX_LINE_REGEX2 = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.+?)\s*$/;
   var LIST_WIKILINK_LINE_REGEX = /^\s*[-*+]\s+(?:\[[ xX]\]\s+)?\[\[/;
   var BODY_CODE_FENCE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+  function cleanPlainCheckboxTodoText(raw) {
+    return raw.replace(
+      /\s+—\s+(?:\[[^\]]+\]\s+)*(?:\d{1,2}:\d{2}[–-]\d{1,2}:\d{2}\s+)?\(\d+m\)\s*$/,
+      ""
+    ).trim();
+  }
+  function setOwnTask(tasks, id, task) {
+    if (id === "__proto__") {
+      Object.defineProperty(tasks, id, {
+        value: task,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    } else {
+      tasks[id] = task;
+    }
+  }
   function advanceCodeFenceState2(line, state) {
     const fenceMatch = BODY_CODE_FENCE_REGEX.exec(line);
     if (!fenceMatch) {
@@ -4079,7 +4149,9 @@ ${block}`;
         if (!hasTarget || resolvedNodes.length === 0) {
           continue;
         }
-        const allDone = resolvedNodes.every((node) => (tasks[node.id] ?? node).status === "done");
+        const allDone = resolvedNodes.every(
+          (node) => (Object.prototype.hasOwnProperty.call(tasks, node.id) ? tasks[node.id] : node).status === "done"
+        );
         const desiredChar = allDone ? "x" : " ";
         if (match[2].toLowerCase() !== desiredChar) {
           parts[i] = `${match[1]}${desiredChar}${match[3]}`;
@@ -4087,10 +4159,10 @@ ${block}`;
         }
       }
       if (changed) {
-        tasks[candidate.id] = {
+        setOwnTask(tasks, candidate.id, {
           ...cloneTaskNode(candidate),
           body: parts.join("")
-        };
+        });
       }
     }
   }
@@ -4109,6 +4181,12 @@ ${block}`;
     if (oldTitle === newTitle) {
       return;
     }
+    const hasAnyReferencingCandidate = Object.values(tasks).some(
+      (candidate) => candidate.id !== targetTaskId && !isExternalTask(candidate) && (candidate.links.length > 0 || Boolean(candidate.body && candidate.body.includes("[[")))
+    );
+    if (!hasAnyReferencingCandidate) {
+      return;
+    }
     const cleanOldTitle = oldTitle.trim();
     const cleanNewTitle = newTitle.trim();
     const safeNewAlias = sanitizeWikilinkAlias(cleanNewTitle);
@@ -4124,6 +4202,7 @@ ${block}`;
     };
     const targetNode = preRenameTasksMap.get(targetTaskId);
     const extTarget = targetNode ? getExternalNoteLinkTarget(targetNode) : void 0;
+    const canonicalLinkTarget = extTarget ?? targetTaskId;
     const lowerExtTarget = extTarget?.toLowerCase();
     const isExternalTargetMatch = (raw) => lowerExtTarget !== void 0 && normalizeExternalNotePath(raw).replace(/\.md$/i, "").toLowerCase() === lowerExtTarget;
     let hasTitleCollision = false;
@@ -4193,7 +4272,7 @@ ${block}`;
             bodyChanged = true;
             if (!canUseTitleTarget) {
               const effectiveAlias = aliasPart !== null && !matchesOldAlias(aliasPart) ? aliasPart : safeNewAlias;
-              return `[[${targetTaskId}${headingPart}|${effectiveAlias}]]`;
+              return `[[${canonicalLinkTarget}${headingPart}|${effectiveAlias}]]`;
             }
             const nextTarget = `${safeNewAlias}${headingPart}`;
             const nextAlias = aliasPart !== null && !matchesOldAlias(aliasPart) ? `|${aliasPart}` : "";
@@ -4214,7 +4293,7 @@ ${block}`;
         }
         if (resolveLinkedTask(trimmed, preRenameTasksMap, preRenameLinkIndex)?.id === targetTaskId) {
           headChanged = true;
-          return canUseTitleTarget ? cleanNewTitle : targetTaskId;
+          return canUseTitleTarget ? cleanNewTitle : canonicalLinkTarget;
         }
         return l;
       });
@@ -4224,7 +4303,7 @@ ${block}`;
         const preservedHead = remappedHeadLinks.filter(
           (l, idx) => !prevBodySet.has(candidate.links[idx])
         );
-        tasks[candidate.id] = {
+        setOwnTask(tasks, candidate.id, {
           ...cloneTaskNode(candidate),
           body: updatedBody,
           links: mergeParentBodyAndHeadLinks(
@@ -4234,7 +4313,7 @@ ${block}`;
             /* @__PURE__ */ new Set([candidate.id]),
             postRenameLinkIndex
           )
-        };
+        });
       }
     }
   }
@@ -4427,7 +4506,10 @@ ${block}`;
     }
     return merged;
   }
-  function filterBodyLinesOutsideCodeFences(body, keepLine) {
+  function unlinkTasksFromParentBody(body, removeIds, resolve) {
+    if (removeIds.size === 0 || body.length === 0) {
+      return body;
+    }
     const hasTrailingNewline = body.endsWith("\n");
     const rawLines = body.replace(/\r?\n$/, "").split(/\r?\n/);
     const fenceState = { char: null, len: 0 };
@@ -4437,9 +4519,51 @@ ${block}`;
         keptLines.push(line);
         continue;
       }
-      if (keepLine(line)) {
+      const lineLinks = extractWikilinks(line);
+      if (lineLinks.length === 0) {
+        const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX2);
+        if (cbMatch) {
+          const todoTitle = cleanPlainCheckboxTodoText(cbMatch[4]);
+          if (todoTitle.length > 0) {
+            const resolved = resolve(todoTitle);
+            if (resolved && removeIds.has(resolved.id)) {
+              continue;
+            }
+          }
+        }
         keptLines.push(line);
+        continue;
       }
+      let removedCount = 0;
+      for (const rawLink of lineLinks) {
+        const resolved = resolve(rawLink);
+        if (resolved && removeIds.has(resolved.id)) {
+          removedCount++;
+        }
+      }
+      if (removedCount === 0) {
+        keptLines.push(line);
+        continue;
+      }
+      if (removedCount === lineLinks.length) {
+        continue;
+      }
+      const updatedLine = replaceWikilinks(line, (fullMatch, inner) => {
+        const pipeIdx = inner.indexOf("|");
+        const targetPart = pipeIdx === -1 ? inner : inner.slice(0, pipeIdx);
+        const aliasPart = pipeIdx === -1 ? null : inner.slice(pipeIdx + 1);
+        const withoutHeading = (targetPart.split("#")[0] ?? "").trim();
+        const resolved = resolve(withoutHeading);
+        if (!resolved || !removeIds.has(resolved.id)) {
+          return fullMatch;
+        }
+        const display = (aliasPart?.trim() || resolved.title || withoutHeading).replace(
+          /\[\[|\]\]/g,
+          ""
+        );
+        return display;
+      });
+      keptLines.push(updatedLine);
     }
     return keptLines.join("\n") + (hasTrailingNewline ? "\n" : "");
   }
@@ -4454,7 +4578,7 @@ ${block}`;
   function getOwnTask3(tasks, id) {
     return hasOwnTask(tasks, id) ? tasks[id] : void 0;
   }
-  function setOwnTask(tasks, id, task) {
+  function setOwnTask2(tasks, id, task) {
     if (id === "__proto__") {
       Object.defineProperty(tasks, id, {
         value: task,
@@ -4470,13 +4594,13 @@ ${block}`;
     const taskRecord = {};
     for (const task of tasks) {
       if (!hasOwnTask(taskRecord, task.id)) {
-        setOwnTask(taskRecord, task.id, cloneTaskNode(task));
+        setOwnTask2(taskRecord, task.id, cloneTaskNode(task));
       }
     }
     if (meta?.externalTasks) {
       for (const ext of meta.externalTasks) {
         if (!hasOwnTask(taskRecord, ext.id)) {
-          setOwnTask(taskRecord, ext.id, {
+          setOwnTask2(taskRecord, ext.id, {
             id: ext.id,
             title: ext.title,
             status: ext.status,
@@ -4639,6 +4763,24 @@ ${block}`;
 
   // src/core/state.ts
   var DEFAULT_MAX_HISTORY_SIZE = 100;
+  function hasOwnTask2(tasks, id) {
+    return Object.prototype.hasOwnProperty.call(tasks, id);
+  }
+  function getOwnTask4(tasks, id) {
+    return hasOwnTask2(tasks, id) ? tasks[id] : void 0;
+  }
+  function setOwnTask3(tasks, id, task) {
+    if (id === "__proto__") {
+      Object.defineProperty(tasks, id, {
+        value: task,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    } else {
+      tasks[id] = task;
+    }
+  }
   function areStringArraysEqual(a, b) {
     const listA = a ?? [];
     const listB = b ?? [];
@@ -4654,8 +4796,8 @@ ${block}`;
       return false;
     }
     for (const id of aKeys) {
-      const taskA = a.tasks[id];
-      const taskB = b.tasks[id];
+      const taskA = getOwnTask4(a.tasks, id);
+      const taskB = getOwnTask4(b.tasks, id);
       if (!taskA || !taskB || !areTasksEqual(taskA, taskB)) {
         return false;
       }
@@ -4665,7 +4807,7 @@ ${block}`;
   function cloneStateDeep(state) {
     const clonedTasks = {};
     for (const [id, task] of Object.entries(state.tasks)) {
-      clonedTasks[id] = cloneTaskNode(task);
+      setOwnTask3(clonedTasks, id, cloneTaskNode(task));
     }
     return {
       phase: state.phase,
@@ -4732,41 +4874,41 @@ ${block}`;
     const tasks = { ...snapshot.tasks };
     const externallyActivatedIds = [];
     for (const [id, incTask] of Object.entries(incoming.tasks)) {
-      const prevTask = prev.tasks[id];
+      const prevTask = getOwnTask4(prev.tasks, id);
       if (!prevTask) {
         externallyActivatedIds.push(id);
-        if (!(id in tasks)) {
-          tasks[id] = cloneTaskNode(incTask);
+        if (!hasOwnTask2(tasks, id)) {
+          setOwnTask3(tasks, id, cloneTaskNode(incTask));
         }
       } else if (!areTasksEqual(prevTask, incTask)) {
         if (prevTask.status !== "todo" && incTask.status === "todo") {
           externallyActivatedIds.push(id);
         }
-        const snapTask = tasks[id];
+        const snapTask = getOwnTask4(tasks, id);
         if (snapTask) {
-          tasks[id] = mergeExternalTaskChange(snapTask, prevTask, incTask);
+          setOwnTask3(tasks, id, mergeExternalTaskChange(snapTask, prevTask, incTask));
         }
       }
     }
     for (const [id, prevTask] of Object.entries(prev.tasks)) {
-      if (!(id in incoming.tasks)) {
-        const snapTask = tasks[id];
+      if (!hasOwnTask2(incoming.tasks, id)) {
+        const snapTask = getOwnTask4(tasks, id);
         if (snapTask && areTasksEqual(snapTask, prevTask)) {
           delete tasks[id];
         }
       }
     }
     const keepActive = (id) => {
-      const task = tasks[id];
+      const task = getOwnTask4(tasks, id);
       return Boolean(task && task.status === "todo");
     };
-    const keepExists = (id) => Boolean(tasks[id]);
+    const keepExists = (id) => hasOwnTask2(tasks, id);
     const triageQueue = snapshot.triageQueue.filter(keepActive);
     const nowOrder = snapshot.nowOrder.filter(keepExists);
     const laterOrder = snapshot.laterOrder.filter(keepActive);
     const presentInAnyBucket = /* @__PURE__ */ new Set([...triageQueue, ...nowOrder, ...laterOrder]);
     for (const id of externallyActivatedIds) {
-      const task = tasks[id];
+      const task = getOwnTask4(tasks, id);
       if (!task || task.status !== "todo" || presentInAnyBucket.has(id)) {
         continue;
       }
@@ -4928,23 +5070,23 @@ ${block}`;
     }
     allocateUniqueId(title, timestamp) {
       const base = this.idGenerator(title, timestamp);
-      if (!(base in this.current.tasks)) {
+      if (!hasOwnTask2(this.current.tasks, base)) {
         return base;
       }
       let suffix = 2;
-      while (`${base}-${suffix}` in this.current.tasks) {
+      while (hasOwnTask2(this.current.tasks, `${base}-${suffix}`)) {
         suffix++;
       }
       return `${base}-${suffix}`;
     }
     allocateUniqueIdWithReserved(title, timestamp, reservedIds) {
       const base = this.idGenerator(title, timestamp);
-      if (!(base in this.current.tasks) && !reservedIds.has(base)) {
+      if (!hasOwnTask2(this.current.tasks, base) && !reservedIds.has(base)) {
         reservedIds.add(base);
         return base;
       }
       let suffix = 2;
-      while (`${base}-${suffix}` in this.current.tasks || reservedIds.has(`${base}-${suffix}`)) {
+      while (hasOwnTask2(this.current.tasks, `${base}-${suffix}`) || reservedIds.has(`${base}-${suffix}`)) {
         suffix++;
       }
       const allocated = `${base}-${suffix}`;
@@ -4972,7 +5114,7 @@ ${block}`;
         body
       };
       const next = cloneState(this.current);
-      next.tasks[id] = task;
+      setOwnTask3(next.tasks, id, task);
       next.triageQueue.push(id);
       this.commit(next);
       return task;
@@ -5022,7 +5164,7 @@ ${block}`;
         body
       };
       const next = cloneState(this.current);
-      next.tasks[id] = task;
+      setOwnTask3(next.tasks, id, task);
       if (placement.target === "triage-next") {
         if (next.triageQueue.length === 0) {
           next.triageQueue.push(id);
@@ -5075,7 +5217,7 @@ ${block}`;
      * without creating a duplicate task note. Optionally reopens completed tasks.
      */
     readdExistingTask(taskId, placement = { target: "triage-next" }, options) {
-      const existing = this.current.tasks[taskId];
+      const existing = getOwnTask4(this.current.tasks, taskId);
       if (!existing) {
         throw new Error(`Task "${taskId}" not found.`);
       }
@@ -5091,7 +5233,7 @@ ${block}`;
         const reopened = cloneTaskNode(existing);
         reopened.status = "todo";
         delete reopened.completedAt;
-        next.tasks[taskId] = reopened;
+        setOwnTask3(next.tasks, taskId, reopened);
         syncReferencingBodyCheckboxes(next.tasks, taskId);
       }
       const prevNowIdx = this.current.nowOrder.indexOf(taskId);
@@ -5161,10 +5303,10 @@ ${block}`;
       }
       const placement = options?.placement ?? { target: "triage-next" };
       const id = buildExternalTaskId(normalizedPath);
-      const existing = this.current.tasks[id] ?? Object.values(this.current.tasks).find((t2) => t2.externalPath === normalizedPath);
+      const existing = getOwnTask4(this.current.tasks, id) ?? Object.values(this.current.tasks).find((t2) => t2.externalPath === normalizedPath);
       if (existing) {
         this.readdExistingTask(existing.id, placement, { reopen: options?.reopen ?? true });
-        return this.current.tasks[existing.id];
+        return getOwnTask4(this.current.tasks, existing.id);
       }
       const baseName = normalizedPath.split("/").pop() ?? normalizedPath;
       const defaultTitle = baseName.toLowerCase().endsWith(".md") ? baseName.slice(0, -3) : baseName;
@@ -5181,7 +5323,7 @@ ${block}`;
         readOnly: true
       };
       const next = cloneState(this.current);
-      next.tasks[id] = node;
+      setOwnTask3(next.tasks, id, node);
       if (placement.target === "triage-next") {
         if (next.triageQueue.length === 0) {
           next.triageQueue.push(id);
@@ -5229,7 +5371,7 @@ ${block}`;
      * the note to `nowOrder`, `laterOrder`, or `triageQueue`.
      */
     addExternalSubtaskToParent(parentTaskId, externalPath, options) {
-      const parent = this.current.tasks[parentTaskId];
+      const parent = getOwnTask4(this.current.tasks, parentTaskId);
       if (!parent) {
         throw new Error(`Parent task "${parentTaskId}" not found.`);
       }
@@ -5243,14 +5385,17 @@ ${block}`;
         throw new Error("External note path cannot be empty.");
       }
       const id = buildExternalTaskId(normalizedPath);
-      const existing = this.current.tasks[id] ?? Object.values(this.current.tasks).find((t2) => t2.externalPath === normalizedPath);
+      const existing = getOwnTask4(this.current.tasks, id) ?? Object.values(this.current.tasks).find((t2) => t2.externalPath === normalizedPath);
       const targetId = existing?.id ?? id;
       if (targetId === parentTaskId) {
         throw new Error(`Cannot link task "${parentTaskId}" as a subtask of itself.`);
       }
       const reopen = options?.reopen ?? true;
-      const alreadyLinked = existing !== void 0 && getDirectLinkedTaskIds(parent, Object.values(this.current.tasks), {
-        includeDone: true
+      const currentTaskMap = existing !== void 0 ? toTaskMap(Object.values(this.current.tasks)) : null;
+      const currentLinkIndex = currentTaskMap ? this.buildLinkIndexIfNeeded(parent, currentTaskMap) : void 0;
+      const alreadyLinked = existing !== void 0 && currentTaskMap !== null && getDirectLinkedTaskIds(parent, currentTaskMap, {
+        includeDone: true,
+        linkIndex: currentLinkIndex
       }).includes(targetId);
       if (existing && alreadyLinked && (!reopen || existing.status !== "done")) {
         return existing;
@@ -5262,7 +5407,7 @@ ${block}`;
           const reopened = cloneTaskNode(existing);
           reopened.status = "todo";
           delete reopened.completedAt;
-          next.tasks[targetId] = reopened;
+          setOwnTask3(next.tasks, targetId, reopened);
           syncReferencingBodyCheckboxes(next.tasks, targetId);
           childNode = reopened;
         } else {
@@ -5283,29 +5428,35 @@ ${block}`;
           externalPath: normalizedPath,
           readOnly: true
         };
-        next.tasks[targetId] = childNode;
+        setOwnTask3(next.tasks, targetId, childNode);
       }
       if (!alreadyLinked) {
         const allTasksMap = toTaskMap(Object.values(next.tasks));
-        next.tasks[parentTaskId] = this.linkChildIntoParentNode(
-          next.tasks[parentTaskId] ?? parent,
-          childNode,
-          allTasksMap,
-          {
-            afterTaskId: options?.afterTaskId,
-            beforeTaskId: options?.beforeTaskId
-          }
+        const linkIndex = buildTaskLinkIndex(allTasksMap);
+        setOwnTask3(
+          next.tasks,
+          parentTaskId,
+          this.linkChildIntoParentNode(
+            getOwnTask4(next.tasks, parentTaskId) ?? parent,
+            childNode,
+            allTasksMap,
+            {
+              afterTaskId: options?.afterTaskId,
+              beforeTaskId: options?.beforeTaskId
+            },
+            linkIndex
+          )
         );
       }
       this.commit(next);
-      return this.current.tasks[targetId] ?? childNode;
+      return getOwnTask4(this.current.tasks, targetId) ?? childNode;
     }
     /**
      * Links an existing task into a parent task's sub-agenda body & links.
      * Optionally reopens completed tasks.
      */
     addExistingSubtaskToParent(parentTaskId, childTaskId, options) {
-      const parent = this.current.tasks[parentTaskId];
+      const parent = getOwnTask4(this.current.tasks, parentTaskId);
       if (!parent) {
         throw new Error(`Parent task "${parentTaskId}" not found.`);
       }
@@ -5314,7 +5465,7 @@ ${block}`;
           `Read-only external note "${parent.title}" cannot be modified as a Sub-Agenda; use Open note or Load .md file.`
         );
       }
-      const child = this.current.tasks[childTaskId];
+      const child = getOwnTask4(this.current.tasks, childTaskId);
       if (!child) {
         throw new Error(`Child task "${childTaskId}" not found.`);
       }
@@ -5343,24 +5494,28 @@ ${block}`;
         const reopened = cloneTaskNode(child);
         reopened.status = "todo";
         delete reopened.completedAt;
-        next.tasks[childTaskId] = reopened;
+        setOwnTask3(next.tasks, childTaskId, reopened);
         syncReferencingBodyCheckboxes(next.tasks, childTaskId);
       }
       if (alreadyLinked) {
         return this.commit(next);
       }
-      const effectiveChild = next.tasks[childTaskId] ?? child;
+      const effectiveChild = getOwnTask4(next.tasks, childTaskId) ?? child;
       const allTasksMap = childReopened ? toTaskMap(Object.values(next.tasks)) : currentTaskMap;
       const nextLinkIndex = childReopened ? buildTaskLinkIndex(allTasksMap) : currentLinkIndex;
-      next.tasks[parentTaskId] = this.linkChildIntoParentNode(
-        next.tasks[parentTaskId] ?? parent,
-        effectiveChild,
-        allTasksMap,
-        {
-          afterTaskId: options?.afterTaskId,
-          beforeTaskId: options?.beforeTaskId
-        },
-        nextLinkIndex
+      setOwnTask3(
+        next.tasks,
+        parentTaskId,
+        this.linkChildIntoParentNode(
+          getOwnTask4(next.tasks, parentTaskId) ?? parent,
+          effectiveChild,
+          allTasksMap,
+          {
+            afterTaskId: options?.afterTaskId,
+            beforeTaskId: options?.beforeTaskId
+          },
+          nextLinkIndex
+        )
       );
       return this.commit(next);
     }
@@ -5417,7 +5572,7 @@ ${block}`;
      * Adjusts a task's duration using the discrete Checkpoint v1 stepping scale.
      */
     stepTaskDuration(taskId, direction) {
-      const existing = this.current.tasks[taskId];
+      const existing = getOwnTask4(this.current.tasks, taskId);
       if (!existing) {
         throw new Error(`Task "${taskId}" not found.`);
       }
@@ -5426,10 +5581,10 @@ ${block}`;
         return this.current;
       }
       const next = cloneState(this.current);
-      next.tasks[taskId] = {
+      setOwnTask3(next.tasks, taskId, {
         ...cloneTaskNode(existing),
         duration: nextDuration
-      };
+      });
       return this.commit(next);
     }
     /**
@@ -5440,7 +5595,7 @@ ${block}`;
       if (idx === -1) {
         throw new Error(`Task "${taskId}" is not in the Now agenda.`);
       }
-      const existing = this.current.tasks[taskId];
+      const existing = getOwnTask4(this.current.tasks, taskId);
       if (existing?.status === "done") {
         throw new Error(
           `Cannot defer completed task "${existing.title}" to Later (reopen or clear it instead).`
@@ -5485,7 +5640,7 @@ ${block}`;
      * in sync without touching custom headings or note content.
      */
     updateTaskTitle(taskId, rawTitle) {
-      const existing = this.current.tasks[taskId];
+      const existing = getOwnTask4(this.current.tasks, taskId);
       if (!existing) {
         throw new Error(`Task "${taskId}" not found.`);
       }
@@ -5522,7 +5677,7 @@ ${block}`;
         }
       }
       const next = cloneState(this.current);
-      next.tasks[taskId] = updated;
+      setOwnTask3(next.tasks, taskId, updated);
       syncReferencingBodyWikilinks(next.tasks, taskId, existing.title, title, preRenameTasksMap);
       return this.commit(next);
     }
@@ -5530,7 +5685,7 @@ ${block}`;
      * Updates a task's Markdown body and recomputes deduplicated wikilinks.
      */
     updateTaskBody(taskId, body) {
-      const existing = this.current.tasks[taskId];
+      const existing = getOwnTask4(this.current.tasks, taskId);
       if (!existing) {
         throw new Error(`Task "${taskId}" not found.`);
       }
@@ -5544,18 +5699,18 @@ ${block}`;
         return this.current;
       }
       const next = cloneState(this.current);
-      next.tasks[taskId] = {
+      setOwnTask3(next.tasks, taskId, {
         ...cloneTaskNode(existing),
         body,
         links
-      };
+      });
       return this.commit(next);
     }
     /**
      * Anchors a task as a Stone (`anchored: true` + `due`) or unanchors it back to Liquid.
      */
     setAnchored(taskId, anchored, due) {
-      const existing = this.current.tasks[taskId];
+      const existing = getOwnTask4(this.current.tasks, taskId);
       if (!existing) {
         throw new Error(`Task "${taskId}" not found.`);
       }
@@ -5582,7 +5737,7 @@ ${block}`;
       } else if (!anchored) {
         delete updated.due;
       }
-      next.tasks[taskId] = updated;
+      setOwnTask3(next.tasks, taskId, updated);
       return this.commit(next);
     }
     /**
@@ -5590,7 +5745,7 @@ ${block}`;
      * (`slot.start`, preserving the full calendar date across midnight rollovers) — never `now()`.
      */
     anchorAtCurrentPosition(taskId, currentTime) {
-      const existing = this.current.tasks[taskId];
+      const existing = getOwnTask4(this.current.tasks, taskId);
       if (!existing) {
         throw new Error(`Task "${taskId}" not found.`);
       }
@@ -5609,7 +5764,7 @@ ${block}`;
      * pruned from those queues.
      */
     setStatus(taskId, status, timestamp = /* @__PURE__ */ new Date()) {
-      const existing = this.current.tasks[taskId];
+      const existing = getOwnTask4(this.current.tasks, taskId);
       if (!existing) {
         throw new Error(`Task "${taskId}" not found.`);
       }
@@ -5626,7 +5781,7 @@ ${block}`;
       } else {
         delete updatedTask.completedAt;
       }
-      next.tasks[taskId] = updatedTask;
+      setOwnTask3(next.tasks, taskId, updatedTask);
       syncReferencingBodyCheckboxes(next.tasks, taskId);
       if (status === "done") {
         next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
@@ -5639,12 +5794,12 @@ ${block}`;
     }
     /**
      * Clears all completed (`status === 'done'`) task IDs from `nowOrder` (or removes completed
-     * direct subtask wikilinks from `parentTaskId` when clearing inside a sub-agenda) so `nowOrder`
-     * and `.stream-and-stones.json` never accumulate unboundedly while task `.md` files remain intact.
+     * direct subtask wikilinks/checkboxes from `parentTaskId` when clearing inside a sub-agenda) so
+     * `nowOrder` and `stream-and-stones.md` never accumulate unboundedly while task `.md` files remain intact.
      */
     clearDoneFromAgenda(parentTaskId) {
       if (parentTaskId) {
-        const parent = this.current.tasks[parentTaskId];
+        const parent = getOwnTask4(this.current.tasks, parentTaskId);
         if (!parent || isExternalTask(parent)) {
           return this.current;
         }
@@ -5652,52 +5807,24 @@ ${block}`;
         const linkIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
         const doneDirectIds = new Set(
           getDirectLinkedTaskIds(parent, allTasksMap, { includeDone: true, linkIndex }).filter(
-            (id) => this.current.tasks[id]?.status === "done"
+            (id) => getOwnTask4(this.current.tasks, id)?.status === "done"
           )
         );
         if (doneDirectIds.size === 0) {
           return this.current;
         }
-        const updatedParent = cloneTaskNode(parent);
-        let activeIndex = linkIndex;
-        const resolve = (rawLink) => {
-          if (!activeIndex && !allTasksMap.has(rawLink)) {
-            activeIndex = buildTaskLinkIndex(allTasksMap);
-          }
-          return resolveLinkedTask(rawLink, allTasksMap, activeIndex);
-        };
-        const filteredLinks = updatedParent.links.filter((rawLink) => {
-          const resolved = resolve(rawLink);
-          return !resolved || !doneDirectIds.has(resolved.id);
-        });
-        if (updatedParent.body !== void 0) {
-          updatedParent.body = filterBodyLinesOutsideCodeFences(updatedParent.body, (line) => {
-            const lineLinks = extractWikilinks(line);
-            if (lineLinks.length === 0) {
-              return true;
-            }
-            return !lineLinks.every((l) => {
-              const resolved = resolve(l);
-              return Boolean(resolved && doneDirectIds.has(resolved.id));
-            });
-          });
-          const bodyLinks = extractWikilinks(updatedParent.body);
-          updatedParent.links = mergeParentBodyAndHeadLinks(
-            bodyLinks,
-            filteredLinks,
-            allTasksMap,
-            doneDirectIds,
-            activeIndex
-          );
-        } else {
-          updatedParent.links = filteredLinks;
-        }
+        const updatedParent = this.unlinkTasksFromParentNode(
+          parent,
+          doneDirectIds,
+          allTasksMap,
+          linkIndex
+        );
         const next2 = cloneState(this.current);
-        next2.tasks[parentTaskId] = updatedParent;
+        setOwnTask3(next2.tasks, parentTaskId, updatedParent);
         return this.commit(next2);
       }
       const filteredNow = this.current.nowOrder.filter(
-        (id) => this.current.tasks[id]?.status !== "done"
+        (id) => getOwnTask4(this.current.tasks, id)?.status !== "done"
       );
       if (filteredNow.length === this.current.nowOrder.length) {
         return this.current;
@@ -5712,7 +5839,7 @@ ${block}`;
      */
     removeFromAgenda(taskId, parentTaskId) {
       if (parentTaskId) {
-        const parent = this.current.tasks[parentTaskId];
+        const parent = getOwnTask4(this.current.tasks, parentTaskId);
         if (!parent || isExternalTask(parent)) {
           return this.current;
         }
@@ -5726,43 +5853,22 @@ ${block}`;
         };
         const targetResolved = resolve(taskId);
         const targetId = targetResolved ? targetResolved.id : taskId;
-        const updatedParent = cloneTaskNode(parent);
-        const filteredLinks = updatedParent.links.filter((rawLink) => {
-          const resolved = resolve(rawLink);
-          return !resolved || resolved.id !== targetId;
-        });
+        const hadHeadLink = parent.links.some((rawLink) => resolve(rawLink)?.id === targetId);
         const hadDirectLink = getDirectLinkedTaskIds(parent, allTasksMap, {
           includeDone: true,
           linkIndex: activeIndex
         }).includes(targetId);
-        if (!hadDirectLink && filteredLinks.length === updatedParent.links.length) {
+        if (!hadDirectLink && !hadHeadLink) {
           return this.current;
         }
-        const excluded = /* @__PURE__ */ new Set([targetId]);
-        if (updatedParent.body !== void 0) {
-          updatedParent.body = filterBodyLinesOutsideCodeFences(updatedParent.body, (line) => {
-            const lineLinks = extractWikilinks(line);
-            if (lineLinks.length === 0) {
-              return true;
-            }
-            return !lineLinks.some((l) => {
-              const resolved = resolve(l);
-              return Boolean(resolved && resolved.id === targetId);
-            });
-          });
-          const bodyLinks = extractWikilinks(updatedParent.body);
-          updatedParent.links = mergeParentBodyAndHeadLinks(
-            bodyLinks,
-            filteredLinks,
-            allTasksMap,
-            excluded,
-            activeIndex
-          );
-        } else {
-          updatedParent.links = filteredLinks;
-        }
+        const updatedParent = this.unlinkTasksFromParentNode(
+          parent,
+          /* @__PURE__ */ new Set([targetId]),
+          allTasksMap,
+          activeIndex
+        );
         const next2 = cloneState(this.current);
-        next2.tasks[parentTaskId] = updatedParent;
+        setOwnTask3(next2.tasks, parentTaskId, updatedParent);
         return this.commit(next2);
       }
       if (!this.current.nowOrder.includes(taskId)) {
@@ -5779,7 +5885,7 @@ ${block}`;
       const validIds = [];
       const seen = /* @__PURE__ */ new Set();
       for (const id of taskIds) {
-        if (!seen.has(id) && Boolean(this.current.tasks[id])) {
+        if (!seen.has(id) && hasOwnTask2(this.current.tasks, id)) {
           seen.add(id);
           validIds.push(id);
         }
@@ -5795,8 +5901,58 @@ ${block}`;
       return this.commit(next);
     }
     /**
+     * Computes the exact insertion index in `order` so a materialized Ghost fills `[ghost.start, ghost.end]`:
+     * - Inserts before the earlier of `ghost.beforeLiquidTaskId` and `ghost.beforeStoneTaskId`
+     *   (preventing a jumped liquid task ahead of the Stone from re-emitting the same Ghost gap).
+     * - Also inserts ahead of any earlier out-of-order active Stone whose scheduled end extends past
+     *   `ghost.start` (which would otherwise constrain the materialized task's `minStartMs`).
+     */
+    resolveGhostInsertIndex(order, ghost, allTasksMap, linkIndex) {
+      let insertIdx = order.length;
+      const stoneIdx = order.indexOf(ghost.beforeStoneTaskId);
+      if (stoneIdx !== -1 && stoneIdx < insertIdx) {
+        insertIdx = stoneIdx;
+      }
+      if (ghost.beforeLiquidTaskId !== void 0) {
+        const liquidIdx = order.indexOf(ghost.beforeLiquidTaskId);
+        if (liquidIdx !== -1 && liquidIdx < insertIdx) {
+          insertIdx = liquidIdx;
+        }
+      }
+      const ghostStartMs = ghost.start.getTime();
+      if (!Number.isNaN(ghostStartMs)) {
+        let activeIndex = linkIndex;
+        for (let k = 0; k < insertIdx; k++) {
+          const task = allTasksMap.get(order[k]);
+          if (!task || !task.anchored || task.status === "done" || !task.due) {
+            continue;
+          }
+          const dueMs = parseTimestampInTimeZone(task.due, this.timeOptions);
+          if (Number.isNaN(dueMs)) {
+            continue;
+          }
+          if (dueMs > ghostStartMs) {
+            insertIdx = k;
+            break;
+          }
+          let durationMinutes = normalizeDuration(task.duration);
+          if (dueMs + durationMinutes * 6e4 <= ghostStartMs && task.links.length > 0) {
+            if (!activeIndex) {
+              activeIndex = buildTaskLinkIndex(allTasksMap);
+            }
+            durationMinutes = calculateRollupSummary(task.id, allTasksMap, activeIndex).rollupMinutes;
+          }
+          if (dueMs + durationMinutes * 6e4 > ghostStartMs) {
+            insertIdx = k;
+            break;
+          }
+        }
+      }
+      return insertIdx;
+    }
+    /**
      * Materializes an ephemeral Ghost slot into a concrete liquid TaskNode
-     * inserted right before the task that jumped over the stone.
+     * inserted at the exact slot that fills the Ghost gap.
      */
     materializeGhost(ghost, rawTitle, timestamp = /* @__PURE__ */ new Date()) {
       const title = rawTitle.trim();
@@ -5817,18 +5973,10 @@ ${block}`;
         body
       };
       const next = cloneState(this.current);
-      next.tasks[id] = task;
-      const targetBeforeId = ghost.beforeStoneTaskId ?? ghost.beforeLiquidTaskId;
-      if (targetBeforeId !== void 0) {
-        const idx = next.nowOrder.indexOf(targetBeforeId);
-        if (idx !== -1) {
-          next.nowOrder.splice(idx, 0, id);
-        } else {
-          next.nowOrder.push(id);
-        }
-      } else {
-        next.nowOrder.push(id);
-      }
+      const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+      const insertIdx = this.resolveGhostInsertIndex(next.nowOrder, ghost, allTasksMap);
+      setOwnTask3(next.tasks, id, task);
+      next.nowOrder.splice(insertIdx, 0, id);
       this.commit(next);
       return task;
     }
@@ -5844,7 +5992,7 @@ ${block}`;
         if (seen.has(id)) {
           continue;
         }
-        const task = this.current.tasks[id];
+        const task = getOwnTask4(this.current.tasks, id);
         if (task && (task.status === "todo" || allowDone && task.status === "done")) {
           seen.add(id);
           validIds.push(id);
@@ -5894,7 +6042,7 @@ ${block}`;
       if (!isAgendaExportMarkdown(markdown)) {
         try {
           const parsedTask = parseTaskMarkdown(markdown);
-          if (this.current.tasks[parsedTask.id]) {
+          if (hasOwnTask2(this.current.tasks, parsedTask.id)) {
             parsedSourceTask = parsedTask;
           }
         } catch {
@@ -5905,14 +6053,14 @@ ${block}`;
         if (digested.createdTasks.length > 0 || parsedSourceTask) {
           const next2 = cloneState(this.current);
           for (const created of digested.createdTasks) {
-            next2.tasks[created.id] = created;
+            setOwnTask3(next2.tasks, created.id, created);
           }
-          if (parsedSourceTask && next2.tasks[parsedSourceTask.id]) {
-            next2.tasks[parsedSourceTask.id] = {
+          if (parsedSourceTask && hasOwnTask2(next2.tasks, parsedSourceTask.id)) {
+            setOwnTask3(next2.tasks, parsedSourceTask.id, {
               ...cloneTaskNode(parsedSourceTask),
               body: digested.updatedBody.replace(/^\r?\n/, ""),
               links: [...digested.headLinks]
-            };
+            });
           }
           if (!areStatesEqual(this.current, next2)) {
             this.commit(next2);
@@ -5932,14 +6080,14 @@ ${block}`;
       }
       const next = cloneState(this.current);
       for (const created of digested.createdTasks) {
-        next.tasks[created.id] = created;
+        setOwnTask3(next.tasks, created.id, created);
       }
-      if (parsedSourceTask && next.tasks[parsedSourceTask.id]) {
-        next.tasks[parsedSourceTask.id] = {
+      if (parsedSourceTask && hasOwnTask2(next.tasks, parsedSourceTask.id)) {
+        setOwnTask3(next.tasks, parsedSourceTask.id, {
           ...cloneTaskNode(parsedSourceTask),
           body: digested.updatedBody.replace(/^\r?\n/, ""),
           links: [...digested.headLinks]
-        };
+        });
       }
       const allowDone = Boolean(includeDone && targetPhase === "agenda");
       const validIds = [];
@@ -5948,7 +6096,7 @@ ${block}`;
         if (seen.has(id)) {
           continue;
         }
-        const task = next.tasks[id];
+        const task = getOwnTask4(next.tasks, id);
         if (task && (task.status === "todo" || allowDone && task.status === "done")) {
           seen.add(id);
           validIds.push(id);
@@ -6023,7 +6171,7 @@ ${block}`;
       if (!excludeTaskId && !isExportSnapshot) {
         try {
           const parsed = parseTaskMarkdown(markdown);
-          if (this.current.tasks[parsed.id]) {
+          if (hasOwnTask2(this.current.tasks, parsed.id)) {
             excludeTaskId = parsed.id;
           }
         } catch {
@@ -6114,9 +6262,9 @@ ${block}`;
       if (changed) {
         const next = cloneState(this.current);
         for (const created of digested.createdTasks) {
-          next.tasks[created.id] = created;
+          setOwnTask3(next.tasks, created.id, created);
         }
-        next.tasks[parentTaskId] = updatedParent;
+        setOwnTask3(next.tasks, parentTaskId, updatedParent);
         if (!areStatesEqual(this.current, next)) {
           if (externalSyncOnly) {
             this.syncExternalState(next);
@@ -6149,7 +6297,7 @@ ${block}`;
       const targetIds = options?.taskIds ?? this.current.nowOrder;
       const agendaTasks = [];
       for (const id of targetIds) {
-        const task = this.current.tasks[id];
+        const task = getOwnTask4(this.current.tasks, id);
         if (task) {
           agendaTasks.push(task);
         }
@@ -6212,7 +6360,7 @@ ${block}`;
      * so it appears immediately inside that task's sub-agenda.
      */
     addSubtaskToParent(parentTaskId, rawTitle, options = {}, timestamp = /* @__PURE__ */ new Date()) {
-      const parent = this.current.tasks[parentTaskId];
+      const parent = getOwnTask4(this.current.tasks, parentTaskId);
       if (!parent) {
         throw new Error(`Parent task "${parentTaskId}" not found.`);
       }
@@ -6239,26 +6387,43 @@ ${block}`;
         body
       };
       const next = cloneState(this.current);
-      next.tasks[id] = child;
+      setOwnTask3(next.tasks, id, child);
       const allTasksMap = toTaskMap(Object.values(next.tasks));
-      next.tasks[parentTaskId] = this.linkChildIntoParentNode(parent, child, allTasksMap, options);
+      const linkIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
+      setOwnTask3(
+        next.tasks,
+        parentTaskId,
+        this.linkChildIntoParentNode(parent, child, allTasksMap, options, linkIndex)
+      );
       this.commit(next);
       return child;
     }
     /**
      * Materializes an ephemeral Ghost slot inside a task's sub-agenda by creating a new flat task
-     * with the gap's duration and linking it directly before the jumped subtask.
+     * with the gap's duration and linking it at the exact slot that fills the Ghost gap.
      */
     materializeGhostInSubAgenda(parentTaskId, ghost, rawTitle, timestamp = /* @__PURE__ */ new Date()) {
       const title = rawTitle.trim();
       if (title.length === 0) {
         throw new Error("Cannot materialize a Ghost slot with an empty title.");
       }
+      const parent = getOwnTask4(this.current.tasks, parentTaskId);
+      let beforeTaskId = ghost.beforeLiquidTaskId ?? ghost.beforeStoneTaskId ?? null;
+      if (parent && !isExternalTask(parent)) {
+        const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+        const linkIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
+        const directIds = getDirectLinkedTaskIds(parent, allTasksMap, {
+          includeDone: true,
+          linkIndex
+        });
+        const insertIdx = this.resolveGhostInsertIndex(directIds, ghost, allTasksMap, linkIndex);
+        beforeTaskId = insertIdx < directIds.length ? directIds[insertIdx] : null;
+      }
       return this.addSubtaskToParent(
         parentTaskId,
         title,
         {
-          beforeTaskId: ghost.beforeStoneTaskId ?? ghost.beforeLiquidTaskId ?? null,
+          beforeTaskId,
           duration: Math.max(1, Math.round(ghost.durationMinutes))
         },
         timestamp
@@ -6270,14 +6435,14 @@ ${block}`;
      * parent's Markdown wikilink order.
      */
     reorderSubtaskInParent(parentTaskId, taskId, delta) {
-      const parent = this.current.tasks[parentTaskId];
+      const parent = getOwnTask4(this.current.tasks, parentTaskId);
       if (!parent) {
         throw new Error(`Parent task "${parentTaskId}" not found.`);
       }
       if (isExternalTask(parent)) {
         return this.current;
       }
-      const target = this.current.tasks[taskId];
+      const target = getOwnTask4(this.current.tasks, taskId);
       const totalSteps = Math.abs(Math.trunc(delta));
       if (!target || target.anchored || target.status === "done" && Boolean(target.completedAt) && isValidIsoTimestamp(target.completedAt) || totalSteps === 0) {
         return this.current;
@@ -6333,7 +6498,7 @@ ${block}`;
           if (taskInBody !== swapInBody) {
             const headOnlyId = taskInBody ? swapWithId : taskId;
             const bodyAnchorId = taskInBody ? taskId : swapWithId;
-            const headOnlyTask = this.current.tasks[headOnlyId];
+            const headOnlyTask = getOwnTask4(this.current.tasks, headOnlyId);
             if (headOnlyTask) {
               const placeBefore = headOnlyId === taskId && stepDir < 0 || bodyAnchorId === taskId && stepDir > 0;
               const linkedParent = this.linkChildIntoParentNode(
@@ -6368,14 +6533,14 @@ ${block}`;
         return this.current;
       }
       const next = cloneState(this.current);
-      next.tasks[parentTaskId] = updatedParent;
+      setOwnTask3(next.tasks, parentTaskId, updatedParent);
       return this.commit(next);
     }
     /**
      * Exports a task's sub-agenda timeline into a standalone Markdown file.
      */
     exportSubAgendaMarkdown(parentTaskId, currentTime, options) {
-      const parent = this.current.tasks[parentTaskId];
+      const parent = getOwnTask4(this.current.tasks, parentTaskId);
       const slots = this.getSubAgendaTimeline(parentTaskId, currentTime);
       const timeOptions = options?.timeOptions ?? this.timeOptions;
       const translate = options?.translate ?? createTranslator(void 0, timeOptions.locale);
@@ -6455,16 +6620,7 @@ ${block}`;
         return !resolved || !removeIds.has(resolved.id);
       });
       if (updatedParent.body !== void 0) {
-        updatedParent.body = filterBodyLinesOutsideCodeFences(updatedParent.body, (line) => {
-          const lineLinks = extractWikilinks(line);
-          if (lineLinks.length === 0) {
-            return true;
-          }
-          return !lineLinks.some((l) => {
-            const resolved = resolve(l);
-            return Boolean(resolved && removeIds.has(resolved.id));
-          });
-        });
+        updatedParent.body = unlinkTasksFromParentBody(updatedParent.body, removeIds, resolve);
         const bodyLinks = extractWikilinks(updatedParent.body);
         updatedParent.links = mergeParentBodyAndHeadLinks(
           bodyLinks,
@@ -6486,7 +6642,7 @@ ${block}`;
       const unique = [];
       const seen = /* @__PURE__ */ new Set();
       for (const id of taskIds) {
-        if (!seen.has(id) && Boolean(this.current.tasks[id])) {
+        if (!seen.has(id) && hasOwnTask2(this.current.tasks, id)) {
           seen.add(id);
           unique.push(id);
         }
@@ -6496,7 +6652,7 @@ ${block}`;
       }
       let sourceOrder;
       if (sourceParentId) {
-        const parent = this.current.tasks[sourceParentId];
+        const parent = getOwnTask4(this.current.tasks, sourceParentId);
         sourceOrder = parent ? getDirectLinkedTaskIds(
           parent,
           lookup?.taskMap ?? Object.values(this.current.tasks),
@@ -6529,7 +6685,7 @@ ${block}`;
      * `sourceParentId`) when `removeFromSource !== false`.
      */
     groupTasksIntoParent(childTaskIds, targetParentId, options) {
-      const targetParent = this.current.tasks[targetParentId];
+      const targetParent = getOwnTask4(this.current.tasks, targetParentId);
       if (!targetParent) {
         throw new Error(`Target parent task "${targetParentId}" not found.`);
       }
@@ -6540,7 +6696,7 @@ ${block}`;
       }
       const sourceParentId = options?.sourceParentId ?? null;
       if (sourceParentId) {
-        const sourceParent = this.current.tasks[sourceParentId];
+        const sourceParent = getOwnTask4(this.current.tasks, sourceParentId);
         if (!sourceParent) {
           throw new Error(`Source parent task "${sourceParentId}" not found.`);
         }
@@ -6559,12 +6715,15 @@ ${block}`;
       if (ordered.length === 0) {
         return { parentTaskId: targetParentId, groupedTaskIds: [], createdParent: false };
       }
-      for (const childId of ordered) {
-        if (wouldCreateTaskCycle(targetParentId, childId, allTasksMap, linkIndex)) {
-          const child = this.current.tasks[childId];
-          throw new Error(
-            `Cannot group "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`
-          );
+      const reachableFromOrdered = collectReachableTaskIds(ordered, allTasksMap, linkIndex);
+      if (reachableFromOrdered.has(targetParentId)) {
+        for (const childId of ordered) {
+          if (wouldCreateTaskCycle(targetParentId, childId, allTasksMap, linkIndex)) {
+            const child = getOwnTask4(this.current.tasks, childId);
+            throw new Error(
+              `Cannot group "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`
+            );
+          }
         }
       }
       const next = cloneState(this.current);
@@ -6574,7 +6733,7 @@ ${block}`;
       );
       let targetChanged = false;
       for (const childId of ordered) {
-        const child = next.tasks[childId];
+        const child = getOwnTask4(next.tasks, childId);
         if (!child || existingTargetChildren.has(childId)) {
           continue;
         }
@@ -6583,19 +6742,18 @@ ${block}`;
         targetChanged = true;
       }
       if (targetChanged) {
-        next.tasks[targetParentId] = updatedTarget;
+        setOwnTask3(next.tasks, targetParentId, updatedTarget);
       }
       const removeFromSource = options?.removeFromSource ?? true;
       if (removeFromSource) {
         const removeSet = new Set(ordered);
         if (sourceParentId && sourceParentId !== targetParentId) {
-          const sourceParent = next.tasks[sourceParentId];
+          const sourceParent = getOwnTask4(next.tasks, sourceParentId);
           if (sourceParent) {
-            next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
-              sourceParent,
-              removeSet,
-              allTasksMap,
-              linkIndex
+            setOwnTask3(
+              next.tasks,
+              sourceParentId,
+              this.unlinkTasksFromParentNode(sourceParent, removeSet, allTasksMap, linkIndex)
             );
           }
         } else if (!sourceParentId) {
@@ -6621,7 +6779,7 @@ ${block}`;
       const sourceParentId = options?.sourceParentId ?? null;
       let currentLookup;
       if (sourceParentId) {
-        const sourceParent = this.current.tasks[sourceParentId];
+        const sourceParent = getOwnTask4(this.current.tasks, sourceParentId);
         if (!sourceParent) {
           throw new Error(`Source parent task "${sourceParentId}" not found.`);
         }
@@ -6640,18 +6798,25 @@ ${block}`;
         throw new Error("Select at least one task to group.");
       }
       if (sourceParentId && currentLookup) {
-        for (const childId of ordered) {
-          if (wouldCreateTaskCycle(
-            sourceParentId,
-            childId,
-            currentLookup.taskMap,
-            currentLookup.linkIndex
-          )) {
-            const child = this.current.tasks[childId];
-            const sourceParent = this.current.tasks[sourceParentId];
-            throw new Error(
-              `Cannot group "${child?.title ?? childId}" inside "${sourceParent?.title ?? sourceParentId}" (would create a circular sub-agenda link).`
-            );
+        const reachableFromOrdered = collectReachableTaskIds(
+          ordered,
+          currentLookup.taskMap,
+          currentLookup.linkIndex
+        );
+        if (reachableFromOrdered.has(sourceParentId)) {
+          for (const childId of ordered) {
+            if (wouldCreateTaskCycle(
+              sourceParentId,
+              childId,
+              currentLookup.taskMap,
+              currentLookup.linkIndex
+            )) {
+              const child = getOwnTask4(this.current.tasks, childId);
+              const sourceParent = getOwnTask4(this.current.tasks, sourceParentId);
+              throw new Error(
+                `Cannot group "${child?.title ?? childId}" inside "${sourceParent?.title ?? sourceParentId}" (would create a circular sub-agenda link).`
+              );
+            }
           }
         }
       }
@@ -6669,17 +6834,17 @@ ${block}`;
         body: `# ${title}
 `
       };
-      next.tasks[parentId] = newParent;
+      setOwnTask3(next.tasks, parentId, newParent);
       const allTasksMap = toTaskMap(Object.values(next.tasks));
       const nextLinkIndex = buildTaskLinkIndex(allTasksMap);
       for (const childId of ordered) {
-        const child = next.tasks[childId];
+        const child = getOwnTask4(next.tasks, childId);
         newParent = this.linkChildIntoParentNode(newParent, child, allTasksMap, {}, nextLinkIndex);
       }
-      next.tasks[parentId] = newParent;
+      setOwnTask3(next.tasks, parentId, newParent);
       const removeSet = new Set(ordered);
       if (sourceParentId) {
-        const sourceParent = next.tasks[sourceParentId];
+        const sourceParent = getOwnTask4(next.tasks, sourceParentId);
         if (sourceParent) {
           const firstChildId = ordered[0];
           const updatedSource = this.linkChildIntoParentNode(
@@ -6689,11 +6854,10 @@ ${block}`;
             { beforeTaskId: firstChildId },
             nextLinkIndex
           );
-          next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
-            updatedSource,
-            removeSet,
-            allTasksMap,
-            nextLinkIndex
+          setOwnTask3(
+            next.tasks,
+            sourceParentId,
+            this.unlinkTasksFromParentNode(updatedSource, removeSet, allTasksMap, nextLinkIndex)
           );
         }
       } else {
@@ -6718,7 +6882,7 @@ ${block}`;
      * after the parent task or straight to index 0 when `placement: 'top'`), in one atomic Undo commit.
      */
     elevateTasksFromSubAgenda(taskIds, sourceParentId, destination) {
-      const sourceParent = this.current.tasks[sourceParentId];
+      const sourceParent = getOwnTask4(this.current.tasks, sourceParentId);
       if (!sourceParent) {
         throw new Error(`Source parent task "${sourceParentId}" not found.`);
       }
@@ -6740,7 +6904,7 @@ ${block}`;
         return { elevatedTaskIds: [], destination };
       }
       if (destination.target === "parent") {
-        const targetParent = this.current.tasks[destination.targetParentId];
+        const targetParent = getOwnTask4(this.current.tasks, destination.targetParentId);
         if (!targetParent) {
           throw new Error(`Destination parent task "${destination.targetParentId}" not found.`);
         }
@@ -6752,31 +6916,33 @@ ${block}`;
         if (destination.targetParentId === sourceParentId) {
           return { elevatedTaskIds: [], destination };
         }
-        for (const childId of ordered) {
-          if (wouldCreateTaskCycle(destination.targetParentId, childId, allTasksMap, linkIndex)) {
-            const child = this.current.tasks[childId];
-            throw new Error(
-              `Cannot elevate "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`
-            );
+        const reachableFromOrdered = collectReachableTaskIds(ordered, allTasksMap, linkIndex);
+        if (reachableFromOrdered.has(destination.targetParentId)) {
+          for (const childId of ordered) {
+            if (wouldCreateTaskCycle(destination.targetParentId, childId, allTasksMap, linkIndex)) {
+              const child = getOwnTask4(this.current.tasks, childId);
+              throw new Error(
+                `Cannot elevate "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`
+              );
+            }
           }
         }
       }
       const next = cloneState(this.current);
       const removeSet = new Set(ordered);
-      next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
-        sourceParent,
-        removeSet,
-        allTasksMap,
-        linkIndex
+      setOwnTask3(
+        next.tasks,
+        sourceParentId,
+        this.unlinkTasksFromParentNode(sourceParent, removeSet, allTasksMap, linkIndex)
       );
       if (destination.target === "parent") {
-        let updatedTarget = cloneTaskNode(next.tasks[destination.targetParentId]);
+        let updatedTarget = cloneTaskNode(getOwnTask4(next.tasks, destination.targetParentId));
         const existingTargetDirect = new Set(
           getDirectLinkedTaskIds(updatedTarget, allTasksMap, { includeDone: true, linkIndex })
         );
         let afterId = destination.afterTaskId ?? sourceParentId;
         for (const childId of ordered) {
-          const child = next.tasks[childId];
+          const child = getOwnTask4(next.tasks, childId);
           if (!child) {
             continue;
           }
@@ -6792,7 +6958,7 @@ ${block}`;
           }
           afterId = childId;
         }
-        next.tasks[destination.targetParentId] = updatedTarget;
+        setOwnTask3(next.tasks, destination.targetParentId, updatedTarget);
       } else {
         const placement = destination.placement ?? "after-parent";
         next.triageQueue = next.triageQueue.filter((id) => !removeSet.has(id));
@@ -6827,7 +6993,7 @@ ${block}`;
      * Undo commit, leaving `parentTaskId` itself intact.
      */
     ungroupParentTask(parentTaskId, containerParentId) {
-      const parent = this.current.tasks[parentTaskId];
+      const parent = getOwnTask4(this.current.tasks, parentTaskId);
       if (!parent) {
         throw new Error(`Parent task "${parentTaskId}" not found.`);
       }
@@ -6836,8 +7002,11 @@ ${block}`;
           `Read-only external note "${parent.title}" cannot be ungrouped.`
         );
       }
-      const directIds = getDirectLinkedTaskIds(parent, Object.values(this.current.tasks), {
-        includeDone: true
+      const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+      const linkIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
+      const directIds = getDirectLinkedTaskIds(parent, allTasksMap, {
+        includeDone: true,
+        linkIndex
       });
       if (directIds.length === 0) {
         return { parentTaskId, ungroupedTaskIds: [] };
@@ -6855,7 +7024,7 @@ ${block}`;
     getTimeline(currentTime) {
       const agendaTasks = [];
       for (const id of this.current.nowOrder) {
-        const task = this.current.tasks[id];
+        const task = getOwnTask4(this.current.tasks, id);
         if (task) {
           agendaTasks.push(task);
         }
@@ -7250,7 +7419,7 @@ ${block}`;
     }
     return Math.min(MAX_SAFE_TIMER_MS, Math.max(0, Math.floor(value)));
   }
-  function getOwnTask4(tasks, id) {
+  function getOwnTask5(tasks, id) {
     return Object.prototype.hasOwnProperty.call(tasks, id) ? tasks[id] : void 0;
   }
   function areStringArraysEqual2(a, b) {
@@ -7390,6 +7559,7 @@ ${block}`;
           const changed = !areEngineStatesEqual(prevState, reconciled);
           if (changed) {
             this._machine.syncExternalState(reconciled);
+            this.mutationGeneration++;
           }
           return { state: this._machine.state, warnings, changed };
         }
@@ -7443,7 +7613,7 @@ ${block}`;
       const removedIds = diffRemovedTaskIds(prev, next);
       const managedModified = modified.filter((node) => !isExternalTask(node));
       const managedRemovedIds = removedIds.filter((id) => {
-        const prevTask = getOwnTask4(prev.tasks, id);
+        const prevTask = getOwnTask5(prev.tasks, id);
         return !prevTask || !isExternalTask(prevTask);
       });
       const externalChanged = managedModified.length !== modified.length || managedRemovedIds.length !== removedIds.length;
@@ -7451,8 +7621,8 @@ ${block}`;
         if (externalChanged) {
           return false;
         }
-        const linksMutated = managedRemovedIds.some((id) => (getOwnTask4(prev.tasks, id)?.links.length ?? 0) > 0) || managedModified.some((node) => {
-          const prevNode = getOwnTask4(prev.tasks, node.id);
+        const linksMutated = managedRemovedIds.some((id) => (getOwnTask5(prev.tasks, id)?.links.length ?? 0) > 0) || managedModified.some((node) => {
+          const prevNode = getOwnTask5(prev.tasks, node.id);
           return !prevNode ? node.links.length > 0 : !areStringArraysEqual2(prevNode.links, node.links);
         });
         if (!linksMutated) {
@@ -7569,12 +7739,14 @@ ${block}`;
       }
       this.metaDebounceTimer = setTimeout(() => {
         this.metaDebounceTimer = null;
-        this.flushPendingDebouncedMeta();
+        void this.flushPendingDebouncedMeta()?.catch(() => {
+        });
       }, this.metaDebounceMs);
       if (this.metaMaxWaitTimer === null && this.metaMaxWaitMs > 0) {
         this.metaMaxWaitTimer = setTimeout(() => {
           this.metaMaxWaitTimer = null;
-          this.flushPendingDebouncedMeta();
+          void this.flushPendingDebouncedMeta()?.catch(() => {
+          });
         }, this.metaMaxWaitMs);
       }
     }
@@ -7592,17 +7764,25 @@ ${block}`;
       this.cancelDebouncedMetaTimers();
       const meta = this.pendingMetaToWrite;
       if (meta === null) {
-        return;
+        return null;
       }
       this.pendingMetaToWrite = null;
       const writeTask = async () => {
-        await this.repository.saveWorkspaceMeta(meta);
-        this.hasPersistedMeta = true;
-        await this.flushPendingHistory();
+        try {
+          await this.repository.saveWorkspaceMeta(meta);
+          this.hasPersistedMeta = true;
+          await this.flushPendingHistory();
+        } catch (err) {
+          if (this.pendingMetaToWrite === null) {
+            this.pendingMetaToWrite = meta;
+          }
+          throw err;
+        }
       };
       const nextQueued = this.writeQueue.then(writeTask, writeTask);
       this.writeQueue = nextQueued.catch(() => {
       });
+      return nextQueued;
     }
     async flushPendingHistory() {
       if (!this.recordAgendaHistory || !this.repository.saveAgendaHistory) {
@@ -7630,7 +7810,10 @@ ${block}`;
      * workspace metadata writes to settle on disk/Vault.
      */
     async flush() {
-      this.flushPendingDebouncedMeta();
+      const metaWrite = this.flushPendingDebouncedMeta();
+      if (metaWrite) {
+        await metaWrite;
+      }
       if (this.pendingHistoryEvents.length > 0) {
         const nextQueued = this.writeQueue.then(
           () => this.flushPendingHistory(),
@@ -7638,6 +7821,7 @@ ${block}`;
         );
         this.writeQueue = nextQueued.catch(() => {
         });
+        await nextQueued;
       }
       await this.writeQueue;
     }
@@ -7947,7 +8131,7 @@ ${block}`;
       while (true) {
         await this.writeQueue;
         const gen = this.mutationGeneration;
-        const existingParent = getOwnTask4(this.state.tasks, parentTaskId);
+        const existingParent = getOwnTask5(this.state.tasks, parentTaskId);
         if (!existingParent || isExternalTask(existingParent)) {
           return {
             parentTaskId,
@@ -7994,7 +8178,7 @@ ${block}`;
           }
         }
         if (result.externalSyncOnly) {
-          const syncedParent = getOwnTask4(this.state.tasks, parentTaskId);
+          const syncedParent = getOwnTask5(this.state.tasks, parentTaskId);
           if (freshMarkdown !== void 0 && syncedParent) {
             repoWithRead.cacheParsedTask?.(taskPath, freshMarkdown, syncedParent);
           }
@@ -8464,9 +8648,15 @@ ${block}`;
       this.recentSelfDeletes.delete(targetPath.replace(/^\/+/, ""));
       const saved = this.vault.getAbstractFileByPath(targetPath);
       const stat = isTFile(saved) ? saved.stat : void 0;
+      let cachedTask;
+      try {
+        cachedTask = parseTaskMarkdown(markdown);
+      } catch {
+        cachedTask = cloneTaskNode(task);
+      }
       this.parsedCache.set(targetPath, {
         raw: markdown,
-        task: cloneTaskNode(task),
+        task: cachedTask,
         mtime: stat?.mtime,
         size: stat?.size
       });
@@ -8712,7 +8902,7 @@ ${block}`;
   };
 
   // src/obsidian/view-model.ts
-  function getOwnTask5(state, taskId) {
+  function getOwnTask6(state, taskId) {
     return Object.prototype.hasOwnProperty.call(state.tasks, taskId) ? state.tasks[taskId] : void 0;
   }
   function resolveSwipeDecision(deltaX, thresholdPx = DEFAULT_OBSIDIAN_SETTINGS.swipeThresholdPx) {
@@ -8810,7 +9000,7 @@ ${block}`;
         return;
       }
       const missingIdx = this.subAgendaStack.findIndex((id) => {
-        const task = getOwnTask5(state, id);
+        const task = getOwnTask6(state, id);
         return !task || isExternalTask(task);
       });
       if (missingIdx !== -1) {
@@ -8822,7 +9012,7 @@ ${block}`;
       return this.subAgendaStack.length > 0 ? this.subAgendaStack[this.subAgendaStack.length - 1] : null;
     }
     async openSubAgenda(taskId) {
-      const task = getOwnTask5(this.engine.state, taskId);
+      const task = getOwnTask6(this.engine.state, taskId);
       if (!task) {
         return;
       }
@@ -8833,7 +9023,7 @@ ${block}`;
         return;
       }
       await this.engine.digestSubAgenda(taskId, this.getSafeNowDate());
-      const freshTask = getOwnTask5(this.engine.state, taskId);
+      const freshTask = getOwnTask6(this.engine.state, taskId);
       if (!freshTask || isExternalTask(freshTask)) {
         return;
       }
@@ -8862,7 +9052,7 @@ ${block}`;
       this.selectedTaskIds = [];
       const parentId = this.activeSubAgendaParentId;
       const tr = this.getTranslator();
-      const target = parentId ? getOwnTask5(this.engine.state, parentId)?.title ?? "Sub-agenda" : tr("phase.agenda");
+      const target = parentId ? getOwnTask6(this.engine.state, parentId)?.title ?? "Sub-agenda" : tr("phase.agenda");
       this.setStatus(tr("status.closedSubAgenda", { target }));
       this.emit();
       return true;
@@ -8880,7 +9070,7 @@ ${block}`;
       this.selectedTaskIds = [];
       const parentId = this.activeSubAgendaParentId;
       const tr = this.getTranslator();
-      const target = parentId ? getOwnTask5(this.engine.state, parentId)?.title ?? "Sub-agenda" : tr("phase.agenda");
+      const target = parentId ? getOwnTask6(this.engine.state, parentId)?.title ?? "Sub-agenda" : tr("phase.agenda");
       this.setStatus(tr("status.closedSubAgenda", { target }));
       this.emit();
     }
@@ -8943,24 +9133,24 @@ ${block}`;
           };
         });
         const topTriageId = state.triageQueue[0];
-        const triageCard = topTriageId ? getOwnTask5(state, topTriageId) ?? null : null;
+        const triageCard = topTriageId ? getOwnTask6(state, topTriageId) ?? null : null;
         const triageUpcoming = [];
         for (const id of state.triageQueue.slice(1, 6)) {
-          const task = getOwnTask5(state, id);
+          const task = getOwnTask6(state, id);
           if (task) {
             triageUpcoming.push(task);
           }
         }
         const laterTasks = [];
         for (const id of state.laterOrder) {
-          const task = getOwnTask5(state, id);
+          const task = getOwnTask6(state, id);
           if (task && task.status === "todo") {
             laterTasks.push(task);
           }
         }
         const subAgendaTrail = this.subAgendaStack.map((id) => ({
           id,
-          title: getOwnTask5(state, id)?.title ?? id
+          title: getOwnTask6(state, id)?.title ?? id
         }));
         derived = {
           state,
@@ -9082,7 +9272,7 @@ ${block}`;
       }
       if (this.triageBaselineNowIds !== null) {
         const baselineNowIds = this.triageBaselineNowIds.filter(
-          (id) => Boolean(getOwnTask5(this.engine.state, id))
+          (id) => Boolean(getOwnTask6(this.engine.state, id))
         );
         const baselineSet = new Set(baselineNowIds);
         const newNowIds = this.engine.state.nowOrder.filter((id) => !baselineSet.has(id));
@@ -9147,7 +9337,7 @@ ${block}`;
         return false;
       }
       this.initTriageTracking();
-      const title = getOwnTask5(this.engine.state, topId)?.title ?? topId;
+      const title = getOwnTask6(this.engine.state, topId)?.title ?? topId;
       let emitted = false;
       await this.engine.triageNext(decision, () => {
         emitted = true;
@@ -9256,7 +9446,7 @@ ${block}`;
       return task;
     }
     async readdExistingTask(taskId, placement = { target: "triage-next" }, options) {
-      const task = getOwnTask5(this.engine.state, taskId);
+      const task = getOwnTask6(this.engine.state, taskId);
       if (!task) {
         return null;
       }
@@ -9282,7 +9472,7 @@ ${block}`;
             this.setStatus(`Re-added "${task.title}" to sub-agenda.`);
             this.emit();
           }
-          return getOwnTask5(this.engine.state, taskId) ?? task;
+          return getOwnTask6(this.engine.state, taskId) ?? task;
         } catch (err) {
           this.setStatus(err instanceof Error ? err.message : String(err), "error");
           this.emit();
@@ -9301,7 +9491,7 @@ ${block}`;
         this.setStatus(`Re-added "${task.title}" to ${targetLabel}.`);
         this.emit();
       }
-      return getOwnTask5(this.engine.state, taskId) ?? task;
+      return getOwnTask6(this.engine.state, taskId) ?? task;
     }
     async addExternalNote(externalPath, placement = { target: "triage-next" }, options) {
       const subParentId = placement.target === "now-after" ? this.activeSubAgendaParentId : null;
@@ -9326,7 +9516,7 @@ ${block}`;
           this.setStatus(`Added external note "${added.title}" to sub-agenda.`);
           this.emit();
         }
-        return getOwnTask5(this.engine.state, added.id) ?? added;
+        return getOwnTask6(this.engine.state, added.id) ?? added;
       }
       let emitted = false;
       const node = await this.engine.addExternalNote(
@@ -9344,11 +9534,11 @@ ${block}`;
         this.setStatus(`Added "${node.title}" to ${targetLabel}.`);
         this.emit();
       }
-      return getOwnTask5(this.engine.state, node.id) ?? node;
+      return getOwnTask6(this.engine.state, node.id) ?? node;
     }
     async reorderLiquid(taskId, delta, keyLabels) {
       const state = this.engine.state;
-      const target = getOwnTask5(state, taskId);
+      const target = getOwnTask6(state, taskId);
       if (!target) {
         return;
       }
@@ -9404,10 +9594,10 @@ ${block}`;
       }
     }
     async stepDuration(taskId, direction) {
-      const prevDuration = getOwnTask5(this.engine.state, taskId)?.duration;
+      const prevDuration = getOwnTask6(this.engine.state, taskId)?.duration;
       let emitted = false;
       const applyStatus = () => {
-        const updated = getOwnTask5(this.engine.state, taskId);
+        const updated = getOwnTask6(this.engine.state, taskId);
         if (updated) {
           if (prevDuration !== void 0 && updated.duration === prevDuration) {
             this.setStatus(
@@ -9432,7 +9622,7 @@ ${block}`;
         const subParentId = this.activeSubAgendaParentId;
         let emitted = false;
         const applyStatus = () => {
-          const updated = getOwnTask5(this.engine.state, taskId);
+          const updated = getOwnTask6(this.engine.state, taskId);
           const title = updated?.title ?? taskId;
           const hhmm = updated?.due ? formatHHMM(
             new Date(parseTimestampInTimeZone(updated.due, this.timeOptions)),
@@ -9479,12 +9669,12 @@ ${block}`;
         let emitted = false;
         await this.engine.setAnchored(taskId, true, dueIso, () => {
           emitted = true;
-          const title = getOwnTask5(this.engine.state, taskId)?.title ?? taskId;
+          const title = getOwnTask6(this.engine.state, taskId)?.title ?? taskId;
           this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
           this.emit();
         });
         if (!emitted) {
-          const title = getOwnTask5(this.engine.state, taskId)?.title ?? taskId;
+          const title = getOwnTask6(this.engine.state, taskId)?.title ?? taskId;
           this.setStatus(`Anchored "${title}" as Stone at ${hhmm}.`);
           this.emit();
         }
@@ -9498,12 +9688,12 @@ ${block}`;
       let emitted = false;
       await this.engine.setAnchored(taskId, false, void 0, () => {
         emitted = true;
-        const title = getOwnTask5(this.engine.state, taskId)?.title ?? taskId;
+        const title = getOwnTask6(this.engine.state, taskId)?.title ?? taskId;
         this.setStatus(`Unanchored "${title}" back to Liquid.`);
         this.emit();
       });
       if (!emitted) {
-        const title = getOwnTask5(this.engine.state, taskId)?.title ?? taskId;
+        const title = getOwnTask6(this.engine.state, taskId)?.title ?? taskId;
         this.setStatus(`Unanchored "${title}" back to Liquid.`);
         this.emit();
       }
@@ -9533,7 +9723,7 @@ ${block}`;
       if (wasInTriage) {
         this.initTriageTracking();
       }
-      const title = getOwnTask5(this.engine.state, taskId)?.title ?? taskId;
+      const title = getOwnTask6(this.engine.state, taskId)?.title ?? taskId;
       let emitted = false;
       await this.engine.setStatus(
         taskId,
@@ -9580,7 +9770,7 @@ ${block}`;
       this.emit();
     }
     toggleTaskSelection(taskId) {
-      if (!getOwnTask5(this.engine.state, taskId)) {
+      if (!getOwnTask6(this.engine.state, taskId)) {
         return false;
       }
       const idx = this.selectedTaskIds.indexOf(taskId);
@@ -9615,7 +9805,7 @@ ${block}`;
     }
     async groupTasksIntoParent(childTaskIds, targetParentId) {
       try {
-        const targetTitle = getOwnTask5(this.engine.state, targetParentId)?.title ?? targetParentId;
+        const targetTitle = getOwnTask6(this.engine.state, targetParentId)?.title ?? targetParentId;
         let emitted = false;
         const result = await this.engine.groupTasksIntoParent(
           childTaskIds,
@@ -9700,7 +9890,7 @@ ${block}`;
       const targetParentId = clampedDepth > 0 ? this.subAgendaStack[clampedDepth - 1] : null;
       const anchorInTarget = this.subAgendaStack[clampedDepth] ?? subParentId;
       const destination = targetParentId ? { target: "parent", targetParentId, afterTaskId: anchorInTarget } : { target: "root", placement: "after-parent", anchorTaskId: anchorInTarget };
-      const targetLabel = targetParentId ? `"${getOwnTask5(this.engine.state, targetParentId)?.title ?? targetParentId}"` : "root Agenda";
+      const targetLabel = targetParentId ? `"${getOwnTask6(this.engine.state, targetParentId)?.title ?? targetParentId}"` : "root Agenda";
       try {
         let emitted = false;
         const result = await this.engine.elevateTasksFromSubAgenda(
@@ -9766,7 +9956,7 @@ ${block}`;
       }
     }
     async ungroupParentTask(parentTaskId) {
-      const parentTitle = getOwnTask5(this.engine.state, parentTaskId)?.title ?? parentTaskId;
+      const parentTitle = getOwnTask6(this.engine.state, parentTaskId)?.title ?? parentTaskId;
       try {
         let emitted = false;
         const result = await this.engine.ungroupParentTask(
@@ -9800,7 +9990,7 @@ ${block}`;
         return false;
       }
       const state = this.engine.state;
-      const target = getOwnTask5(state, taskId);
+      const target = getOwnTask6(state, taskId);
       if (!target || target.anchored || isPinnedDoneTask(target)) {
         return false;
       }
@@ -9815,7 +10005,7 @@ ${block}`;
       );
       const subParentId = this.activeSubAgendaParentId;
       if (subParentId) {
-        const parent = getOwnTask5(state, subParentId);
+        const parent = getOwnTask6(state, subParentId);
         if (!parent) {
           return false;
         }
@@ -9887,7 +10077,7 @@ ${block}`;
     }
     async removeFromAgenda(taskId) {
       const subParentId = this.activeSubAgendaParentId;
-      const task = getOwnTask5(this.engine.state, taskId);
+      const task = getOwnTask6(this.engine.state, taskId);
       const title = task?.title ?? taskId;
       let emitted = false;
       await this.engine.removeFromAgenda(taskId, subParentId, () => {
@@ -9905,7 +10095,7 @@ ${block}`;
       }
     }
     async removeFromLater(taskId) {
-      const title = getOwnTask5(this.engine.state, taskId)?.title ?? taskId;
+      const title = getOwnTask6(this.engine.state, taskId)?.title ?? taskId;
       const message = `Removed "${title}" from Later (press Mod+Z to undo).`;
       let emitted = false;
       await this.engine.removeFromLater(taskId, () => {
@@ -9922,7 +10112,7 @@ ${block}`;
         this.setTransientStatus(`Subtask is not in root Now agenda (${subAgendaBackKey} to return).`);
         return;
       }
-      const existing = getOwnTask5(this.engine.state, taskId);
+      const existing = getOwnTask6(this.engine.state, taskId);
       if (existing?.status === "done") {
         this.setTransientStatus(
           `Cannot defer completed task "${existing.title}" to Later (reopen or clear it instead).`,
@@ -9943,7 +10133,7 @@ ${block}`;
       }
     }
     async promoteToNow(taskId) {
-      const title = getOwnTask5(this.engine.state, taskId)?.title ?? taskId;
+      const title = getOwnTask6(this.engine.state, taskId)?.title ?? taskId;
       let emitted = false;
       await this.engine.promoteLaterToNow(taskId, () => {
         emitted = true;
@@ -9958,7 +10148,7 @@ ${block}`;
     async renameTask(taskId, rawTitle) {
       try {
         const trimmed = rawTitle.trim();
-        const existing = getOwnTask5(this.engine.state, taskId);
+        const existing = getOwnTask6(this.engine.state, taskId);
         if (existing && existing.title === trimmed) {
           this.emit();
           return;
@@ -16377,7 +16567,7 @@ ${block}`;
       this.openRenameEditorForTask(slot.task, true);
     }
     openTaskMenu(slot, pos) {
-      const hasOwnTask2 = (id) => Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, id);
+      const hasOwnTask3 = (id) => Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, id);
       const resolveFreshSlot = () => {
         const snap = this.viewModel.getSnapshot();
         const found = snap.timeline.find(
@@ -16386,7 +16576,7 @@ ${block}`;
         if (found) {
           return found;
         }
-        return hasOwnTask2(slot.task.id) ? slot : null;
+        return hasOwnTask3(slot.task.id) ? slot : null;
       };
       const liveSlot = resolveFreshSlot() ?? slot;
       const isDone = liveSlot.task.status === "done";
@@ -16409,7 +16599,7 @@ ${block}`;
           label: isDone ? "Reopen task" : "Mark done",
           icon: isDone ? "rotate-ccw" : "check",
           action: () => {
-            const curTask = hasOwnTask2(liveSlot.task.id) ? this.viewModel.engine.state.tasks[liveSlot.task.id] : void 0;
+            const curTask = hasOwnTask3(liveSlot.task.id) ? this.viewModel.engine.state.tasks[liveSlot.task.id] : void 0;
             if (!curTask) {
               return;
             }
@@ -16654,8 +16844,8 @@ ${block}`;
       this.onShowTaskMenu?.(liveSlot.task, pos, actions);
     }
     openLaterTaskMenu(task, pos) {
-      const hasOwnTask2 = (id) => Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, id);
-      const resolveFreshTask = () => hasOwnTask2(task.id) ? this.viewModel.engine.state.tasks[task.id] : null;
+      const hasOwnTask3 = (id) => Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, id);
+      const resolveFreshTask = () => hasOwnTask3(task.id) ? this.viewModel.engine.state.tasks[task.id] : null;
       const liveTask = resolveFreshTask() ?? task;
       const isDone = liveTask.status === "done";
       const isExt = isExternalTask(liveTask);

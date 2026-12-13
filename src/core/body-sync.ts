@@ -17,8 +17,31 @@ import {
 } from './types.js';
 
 const CHECKBOX_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/;
+const PLAIN_CHECKBOX_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.+?)\s*$/;
 const LIST_WIKILINK_LINE_REGEX = /^\s*[-*+]\s+(?:\[[ xX]\]\s+)?\[\[/;
 const BODY_CODE_FENCE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+
+function cleanPlainCheckboxTodoText(raw: string): string {
+  return raw
+    .replace(
+      /\s+—\s+(?:\[[^\]]+\]\s+)*(?:\d{1,2}:\d{2}[–-]\d{1,2}:\d{2}\s+)?\(\d+m\)\s*$/,
+      '',
+    )
+    .trim();
+}
+
+function setOwnTask(tasks: Record<string, TaskNode>, id: string, task: TaskNode): void {
+  if (id === '__proto__') {
+    Object.defineProperty(tasks, id, {
+      value: task,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    tasks[id] = task;
+  }
+}
 
 function advanceCodeFenceState(
   line: string,
@@ -97,7 +120,11 @@ export function syncReferencingBodyCheckboxes(
       if (!hasTarget || resolvedNodes.length === 0) {
         continue;
       }
-      const allDone = resolvedNodes.every((node) => (tasks[node.id] ?? node).status === 'done');
+      const allDone = resolvedNodes.every(
+        (node) =>
+          (Object.prototype.hasOwnProperty.call(tasks, node.id) ? tasks[node.id]! : node).status ===
+          'done',
+      );
       const desiredChar = allDone ? 'x' : ' ';
       if (match[2]!.toLowerCase() !== desiredChar) {
         parts[i] = `${match[1]!}${desiredChar}${match[3]!}`;
@@ -105,10 +132,10 @@ export function syncReferencingBodyCheckboxes(
       }
     }
     if (changed) {
-      tasks[candidate.id] = {
+      setOwnTask(tasks, candidate.id, {
         ...cloneTaskNode(candidate),
         body: parts.join(''),
-      };
+      });
     }
   }
 }
@@ -135,6 +162,15 @@ export function syncReferencingBodyWikilinks(
   if (oldTitle === newTitle) {
     return;
   }
+  const hasAnyReferencingCandidate = Object.values(tasks).some(
+    (candidate) =>
+      candidate.id !== targetTaskId &&
+      !isExternalTask(candidate) &&
+      (candidate.links.length > 0 || Boolean(candidate.body && candidate.body.includes('[['))),
+  );
+  if (!hasAnyReferencingCandidate) {
+    return;
+  }
   const cleanOldTitle = oldTitle.trim();
   const cleanNewTitle = newTitle.trim();
   const safeNewAlias = sanitizeWikilinkAlias(cleanNewTitle);
@@ -155,6 +191,7 @@ export function syncReferencingBodyWikilinks(
 
   const targetNode = preRenameTasksMap.get(targetTaskId);
   const extTarget = targetNode ? getExternalNoteLinkTarget(targetNode) : undefined;
+  const canonicalLinkTarget = extTarget ?? targetTaskId;
   const lowerExtTarget = extTarget?.toLowerCase();
   const isExternalTargetMatch = (raw: string): boolean =>
     lowerExtTarget !== undefined &&
@@ -260,7 +297,7 @@ export function syncReferencingBodyWikilinks(
               aliasPart !== null && !matchesOldAlias(aliasPart)
                 ? aliasPart
                 : safeNewAlias;
-            return `[[${targetTaskId}${headingPart}|${effectiveAlias}]]`;
+            return `[[${canonicalLinkTarget}${headingPart}|${effectiveAlias}]]`;
           }
           const nextTarget = `${safeNewAlias}${headingPart}`;
           const nextAlias =
@@ -285,7 +322,7 @@ export function syncReferencingBodyWikilinks(
       }
       if (resolveLinkedTask(trimmed, preRenameTasksMap, preRenameLinkIndex)?.id === targetTaskId) {
         headChanged = true;
-        return canUseTitleTarget ? cleanNewTitle : targetTaskId;
+        return canUseTitleTarget ? cleanNewTitle : canonicalLinkTarget;
       }
       return l;
     });
@@ -296,7 +333,7 @@ export function syncReferencingBodyWikilinks(
       const preservedHead = remappedHeadLinks.filter(
         (l, idx) => !prevBodySet.has(candidate.links[idx]!),
       );
-      tasks[candidate.id] = {
+      setOwnTask(tasks, candidate.id, {
         ...cloneTaskNode(candidate),
         body: updatedBody,
         links: mergeParentBodyAndHeadLinks(
@@ -306,7 +343,7 @@ export function syncReferencingBodyWikilinks(
           new Set([candidate.id]),
           postRenameLinkIndex,
         ),
-      };
+      });
     }
   }
 }
@@ -569,6 +606,84 @@ export function filterBodyLinesOutsideCodeFences(
     if (keepLine(line)) {
       keptLines.push(line);
     }
+  }
+
+  return keptLines.join('\n') + (hasTrailingNewline ? '\n' : '');
+}
+
+/**
+ * Unlinks every task ID in `removeIds` from a parent task's Markdown body outside code fences:
+ * - Drops plain checkbox lines (`- [ ] Task A`) that resolve to a removed ID (matching `getDirectLinkedTaskIds`).
+ * - Drops lines whose wikilinks all resolve to removed IDs.
+ * - On multi-wikilink lines containing sibling non-removed links (e.g. `- [[done]] and [[todo]]`),
+ *   unwraps only the removed wikilinks to plain display text so sibling links and prose stay intact
+ *   while removed targets never remain linked in the body.
+ */
+export function unlinkTasksFromParentBody(
+  body: string,
+  removeIds: ReadonlySet<string>,
+  resolve: (rawLink: string) => TaskNode | undefined,
+): string {
+  if (removeIds.size === 0 || body.length === 0) {
+    return body;
+  }
+  const hasTrailingNewline = body.endsWith('\n');
+  const rawLines = body.replace(/\r?\n$/, '').split(/\r?\n/);
+  const fenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
+  const keptLines: string[] = [];
+
+  for (const line of rawLines) {
+    if (advanceCodeFenceState(line, fenceState)) {
+      keptLines.push(line);
+      continue;
+    }
+    const lineLinks = extractWikilinks(line);
+    if (lineLinks.length === 0) {
+      const cbMatch = line.match(PLAIN_CHECKBOX_LINE_REGEX);
+      if (cbMatch) {
+        const todoTitle = cleanPlainCheckboxTodoText(cbMatch[4]!);
+        if (todoTitle.length > 0) {
+          const resolved = resolve(todoTitle);
+          if (resolved && removeIds.has(resolved.id)) {
+            continue;
+          }
+        }
+      }
+      keptLines.push(line);
+      continue;
+    }
+
+    let removedCount = 0;
+    for (const rawLink of lineLinks) {
+      const resolved = resolve(rawLink);
+      if (resolved && removeIds.has(resolved.id)) {
+        removedCount++;
+      }
+    }
+    if (removedCount === 0) {
+      keptLines.push(line);
+      continue;
+    }
+    if (removedCount === lineLinks.length) {
+      continue;
+    }
+
+    const updatedLine = replaceWikilinks(line, (fullMatch, inner: string) => {
+      const pipeIdx = inner.indexOf('|');
+      const targetPart = pipeIdx === -1 ? inner : inner.slice(0, pipeIdx);
+      const aliasPart = pipeIdx === -1 ? null : inner.slice(pipeIdx + 1);
+      const withoutHeading = (targetPart.split('#')[0] ?? '').trim();
+      const resolved = resolve(withoutHeading);
+      if (!resolved || !removeIds.has(resolved.id)) {
+        return fullMatch;
+      }
+      const display = (aliasPart?.trim() || resolved.title || withoutHeading).replace(
+        /\[\[|\]\]/g,
+        '',
+      );
+      return display;
+    });
+    keptLines.push(updatedLine);
   }
 
   return keptLines.join('\n') + (hasTrailingNewline ? '\n' : '');

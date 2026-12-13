@@ -620,4 +620,23 @@ describe('FsTaskRepository & PersistentEngine — flat Markdown IO', () => {
     // 5. `..` traversal from vaultRoot (`../outside-secret` misses tasksDir and must not escape vaultRoot)
     await expect(repo.readMarkdownFile('../outside-secret')).rejects.toThrow();
   });
+
+  it('caches post-serialization normalized TaskNode in saveTask so loadTasks matches cold restart (181)', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    await repo.saveTask({
+      id: 'norm-1',
+      title: 'Normalized Task',
+      status: 'todo',
+      anchored: false,
+      duration: 20,
+      links: ['dup-link', 'dup-link'],
+      body: undefined,
+    });
+
+    const warmLoaded = await repo.loadTasks();
+    const coldLoaded = await new FsTaskRepository(tempDir).loadTasks();
+    expect(warmLoaded.tasks).toEqual(coldLoaded.tasks);
+    expect(warmLoaded.tasks[0]?.body).toBe('# Normalized Task\n');
+    expect(warmLoaded.tasks[0]?.links).toEqual(['dup-link']);
+  });
 });

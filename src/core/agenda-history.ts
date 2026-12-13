@@ -403,7 +403,8 @@ export function deriveAgendaHistoryEvents(
         !nextLater.has(id) &&
         !nextTriage.has(id) &&
         !isInNow &&
-        !isInSub
+        !isInSub &&
+        nextTask.status !== 'done'
       ) {
         events.push({
           timestamp,

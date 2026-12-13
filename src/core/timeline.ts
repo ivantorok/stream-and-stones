@@ -88,7 +88,7 @@ interface LiquidEntry {
   task: TaskNode;
   durationMinutes: number;
   linkedTodoCount: number;
-  priorStoneIds: string[];
+  priorStoneCount: number;
 }
 
 function parseStoneDueMs(task: TaskNode, timeOptions?: TimeFormatOptions): number {
@@ -214,7 +214,7 @@ export function calculateTimeline(
         task,
         durationMinutes: isDone ? 0 : summary.rollupMinutes,
         linkedTodoCount: summary.linkedTodoCount,
-        priorStoneIds: [...currentPriorStoneIds],
+        priorStoneCount: currentPriorStoneIds.length,
       });
     }
   }
@@ -248,6 +248,15 @@ export function calculateTimeline(
     stoneCursorMs = endMs;
   }
 
+  // Prefix-max of resolved endMs across active stones in input order so each liquid task's
+  // prior-stone lower bound is O(1) instead of O(S).
+  const priorStoneMaxEndMs = new Array<number>(currentPriorStoneIds.length + 1);
+  priorStoneMaxEndMs[0] = nowMs;
+  for (let k = 0; k < currentPriorStoneIds.length; k++) {
+    const stone = resolvedStoneMap.get(currentPriorStoneIds[k]!);
+    priorStoneMaxEndMs[k + 1] = Math.max(priorStoneMaxEndMs[k]!, stone ? stone.endMs : nowMs);
+  }
+
   // 3. Stream liquid tasks strictly in order with full stone-jumping and Ghost generation
   const slots: TimelineSlot[] = [];
   let cursorMs = nowMs;
@@ -255,13 +264,7 @@ export function calculateTimeline(
 
   for (const liquid of liquidTasks) {
     const liquidDurationMs = liquid.durationMinutes * MS_PER_MINUTE;
-    let minStartMs = nowMs;
-    for (const stoneId of liquid.priorStoneIds) {
-      const stone = resolvedStoneMap.get(stoneId);
-      if (stone && stone.endMs > minStartMs) {
-        minStartMs = stone.endMs;
-      }
-    }
+    const minStartMs = priorStoneMaxEndMs[liquid.priorStoneCount]!;
 
     while (stoneIdx < resolvedStones.length) {
       const stone = resolvedStones[stoneIdx]!;

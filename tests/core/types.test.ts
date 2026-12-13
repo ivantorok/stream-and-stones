@@ -7,6 +7,7 @@ import {
   DURATION_STEPS_MINUTES,
   generateRandomSuffix,
   generateTaskId,
+  isSafeManagedTaskId,
   normalizeDuration,
   sanitizeSlug,
   stepDurationDown,
@@ -26,6 +27,7 @@ describe('core/types.ts — Core Data Structures, Stepping, and Identifiers', ()
       expect(coreIndex.sanitizeSlug).toBe(sanitizeSlug);
       expect(coreIndex.generateRandomSuffix).toBe(generateRandomSuffix);
       expect(coreIndex.generateTaskId).toBe(generateTaskId);
+      expect(coreIndex.isSafeManagedTaskId).toBe(isSafeManagedTaskId);
       expect(coreIndex.toFilename).toBe(toFilename);
       expect(coreIndex.normalizeDuration).toBe(normalizeDuration);
     });

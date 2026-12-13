@@ -72,8 +72,8 @@ interface CalendarDateTimeParts extends CalendarDateParts {
 }
 
 function getDateTimeParts(date: Date, options?: TimeFormatOptions): CalendarDateTimeParts {
-  const tz = options?.timeZone;
-  if (!tz || tz === 'local') {
+  const tz = options?.timeZone?.trim();
+  if (!tz || tz === DEFAULT_TIME_ZONE) {
     return {
       year: date.getFullYear(),
       month: date.getMonth() + 1,
@@ -172,25 +172,42 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
   );
 }
 
+const ISO_TIMESTAMP_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:[Zz]|([+-])(\d{2}):?(\d{2}))?)?$/;
+
 /**
- * Validates that a timestamp string parses cleanly AND does not rely on V8 calendar rollover
- * (e.g. rejects impossible dates like `2026-02-30T10:00:00` or `2026-04-31T12:00:00`).
+ * Validates that a timestamp string is a well-formed ISO-8601 date/datetime AND does not rely on
+ * V8 calendar rollover or non-standard clock fields (e.g. rejects `"1"`, `"2026-02-30T10:00:00"`,
+ * `"2026-04-31T12:00:00"`, and `"2026-05-01T24:00:00"` so local and IANA zones never diverge).
  */
 export function isValidIsoTimestamp(raw: string): boolean {
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || Number.isNaN(Date.parse(trimmed))) {
+  const match = ISO_TIMESTAMP_REGEX.exec(trimmed);
+  if (!match) {
     return false;
   }
-  const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/);
-  if (ymdMatch) {
-    const year = Number(ymdMatch[1]);
-    const month = Number(ymdMatch[2]);
-    const day = Number(ymdMatch[3]);
-    if (!isValidCalendarDate(year, month, day)) {
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!isValidCalendarDate(year, month, day)) {
+    return false;
+  }
+  if (match[4] !== undefined && match[5] !== undefined) {
+    const hours = Number(match[4]);
+    const minutes = Number(match[5]);
+    const seconds = match[6] !== undefined ? Number(match[6]) : 0;
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
       return false;
     }
   }
-  return true;
+  if (match[8] !== undefined && match[9] !== undefined) {
+    const offsetHours = Number(match[8]);
+    const offsetMinutes = Number(match[9]);
+    if (offsetHours > 23 || offsetMinutes > 59) {
+      return false;
+    }
+  }
+  return !Number.isNaN(Date.parse(trimmed));
 }
 
 /**
@@ -262,7 +279,7 @@ export function parseDueInput(
 
   // 5. Full ISO-like timestamp
   const isoDateTimeMatch = trimmed.match(
-    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/,
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:[Zz]|([+-])(\d{2}):?(\d{2}))?$/,
   );
   if (
     !isoDateTimeMatch ||
@@ -281,6 +298,8 @@ export function parseDueInput(
   const hours = Number(isoDateTimeMatch[4]);
   const minutes = Number(isoDateTimeMatch[5]);
   const seconds = isoDateTimeMatch[6] !== undefined ? Number(isoDateTimeMatch[6]) : 0;
+  const offsetHours = isoDateTimeMatch[8] !== undefined ? Number(isoDateTimeMatch[8]) : 0;
+  const offsetMinutes = isoDateTimeMatch[9] !== undefined ? Number(isoDateTimeMatch[9]) : 0;
   if (
     !isValidCalendarDate(year, month, day) ||
     hours < 0 ||
@@ -288,7 +307,9 @@ export function parseDueInput(
     minutes < 0 ||
     minutes > 59 ||
     seconds < 0 ||
-    seconds > 59
+    seconds > 59 ||
+    offsetHours > 23 ||
+    offsetMinutes > 59
   ) {
     throw new Error(tr('error.invalidDue', { input: trimmed }));
   }
@@ -307,7 +328,7 @@ export function parseTimestampInTimeZone(
   if (!isValidIsoTimestamp(trimmed)) {
     return Number.NaN;
   }
-  const tz = options?.timeZone;
+  const tz = options?.timeZone?.trim();
   if (!tz || tz === DEFAULT_TIME_ZONE) {
     return Date.parse(trimmed);
   }
@@ -339,10 +360,13 @@ export function parseTimestampInTimeZone(
     return Number.NaN;
   }
 
+  const normalizedOptions: TimeFormatOptions = { ...options, timeZone: tz };
   const targetWallUtc = Date.UTC(year, month - 1, day, hours, minutes, seconds, ms);
   let instantMs = targetWallUtc;
-  for (let i = 0; i < 3; i++) {
-    const parts = getDateParts(new Date(instantMs), options);
+  const seen = new Set<number>();
+  for (let i = 0; i < 4; i++) {
+    seen.add(instantMs);
+    const parts = getDateParts(new Date(instantMs), normalizedOptions);
     const actualWallUtc = Date.UTC(
       parts.year,
       parts.month - 1,
@@ -356,7 +380,14 @@ export function parseTimestampInTimeZone(
     if (diff === 0) {
       break;
     }
-    instantMs += diff;
+    const nextMs = instantMs + diff;
+    if (seen.has(nextMs)) {
+      // Nonexistent DST spring-forward wall times oscillate between pre-gap and post-gap instants;
+      // pick the forward instant so positive- and negative-UTC zones shift forward consistently.
+      instantMs = Math.max(instantMs, nextMs);
+      break;
+    }
+    instantMs = nextMs;
   }
   return instantMs;
 }

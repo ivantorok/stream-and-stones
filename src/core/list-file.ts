@@ -7,7 +7,7 @@ import {
   type TaskCollection,
   type TaskLinkIndex,
 } from './graph.js';
-import { getTaskLinkTarget } from './types.js';
+import { getTaskLinkTarget, isSafeManagedTaskId } from './types.js';
 import { createTranslator, t, type Translator } from './i18n.js';
 import {
   extractWikilinks,
@@ -642,7 +642,7 @@ function extractCleanStemFromPath(filePath?: string): string | undefined {
   const stem = filename.toLowerCase().endsWith('.md')
     ? filename.slice(0, -3).trim()
     : filename.trim();
-  if (stem.length === 0 || /[[\]|#/\\]/.test(stem)) {
+  if (!isSafeManagedTaskId(stem)) {
     return undefined;
   }
   return stem;

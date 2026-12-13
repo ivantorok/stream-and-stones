@@ -238,6 +238,30 @@ export function generateTaskId(
   return `${yyyy}-${mm}-${dd}-${hh}${min}-${code}-${slug}`;
 }
 
+const RESERVED_MANAGED_FILENAMES = new Set([
+  'stream-and-stones.md',
+  '.stream-and-stones.json',
+  'agenda-history.md',
+]);
+
+/**
+ * Returns true when `id` is safe to persist as a flat `<id>.md` file inside `tasksFolder`
+ * (no path separators, leading dot, control chars, wikilink delimiters, or reserved workspace filenames).
+ */
+export function isSafeManagedTaskId(id: string): boolean {
+  if (typeof id !== 'string') {
+    return false;
+  }
+  const trimmed = id.trim();
+  if (trimmed.length === 0 || trimmed !== id) {
+    return false;
+  }
+  if (trimmed.startsWith('.') || /[/\\\x00-\x1f\x7f[\]|#]/.test(trimmed)) {
+    return false;
+  }
+  return !RESERVED_MANAGED_FILENAMES.has(toFilename(trimmed).toLowerCase());
+}
+
 export function toFilename(taskId: string): string {
   return taskId.endsWith('.md') ? taskId : `${taskId}.md`;
 }

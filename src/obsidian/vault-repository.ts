@@ -495,9 +495,15 @@ export class ObsidianVaultRepository implements TaskRepository {
     this.recentSelfDeletes.delete(targetPath.replace(/^\/+/, ''));
     const saved = this.vault.getAbstractFileByPath(targetPath);
     const stat = isTFile(saved) ? saved.stat : undefined;
+    let cachedTask: TaskNode;
+    try {
+      cachedTask = parseTaskMarkdown(markdown);
+    } catch {
+      cachedTask = cloneTaskNode(task);
+    }
     this.parsedCache.set(targetPath, {
       raw: markdown,
-      task: cloneTaskNode(task),
+      task: cachedTask,
       mtime: stat?.mtime,
       size: stat?.size,
     });

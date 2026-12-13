@@ -265,6 +265,7 @@ export class PersistentEngine {
         const changed = !areEngineStatesEqual(prevState, reconciled);
         if (changed) {
           this._machine.syncExternalState(reconciled);
+          this.mutationGeneration++;
         }
         return { state: this._machine.state, warnings, changed };
       }
@@ -502,13 +503,13 @@ export class PersistentEngine {
     }
     this.metaDebounceTimer = setTimeout(() => {
       this.metaDebounceTimer = null;
-      this.flushPendingDebouncedMeta();
+      void this.flushPendingDebouncedMeta()?.catch(() => {});
     }, this.metaDebounceMs);
 
     if (this.metaMaxWaitTimer === null && this.metaMaxWaitMs > 0) {
       this.metaMaxWaitTimer = setTimeout(() => {
         this.metaMaxWaitTimer = null;
-        this.flushPendingDebouncedMeta();
+        void this.flushPendingDebouncedMeta()?.catch(() => {});
       }, this.metaMaxWaitMs);
     }
   }
@@ -524,20 +525,28 @@ export class PersistentEngine {
     }
   }
 
-  private flushPendingDebouncedMeta(): void {
+  private flushPendingDebouncedMeta(): Promise<void> | null {
     this.cancelDebouncedMetaTimers();
     const meta = this.pendingMetaToWrite;
     if (meta === null) {
-      return;
+      return null;
     }
     this.pendingMetaToWrite = null;
     const writeTask = async (): Promise<void> => {
-      await this.repository.saveWorkspaceMeta(meta);
-      this.hasPersistedMeta = true;
-      await this.flushPendingHistory();
+      try {
+        await this.repository.saveWorkspaceMeta(meta);
+        this.hasPersistedMeta = true;
+        await this.flushPendingHistory();
+      } catch (err) {
+        if (this.pendingMetaToWrite === null) {
+          this.pendingMetaToWrite = meta;
+        }
+        throw err;
+      }
     };
     const nextQueued = this.writeQueue.then(writeTask, writeTask);
     this.writeQueue = nextQueued.catch(() => {});
+    return nextQueued;
   }
 
   private async flushPendingHistory(): Promise<void> {
@@ -569,13 +578,17 @@ export class PersistentEngine {
    * workspace metadata writes to settle on disk/Vault.
    */
   async flush(): Promise<void> {
-    this.flushPendingDebouncedMeta();
+    const metaWrite = this.flushPendingDebouncedMeta();
+    if (metaWrite) {
+      await metaWrite;
+    }
     if (this.pendingHistoryEvents.length > 0) {
       const nextQueued = this.writeQueue.then(
         () => this.flushPendingHistory(),
         () => this.flushPendingHistory(),
       );
       this.writeQueue = nextQueued.catch(() => {});
+      await nextQueued;
     }
     await this.writeQueue;
   }

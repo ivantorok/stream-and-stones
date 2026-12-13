@@ -1,14 +1,16 @@
 import { isAgendaHistoryMarkdown } from './agenda-history.js';
 import {
-  filterBodyLinesOutsideCodeFences,
   insertWikilinkLineIntoBody,
   mergeParentBodyAndHeadLinks,
   swapLinkedLinesInBody,
   syncReferencingBodyCheckboxes,
   syncReferencingBodyWikilinks,
+  unlinkTasksFromParentBody,
 } from './body-sync.js';
 import {
   buildTaskLinkIndex,
+  calculateRollupSummary,
+  collectReachableTaskIds,
   resolveLinkedTask,
   toTaskMap,
   wouldCreateTaskCycle,
@@ -55,6 +57,7 @@ import {
   generateTaskId,
   getTaskLinkTarget,
   isExternalTask,
+  normalizeDuration,
   stepDurationDown,
   stepDurationUp,
   type GhostSlot,
@@ -175,6 +178,27 @@ interface MutableEngineState {
   laterOrder: string[];
 }
 
+function hasOwnTask(tasks: Readonly<Record<string, TaskNode>>, id: string): boolean {
+  return Object.prototype.hasOwnProperty.call(tasks, id);
+}
+
+function getOwnTask(tasks: Readonly<Record<string, TaskNode>>, id: string): TaskNode | undefined {
+  return hasOwnTask(tasks, id) ? tasks[id] : undefined;
+}
+
+function setOwnTask(tasks: Record<string, TaskNode>, id: string, task: TaskNode): void {
+  if (id === '__proto__') {
+    Object.defineProperty(tasks, id, {
+      value: task,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    tasks[id] = task;
+  }
+}
+
 function areStringArraysEqual(
   a: readonly string[] | undefined,
   b: readonly string[] | undefined,
@@ -199,8 +223,8 @@ function areStatesEqual(a: EngineState, b: EngineState): boolean {
     return false;
   }
   for (const id of aKeys) {
-    const taskA = a.tasks[id];
-    const taskB = b.tasks[id];
+    const taskA = getOwnTask(a.tasks, id);
+    const taskB = getOwnTask(b.tasks, id);
     if (!taskA || !taskB || !areTasksEqual(taskA, taskB)) {
       return false;
     }
@@ -211,7 +235,7 @@ function areStatesEqual(a: EngineState, b: EngineState): boolean {
 function cloneStateDeep(state: EngineState): MutableEngineState {
   const clonedTasks: Record<string, TaskNode> = {};
   for (const [id, task] of Object.entries(state.tasks)) {
-    clonedTasks[id] = cloneTaskNode(task);
+    setOwnTask(clonedTasks, id, cloneTaskNode(task));
   }
   return {
     phase: state.phase,
@@ -312,26 +336,26 @@ function rebaseSnapshotAgainstExternal(
 
   const externallyActivatedIds: string[] = [];
   for (const [id, incTask] of Object.entries(incoming.tasks)) {
-    const prevTask = prev.tasks[id];
+    const prevTask = getOwnTask(prev.tasks, id);
     if (!prevTask) {
       externallyActivatedIds.push(id);
-      if (!(id in tasks)) {
-        tasks[id] = cloneTaskNode(incTask);
+      if (!hasOwnTask(tasks, id)) {
+        setOwnTask(tasks, id, cloneTaskNode(incTask));
       }
     } else if (!areTasksEqual(prevTask, incTask)) {
       if (prevTask.status !== 'todo' && incTask.status === 'todo') {
         externallyActivatedIds.push(id);
       }
-      const snapTask = tasks[id];
+      const snapTask = getOwnTask(tasks, id);
       if (snapTask) {
-        tasks[id] = mergeExternalTaskChange(snapTask, prevTask, incTask);
+        setOwnTask(tasks, id, mergeExternalTaskChange(snapTask, prevTask, incTask));
       }
     }
   }
 
   for (const [id, prevTask] of Object.entries(prev.tasks)) {
-    if (!(id in incoming.tasks)) {
-      const snapTask = tasks[id];
+    if (!hasOwnTask(incoming.tasks, id)) {
+      const snapTask = getOwnTask(tasks, id);
       if (snapTask && areTasksEqual(snapTask, prevTask)) {
         delete tasks[id];
       }
@@ -339,10 +363,10 @@ function rebaseSnapshotAgainstExternal(
   }
 
   const keepActive = (id: string): boolean => {
-    const task = tasks[id];
+    const task = getOwnTask(tasks, id);
     return Boolean(task && task.status === 'todo');
   };
-  const keepExists = (id: string): boolean => Boolean(tasks[id]);
+  const keepExists = (id: string): boolean => hasOwnTask(tasks, id);
 
   const triageQueue = snapshot.triageQueue.filter(keepActive);
   const nowOrder = snapshot.nowOrder.filter(keepExists);
@@ -350,7 +374,7 @@ function rebaseSnapshotAgainstExternal(
 
   const presentInAnyBucket = new Set<string>([...triageQueue, ...nowOrder, ...laterOrder]);
   for (const id of externallyActivatedIds) {
-    const task = tasks[id];
+    const task = getOwnTask(tasks, id);
     if (!task || task.status !== 'todo' || presentInAnyBucket.has(id)) {
       continue;
     }
@@ -563,11 +587,11 @@ export class CoreStateMachine {
 
   private allocateUniqueId(title: string, timestamp: Date): string {
     const base = this.idGenerator(title, timestamp);
-    if (!(base in this.current.tasks)) {
+    if (!hasOwnTask(this.current.tasks, base)) {
       return base;
     }
     let suffix = 2;
-    while (`${base}-${suffix}` in this.current.tasks) {
+    while (hasOwnTask(this.current.tasks, `${base}-${suffix}`)) {
       suffix++;
     }
     return `${base}-${suffix}`;
@@ -579,12 +603,15 @@ export class CoreStateMachine {
     reservedIds: Set<string>,
   ): string {
     const base = this.idGenerator(title, timestamp);
-    if (!(base in this.current.tasks) && !reservedIds.has(base)) {
+    if (!hasOwnTask(this.current.tasks, base) && !reservedIds.has(base)) {
       reservedIds.add(base);
       return base;
     }
     let suffix = 2;
-    while (`${base}-${suffix}` in this.current.tasks || reservedIds.has(`${base}-${suffix}`)) {
+    while (
+      hasOwnTask(this.current.tasks, `${base}-${suffix}`) ||
+      reservedIds.has(`${base}-${suffix}`)
+    ) {
       suffix++;
     }
     const allocated = `${base}-${suffix}`;
@@ -614,7 +641,7 @@ export class CoreStateMachine {
     };
 
     const next = cloneState(this.current);
-    next.tasks[id] = task;
+    setOwnTask(next.tasks, id, task);
     next.triageQueue.push(id);
     this.commit(next);
     return task;
@@ -672,7 +699,7 @@ export class CoreStateMachine {
     };
 
     const next = cloneState(this.current);
-    next.tasks[id] = task;
+    setOwnTask(next.tasks, id, task);
 
     if (placement.target === 'triage-next') {
       if (next.triageQueue.length === 0) {
@@ -737,7 +764,7 @@ export class CoreStateMachine {
     placement: QuickAddPlacement = { target: 'triage-next' },
     options?: { readonly reopen?: boolean },
   ): EngineState {
-    const existing = this.current.tasks[taskId];
+    const existing = getOwnTask(this.current.tasks, taskId);
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
     }
@@ -755,7 +782,7 @@ export class CoreStateMachine {
       const reopened = cloneTaskNode(existing);
       reopened.status = 'todo';
       delete reopened.completedAt;
-      next.tasks[taskId] = reopened;
+      setOwnTask(next.tasks, taskId, reopened);
       syncReferencingBodyCheckboxes(next.tasks, taskId);
     }
 
@@ -843,12 +870,12 @@ export class CoreStateMachine {
     const placement = options?.placement ?? { target: 'triage-next' };
     const id = buildExternalTaskId(normalizedPath);
     const existing =
-      this.current.tasks[id] ??
+      getOwnTask(this.current.tasks, id) ??
       Object.values(this.current.tasks).find((t) => t.externalPath === normalizedPath);
 
     if (existing) {
       this.readdExistingTask(existing.id, placement, { reopen: options?.reopen ?? true });
-      return this.current.tasks[existing.id]!;
+      return getOwnTask(this.current.tasks, existing.id)!;
     }
 
     const baseName = normalizedPath.split('/').pop() ?? normalizedPath;
@@ -873,7 +900,7 @@ export class CoreStateMachine {
     };
 
     const next = cloneState(this.current);
-    next.tasks[id] = node;
+    setOwnTask(next.tasks, id, node);
 
     if (placement.target === 'triage-next') {
       if (next.triageQueue.length === 0) {
@@ -934,7 +961,7 @@ export class CoreStateMachine {
       readonly reopen?: boolean;
     },
   ): TaskNode {
-    const parent = this.current.tasks[parentTaskId];
+    const parent = getOwnTask(this.current.tasks, parentTaskId);
     if (!parent) {
       throw new Error(`Parent task "${parentTaskId}" not found.`);
     }
@@ -950,7 +977,7 @@ export class CoreStateMachine {
 
     const id = buildExternalTaskId(normalizedPath);
     const existing =
-      this.current.tasks[id] ??
+      getOwnTask(this.current.tasks, id) ??
       Object.values(this.current.tasks).find((t) => t.externalPath === normalizedPath);
     const targetId = existing?.id ?? id;
     if (targetId === parentTaskId) {
@@ -958,10 +985,14 @@ export class CoreStateMachine {
     }
 
     const reopen = options?.reopen ?? true;
+    const currentTaskMap = existing !== undefined ? toTaskMap(Object.values(this.current.tasks)) : null;
+    const currentLinkIndex = currentTaskMap ? this.buildLinkIndexIfNeeded(parent, currentTaskMap) : undefined;
     const alreadyLinked =
       existing !== undefined &&
-      getDirectLinkedTaskIds(parent, Object.values(this.current.tasks), {
+      currentTaskMap !== null &&
+      getDirectLinkedTaskIds(parent, currentTaskMap, {
         includeDone: true,
+        linkIndex: currentLinkIndex,
       }).includes(targetId);
 
     if (existing && alreadyLinked && (!reopen || existing.status !== 'done')) {
@@ -975,7 +1006,7 @@ export class CoreStateMachine {
         const reopened = cloneTaskNode(existing);
         reopened.status = 'todo';
         delete reopened.completedAt;
-        next.tasks[targetId] = reopened;
+        setOwnTask(next.tasks, targetId, reopened);
         syncReferencingBodyCheckboxes(next.tasks, targetId);
         childNode = reopened;
       } else {
@@ -1001,24 +1032,30 @@ export class CoreStateMachine {
         externalPath: normalizedPath,
         readOnly: true,
       };
-      next.tasks[targetId] = childNode;
+      setOwnTask(next.tasks, targetId, childNode);
     }
 
     if (!alreadyLinked) {
       const allTasksMap = toTaskMap(Object.values(next.tasks));
-      next.tasks[parentTaskId] = this.linkChildIntoParentNode(
-        next.tasks[parentTaskId] ?? parent,
-        childNode,
-        allTasksMap,
-        {
-          afterTaskId: options?.afterTaskId,
-          beforeTaskId: options?.beforeTaskId,
-        },
+      const linkIndex = buildTaskLinkIndex(allTasksMap);
+      setOwnTask(
+        next.tasks,
+        parentTaskId,
+        this.linkChildIntoParentNode(
+          getOwnTask(next.tasks, parentTaskId) ?? parent,
+          childNode,
+          allTasksMap,
+          {
+            afterTaskId: options?.afterTaskId,
+            beforeTaskId: options?.beforeTaskId,
+          },
+          linkIndex,
+        ),
       );
     }
 
     this.commit(next);
-    return this.current.tasks[targetId] ?? childNode;
+    return getOwnTask(this.current.tasks, targetId) ?? childNode;
   }
 
   /**
@@ -1034,7 +1071,7 @@ export class CoreStateMachine {
       readonly reopen?: boolean;
     },
   ): EngineState {
-    const parent = this.current.tasks[parentTaskId];
+    const parent = getOwnTask(this.current.tasks, parentTaskId);
     if (!parent) {
       throw new Error(`Parent task "${parentTaskId}" not found.`);
     }
@@ -1043,7 +1080,7 @@ export class CoreStateMachine {
         `Read-only external note "${parent.title}" cannot be modified as a Sub-Agenda; use Open note or Load .md file.`,
       );
     }
-    const child = this.current.tasks[childTaskId];
+    const child = getOwnTask(this.current.tasks, childTaskId);
     if (!child) {
       throw new Error(`Child task "${childTaskId}" not found.`);
     }
@@ -1076,7 +1113,7 @@ export class CoreStateMachine {
       const reopened = cloneTaskNode(child);
       reopened.status = 'todo';
       delete reopened.completedAt;
-      next.tasks[childTaskId] = reopened;
+      setOwnTask(next.tasks, childTaskId, reopened);
       syncReferencingBodyCheckboxes(next.tasks, childTaskId);
     }
 
@@ -1084,18 +1121,22 @@ export class CoreStateMachine {
       return this.commit(next);
     }
 
-    const effectiveChild = next.tasks[childTaskId] ?? child;
+    const effectiveChild = getOwnTask(next.tasks, childTaskId) ?? child;
     const allTasksMap = childReopened ? toTaskMap(Object.values(next.tasks)) : currentTaskMap;
     const nextLinkIndex = childReopened ? buildTaskLinkIndex(allTasksMap) : currentLinkIndex;
-    next.tasks[parentTaskId] = this.linkChildIntoParentNode(
-      next.tasks[parentTaskId] ?? parent,
-      effectiveChild,
-      allTasksMap,
-      {
-        afterTaskId: options?.afterTaskId,
-        beforeTaskId: options?.beforeTaskId,
-      },
-      nextLinkIndex,
+    setOwnTask(
+      next.tasks,
+      parentTaskId,
+      this.linkChildIntoParentNode(
+        getOwnTask(next.tasks, parentTaskId) ?? parent,
+        effectiveChild,
+        allTasksMap,
+        {
+          afterTaskId: options?.afterTaskId,
+          beforeTaskId: options?.beforeTaskId,
+        },
+        nextLinkIndex,
+      ),
     );
 
     return this.commit(next);
@@ -1161,7 +1202,7 @@ export class CoreStateMachine {
    * Adjusts a task's duration using the discrete Checkpoint v1 stepping scale.
    */
   stepTaskDuration(taskId: string, direction: 'up' | 'down'): EngineState {
-    const existing = this.current.tasks[taskId];
+    const existing = getOwnTask(this.current.tasks, taskId);
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
     }
@@ -1172,10 +1213,10 @@ export class CoreStateMachine {
     }
 
     const next = cloneState(this.current);
-    next.tasks[taskId] = {
+    setOwnTask(next.tasks, taskId, {
       ...cloneTaskNode(existing),
       duration: nextDuration,
-    };
+    });
     return this.commit(next);
   }
 
@@ -1187,7 +1228,7 @@ export class CoreStateMachine {
     if (idx === -1) {
       throw new Error(`Task "${taskId}" is not in the Now agenda.`);
     }
-    const existing = this.current.tasks[taskId];
+    const existing = getOwnTask(this.current.tasks, taskId);
     if (existing?.status === 'done') {
       throw new Error(
         `Cannot defer completed task "${existing.title}" to Later (reopen or clear it instead).`,
@@ -1235,7 +1276,7 @@ export class CoreStateMachine {
    * in sync without touching custom headings or note content.
    */
   updateTaskTitle(taskId: string, rawTitle: string): EngineState {
-    const existing = this.current.tasks[taskId];
+    const existing = getOwnTask(this.current.tasks, taskId);
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
     }
@@ -1274,7 +1315,7 @@ export class CoreStateMachine {
     }
 
     const next = cloneState(this.current);
-    next.tasks[taskId] = updated;
+    setOwnTask(next.tasks, taskId, updated);
     syncReferencingBodyWikilinks(next.tasks, taskId, existing.title, title, preRenameTasksMap);
     return this.commit(next);
   }
@@ -1283,7 +1324,7 @@ export class CoreStateMachine {
    * Updates a task's Markdown body and recomputes deduplicated wikilinks.
    */
   updateTaskBody(taskId: string, body: string): EngineState {
-    const existing = this.current.tasks[taskId];
+    const existing = getOwnTask(this.current.tasks, taskId);
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
     }
@@ -1302,11 +1343,11 @@ export class CoreStateMachine {
     }
 
     const next = cloneState(this.current);
-    next.tasks[taskId] = {
+    setOwnTask(next.tasks, taskId, {
       ...cloneTaskNode(existing),
       body,
       links,
-    };
+    });
     return this.commit(next);
   }
 
@@ -1314,7 +1355,7 @@ export class CoreStateMachine {
    * Anchors a task as a Stone (`anchored: true` + `due`) or unanchors it back to Liquid.
    */
   setAnchored(taskId: string, anchored: boolean, due?: string): EngineState {
-    const existing = this.current.tasks[taskId];
+    const existing = getOwnTask(this.current.tasks, taskId);
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
     }
@@ -1343,7 +1384,7 @@ export class CoreStateMachine {
       delete updated.due;
     }
 
-    next.tasks[taskId] = updated;
+    setOwnTask(next.tasks, taskId, updated);
     return this.commit(next);
   }
 
@@ -1352,7 +1393,7 @@ export class CoreStateMachine {
    * (`slot.start`, preserving the full calendar date across midnight rollovers) — never `now()`.
    */
   anchorAtCurrentPosition(taskId: string, currentTime: Date): EngineState {
-    const existing = this.current.tasks[taskId];
+    const existing = getOwnTask(this.current.tasks, taskId);
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
     }
@@ -1372,7 +1413,7 @@ export class CoreStateMachine {
    * pruned from those queues.
    */
   setStatus(taskId: string, status: 'todo' | 'done', timestamp: Date = new Date()): EngineState {
-    const existing = this.current.tasks[taskId];
+    const existing = getOwnTask(this.current.tasks, taskId);
     if (!existing) {
       throw new Error(`Task "${taskId}" not found.`);
     }
@@ -1390,7 +1431,7 @@ export class CoreStateMachine {
     } else {
       delete updatedTask.completedAt;
     }
-    next.tasks[taskId] = updatedTask;
+    setOwnTask(next.tasks, taskId, updatedTask);
     syncReferencingBodyCheckboxes(next.tasks, taskId);
 
     if (status === 'done') {
@@ -1406,12 +1447,12 @@ export class CoreStateMachine {
 
   /**
    * Clears all completed (`status === 'done'`) task IDs from `nowOrder` (or removes completed
-   * direct subtask wikilinks from `parentTaskId` when clearing inside a sub-agenda) so `nowOrder`
-   * and `.stream-and-stones.json` never accumulate unboundedly while task `.md` files remain intact.
+   * direct subtask wikilinks/checkboxes from `parentTaskId` when clearing inside a sub-agenda) so
+   * `nowOrder` and `stream-and-stones.md` never accumulate unboundedly while task `.md` files remain intact.
    */
   clearDoneFromAgenda(parentTaskId?: string | null): EngineState {
     if (parentTaskId) {
-      const parent = this.current.tasks[parentTaskId];
+      const parent = getOwnTask(this.current.tasks, parentTaskId);
       if (!parent || isExternalTask(parent)) {
         return this.current;
       }
@@ -1419,53 +1460,25 @@ export class CoreStateMachine {
       const linkIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
       const doneDirectIds = new Set(
         getDirectLinkedTaskIds(parent, allTasksMap, { includeDone: true, linkIndex }).filter(
-          (id) => this.current.tasks[id]?.status === 'done',
+          (id) => getOwnTask(this.current.tasks, id)?.status === 'done',
         ),
       );
       if (doneDirectIds.size === 0) {
         return this.current;
       }
-      const updatedParent = cloneTaskNode(parent);
-      let activeIndex = linkIndex;
-      const resolve = (rawLink: string): TaskNode | undefined => {
-        if (!activeIndex && !allTasksMap.has(rawLink)) {
-          activeIndex = buildTaskLinkIndex(allTasksMap);
-        }
-        return resolveLinkedTask(rawLink, allTasksMap, activeIndex);
-      };
-      const filteredLinks = updatedParent.links.filter((rawLink) => {
-        const resolved = resolve(rawLink);
-        return !resolved || !doneDirectIds.has(resolved.id);
-      });
-      if (updatedParent.body !== undefined) {
-        updatedParent.body = filterBodyLinesOutsideCodeFences(updatedParent.body, (line) => {
-          const lineLinks = extractWikilinks(line);
-          if (lineLinks.length === 0) {
-            return true;
-          }
-          return !lineLinks.every((l) => {
-            const resolved = resolve(l);
-            return Boolean(resolved && doneDirectIds.has(resolved.id));
-          });
-        });
-        const bodyLinks = extractWikilinks(updatedParent.body);
-        updatedParent.links = mergeParentBodyAndHeadLinks(
-          bodyLinks,
-          filteredLinks,
-          allTasksMap,
-          doneDirectIds,
-          activeIndex,
-        );
-      } else {
-        updatedParent.links = filteredLinks;
-      }
+      const updatedParent = this.unlinkTasksFromParentNode(
+        parent,
+        doneDirectIds,
+        allTasksMap,
+        linkIndex,
+      );
       const next = cloneState(this.current);
-      next.tasks[parentTaskId] = updatedParent;
+      setOwnTask(next.tasks, parentTaskId, updatedParent);
       return this.commit(next);
     }
 
     const filteredNow = this.current.nowOrder.filter(
-      (id) => this.current.tasks[id]?.status !== 'done',
+      (id) => getOwnTask(this.current.tasks, id)?.status !== 'done',
     );
     if (filteredNow.length === this.current.nowOrder.length) {
       return this.current;
@@ -1481,7 +1494,7 @@ export class CoreStateMachine {
    */
   removeFromAgenda(taskId: string, parentTaskId?: string | null): EngineState {
     if (parentTaskId) {
-      const parent = this.current.tasks[parentTaskId];
+      const parent = getOwnTask(this.current.tasks, parentTaskId);
       if (!parent || isExternalTask(parent)) {
         return this.current;
       }
@@ -1496,43 +1509,22 @@ export class CoreStateMachine {
       const targetResolved = resolve(taskId);
       const targetId = targetResolved ? targetResolved.id : taskId;
 
-      const updatedParent = cloneTaskNode(parent);
-      const filteredLinks = updatedParent.links.filter((rawLink) => {
-        const resolved = resolve(rawLink);
-        return !resolved || resolved.id !== targetId;
-      });
+      const hadHeadLink = parent.links.some((rawLink) => resolve(rawLink)?.id === targetId);
       const hadDirectLink = getDirectLinkedTaskIds(parent, allTasksMap, {
         includeDone: true,
         linkIndex: activeIndex,
       }).includes(targetId);
-      if (!hadDirectLink && filteredLinks.length === updatedParent.links.length) {
+      if (!hadDirectLink && !hadHeadLink) {
         return this.current;
       }
-      const excluded = new Set([targetId]);
-      if (updatedParent.body !== undefined) {
-        updatedParent.body = filterBodyLinesOutsideCodeFences(updatedParent.body, (line) => {
-          const lineLinks = extractWikilinks(line);
-          if (lineLinks.length === 0) {
-            return true;
-          }
-          return !lineLinks.some((l) => {
-            const resolved = resolve(l);
-            return Boolean(resolved && resolved.id === targetId);
-          });
-        });
-        const bodyLinks = extractWikilinks(updatedParent.body);
-        updatedParent.links = mergeParentBodyAndHeadLinks(
-          bodyLinks,
-          filteredLinks,
-          allTasksMap,
-          excluded,
-          activeIndex,
-        );
-      } else {
-        updatedParent.links = filteredLinks;
-      }
+      const updatedParent = this.unlinkTasksFromParentNode(
+        parent,
+        new Set([targetId]),
+        allTasksMap,
+        activeIndex,
+      );
       const next = cloneState(this.current);
-      next.tasks[parentTaskId] = updatedParent;
+      setOwnTask(next.tasks, parentTaskId, updatedParent);
       return this.commit(next);
     }
 
@@ -1551,7 +1543,7 @@ export class CoreStateMachine {
     const validIds: string[] = [];
     const seen = new Set<string>();
     for (const id of taskIds) {
-      if (!seen.has(id) && Boolean(this.current.tasks[id])) {
+      if (!seen.has(id) && hasOwnTask(this.current.tasks, id)) {
         seen.add(id);
         validIds.push(id);
       }
@@ -1568,8 +1560,66 @@ export class CoreStateMachine {
   }
 
   /**
+   * Computes the exact insertion index in `order` so a materialized Ghost fills `[ghost.start, ghost.end]`:
+   * - Inserts before the earlier of `ghost.beforeLiquidTaskId` and `ghost.beforeStoneTaskId`
+   *   (preventing a jumped liquid task ahead of the Stone from re-emitting the same Ghost gap).
+   * - Also inserts ahead of any earlier out-of-order active Stone whose scheduled end extends past
+   *   `ghost.start` (which would otherwise constrain the materialized task's `minStartMs`).
+   */
+  private resolveGhostInsertIndex(
+    order: readonly string[],
+    ghost: GhostSlot,
+    allTasksMap: ReadonlyMap<string, TaskNode>,
+    linkIndex?: TaskLinkIndex,
+  ): number {
+    let insertIdx = order.length;
+    const stoneIdx = order.indexOf(ghost.beforeStoneTaskId);
+    if (stoneIdx !== -1 && stoneIdx < insertIdx) {
+      insertIdx = stoneIdx;
+    }
+    if (ghost.beforeLiquidTaskId !== undefined) {
+      const liquidIdx = order.indexOf(ghost.beforeLiquidTaskId);
+      if (liquidIdx !== -1 && liquidIdx < insertIdx) {
+        insertIdx = liquidIdx;
+      }
+    }
+
+    const ghostStartMs = ghost.start.getTime();
+    if (!Number.isNaN(ghostStartMs)) {
+      let activeIndex = linkIndex;
+      for (let k = 0; k < insertIdx; k++) {
+        const task = allTasksMap.get(order[k]!);
+        if (!task || !task.anchored || task.status === 'done' || !task.due) {
+          continue;
+        }
+        const dueMs = parseTimestampInTimeZone(task.due, this.timeOptions);
+        if (Number.isNaN(dueMs)) {
+          continue;
+        }
+        if (dueMs > ghostStartMs) {
+          insertIdx = k;
+          break;
+        }
+        let durationMinutes = normalizeDuration(task.duration);
+        if (dueMs + durationMinutes * 60_000 <= ghostStartMs && task.links.length > 0) {
+          if (!activeIndex) {
+            activeIndex = buildTaskLinkIndex(allTasksMap);
+          }
+          durationMinutes = calculateRollupSummary(task.id, allTasksMap, activeIndex).rollupMinutes;
+        }
+        if (dueMs + durationMinutes * 60_000 > ghostStartMs) {
+          insertIdx = k;
+          break;
+        }
+      }
+    }
+
+    return insertIdx;
+  }
+
+  /**
    * Materializes an ephemeral Ghost slot into a concrete liquid TaskNode
-   * inserted right before the task that jumped over the stone.
+   * inserted at the exact slot that fills the Ghost gap.
    */
   materializeGhost(
     ghost: GhostSlot,
@@ -1595,19 +1645,10 @@ export class CoreStateMachine {
     };
 
     const next = cloneState(this.current);
-    next.tasks[id] = task;
-
-    const targetBeforeId = ghost.beforeStoneTaskId ?? ghost.beforeLiquidTaskId;
-    if (targetBeforeId !== undefined) {
-      const idx = next.nowOrder.indexOf(targetBeforeId);
-      if (idx !== -1) {
-        next.nowOrder.splice(idx, 0, id);
-      } else {
-        next.nowOrder.push(id);
-      }
-    } else {
-      next.nowOrder.push(id);
-    }
+    const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+    const insertIdx = this.resolveGhostInsertIndex(next.nowOrder, ghost, allTasksMap);
+    setOwnTask(next.tasks, id, task);
+    next.nowOrder.splice(insertIdx, 0, id);
 
     this.commit(next);
     return task;
@@ -1629,7 +1670,7 @@ export class CoreStateMachine {
       if (seen.has(id)) {
         continue;
       }
-      const task = this.current.tasks[id];
+      const task = getOwnTask(this.current.tasks, id);
       if (task && (task.status === 'todo' || (allowDone && task.status === 'done'))) {
         seen.add(id);
         validIds.push(id);
@@ -1692,7 +1733,7 @@ export class CoreStateMachine {
     if (!isAgendaExportMarkdown(markdown)) {
       try {
         const parsedTask = parseTaskMarkdown(markdown);
-        if (this.current.tasks[parsedTask.id]) {
+        if (hasOwnTask(this.current.tasks, parsedTask.id)) {
           parsedSourceTask = parsedTask;
         }
       } catch {
@@ -1705,14 +1746,14 @@ export class CoreStateMachine {
       if (digested.createdTasks.length > 0 || parsedSourceTask) {
         const next = cloneState(this.current);
         for (const created of digested.createdTasks) {
-          next.tasks[created.id] = created;
+          setOwnTask(next.tasks, created.id, created);
         }
-        if (parsedSourceTask && next.tasks[parsedSourceTask.id]) {
-          next.tasks[parsedSourceTask.id] = {
+        if (parsedSourceTask && hasOwnTask(next.tasks, parsedSourceTask.id)) {
+          setOwnTask(next.tasks, parsedSourceTask.id, {
             ...cloneTaskNode(parsedSourceTask),
             body: digested.updatedBody.replace(/^\r?\n/, ''),
             links: [...digested.headLinks],
-          };
+          });
         }
         if (!areStatesEqual(this.current, next)) {
           this.commit(next);
@@ -1733,14 +1774,14 @@ export class CoreStateMachine {
 
     const next = cloneState(this.current);
     for (const created of digested.createdTasks) {
-      next.tasks[created.id] = created;
+      setOwnTask(next.tasks, created.id, created);
     }
-    if (parsedSourceTask && next.tasks[parsedSourceTask.id]) {
-      next.tasks[parsedSourceTask.id] = {
+    if (parsedSourceTask && hasOwnTask(next.tasks, parsedSourceTask.id)) {
+      setOwnTask(next.tasks, parsedSourceTask.id, {
         ...cloneTaskNode(parsedSourceTask),
         body: digested.updatedBody.replace(/^\r?\n/, ''),
         links: [...digested.headLinks],
-      };
+      });
     }
 
     const allowDone = Boolean(includeDone && targetPhase === 'agenda');
@@ -1750,7 +1791,7 @@ export class CoreStateMachine {
       if (seen.has(id)) {
         continue;
       }
-      const task = next.tasks[id];
+      const task = getOwnTask(next.tasks, id);
       if (task && (task.status === 'todo' || (allowDone && task.status === 'done'))) {
         seen.add(id);
         validIds.push(id);
@@ -1840,7 +1881,7 @@ export class CoreStateMachine {
     if (!excludeTaskId && !isExportSnapshot) {
       try {
         const parsed = parseTaskMarkdown(markdown);
-        if (this.current.tasks[parsed.id]) {
+        if (hasOwnTask(this.current.tasks, parsed.id)) {
           excludeTaskId = parsed.id;
         }
       } catch {
@@ -1961,9 +2002,9 @@ export class CoreStateMachine {
     if (changed) {
       const next = cloneState(this.current);
       for (const created of digested.createdTasks) {
-        next.tasks[created.id] = created;
+        setOwnTask(next.tasks, created.id, created);
       }
-      next.tasks[parentTaskId] = updatedParent;
+      setOwnTask(next.tasks, parentTaskId, updatedParent);
       if (!areStatesEqual(this.current, next)) {
         if (externalSyncOnly) {
           this.syncExternalState(next);
@@ -2008,7 +2049,7 @@ export class CoreStateMachine {
     const targetIds = options?.taskIds ?? this.current.nowOrder;
     const agendaTasks: TaskNode[] = [];
     for (const id of targetIds) {
-      const task = this.current.tasks[id];
+      const task = getOwnTask(this.current.tasks, id);
       if (task) {
         agendaTasks.push(task);
       }
@@ -2091,7 +2132,7 @@ export class CoreStateMachine {
     } = {},
     timestamp: Date = new Date(),
   ): TaskNode {
-    const parent = this.current.tasks[parentTaskId];
+    const parent = getOwnTask(this.current.tasks, parentTaskId);
     if (!parent) {
       throw new Error(`Parent task "${parentTaskId}" not found.`);
     }
@@ -2122,9 +2163,14 @@ export class CoreStateMachine {
     };
 
     const next = cloneState(this.current);
-    next.tasks[id] = child;
+    setOwnTask(next.tasks, id, child);
     const allTasksMap = toTaskMap(Object.values(next.tasks));
-    next.tasks[parentTaskId] = this.linkChildIntoParentNode(parent, child, allTasksMap, options);
+    const linkIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
+    setOwnTask(
+      next.tasks,
+      parentTaskId,
+      this.linkChildIntoParentNode(parent, child, allTasksMap, options, linkIndex),
+    );
 
     this.commit(next);
     return child;
@@ -2132,7 +2178,7 @@ export class CoreStateMachine {
 
   /**
    * Materializes an ephemeral Ghost slot inside a task's sub-agenda by creating a new flat task
-   * with the gap's duration and linking it directly before the jumped subtask.
+   * with the gap's duration and linking it at the exact slot that fills the Ghost gap.
    */
   materializeGhostInSubAgenda(
     parentTaskId: string,
@@ -2144,11 +2190,23 @@ export class CoreStateMachine {
     if (title.length === 0) {
       throw new Error('Cannot materialize a Ghost slot with an empty title.');
     }
+    const parent = getOwnTask(this.current.tasks, parentTaskId);
+    let beforeTaskId: string | null = ghost.beforeLiquidTaskId ?? ghost.beforeStoneTaskId ?? null;
+    if (parent && !isExternalTask(parent)) {
+      const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+      const linkIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
+      const directIds = getDirectLinkedTaskIds(parent, allTasksMap, {
+        includeDone: true,
+        linkIndex,
+      });
+      const insertIdx = this.resolveGhostInsertIndex(directIds, ghost, allTasksMap, linkIndex);
+      beforeTaskId = insertIdx < directIds.length ? directIds[insertIdx]! : null;
+    }
     return this.addSubtaskToParent(
       parentTaskId,
       title,
       {
-        beforeTaskId: ghost.beforeStoneTaskId ?? ghost.beforeLiquidTaskId ?? null,
+        beforeTaskId,
         duration: Math.max(1, Math.round(ghost.durationMinutes)),
       },
       timestamp,
@@ -2165,14 +2223,14 @@ export class CoreStateMachine {
     taskId: string,
     delta: number,
   ): EngineState {
-    const parent = this.current.tasks[parentTaskId];
+    const parent = getOwnTask(this.current.tasks, parentTaskId);
     if (!parent) {
       throw new Error(`Parent task "${parentTaskId}" not found.`);
     }
     if (isExternalTask(parent)) {
       return this.current;
     }
-    const target = this.current.tasks[taskId];
+    const target = getOwnTask(this.current.tasks, taskId);
     const totalSteps = Math.abs(Math.trunc(delta));
     if (
       !target ||
@@ -2246,7 +2304,7 @@ export class CoreStateMachine {
         if (taskInBody !== swapInBody) {
           const headOnlyId = taskInBody ? swapWithId : taskId;
           const bodyAnchorId = taskInBody ? taskId : swapWithId;
-          const headOnlyTask = this.current.tasks[headOnlyId];
+          const headOnlyTask = getOwnTask(this.current.tasks, headOnlyId);
           if (headOnlyTask) {
             // If moving the head-only task UP (`stepDir < 0`), place it before the body anchor;
             // if moving the body task DOWN (`stepDir > 0`), place the head-only task before it too.
@@ -2286,7 +2344,7 @@ export class CoreStateMachine {
     }
 
     const next = cloneState(this.current);
-    next.tasks[parentTaskId] = updatedParent;
+    setOwnTask(next.tasks, parentTaskId, updatedParent);
     return this.commit(next);
   }
 
@@ -2298,7 +2356,7 @@ export class CoreStateMachine {
     currentTime: Date,
     options?: Omit<ExportAgendaOptions, 'slots' | 'exportedAt'>,
   ): string {
-    const parent = this.current.tasks[parentTaskId];
+    const parent = getOwnTask(this.current.tasks, parentTaskId);
     const slots = this.getSubAgendaTimeline(parentTaskId, currentTime);
     const timeOptions = options?.timeOptions ?? this.timeOptions;
     const translate = options?.translate ?? createTranslator(undefined, timeOptions.locale);
@@ -2395,16 +2453,7 @@ export class CoreStateMachine {
       return !resolved || !removeIds.has(resolved.id);
     });
     if (updatedParent.body !== undefined) {
-      updatedParent.body = filterBodyLinesOutsideCodeFences(updatedParent.body, (line) => {
-        const lineLinks = extractWikilinks(line);
-        if (lineLinks.length === 0) {
-          return true;
-        }
-        return !lineLinks.some((l) => {
-          const resolved = resolve(l);
-          return Boolean(resolved && removeIds.has(resolved.id));
-        });
-      });
+      updatedParent.body = unlinkTasksFromParentBody(updatedParent.body, removeIds, resolve);
       const bodyLinks = extractWikilinks(updatedParent.body);
       updatedParent.links = mergeParentBodyAndHeadLinks(
         bodyLinks,
@@ -2431,7 +2480,7 @@ export class CoreStateMachine {
     const unique: string[] = [];
     const seen = new Set<string>();
     for (const id of taskIds) {
-      if (!seen.has(id) && Boolean(this.current.tasks[id])) {
+      if (!seen.has(id) && hasOwnTask(this.current.tasks, id)) {
         seen.add(id);
         unique.push(id);
       }
@@ -2441,7 +2490,7 @@ export class CoreStateMachine {
     }
     let sourceOrder: readonly string[];
     if (sourceParentId) {
-      const parent = this.current.tasks[sourceParentId];
+      const parent = getOwnTask(this.current.tasks, sourceParentId);
       sourceOrder = parent
         ? getDirectLinkedTaskIds(
             parent,
@@ -2484,7 +2533,7 @@ export class CoreStateMachine {
       readonly removeFromSource?: boolean;
     },
   ): GroupTasksResult {
-    const targetParent = this.current.tasks[targetParentId];
+    const targetParent = getOwnTask(this.current.tasks, targetParentId);
     if (!targetParent) {
       throw new Error(`Target parent task "${targetParentId}" not found.`);
     }
@@ -2496,7 +2545,7 @@ export class CoreStateMachine {
 
     const sourceParentId = options?.sourceParentId ?? null;
     if (sourceParentId) {
-      const sourceParent = this.current.tasks[sourceParentId];
+      const sourceParent = getOwnTask(this.current.tasks, sourceParentId);
       if (!sourceParent) {
         throw new Error(`Source parent task "${sourceParentId}" not found.`);
       }
@@ -2517,12 +2566,15 @@ export class CoreStateMachine {
       return { parentTaskId: targetParentId, groupedTaskIds: [], createdParent: false };
     }
 
-    for (const childId of ordered) {
-      if (wouldCreateTaskCycle(targetParentId, childId, allTasksMap, linkIndex)) {
-        const child = this.current.tasks[childId];
-        throw new Error(
-          `Cannot group "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`,
-        );
+    const reachableFromOrdered = collectReachableTaskIds(ordered, allTasksMap, linkIndex);
+    if (reachableFromOrdered.has(targetParentId)) {
+      for (const childId of ordered) {
+        if (wouldCreateTaskCycle(targetParentId, childId, allTasksMap, linkIndex)) {
+          const child = getOwnTask(this.current.tasks, childId);
+          throw new Error(
+            `Cannot group "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`,
+          );
+        }
       }
     }
 
@@ -2534,7 +2586,7 @@ export class CoreStateMachine {
     let targetChanged = false;
 
     for (const childId of ordered) {
-      const child = next.tasks[childId];
+      const child = getOwnTask(next.tasks, childId);
       if (!child || existingTargetChildren.has(childId)) {
         continue;
       }
@@ -2544,20 +2596,19 @@ export class CoreStateMachine {
     }
 
     if (targetChanged) {
-      next.tasks[targetParentId] = updatedTarget;
+      setOwnTask(next.tasks, targetParentId, updatedTarget);
     }
 
     const removeFromSource = options?.removeFromSource ?? true;
     if (removeFromSource) {
       const removeSet = new Set(ordered);
       if (sourceParentId && sourceParentId !== targetParentId) {
-        const sourceParent = next.tasks[sourceParentId];
+        const sourceParent = getOwnTask(next.tasks, sourceParentId);
         if (sourceParent) {
-          next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
-            sourceParent,
-            removeSet,
-            allTasksMap,
-            linkIndex,
+          setOwnTask(
+            next.tasks,
+            sourceParentId,
+            this.unlinkTasksFromParentNode(sourceParent, removeSet, allTasksMap, linkIndex),
           );
         }
       } else if (!sourceParentId) {
@@ -2594,7 +2645,7 @@ export class CoreStateMachine {
     const sourceParentId = options?.sourceParentId ?? null;
     let currentLookup: { taskMap: ReadonlyMap<string, TaskNode>; linkIndex: TaskLinkIndex } | undefined;
     if (sourceParentId) {
-      const sourceParent = this.current.tasks[sourceParentId];
+      const sourceParent = getOwnTask(this.current.tasks, sourceParentId);
       if (!sourceParent) {
         throw new Error(`Source parent task "${sourceParentId}" not found.`);
       }
@@ -2615,20 +2666,27 @@ export class CoreStateMachine {
     }
 
     if (sourceParentId && currentLookup) {
-      for (const childId of ordered) {
-        if (
-          wouldCreateTaskCycle(
-            sourceParentId,
-            childId,
-            currentLookup.taskMap,
-            currentLookup.linkIndex,
-          )
-        ) {
-          const child = this.current.tasks[childId];
-          const sourceParent = this.current.tasks[sourceParentId];
-          throw new Error(
-            `Cannot group "${child?.title ?? childId}" inside "${sourceParent?.title ?? sourceParentId}" (would create a circular sub-agenda link).`,
-          );
+      const reachableFromOrdered = collectReachableTaskIds(
+        ordered,
+        currentLookup.taskMap,
+        currentLookup.linkIndex,
+      );
+      if (reachableFromOrdered.has(sourceParentId)) {
+        for (const childId of ordered) {
+          if (
+            wouldCreateTaskCycle(
+              sourceParentId,
+              childId,
+              currentLookup.taskMap,
+              currentLookup.linkIndex,
+            )
+          ) {
+            const child = getOwnTask(this.current.tasks, childId);
+            const sourceParent = getOwnTask(this.current.tasks, sourceParentId);
+            throw new Error(
+              `Cannot group "${child?.title ?? childId}" inside "${sourceParent?.title ?? sourceParentId}" (would create a circular sub-agenda link).`,
+            );
+          }
         }
       }
     }
@@ -2650,19 +2708,19 @@ export class CoreStateMachine {
       links: [],
       body: `# ${title}\n`,
     };
-    next.tasks[parentId] = newParent;
+    setOwnTask(next.tasks, parentId, newParent);
 
     const allTasksMap = toTaskMap(Object.values(next.tasks));
     const nextLinkIndex = buildTaskLinkIndex(allTasksMap);
     for (const childId of ordered) {
-      const child = next.tasks[childId]!;
+      const child = getOwnTask(next.tasks, childId)!;
       newParent = this.linkChildIntoParentNode(newParent, child, allTasksMap, {}, nextLinkIndex);
     }
-    next.tasks[parentId] = newParent;
+    setOwnTask(next.tasks, parentId, newParent);
 
     const removeSet = new Set(ordered);
     if (sourceParentId) {
-      const sourceParent = next.tasks[sourceParentId];
+      const sourceParent = getOwnTask(next.tasks, sourceParentId);
       if (sourceParent) {
         const firstChildId = ordered[0]!;
         const updatedSource = this.linkChildIntoParentNode(
@@ -2672,11 +2730,10 @@ export class CoreStateMachine {
           { beforeTaskId: firstChildId },
           nextLinkIndex,
         );
-        next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
-          updatedSource,
-          removeSet,
-          allTasksMap,
-          nextLinkIndex,
+        setOwnTask(
+          next.tasks,
+          sourceParentId,
+          this.unlinkTasksFromParentNode(updatedSource, removeSet, allTasksMap, nextLinkIndex),
         );
       }
     } else {
@@ -2707,7 +2764,7 @@ export class CoreStateMachine {
     sourceParentId: string,
     destination: ElevateDestination,
   ): ElevateTasksResult {
-    const sourceParent = this.current.tasks[sourceParentId];
+    const sourceParent = getOwnTask(this.current.tasks, sourceParentId);
     if (!sourceParent) {
       throw new Error(`Source parent task "${sourceParentId}" not found.`);
     }
@@ -2731,7 +2788,7 @@ export class CoreStateMachine {
     }
 
     if (destination.target === 'parent') {
-      const targetParent = this.current.tasks[destination.targetParentId];
+      const targetParent = getOwnTask(this.current.tasks, destination.targetParentId);
       if (!targetParent) {
         throw new Error(`Destination parent task "${destination.targetParentId}" not found.`);
       }
@@ -2743,33 +2800,35 @@ export class CoreStateMachine {
       if (destination.targetParentId === sourceParentId) {
         return { elevatedTaskIds: [], destination };
       }
-      for (const childId of ordered) {
-        if (wouldCreateTaskCycle(destination.targetParentId, childId, allTasksMap, linkIndex)) {
-          const child = this.current.tasks[childId];
-          throw new Error(
-            `Cannot elevate "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`,
-          );
+      const reachableFromOrdered = collectReachableTaskIds(ordered, allTasksMap, linkIndex);
+      if (reachableFromOrdered.has(destination.targetParentId)) {
+        for (const childId of ordered) {
+          if (wouldCreateTaskCycle(destination.targetParentId, childId, allTasksMap, linkIndex)) {
+            const child = getOwnTask(this.current.tasks, childId);
+            throw new Error(
+              `Cannot elevate "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`,
+            );
+          }
         }
       }
     }
 
     const next = cloneState(this.current);
     const removeSet = new Set(ordered);
-    next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
-      sourceParent,
-      removeSet,
-      allTasksMap,
-      linkIndex,
+    setOwnTask(
+      next.tasks,
+      sourceParentId,
+      this.unlinkTasksFromParentNode(sourceParent, removeSet, allTasksMap, linkIndex),
     );
 
     if (destination.target === 'parent') {
-      let updatedTarget = cloneTaskNode(next.tasks[destination.targetParentId]!);
+      let updatedTarget = cloneTaskNode(getOwnTask(next.tasks, destination.targetParentId)!);
       const existingTargetDirect = new Set(
         getDirectLinkedTaskIds(updatedTarget, allTasksMap, { includeDone: true, linkIndex }),
       );
       let afterId: string | null = destination.afterTaskId ?? sourceParentId;
       for (const childId of ordered) {
-        const child = next.tasks[childId];
+        const child = getOwnTask(next.tasks, childId);
         if (!child) {
           continue;
         }
@@ -2785,7 +2844,7 @@ export class CoreStateMachine {
         }
         afterId = childId;
       }
-      next.tasks[destination.targetParentId] = updatedTarget;
+      setOwnTask(next.tasks, destination.targetParentId, updatedTarget);
     } else {
       const placement = destination.placement ?? 'after-parent';
       next.triageQueue = next.triageQueue.filter((id) => !removeSet.has(id));
@@ -2826,7 +2885,7 @@ export class CoreStateMachine {
     parentTaskId: string,
     containerParentId?: string | null,
   ): UngroupParentResult {
-    const parent = this.current.tasks[parentTaskId];
+    const parent = getOwnTask(this.current.tasks, parentTaskId);
     if (!parent) {
       throw new Error(`Parent task "${parentTaskId}" not found.`);
     }
@@ -2835,8 +2894,11 @@ export class CoreStateMachine {
         `Read-only external note "${parent.title}" cannot be ungrouped.`,
       );
     }
-    const directIds = getDirectLinkedTaskIds(parent, Object.values(this.current.tasks), {
+    const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+    const linkIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
+    const directIds = getDirectLinkedTaskIds(parent, allTasksMap, {
       includeDone: true,
+      linkIndex,
     });
     if (directIds.length === 0) {
       return { parentTaskId, ungroupedTaskIds: [] };
@@ -2859,7 +2921,7 @@ export class CoreStateMachine {
   getTimeline(currentTime: Date): TimelineSlot[] {
     const agendaTasks: TaskNode[] = [];
     for (const id of this.current.nowOrder) {
-      const task = this.current.tasks[id];
+      const task = getOwnTask(this.current.tasks, id);
       if (task) {
         agendaTasks.push(task);
       }

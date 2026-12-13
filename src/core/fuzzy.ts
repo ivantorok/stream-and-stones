@@ -451,7 +451,12 @@ export interface QuickAddScopeOptions {
 }
 
 function normalizeVaultFolder(folder: string): string {
-  return folder.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const clean = folder
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/^\/+|\/+$/g, '');
+  return clean === '.' ? '' : clean;
 }
 
 function isDirectChildInNormalizedFolder(cleanPath: string, folder: string): boolean {

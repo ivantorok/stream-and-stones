@@ -731,7 +731,12 @@ function sanitizeFolderList(raw: unknown, fallback: readonly string[]): readonly
   const seen = new Set<string>();
   for (const item of raw) {
     if (typeof item !== 'string') continue;
-    const clean = item.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const trimmed = item
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^(?:\.\/)+/, '')
+      .replace(/^\/+|\/+$/g, '');
+    const clean = trimmed === '.' ? '' : trimmed;
     if (clean.length > 0 && !seen.has(clean)) {
       seen.add(clean);
       result.push(clean);

@@ -43,7 +43,7 @@ export function buildChildRowKey(parentId: string, taskId: string): string {
 }
 
 function hasPotentialLinks(task: TaskNode): boolean {
-  return task.links.length > 0 || (task.body !== undefined && task.body.length > 0);
+  return task.links.length > 0 || (task.body !== undefined && task.body.includes('['));
 }
 
 /**

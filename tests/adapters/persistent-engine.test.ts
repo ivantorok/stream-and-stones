@@ -779,4 +779,117 @@ describe('PersistentEngine — in-memory repository lifecycle & mutations', () =
     const validTask = Object.values(engine.state.tasks).find((t) => t.title === 'Valid Spec');
     expect(validTask?.duration).toBe(20);
   });
+
+  it('propagates debounced meta write failures in flush() and preserves pendingMetaToWrite for retry (181)', async () => {
+    const t1 = sampleTask('t1', 'First');
+    const t2 = sampleTask('t2', 'Second');
+    const repo = new InMemoryTaskRepository([t1, t2], {
+      version: 1,
+      phase: 'agenda',
+      nowOrder: ['t1', 't2'],
+      triageQueue: [],
+      laterOrder: [],
+    });
+    const { engine } = await PersistentEngine.open(repo, {
+      metaDebounceMs: 5_000,
+      metaMaxWaitMs: 10_000,
+      nowFn: fixedNow,
+    });
+
+    const origSaveMeta = repo.saveWorkspaceMeta.bind(repo);
+    let failNext = true;
+    repo.saveWorkspaceMeta = async (meta) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error('disk full');
+      }
+      await origSaveMeta(meta);
+    };
+
+    await engine.reorderNow('t2', 0);
+    await expect(engine.flush()).rejects.toThrow('disk full');
+    // Retry succeeds and persists the reordered nowOrder instead of dropping it
+    await expect(engine.flush()).resolves.toBeUndefined();
+    expect(repo.meta?.nowOrder).toEqual(['t2', 't1']);
+  });
+
+  it('bumps mutationGeneration on reload() changes so concurrent digestSubAgenda retries instead of committing stale reads (181)', async () => {
+    const parent = sampleTask('p1', 'Parent Old', { duration: 30, body: '# Parent Old\n' });
+    const repo = new InMemoryTaskRepository([parent], {
+      version: 1,
+      phase: 'agenda',
+      nowOrder: ['p1'],
+      triageQueue: [],
+      laterOrder: [],
+    });
+    const { engine } = await PersistentEngine.open(repo, { nowFn: fixedNow });
+
+    let releaseFirstDigestRead: (() => void) | null = null;
+    let parentReads = 0;
+    (repo as unknown as {
+      readMarkdownFile: (path: string) => Promise<{ resolvedPath: string; content: string }>;
+    }).readMarkdownFile = async (path: string) => {
+      if (path !== 'p1.md') {
+        throw new Error('ENOENT');
+      }
+      parentReads++;
+      if (parentReads === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstDigestRead = resolve;
+        });
+        return {
+          resolvedPath: 'p1.md',
+          content: [
+            '---',
+            'id: "p1"',
+            'title: "Parent Old"',
+            'status: todo',
+            'anchored: false',
+            'duration: 30',
+            'links: []',
+            '---',
+            '',
+            '# Parent Old',
+            '- [ ] Stale Todo',
+            '',
+          ].join('\n'),
+        };
+      }
+      return {
+        resolvedPath: 'p1.md',
+        content: [
+          '---',
+          'id: "p1"',
+          'title: "Parent Reloaded"',
+          'status: todo',
+          'anchored: false',
+          'duration: 45',
+          'links: []',
+          '---',
+          '',
+          '# Parent Reloaded',
+          '',
+        ].join('\n'),
+      };
+    };
+
+    const digestPromise = engine.digestSubAgenda('p1', fixedNow());
+    while (!releaseFirstDigestRead) {
+      await new Promise((r) => setTimeout(r, 1));
+    }
+
+    // External reload arrives while digestSubAgenda is awaiting disk read
+    repo.tasks.set('p1', sampleTask('p1', 'Parent Reloaded', { duration: 45, body: '# Parent Reloaded\n' }));
+    const reloadRes = await engine.reload();
+    expect(reloadRes.changed).toBe(true);
+    expect(engine.state.tasks['p1']?.title).toBe('Parent Reloaded');
+
+    releaseFirstDigestRead();
+    const digestRes = await digestPromise;
+    expect(parentReads).toBe(2);
+    expect(digestRes.changed).toBe(false);
+    expect(digestRes.createdTaskIds).toEqual([]);
+    expect(engine.state.tasks['p1']?.title).toBe('Parent Reloaded');
+    expect(engine.state.tasks['p1']?.duration).toBe(45);
+  });
 });

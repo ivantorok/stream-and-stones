@@ -819,7 +819,13 @@ export class FsTaskRepository implements TaskRepository {
       this.recentSelfDeletes.delete(cacheKey);
     });
     this.idToFilename.set(task.id, filename);
-    this.parsedCache.set(cacheKey, { raw: markdown, task: cloneTaskNode(task) });
+    let cachedTask: TaskNode;
+    try {
+      cachedTask = parseTaskMarkdown(markdown);
+    } catch {
+      cachedTask = cloneTaskNode(task);
+    }
+    this.parsedCache.set(cacheKey, { raw: markdown, task: cachedTask });
   }
 
   async deleteTask(taskId: string): Promise<void> {

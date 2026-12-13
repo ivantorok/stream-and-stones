@@ -1,5 +1,10 @@
 import { isValidIsoTimestamp } from './time.js';
-import { DEFAULT_DURATION_MINUTES, type TaskNode, type TaskStatus } from './types.js';
+import {
+  DEFAULT_DURATION_MINUTES,
+  isSafeManagedTaskId,
+  type TaskNode,
+  type TaskStatus,
+} from './types.js';
 
 const CODE_FENCE_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
 
@@ -549,7 +554,7 @@ export function parseTaskMarkdown(markdown: string): TaskNode {
 
   let duration = DEFAULT_DURATION_MINUTES;
   if (typeof fields.duration === 'string' && fields.duration.length > 0) {
-    const rawDuration = unquoteYamlString(fields.duration);
+    const rawDuration = unquoteYamlString(fields.duration).trim();
     const lowerDuration = rawDuration.toLowerCase();
     if (rawDuration.length > 0 && lowerDuration !== 'null' && lowerDuration !== '~') {
       const parsedDuration = Number(rawDuration);
@@ -657,10 +662,16 @@ export function parseSemiPreparedTaskMarkdown(
 
   let id = '';
   if (typeof fields.id === 'string') {
-    id = unquoteYamlString(fields.id).trim();
+    const candidate = unquoteYamlString(fields.id).trim();
+    if (isSafeManagedTaskId(candidate)) {
+      id = candidate;
+    }
   }
   if (id.length === 0 && options.preferredId) {
-    id = options.preferredId.trim();
+    const candidate = options.preferredId.trim();
+    if (isSafeManagedTaskId(candidate)) {
+      id = candidate;
+    }
   }
   if (id.length === 0) {
     id = options.allocateId(title);
@@ -682,10 +693,13 @@ export function parseSemiPreparedTaskMarkdown(
       ? Math.round(options.defaultDurationMinutes)
       : DEFAULT_DURATION_MINUTES;
   if (typeof fields.duration === 'string' && fields.duration.length > 0) {
-    const rawDuration = unquoteYamlString(fields.duration);
-    const parsedDuration = Number(rawDuration);
-    if (Number.isFinite(parsedDuration) && parsedDuration >= 0) {
-      duration = Math.round(parsedDuration);
+    const rawDuration = unquoteYamlString(fields.duration).trim();
+    const lowerDuration = rawDuration.toLowerCase();
+    if (rawDuration.length > 0 && lowerDuration !== 'null' && lowerDuration !== '~') {
+      const parsedDuration = Number(rawDuration);
+      if (Number.isFinite(parsedDuration) && parsedDuration >= 0) {
+        duration = Math.round(parsedDuration);
+      }
     }
   }
 

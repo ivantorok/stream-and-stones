@@ -8,6 +8,7 @@ export {
   getExternalNoteLinkTarget,
   getTaskLinkTarget,
   isExternalTask,
+  isSafeManagedTaskId,
   normalizeDuration,
   normalizeExternalNotePath,
   sanitizeSlug,
@@ -144,6 +145,7 @@ export {
   swapLinkedLinesInBody,
   syncReferencingBodyCheckboxes,
   syncReferencingBodyWikilinks,
+  unlinkTasksFromParentBody,
 } from './body-sync.js';
 
 export {

@@ -255,6 +255,7 @@ describe('core barrel export parity (index.ts -> body-sync.ts)', () => {
       'swapLinkedLinesInBody',
       'syncReferencingBodyCheckboxes',
       'syncReferencingBodyWikilinks',
+      'unlinkTasksFromParentBody',
     ] as const;
 
     for (const name of expectedExportNames) {
