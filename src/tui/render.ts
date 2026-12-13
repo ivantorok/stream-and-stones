@@ -1157,7 +1157,10 @@ function renderLaterDrawer(
 
   for (let i = window.start; i < window.end; i++) {
     const id = laterIds[i]!;
-    const task = state.tasks[id]!;
+    const task = getOwnTask(state, id);
+    if (!task) {
+      continue;
+    }
     const isSelected = i === ui.laterSelectedIndex;
     const pointer = isSelected ? `${ANSI.magenta}▸${ANSI.reset}` : ' ';
     const stoneTag = task.anchored ? `${stoneTagText} ` : '';

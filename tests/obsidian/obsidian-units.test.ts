@@ -140,6 +140,13 @@ describe('Obsidian Units & Modular Primitives', () => {
       expect(sanitized.tickIntervalMs).toBe(MIN_TICK_INTERVAL_MS);
       expect(sanitized.swipeThresholdPx).toBe(MAX_SWIPE_THRESHOLD_PX);
       expect(sanitized.defaultDurationMinutes).toBe(1);
+
+      const dotSanitized = sanitizeObsidianSettings({
+        tasksFolder: './StreamAndStones/',
+        exportFolder: '.',
+      });
+      expect(dotSanitized.tasksFolder).toBe('StreamAndStones');
+      expect(dotSanitized.exportFolder).toBe('');
     });
 
     it('merges keybinding overrides cleanly without losing default bindings', () => {
@@ -156,9 +163,13 @@ describe('Obsidian Units & Modular Primitives', () => {
 
   describe('Vault Path Helpers (src/obsidian/vault-repository.ts)', () => {
     describe('normalizeVaultFolder', () => {
-      it('strips leading and trailing slashes and trims whitespace', () => {
+      it('strips leading/trailing slashes, ./, ., backslashes, and trims whitespace', () => {
         expect(normalizeVaultFolder('')).toBe('');
         expect(normalizeVaultFolder('   ')).toBe('');
+        expect(normalizeVaultFolder('.')).toBe('');
+        expect(normalizeVaultFolder('./')).toBe('');
+        expect(normalizeVaultFolder('./StreamAndStones/')).toBe('StreamAndStones');
+        expect(normalizeVaultFolder('.\\deep\\nested\\')).toBe('deep/nested');
         expect(normalizeVaultFolder('StreamAndStones')).toBe('StreamAndStones');
         expect(normalizeVaultFolder('/StreamAndStones/')).toBe('StreamAndStones');
         expect(normalizeVaultFolder('///deep/nested/folder///')).toBe('deep/nested/folder');

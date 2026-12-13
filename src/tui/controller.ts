@@ -724,7 +724,7 @@ export class TuiController {
     const parentId = this.getActiveSubAgendaParentId();
     const tr = this.getTranslator();
     const targetTitle = parentId
-      ? (this.engine.state.tasks[parentId]?.title ?? 'Sub-agenda')
+      ? (getOwnTask(this.engine.state, parentId)?.title ?? 'Sub-agenda')
       : tr('phase.agenda');
     this.setStatus(tr('status.closedSubAgenda', { target: targetTitle }));
     return true;
@@ -855,7 +855,7 @@ export class TuiController {
 
   private openExportAgendaPrompt(): void {
     const subParentId = this.getActiveSubAgendaParentId();
-    const subTitle = subParentId ? this.engine.state.tasks[subParentId]?.title : null;
+    const subTitle = subParentId ? getOwnTask(this.engine.state, subParentId)?.title : null;
     const filename = buildAgendaExportFilename(this.getNow(), subTitle, this.timeOptions);
     const folder = this.settings.exportFolder.trim().replace(/^[/\\]+|[/\\]+$/g, '');
     const defaultName = folder.length > 0 ? join(folder, filename) : filename;
@@ -1212,7 +1212,7 @@ export class TuiController {
   private findSearchMatches(query: string): number[] {
     if (this.ui.showLater) {
       const laterTasks = getActiveLaterTaskIds(this.engine.state)
-        .map((id) => this.engine.state.tasks[id])
+        .map((id) => getOwnTask(this.engine.state, id))
         .filter((t): t is NonNullable<typeof t> => t !== undefined);
       return findLaterSearchMatches(laterTasks, query);
     }
@@ -1277,12 +1277,15 @@ export class TuiController {
     direction: 'up' | 'down',
     followInTimeline = false,
   ): Promise<void> {
-    const prevDuration = this.engine.state.tasks[taskId]?.duration;
+    const prevDuration = getOwnTask(this.engine.state, taskId)?.duration;
     await this.engine.stepTaskDuration(taskId, direction);
     if (followInTimeline) {
       this.followTaskInTimeline(taskId);
     }
-    const updated = this.engine.state.tasks[taskId]!;
+    const updated = getOwnTask(this.engine.state, taskId);
+    if (!updated) {
+      return;
+    }
     if (prevDuration !== undefined && updated.duration === prevDuration) {
       this.setStatus(
         direction === 'up'
@@ -2073,7 +2076,7 @@ export class TuiController {
             this.setStatus('Empty title ignored.');
             return 'continue';
           }
-          const prevTitle = this.engine.state.tasks[mode.taskId]?.title;
+          const prevTitle = getOwnTask(this.engine.state, mode.taskId)?.title;
           if (prevTitle === value) {
             this.setStatus('Title unchanged.');
             return 'continue';
@@ -2301,7 +2304,7 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'task.rename')) {
       const topId = this.engine.state.triageQueue[0];
-      const topTask = topId ? this.engine.state.tasks[topId] : undefined;
+      const topTask = topId ? getOwnTask(this.engine.state, topId) : undefined;
       if (topTask) {
         this.ui.inputMode = {
           kind: 'rename',
@@ -2361,7 +2364,7 @@ export class TuiController {
       this.initTriageTracking();
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
-        const title = this.engine.state.tasks[topId]?.title ?? topId;
+        const title = getOwnTask(this.engine.state, topId)?.title ?? topId;
         await this.engine.triageNext('now');
         this.checkTriageFinishedPrompt();
         if (this.ui.inputMode.kind !== 'triage-finish') {
@@ -2374,7 +2377,7 @@ export class TuiController {
       this.initTriageTracking();
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
-        const title = this.engine.state.tasks[topId]?.title ?? topId;
+        const title = getOwnTask(this.engine.state, topId)?.title ?? topId;
         await this.engine.triageNext('later');
         this.checkTriageFinishedPrompt();
         if (this.ui.inputMode.kind !== 'triage-finish') {
@@ -2401,7 +2404,7 @@ export class TuiController {
       this.initTriageTracking();
       const topId = this.engine.state.triageQueue[0];
       if (topId) {
-        const title = this.engine.state.tasks[topId]?.title ?? topId;
+        const title = getOwnTask(this.engine.state, topId)?.title ?? topId;
         await this.engine.setStatus(topId, 'done', undefined, this.getSafeNowDate());
         this.checkTriageFinishedPrompt();
         if (this.ui.inputMode.kind !== 'triage-finish') {
@@ -2412,7 +2415,7 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'task.toggleStone')) {
       const topId = this.engine.state.triageQueue[0];
-      const topTask = topId ? this.engine.state.tasks[topId] : undefined;
+      const topTask = topId ? getOwnTask(this.engine.state, topId) : undefined;
       if (topTask?.anchored) {
         await this.engine.setAnchored(topTask.id, false);
         this.setStatus(`Unanchored "${topTask.title}" back to Liquid.`);
@@ -2424,7 +2427,7 @@ export class TuiController {
     }
     if (this.matchesAction(key, 'task.setStoneTime')) {
       const topId = this.engine.state.triageQueue[0];
-      if (topId && this.engine.state.tasks[topId]) {
+      if (topId && getOwnTask(this.engine.state, topId)) {
         const nowKey = formatActionKeyLabel(this.keybindings, 'triage.now', 1);
         this.setStatus(`Send to Now (${nowKey}) to schedule as a Stone on the timeline.`);
       }
@@ -2969,7 +2972,7 @@ export class TuiController {
         return;
       }
       const targetName = grandParentId
-        ? `"${this.engine.state.tasks[grandParentId]?.title ?? grandParentId}"`
+        ? `"${getOwnTask(this.engine.state, grandParentId)?.title ?? grandParentId}"`
         : 'root Agenda';
       this.setStatus(`Elevated ${result.elevatedTaskIds.length} task(s) to ${targetName}.`);
     } catch (err) {
@@ -3067,7 +3070,7 @@ export class TuiController {
           await this.engine.anchorAtCurrentPosition(task.id, this.getNow());
         }
         this.followTaskInTimeline(task.id);
-        const persistedDue = this.engine.state.tasks[task.id]?.due;
+        const persistedDue = getOwnTask(this.engine.state, task.id)?.due;
         const hhmm = persistedDue
           ? formatHHMM(
               new Date(parseTimestampInTimeZone(persistedDue, this.timeOptions)),
@@ -3209,7 +3212,7 @@ export class TuiController {
       await this.engine.reorderSubtaskInParent(subParentId, taskId, steps);
       this.followTaskInTimeline(taskId);
       this.setStatus(
-        `Moved "${state.tasks[taskId]?.title ?? taskId}" ${delta > 0 ? 'down' : 'up'}.`,
+        `Moved "${getOwnTask(state, taskId)?.title ?? taskId}" ${delta > 0 ? 'down' : 'up'}.`,
       );
       return;
     }
@@ -3226,7 +3229,7 @@ export class TuiController {
 
     // Follow the moved task in the recomputed timeline
     this.followTaskInTimeline(taskId);
-    this.setStatus(`Moved "${state.tasks[taskId]?.title ?? taskId}" ${delta > 0 ? 'down' : 'up'}.`);
+    this.setStatus(`Moved "${getOwnTask(state, taskId)?.title ?? taskId}" ${delta > 0 ? 'down' : 'up'}.`);
   }
 
   private async handleLaterDrawerKey(key: KeyEvent): Promise<'continue' | 'quit'> {
@@ -3304,14 +3307,14 @@ export class TuiController {
     }
 
     if (this.matchesAction(key, 'task.promote')) {
-      const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
+      const title = getOwnTask(this.engine.state, selectedId)?.title ?? selectedId;
       await this.engine.promoteLaterToNow(selectedId);
       this.setStatus(`Promoted "${title}" to Now.`);
       return 'continue';
     }
 
     if (this.matchesAction(key, 'agenda.remove')) {
-      const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
+      const title = getOwnTask(this.engine.state, selectedId)?.title ?? selectedId;
       const undoKey = formatActionKeyLabel(this.keybindings, 'history.undo', 1);
       await this.engine.removeFromLater(selectedId);
       const remaining = getActiveLaterTaskIds(this.engine.state).length;
@@ -3324,7 +3327,7 @@ export class TuiController {
     }
 
     if (this.matchesAction(key, 'task.done')) {
-      const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
+      const title = getOwnTask(this.engine.state, selectedId)?.title ?? selectedId;
       await this.engine.setStatus(selectedId, 'done', undefined, this.getSafeNowDate());
       this.setStatus(`Marked "${title}" done.`);
       return 'continue';
@@ -3341,7 +3344,7 @@ export class TuiController {
     }
 
     if (this.matchesAction(key, 'task.toggleStone')) {
-      const task = this.engine.state.tasks[selectedId];
+      const task = getOwnTask(this.engine.state, selectedId);
       if (task?.anchored) {
         await this.engine.setAnchored(selectedId, false);
         this.setStatus(`Unanchored "${task.title}" back to Liquid.`);
@@ -3359,7 +3362,7 @@ export class TuiController {
     }
 
     if (this.matchesAction(key, 'task.rename')) {
-      const title = this.engine.state.tasks[selectedId]?.title ?? '';
+      const title = getOwnTask(this.engine.state, selectedId)?.title ?? '';
       this.ui.inputMode = {
         kind: 'rename',
         taskId: selectedId,

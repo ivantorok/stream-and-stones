@@ -9,6 +9,7 @@ import {
   fuzzySearchDirectoryEntries,
   fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
+  normalizeVaultFolder,
   sortDirectoryEntries,
   sortMarkdownFileCandidates,
   splitPathPrefixQuery,
@@ -356,5 +357,15 @@ describe('Re-add existing tasks (src/core/state.ts)', () => {
     );
     expect(fastSearchVaultIndex(vaultIndex, '', { limit: Number.NaN })).toHaveLength(5);
     expect(fastSearchVaultIndex(vaultIndex, 'note', { limit: Number.NaN })).toHaveLength(5);
+  });
+
+  it('normalizes vault folder prefixes uniformly across ./, ., \\, and slashes (182)', () => {
+    expect(normalizeVaultFolder('')).toBe('');
+    expect(normalizeVaultFolder('.')).toBe('');
+    expect(normalizeVaultFolder('./')).toBe('');
+    expect(normalizeVaultFolder('/./')).toBe('');
+    expect(normalizeVaultFolder('./StreamAndStones/')).toBe('StreamAndStones');
+    expect(normalizeVaultFolder('.\\Notes\\Sub\\')).toBe('Notes/Sub');
+    expect(normalizeVaultFolder('  ///A/B///  ')).toBe('A/B');
   });
 });

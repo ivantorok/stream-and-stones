@@ -6,6 +6,7 @@ import {
   isLinkListMarkdown,
   isWorkspaceMetaMarkdown,
   LEGACY_WORKSPACE_META_FILENAME,
+  normalizeVaultFolder,
   parseLegacyWorkspaceMetaJson,
   parseTaskMarkdown,
   parseWorkspaceMetaMarkdown,
@@ -26,9 +27,7 @@ import {
   type ObsidianVault,
 } from './types.js';
 
-export function normalizeVaultFolder(folder: string): string {
-  return folder.trim().replace(/^\/+|\/+$/g, '');
-}
+export { normalizeVaultFolder };
 
 export function joinVaultPath(folder: string, filename: string): string {
   const normalized = normalizeVaultFolder(folder);

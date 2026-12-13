@@ -1,3 +1,4 @@
+import { normalizeVaultFolder } from './fuzzy.js';
 import { DEFAULT_LOCALE, type LocaleCode } from './i18n.js';
 import { DEFAULT_TIME_ZONE, isValidTimeZone, type TimeZoneId } from './time.js';
 import { DEFAULT_DURATION_MINUTES } from './types.js';
@@ -731,12 +732,7 @@ function sanitizeFolderList(raw: unknown, fallback: readonly string[]): readonly
   const seen = new Set<string>();
   for (const item of raw) {
     if (typeof item !== 'string') continue;
-    const trimmed = item
-      .trim()
-      .replace(/\\/g, '/')
-      .replace(/^(?:\.\/)+/, '')
-      .replace(/^\/+|\/+$/g, '');
-    const clean = trimmed === '.' ? '' : trimmed;
+    const clean = normalizeVaultFolder(item);
     if (clean.length > 0 && !seen.has(clean)) {
       seen.add(clean);
       result.push(clean);

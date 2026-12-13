@@ -11,6 +11,7 @@ import {
   isPathInQuickAddScope,
   isWorkspaceMetaMarkdown,
   LEGACY_WORKSPACE_META_FILENAME,
+  normalizeVaultFolder,
   parseLegacyWorkspaceMetaJson,
   parseTaskMarkdown,
   parseWorkspaceMetaMarkdown,
@@ -85,10 +86,6 @@ export function detectObsidianVaultRoot(startDir: string): string | null {
     cur = parent;
   }
   return null;
-}
-
-function normalizeRelativeFolder(raw: string): string {
-  return raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
 }
 
 function computeRelativeTasksFolder(baseDir: string, rootDir: string): string {
@@ -543,11 +540,11 @@ export class FsTaskRepository implements TaskRepository {
       : (this.getDetectedVaultRoot() ?? resolve(this.rootDir));
     const tasksFolder =
       options.tasksFolder !== undefined
-        ? normalizeRelativeFolder(options.tasksFolder)
+        ? normalizeVaultFolder(options.tasksFolder)
         : computeRelativeTasksFolder(baseDir, this.rootDir);
 
     const excludedFolders = (options.excludeFolders ?? [])
-      .map(normalizeRelativeFolder)
+      .map(normalizeVaultFolder)
       .filter((f) => f.length > 0);
     const isDirExcluded = (relDir: string): boolean =>
       excludedFolders.some((ex) => relDir === ex || relDir.startsWith(`${ex}/`));
@@ -558,7 +555,7 @@ export class FsTaskRepository implements TaskRepository {
     if (options.scope === 'folders') {
       const includes = options.includeFolders ?? [];
       for (const rawInc of includes) {
-        const clean = normalizeRelativeFolder(rawInc);
+        const clean = normalizeVaultFolder(rawInc);
         if (!clean || clean.includes('\0')) {
           continue;
         }

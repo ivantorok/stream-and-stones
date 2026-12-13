@@ -3166,6 +3166,10 @@ ${block}`;
     });
     return results.slice(0, limit);
   }
+  function normalizeVaultFolder(folder) {
+    const clean = folder.trim().replace(/\\/g, "/").replace(/^(?:\/+|\.\/)+/, "").replace(/\/+$/g, "");
+    return clean === "." ? "" : clean;
+  }
   function fuzzyScoreLower(haystackLower, needleLower) {
     if (haystackLower === needleLower) {
       return 1e3;
@@ -8290,9 +8294,6 @@ ${block}`;
   };
 
   // src/obsidian/vault-repository.ts
-  function normalizeVaultFolder(folder) {
-    return folder.trim().replace(/^\/+|\/+$/g, "");
-  }
   function joinVaultPath(folder, filename) {
     const normalized = normalizeVaultFolder(folder);
     const cleanFile = filename.replace(/^\/+/, "");

@@ -6,10 +6,12 @@ import {
   buildVaultPathIndex,
   DEFAULT_CORE_SETTINGS,
   DEFAULT_KEYBINDINGS,
+  serializeWorkspaceMetaMarkdown,
   type EngineState,
   type TaskNode,
   type TimelineSlot,
 } from '../../src/core/index.js';
+import type { PersistentEngine } from '../../src/adapters/index.js';
 import { runTuiApp, TUI_ESCAPE_CODE_TIMEOUT_MS } from '../../src/tui/app.js';
 import {
   canonicalizeTuiKeyEvent,
@@ -1056,6 +1058,82 @@ describe('TUI Units & Barrel Parity', () => {
       expect(parseDueInput('930', ref)).toBe('2026-11-29T09:30:00');
       expect(parseDueInput('17.00', ref)).toBe('2026-11-29T17:00:00');
       expect(() => parseDueInput('invalid', ref)).toThrow();
+    });
+  });
+
+  describe('Prototype-key safety in TUI controller & renderer (182)', () => {
+    it('never leaks Object.prototype properties on stale or literal prototype task IDs', async () => {
+      const tempDir = await mkdtemp(join(tmpdir(), 'sns-tui-proto-'));
+      try {
+        const { FsTaskRepository, PersistentEngine } = await import('../../src/adapters/index.js');
+        await writeFile(
+          join(tempDir, 'toString.md'),
+          '---\nid: "toString"\ntitle: "Prototype Safe Task"\nstatus: todo\nanchored: false\nduration: 15\nlinks: []\n---\n\n# Prototype Safe Task\n',
+          'utf8',
+        );
+        await writeFile(
+          join(tempDir, 'stream-and-stones.md'),
+          serializeWorkspaceMetaMarkdown({
+            version: 1,
+            phase: 'triage',
+            triageQueue: ['toString'],
+            nowOrder: [],
+            laterOrder: [],
+          }),
+          'utf8',
+        );
+
+        const repo = new FsTaskRepository(tempDir);
+        const { engine } = await PersistentEngine.open(repo);
+        const controller = new TuiController(engine, tempDir, () => new Date(2026, 10, 29, 10, 0, 0));
+
+        await controller.handleKey({ name: 'l', sequence: 'l' }); // triage -> Now
+        expect(controller.ui.statusMessage).toBe('→ Now: "Prototype Safe Task"');
+
+        // Stale prototype key in ui.subAgendaStack or Later render should never throw or leak function code
+        controller.ui.subAgendaStack.push('constructor');
+        controller.ui.subAgendaStack.pop();
+        controller.ui.showLater = true;
+        const staleState: EngineState = {
+          ...engine.state,
+          laterOrder: ['constructor', 'valueOf'],
+        };
+        const out = stripAnsi(
+          renderTui(staleState, controller.ui, [], new Date(2026, 10, 29, 10, 0, 0), false, false, {
+            cols: 80,
+            rows: 24,
+          }),
+        );
+        expect(out).not.toContain('native code');
+
+        // Stale prototype key in Triage key handler should fall back safely without throwing
+        await engine.setPhase('triage');
+        controller.ui.showLater = false;
+        const staleEngineState = {
+          ...engine.state,
+          triageQueue: ['constructor'],
+        };
+        const fakeController = new TuiController(
+          {
+            ...engine,
+            get state() {
+              return staleEngineState;
+            },
+            triageNext: async () => staleEngineState,
+            stepTaskDuration: async () => staleEngineState,
+          } as unknown as PersistentEngine,
+          tempDir,
+          () => new Date(2026, 10, 29, 10, 0, 0),
+        );
+        await fakeController.handleKey({ name: 's', sequence: 's' });
+        await fakeController.handleKey({ name: '+', sequence: '+' });
+        expect(fakeController.ui.statusMessage ?? '').not.toContain('native code');
+        await fakeController.handleKey({ name: 'l', sequence: 'l' });
+        expect(fakeController.ui.statusMessage).toBe('→ Now: "constructor"');
+        await engine.flush();
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });

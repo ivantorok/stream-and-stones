@@ -91,6 +91,7 @@ export {
   fuzzySearchMarkdownFiles,
   fuzzySearchTasks,
   isPathInQuickAddScope,
+  normalizeVaultFolder,
   sortDirectoryEntries,
   sortMarkdownFileCandidates,
   splitPathPrefixQuery,

@@ -10,6 +10,7 @@ import {
   mergeKeybindings,
   MIN_SWIPE_THRESHOLD_PX_SETTING,
   MIN_TICK_INTERVAL_MS_SETTING,
+  normalizeVaultFolder,
   sanitizeCoreSettings,
   type KeybindingMap,
   type LocaleCode,
@@ -97,8 +98,8 @@ export function sanitizeObsidianSettings(raw: unknown): ObsidianPluginSettings {
     mobile: DEFAULT_OBSIDIAN_SETTINGS.mobile,
   });
 
-  const tasksFolder = core.homeFolder.replace(/^\/+|\/+$/g, '');
-  const exportFolder = core.exportFolder.replace(/^\/+|\/+$/g, '');
+  const tasksFolder = normalizeVaultFolder(core.homeFolder);
+  const exportFolder = normalizeVaultFolder(core.exportFolder);
 
   return {
     tasksFolder,

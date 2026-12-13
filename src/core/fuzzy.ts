@@ -450,12 +450,12 @@ export interface QuickAddScopeOptions {
   readonly excludeFolders?: readonly string[];
 }
 
-function normalizeVaultFolder(folder: string): string {
+export function normalizeVaultFolder(folder: string): string {
   const clean = folder
     .trim()
     .replace(/\\/g, '/')
-    .replace(/^(?:\.\/)+/, '')
-    .replace(/^\/+|\/+$/g, '');
+    .replace(/^(?:\/+|\.\/)+/, '')
+    .replace(/\/+$/g, '');
   return clean === '.' ? '' : clean;
 }
 
