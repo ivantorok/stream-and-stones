@@ -1,6 +1,6 @@
 {
   "name": "stream-and-stones",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "Stream & Stones — pure TypeScript deterministic task engine",
   "type": "module",
   "main": "./dist/core/index.js",
