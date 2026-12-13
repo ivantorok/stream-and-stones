@@ -1,6 +1,7 @@
 import {
   canReorderLiquidTask,
   canReorderSubAgendaLiquidTask,
+  collectReachableTaskIds,
   computeArrangeCardDropZone,
   createTranslator,
   formatActionKeyLabel,
@@ -11,11 +12,9 @@ import {
   isPinnedDoneTask,
   stepDurationDown,
   stepDurationUp,
-  wouldCreateTaskCycle,
   type ControlActionId,
   type MobileAgendaLongPressAction,
   type MobileAgendaSwipeAction,
-  type TaskLinkIndex,
   type TaskNode,
 } from '../../core/index.js';
 import type { DomElement, DomEvent, DomKeyboardEvent, DomPointerEvent } from '../types.js';
@@ -707,11 +706,7 @@ export function renderTaskCard(
   let arrangeDropTarget: ArrangeDropTarget | null = null;
   let arrangeDragCache: {
     readonly timeline: ObsidianViewSnapshot['timeline'];
-    readonly draggedBatch: readonly string[];
-    readonly draggedSet: ReadonlySet<string>;
-    readonly taskMap: ReadonlyMap<string, TaskNode>;
-    readonly linkIndex: TaskLinkIndex;
-    readonly canGroupCache: Map<string, boolean>;
+    readonly blockedGroupTargetIds: ReadonlySet<string>;
   } | null = null;
 
   const cancelAutoScrollRaf = (): void => {
@@ -777,29 +772,24 @@ export function renderTaskCard(
 
     const dragCache = arrangeDragCache;
     const timeline = dragCache ? dragCache.timeline : host.viewModel.getSnapshot().timeline;
-    const draggedBatch = dragCache ? dragCache.draggedBatch : getDraggedBatchIds();
-    const draggedSet = dragCache ? dragCache.draggedSet : new Set(draggedBatch);
+    const blockedGroupTargetIds = dragCache
+      ? dragCache.blockedGroupTargetIds
+      : (() => {
+          const draggedBatch = getDraggedBatchIds();
+          const tasks = host.viewModel.engine.state.tasks;
+          const hasDraggedLinks = draggedBatch.some(
+            (id) =>
+              Object.prototype.hasOwnProperty.call(tasks, id) && tasks[id]!.links.length > 0,
+          );
+          if (!hasDraggedLinks) {
+            return new Set(draggedBatch);
+          }
+          const { taskMap, linkIndex } = host.getStateLookup();
+          return collectReachableTaskIds(draggedBatch, taskMap, linkIndex);
+        })();
 
-    const canGroupIntoTarget = (targetTask: TaskNode): boolean => {
-      if (isExternalTask(targetTask) || draggedSet.has(targetTask.id)) {
-        return false;
-      }
-      if (dragCache) {
-        const cached = dragCache.canGroupCache.get(targetTask.id);
-        if (cached !== undefined) {
-          return cached;
-        }
-        const allowed = !draggedBatch.some((childId) =>
-          wouldCreateTaskCycle(targetTask.id, childId, dragCache.taskMap, dragCache.linkIndex),
-        );
-        dragCache.canGroupCache.set(targetTask.id, allowed);
-        return allowed;
-      }
-      const { taskMap, linkIndex } = host.getStateLookup();
-      return !draggedBatch.some((childId) =>
-        wouldCreateTaskCycle(targetTask.id, childId, taskMap, linkIndex),
-      );
-    };
+    const canGroupIntoTarget = (targetTask: TaskNode): boolean =>
+      !isExternalTask(targetTask) && !blockedGroupTargetIds.has(targetTask.id);
 
     let nextDropIdx = cards.length;
     for (let i = 0; i < cards.length; i++) {
@@ -1569,14 +1559,20 @@ export function renderTaskCard(
       arrangeDropTarget = { kind: 'reorder', beforeSlotIndex: index };
       const dragSnap = host.viewModel.getSnapshot();
       const draggedBatch = getDraggedBatchIds();
-      const { taskMap, linkIndex } = host.getStateLookup();
+      const stateTasks = host.viewModel.engine.state.tasks;
+      const hasDraggedLinks = draggedBatch.some(
+        (id) =>
+          Object.prototype.hasOwnProperty.call(stateTasks, id) && stateTasks[id]!.links.length > 0,
+      );
+      const blockedGroupTargetIds: ReadonlySet<string> = hasDraggedLinks
+        ? (() => {
+            const { taskMap, linkIndex } = host.getStateLookup();
+            return collectReachableTaskIds(draggedBatch, taskMap, linkIndex);
+          })()
+        : new Set(draggedBatch);
       arrangeDragCache = {
         timeline: dragSnap.timeline,
-        draggedBatch,
-        draggedSet: new Set(draggedBatch),
-        taskMap,
-        linkIndex,
-        canGroupCache: new Map<string, boolean>(),
+        blockedGroupTargetIds,
       };
       host.isDraggingCard = true;
       card.classList.add('is-arranging');

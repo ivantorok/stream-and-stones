@@ -3875,4 +3875,58 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(engine.state.phase).toBe('agenda');
     expect(controller.ui.inputMode.kind).toBe('rename');
   });
+
+  it('surfaces D: remove cleanly in 80x24 Later footer, search footer, and Help overlay without clipping (179)', async () => {
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, { nowFn: () => at(10, 0) });
+    const controller = new TuiController(engine, tempDir, () => at(10, 0));
+
+    await engine.captureThought('Deferred Review', at(10, 0));
+    await engine.finishDump();
+    await engine.triageNext('later');
+
+    await press(controller, { sequence: 'L', shift: true });
+    expect(controller.ui.showLater).toBe(true);
+
+    const render = (cols: number, rows: number) =>
+      stripAnsi(
+        renderTui(
+          engine.state,
+          controller.ui,
+          controller.getTimeline(),
+          at(10, 0),
+          engine.canUndo,
+          engine.canRedo,
+          { cols, rows },
+        ),
+      );
+
+    // 80x24 Later drawer footer displays `D: remove` & `L/Esc: back` without truncation
+    const frame80 = render(80, 24);
+    const footer80 = frame80.split('\n').at(-1) ?? '';
+    expect(footer80).toContain('D: remove');
+    expect(footer80).toContain('L/Esc: back');
+    expect(footer80.endsWith('…')).toBe(false);
+    expect(footer80.length).toBeLessThanOrEqual(80);
+
+    // Wide 100x30 Later drawer footer preserves `/: find` alongside `D: remove`
+    const frame100 = render(100, 30);
+    const footer100 = frame100.split('\n').at(-1) ?? '';
+    expect(footer100).toContain('D: remove');
+    expect(footer100).toContain('/: find');
+    expect(footer100).toContain('L/Esc: back');
+
+    // Search active in Later drawer includes `D: remove`
+    await press(controller, { sequence: '/' });
+    await typeText(controller, 'Def');
+    await press(controller, { name: 'return' });
+    const searchFooter = render(80, 24).split('\n').at(-1) ?? '';
+    expect(searchFooter).toContain('/Def');
+    expect(searchFooter).toContain('D: remove');
+
+    // Single-column Help overlay documents `Remove from Agenda/Later`
+    await press(controller, { sequence: '?' });
+    const helpFrame = render(100, 45);
+    expect(helpFrame).toContain('Remove from Agenda/Later');
+  });
 });

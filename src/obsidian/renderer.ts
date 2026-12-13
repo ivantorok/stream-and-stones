@@ -1493,6 +1493,13 @@ export class StreamAndStonesViewRenderer {
   }
 
   private openSubAgenda(taskId: string): void {
+    const target = Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, taskId)
+      ? this.viewModel.engine.state.tasks[taskId]
+      : undefined;
+    if (!target || isExternalTask(target)) {
+      this.runAsync(() => this.viewModel.openSubAgenda(taskId));
+      return;
+    }
     this.runDomCleanups();
     this.laterDrawerOpen = false;
     this.searchQuery = '';

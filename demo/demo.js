@@ -12012,28 +12012,19 @@ ${block}`;
       }
       const dragCache = arrangeDragCache;
       const timeline = dragCache ? dragCache.timeline : host.viewModel.getSnapshot().timeline;
-      const draggedBatch = dragCache ? dragCache.draggedBatch : getDraggedBatchIds();
-      const draggedSet = dragCache ? dragCache.draggedSet : new Set(draggedBatch);
-      const canGroupIntoTarget = (targetTask) => {
-        if (isExternalTask(targetTask) || draggedSet.has(targetTask.id)) {
-          return false;
-        }
-        if (dragCache) {
-          const cached = dragCache.canGroupCache.get(targetTask.id);
-          if (cached !== void 0) {
-            return cached;
-          }
-          const allowed = !draggedBatch.some(
-            (childId) => wouldCreateTaskCycle(targetTask.id, childId, dragCache.taskMap, dragCache.linkIndex)
-          );
-          dragCache.canGroupCache.set(targetTask.id, allowed);
-          return allowed;
+      const blockedGroupTargetIds = dragCache ? dragCache.blockedGroupTargetIds : (() => {
+        const draggedBatch = getDraggedBatchIds();
+        const tasks = host.viewModel.engine.state.tasks;
+        const hasDraggedLinks = draggedBatch.some(
+          (id) => Object.prototype.hasOwnProperty.call(tasks, id) && tasks[id].links.length > 0
+        );
+        if (!hasDraggedLinks) {
+          return new Set(draggedBatch);
         }
         const { taskMap, linkIndex } = host.getStateLookup();
-        return !draggedBatch.some(
-          (childId) => wouldCreateTaskCycle(targetTask.id, childId, taskMap, linkIndex)
-        );
-      };
+        return collectReachableTaskIds(draggedBatch, taskMap, linkIndex);
+      })();
+      const canGroupIntoTarget = (targetTask) => !isExternalTask(targetTask) && !blockedGroupTargetIds.has(targetTask.id);
       let nextDropIdx = cards.length;
       for (let i = 0; i < cards.length; i++) {
         if (i === index) {
@@ -12728,14 +12719,17 @@ ${block}`;
         arrangeDropTarget = { kind: "reorder", beforeSlotIndex: index };
         const dragSnap = host.viewModel.getSnapshot();
         const draggedBatch = getDraggedBatchIds();
-        const { taskMap, linkIndex } = host.getStateLookup();
+        const stateTasks = host.viewModel.engine.state.tasks;
+        const hasDraggedLinks = draggedBatch.some(
+          (id) => Object.prototype.hasOwnProperty.call(stateTasks, id) && stateTasks[id].links.length > 0
+        );
+        const blockedGroupTargetIds = hasDraggedLinks ? (() => {
+          const { taskMap, linkIndex } = host.getStateLookup();
+          return collectReachableTaskIds(draggedBatch, taskMap, linkIndex);
+        })() : new Set(draggedBatch);
         arrangeDragCache = {
           timeline: dragSnap.timeline,
-          draggedBatch,
-          draggedSet: new Set(draggedBatch),
-          taskMap,
-          linkIndex,
-          canGroupCache: /* @__PURE__ */ new Map()
+          blockedGroupTargetIds
         };
         host.isDraggingCard = true;
         card.classList.add("is-arranging");
@@ -13946,32 +13940,51 @@ ${block}`;
     return { bar, input };
   }
   function executeLaterGestureAction(host, task, action, pos) {
+    const resolveFreshTask = () => {
+      const tasks = host.viewModel.engine.state.tasks;
+      return Object.prototype.hasOwnProperty.call(tasks, task.id) ? tasks[task.id] : null;
+    };
     switch (action) {
       case "promote": {
+        if (!resolveFreshTask()) {
+          return;
+        }
         host.clearInlineEditors();
         host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.promoteToNow(task.id));
         break;
       }
       case "remove": {
+        if (!resolveFreshTask()) {
+          return;
+        }
         host.clearInlineEditors();
         host.pendingFocusTarget = "root";
         host.runAsync(() => host.viewModel.removeFromLater(task.id));
         break;
       }
       case "done": {
-        const nextStatus = task.status === "done" ? "todo" : "done";
+        const liveTask = resolveFreshTask();
+        if (!liveTask) {
+          return;
+        }
+        const nextStatus = liveTask.status === "done" ? "todo" : "done";
         host.clearInlineEditors();
         host.pendingFocusTarget = "root";
-        host.runAsync(() => host.viewModel.setTaskStatus(task.id, nextStatus));
+        host.runAsync(() => host.viewModel.setTaskStatus(liveTask.id, nextStatus));
         break;
       }
       case "rename": {
-        host.openRenameEditorForTask(task, false);
+        const liveTask = resolveFreshTask();
+        if (liveTask) {
+          host.openRenameEditorForTask(liveTask, false);
+        }
         break;
       }
       case "open-sub-agenda": {
-        host.openSubAgenda(task.id);
+        if (resolveFreshTask()) {
+          host.openSubAgenda(task.id);
+        }
         break;
       }
       case "quick-add": {
@@ -13985,7 +13998,10 @@ ${block}`;
         break;
       }
       case "menu": {
-        host.openLaterTaskMenu(task, pos);
+        const liveTask = resolveFreshTask();
+        if (liveTask) {
+          host.openLaterTaskMenu(liveTask, pos);
+        }
         break;
       }
       case "none":
@@ -16791,6 +16807,11 @@ ${block}`;
       this.render(this.viewModel.getSnapshot());
     }
     openSubAgenda(taskId) {
+      const target = Object.prototype.hasOwnProperty.call(this.viewModel.engine.state.tasks, taskId) ? this.viewModel.engine.state.tasks[taskId] : void 0;
+      if (!target || isExternalTask(target)) {
+        this.runAsync(() => this.viewModel.openSubAgenda(taskId));
+        return;
+      }
       this.runDomCleanups();
       this.laterDrawerOpen = false;
       this.searchQuery = "";

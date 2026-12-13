@@ -473,7 +473,62 @@ async function run() {
         { label: 'Hide Done badge persists after navigation' },
       );
       assert(afterNav.text.includes('1 done hidden · H: show'), 'Hide Done indicator vanished');
-      return `completedAt written, agenda-history.md logged, "1 done hidden · H: show" persisted`;
+
+      // Defer Beta writeup -> open Later (L) -> verify 80x24 footer (`D: remove`), remove non-destructively (D), Undo (u), Promote (P) (178, 179)
+      session.send('G');
+      await session.waitForFrame((f) => f.lines.some((l) => l.includes('▸') && l.includes('Beta writeup')), {
+        label: 'select Beta writeup before defer',
+      });
+      session.send('d');
+      await session.waitForFrame((f) => f.text.includes('Later 1'), {
+        label: 'defer Beta writeup to Later',
+      });
+      session.send('L');
+      const laterFrame = await session.waitForFrame(
+        (f) => f.text.includes('Later (1)') && f.text.includes('Beta writeup') && f.text.includes('D: remove'),
+        { label: 'Later drawer open with D: remove footer' },
+      );
+      footerSnapshots.push(['later-drawer', laterFrame.lines[laterFrame.lines.length - 1], 'D: remove']);
+
+      session.send('D');
+      await session.waitForFrame(
+        (f) => f.text.includes('Removed "Beta writeup" from Later') && f.text.includes('Nothing deferred.'),
+        { label: 'D removes Beta writeup from Later non-destructively' },
+      );
+      const mdAfterLaterRemove = await listTaskMdFiles(wsMain);
+      assert(
+        mdAfterLaterRemove.some((f) => f.includes('beta-writeup')),
+        'Beta writeup .md file must remain intact on disk after D removal from Later',
+      );
+      // Wait for trailing meta debounce to flush agenda-history.md on disk
+      let historyAfterLaterRemove = '';
+      const historyDeadline = Date.now() + 2500;
+      while (Date.now() < historyDeadline) {
+        historyAfterLaterRemove = await readFile(join(wsMain, AGENDA_HISTORY_FILENAME), 'utf8').catch(() => '');
+        if (historyAfterLaterRemove.includes('from later')) {
+          break;
+        }
+        await sleep(80);
+      }
+      assert(
+        historyAfterLaterRemove.includes('from later'),
+        `Expected non-destructive Later removal logged in agenda-history.md, got:\n${historyAfterLaterRemove}`,
+      );
+
+      session.send('u');
+      await session.waitForFrame((f) => f.text.includes('Later (1)') && f.text.includes('Beta writeup'), {
+        label: 'Undo restores Beta writeup into Later',
+      });
+      session.send('l');
+      await session.waitForFrame((f) => f.text.includes('Nothing deferred.'), {
+        label: 'Promote Beta writeup back to Now',
+      });
+      session.send('L');
+      await session.waitForFrame((f) => f.text.includes('Beta writeup') && f.text.includes('1 done hidden · H: show'), {
+        label: 'Close Later drawer back to Agenda',
+      });
+
+      return `completedAt written, agenda-history.md logged, Hide Done persisted, Later D-remove + Undo + Promote verified`;
     });
 
     await check(4, 'Arrange Mode (130), locked-slot skip, Mark/Group 0m rollup & Sub-Agenda Elevate/Ungroup (133)', async () => {
@@ -614,13 +669,13 @@ async function run() {
     });
 
     await check(6, 'Standard 80x24 zero footer-hint clipping across all core modes', async () => {
-      assert(footerSnapshots.length === 6, `Expected 6 captured 80x24 footers, got ${footerSnapshots.length}`);
+      assert(footerSnapshots.length === 7, `Expected 7 captured 80x24 footers, got ${footerSnapshots.length}`);
       for (const [label, line, required] of footerSnapshots) {
         assert(!line.endsWith('…'), `80x24 footer clipped in ${label}: "${line}"`);
         assert(line.includes(required), `80x24 footer in ${label} missing "${required}": "${line}"`);
         assert(stringDisplayWidth(line) <= 80, `80x24 footer in ${label} exceeded 80 cols`);
       }
-      return `All ${footerSnapshots.length}/6 core 80x24 footers unclipped with exit/help keys visible`;
+      return `All ${footerSnapshots.length}/7 core 80x24 footers unclipped with exit/help keys visible`;
     });
 
     await check(7, 'External fs.watch live reload + fast Esc->q->y clean terminal teardown', async () => {

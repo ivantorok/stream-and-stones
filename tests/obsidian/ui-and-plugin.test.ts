@@ -5226,4 +5226,163 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('preserves Later drawer and Agenda selection/search on rejected external-note openSubAgenda and uses O(1) transitive cycle blocking during Arrange drag (179)', async () => {
+    const vault = new InMemoryVault();
+    await vault.create('Projects/Readonly Spec.md', '# Readonly Spec\n\nDo not modify.\n');
+    await vault.create('Projects/Readonly Later.md', '# Readonly Later\n\nDeferred external note.\n');
+    const doc = new FakeDocument();
+    const container = new FakeElement('div', doc);
+    container.isRootContainer = true;
+    const now = at(11, 0);
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => ({
+        tasksFolder: 'Tasks',
+        quickAddScope: 'vault',
+        mobile: {
+          swipeThresholdPx: 60,
+          dragStartSlopPx: 4,
+          touchEdgeGuardPx: 10,
+          laterSwipeLeftAction: 'open-sub-agenda',
+        },
+      }),
+      saveSettings: async () => {},
+      nowFn: () => now,
+      idGenerator: (() => {
+        let n = 0;
+        return () => `t179-${++n}`;
+      })(),
+    });
+
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    // Seed parent -> child -> grandchild chain plus unrelated task in Agenda, and external note in Later
+    const parent = await controller.viewModel.engine.captureThought('Chain Parent', now);
+    const child = await controller.viewModel.engine.captureThought('Chain Child', now);
+    const unrelated = await controller.viewModel.engine.captureThought('Unrelated Target', now);
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await controller.viewModel.engine.groupTasksIntoParent([child.id], parent.id);
+    // Keep child also visible in root nowOrder to test transitive cycle blocking during Arrange drag
+    await controller.viewModel.engine.readdExistingTask(child.id, { target: 'now-after' });
+    const extAgenda = await controller.viewModel.engine.addExternalNote('Projects/Readonly Spec.md', {
+      title: 'Readonly Spec',
+      placement: { target: 'now-after' },
+    });
+    const extLater = await controller.viewModel.engine.addExternalNote('Projects/Readonly Later.md', {
+      title: 'Readonly Later',
+      placement: { target: 'later-after' },
+    });
+    await flushMicrotasks();
+    expect(extAgenda.id).not.toBe(extLater.id);
+
+    // 1. In Agenda, select the external note (last slot) and activate search, then press O -> selection & search stay intact
+    container.dispatch('keydown', { key: '/', target: container });
+    await flushMicrotasks();
+    const searchInput = container.byRole('search-input');
+    searchInput.value = 'Readonly';
+    searchInput.dispatch('input');
+    searchInput.dispatch('keydown', { key: 'Enter', target: searchInput });
+    await flushMicrotasks();
+    expect(controller.getSelectedTaskId()).toBe(extAgenda.id);
+
+    container.dispatch('keydown', { key: 'O', shiftKey: true, target: container });
+    await flushMicrotasks();
+    expect(controller.viewModel.getSnapshot().activeSubAgendaParentId).toBeNull();
+    expect(controller.getSelectedTaskId()).toBe(extAgenda.id);
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain('Read-only external note');
+
+    // Clear search, open Later drawer, and swipe LEFT ('open-sub-agenda') on external note -> Later drawer stays open!
+    container.dispatch('keydown', { key: 'Escape', target: container });
+    await flushMicrotasks();
+    container.dispatch('keydown', { key: 'L', shiftKey: true, target: container });
+    await flushMicrotasks();
+    expect(container.byRole('later-drawer')).toBeTruthy();
+
+    const laterExtRow = container.queryOne(
+      (el) => el.classList.contains('sns-later-item') && el.getAttribute('data-task-id') === extLater.id,
+    );
+    laterExtRow.dispatch('pointerdown', { pointerId: 31, clientX: 200, clientY: 120, pointerType: 'touch', button: 0 });
+    laterExtRow.dispatch('pointermove', { pointerId: 31, clientX: 110, clientY: 121, pointerType: 'touch' });
+    laterExtRow.dispatch('pointerup', { pointerId: 31, clientX: 110, clientY: 121, pointerType: 'touch' });
+    await flushMicrotasks();
+    expect(container.byRole('later-drawer')).toBeTruthy();
+    expect(controller.getSelectedLaterTaskId()).toBe(extLater.id);
+    expect(controller.viewModel.getSnapshot().statusMessage).toContain('Read-only external note');
+
+    // Close Later drawer and verify Arrange Mode drag cycle blocking via precomputed blockedGroupTargetIds
+    container.dispatch('keydown', { key: 'Escape', target: container });
+    await flushMicrotasks();
+    controller.viewModel.setArrangeMode(true);
+    await flushMicrotasks();
+
+    const cards = container.queryAll((el) => el.classList.contains('sns-slot-card'));
+    cards.forEach((el, idx) => {
+      el.getBoundingClientRect = () => ({
+        top: idx * 60,
+        bottom: idx * 60 + 50,
+        left: 0,
+        right: 320,
+        width: 320,
+        height: 50,
+      });
+    });
+
+    const parentCard = cards.find((el) => el.getAttribute('data-task-id') === parent.id)!;
+    const childCard = cards.find((el) => el.getAttribute('data-task-id') === child.id)!;
+    const unrelatedCard = cards.find((el) => el.getAttribute('data-task-id') === unrelated.id)!;
+    const handle = parentCard.queryOne((el) => el.classList.contains('sns-drag-handle'));
+
+    const childMidY = childCard.getBoundingClientRect!().top + 25;
+    const unrelatedMidY = unrelatedCard.getBoundingClientRect!().top + 25;
+
+    const handleTarget = Object.assign(handle, {
+      closest: (sel: string) =>
+        sel === '.sns-drag-handle:not(.is-locked)' &&
+        handle.classList.contains('sns-drag-handle') &&
+        !handle.classList.contains('is-locked')
+          ? handle
+          : null,
+    });
+
+    parentCard.dispatch('pointerdown', {
+      pointerId: 41,
+      pointerType: 'touch',
+      button: 0,
+      clientX: 24,
+      clientY: 25,
+      target: handleTarget,
+    });
+    // Hovering middle of its own descendant (`child`) must NOT allow `is-drop-into` (cycle blocked in O(1))
+    parentCard.dispatch('pointermove', {
+      pointerId: 41,
+      pointerType: 'touch',
+      clientX: 24,
+      clientY: childMidY,
+    });
+    expect(childCard.classList.contains('is-drop-into')).toBe(false);
+
+    // Hovering middle of unrelated task MUST allow `is-drop-into` and dropping groups parent into unrelated
+    parentCard.dispatch('pointermove', {
+      pointerId: 41,
+      pointerType: 'touch',
+      clientX: 24,
+      clientY: unrelatedMidY,
+    });
+    expect(unrelatedCard.classList.contains('is-drop-into')).toBe(true);
+    parentCard.dispatch('pointerup', {
+      pointerId: 41,
+      pointerType: 'touch',
+      clientX: 24,
+      clientY: unrelatedMidY,
+    });
+    await flushMicrotasks();
+    expect(controller.engine.state.tasks[unrelated.id]?.links).toContain(parent.id);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

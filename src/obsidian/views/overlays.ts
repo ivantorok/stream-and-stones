@@ -906,32 +906,51 @@ function executeLaterGestureAction(
   action: MobileLaterSwipeAction | MobileLaterLongPressAction,
   pos?: { x: number; y: number },
 ): void {
+  const resolveFreshTask = (): TaskNode | null => {
+    const tasks = host.viewModel.engine.state.tasks;
+    return Object.prototype.hasOwnProperty.call(tasks, task.id) ? tasks[task.id]! : null;
+  };
   switch (action) {
     case 'promote': {
+      if (!resolveFreshTask()) {
+        return;
+      }
       host.clearInlineEditors();
       host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.promoteToNow(task.id));
       break;
     }
     case 'remove': {
+      if (!resolveFreshTask()) {
+        return;
+      }
       host.clearInlineEditors();
       host.pendingFocusTarget = 'root';
       host.runAsync(() => host.viewModel.removeFromLater(task.id));
       break;
     }
     case 'done': {
-      const nextStatus = task.status === 'done' ? 'todo' : 'done';
+      const liveTask = resolveFreshTask();
+      if (!liveTask) {
+        return;
+      }
+      const nextStatus = liveTask.status === 'done' ? 'todo' : 'done';
       host.clearInlineEditors();
       host.pendingFocusTarget = 'root';
-      host.runAsync(() => host.viewModel.setTaskStatus(task.id, nextStatus));
+      host.runAsync(() => host.viewModel.setTaskStatus(liveTask.id, nextStatus));
       break;
     }
     case 'rename': {
-      host.openRenameEditorForTask(task, false);
+      const liveTask = resolveFreshTask();
+      if (liveTask) {
+        host.openRenameEditorForTask(liveTask, false);
+      }
       break;
     }
     case 'open-sub-agenda': {
-      host.openSubAgenda(task.id);
+      if (resolveFreshTask()) {
+        host.openSubAgenda(task.id);
+      }
       break;
     }
     case 'quick-add': {
@@ -945,7 +964,10 @@ function executeLaterGestureAction(
       break;
     }
     case 'menu': {
-      host.openLaterTaskMenu(task, pos);
+      const liveTask = resolveFreshTask();
+      if (liveTask) {
+        host.openLaterTaskMenu(liveTask, pos);
+      }
       break;
     }
     case 'none':

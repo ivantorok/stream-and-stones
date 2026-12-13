@@ -1313,7 +1313,7 @@ function renderHelpOverlay(
       `${padKey(`${k('task.openSubAgenda', 2)}  ${k('subAgenda.back', 2)}`)}Open task as sub-agenda / Return to parent agenda`,
       `${padKey(`${k('agenda.toggleSelect')} / ${k('task.group')} / ${k('task.elevate')} / ${k('task.elevateToRoot')}`)}Mark tasks / Group into sub-agenda / Elevate up or ungroup / Elevate to top of root`,
       `${padKey(k('ghost.materialize', 2))}Materialize Ghost (or open/inspect task)`,
-      `${padKey(`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')} / ${k('task.defer')}`)}Toggle done / Clear done / Remove from Agenda / Defer (${k('task.promote')}: promote in Later)`,
+      `${padKey(`${k('task.done', 2)} / ${k('agenda.clearDone')} / ${k('agenda.remove')} / ${k('task.defer')}`)}Toggle done / Clear done / Remove from Agenda/Later / Defer (${k('task.promote')}: promote in Later)`,
       `${padKey(`${k('agenda.toggleHideDone')} / ${k('agenda.toggleArrangeMode')}`)}Hide/show completed / Toggle Arrange mode`,
       `${padKey(`${k('agenda.export')} / ${k('agenda.loadFile')} / ${k('triage.loadFile')}`)}Export Agenda (.md) / Load file (fuzzy search & ^t folder tree)`,
       '',
@@ -1926,8 +1926,10 @@ function renderFooter(
     }
   } else if (ui.showLater) {
     hints = ui.searchQuery
-      ? `/${ui.searchQuery} · ${k('view.searchNext')}/${k('view.searchPrev')}: next · ${k('task.promote')}: now · ${durPair}: dur · ${k('task.done')}: done · Esc: clear`
-      : `${navPair}: nav · ${k('task.promote')}: now · ${durPair}: dur · ${k('task.done')}: done · ${k('task.rename')}: rename · ${k('view.search')}: find · ${k('drawer.later')}/Esc: back`;
+      ? `/${ui.searchQuery} · ${k('view.searchNext')}/${k('view.searchPrev')}: next · ${k('task.promote')}: now · ${k('agenda.remove')}: remove · ${k('task.done')}: done · Esc: clear`
+      : cols >= 90
+        ? `${navPair}: nav · ${k('task.promote')}: now · ${durPair}: dur · ${k('task.done')}: done · ${k('agenda.remove')}: remove · ${k('task.rename')}: rename · ${k('view.search')}: find · ${k('drawer.later')}/Esc: back`
+        : `${navPair}: nav · ${k('task.promote')}: now · ${durPair}: dur · ${k('task.done')}: done · ${k('agenda.remove')}: remove · ${k('task.rename')}: rename · ${k('drawer.later')}/Esc: back`;
   } else if (state.phase === 'dump') {
     hints = ui.dumpEditing
       ? `Enter: capture · Esc: normal (${k('phase.triage')}/${k('phase.agenda')}) · ${k('phase.next')}/${k('phase.prev')}: phase · Alt+1-3: jump`
