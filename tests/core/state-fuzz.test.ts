@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildTaskLinkIndex,
+  calculateRollupSummary,
   CoreStateMachine,
+  getDirectLinkedTaskIds,
   parseTaskMarkdown,
   serializeTaskMarkdown,
+  toTaskMap,
   type EngineState,
 } from '../../src/core/index.js';
 
@@ -65,29 +69,22 @@ function checkInvariants(state: EngineState, ctx: string): void {
     expect(serializeTaskMarkdown(parsed), pctx).toBe(md);
   }
 
-  // No Sub-Agenda cycles (iterative 3-colour DFS over managed links).
-  const colour = new Map<string, 1 | 2>();
-  for (const root of Object.keys(state.tasks)) {
-    if (colour.has(root)) continue;
-    const stack: Array<{ id: string; i: number }> = [{ id: root, i: 0 }];
-    colour.set(root, 1);
-    while (stack.length > 0) {
-      const frame = stack[stack.length - 1]!;
-      const links = state.tasks[frame.id]?.links ?? [];
-      if (frame.i >= links.length) {
-        colour.set(frame.id, 2);
-        stack.pop();
-        continue;
-      }
-      const next = links[frame.i++]!;
-      if (!state.tasks[next]) continue;
-      const c = colour.get(next);
-      expect(c, `${ctx}: link cycle through ${next}`).not.toBe(1);
-      if (c === undefined) {
-        colour.set(next, 1);
-        stack.push({ id: next, i: 0 });
-      }
-    }
+  // Multi-task loops are allowed (185), while direct self-links (A -> A) are strictly forbidden.
+  for (const task of Object.values(state.tasks)) {
+    expect(task.links, `${ctx}: direct self-link in ${task.id}`).not.toContain(task.id);
+  }
+}
+
+function checkGraphInvariants(machine: CoreStateMachine, ctx: string): void {
+  const allTasks = Object.values(machine.state.tasks);
+  const taskMap = toTaskMap(allTasks);
+  const linkIndex = buildTaskLinkIndex(taskMap);
+  for (const task of allTasks) {
+    const directIds = getDirectLinkedTaskIds(task, taskMap, { includeDone: true, linkIndex });
+    expect(directIds, `${ctx}: direct self-link resolved in ${task.id}`).not.toContain(task.id);
+    const summary = calculateRollupSummary(task.id, taskMap, linkIndex);
+    expect(Number.isFinite(summary.rollupMinutes) && summary.rollupMinutes >= 0, ctx).toBe(true);
+    expect(summary.descendants.length, ctx).toBeLessThan(allTasks.length);
   }
 }
 
@@ -170,6 +167,7 @@ describe('Fuzz: CoreStateMachine operations keep invariants, throw atomically, a
           expect(snapshot(machine.state), `${ctx}: redo did not restore resulting state`).toBe(afterJson);
         }
       }
+      checkGraphInvariants(machine, `seed=${seed} final`);
     }
   }, 30_000);
 });

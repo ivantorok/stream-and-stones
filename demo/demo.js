@@ -778,7 +778,7 @@
     }
     return void 0;
   }
-  function calculateRollupSummary(rootId, tasks, linkIndex) {
+  function calculateRollupSummary(rootId, tasks, linkIndex, excludeIds) {
     const taskMap = toTaskMap(tasks);
     const root = taskMap.get(rootId);
     if (!root) {
@@ -786,6 +786,11 @@
     }
     let total = normalizeDuration(root.duration);
     const visited = /* @__PURE__ */ new Set([root.id]);
+    if (excludeIds) {
+      for (const excludedId of excludeIds) {
+        visited.add(excludedId);
+      }
+    }
     const descendants = [];
     const queue = [...root.links];
     let activeIndex = linkIndex;
@@ -851,86 +856,6 @@
       }
     }
     return visited;
-  }
-  function collectCycleCreatingChildIds(parentId, tasks, linkIndex) {
-    const blocked = /* @__PURE__ */ new Set([parentId]);
-    const taskMap = toTaskMap(tasks);
-    if (taskMap.size === 0) {
-      return blocked;
-    }
-    let activeIndex = linkIndex;
-    const reverseEdges = /* @__PURE__ */ new Map();
-    for (const task of taskMap.values()) {
-      if (task.links.length === 0) {
-        continue;
-      }
-      for (const rawLink of task.links) {
-        if (!activeIndex && !taskMap.has(rawLink)) {
-          activeIndex = buildTaskLinkIndex(taskMap);
-        }
-        const target = resolveLinkedTask(rawLink, taskMap, activeIndex);
-        if (!target) {
-          continue;
-        }
-        let parents = reverseEdges.get(target.id);
-        if (!parents) {
-          parents = [];
-          reverseEdges.set(target.id, parents);
-        }
-        parents.push(task.id);
-      }
-    }
-    const queue = [parentId];
-    let head = 0;
-    while (head < queue.length) {
-      const currentId = queue[head++];
-      const incoming = reverseEdges.get(currentId);
-      if (!incoming) {
-        continue;
-      }
-      for (const ancestorId of incoming) {
-        if (!blocked.has(ancestorId)) {
-          blocked.add(ancestorId);
-          queue.push(ancestorId);
-        }
-      }
-    }
-    return blocked;
-  }
-  function wouldCreateTaskCycle(parentId, childId, tasks, linkIndex) {
-    if (parentId === childId) {
-      return true;
-    }
-    const taskMap = toTaskMap(tasks);
-    const child = taskMap.get(childId);
-    if (!child || child.links.length === 0) {
-      return false;
-    }
-    const visited = /* @__PURE__ */ new Set([child.id]);
-    const queue = [...child.links];
-    let activeIndex = linkIndex;
-    let head = 0;
-    while (head < queue.length) {
-      const rawLink = queue[head++];
-      if (!activeIndex && !taskMap.has(rawLink)) {
-        activeIndex = buildTaskLinkIndex(taskMap);
-      }
-      const node = resolveLinkedTask(rawLink, taskMap, activeIndex);
-      if (!node) {
-        continue;
-      }
-      if (node.id === parentId) {
-        return true;
-      }
-      if (visited.has(node.id)) {
-        continue;
-      }
-      visited.add(node.id);
-      for (const nextLink of node.links) {
-        queue.push(nextLink);
-      }
-    }
-    return false;
   }
 
   // src/core/parser.ts
@@ -3694,7 +3619,6 @@ ${block}`;
     const sourceParentId = options?.sourceParentId ?? null;
     const taskMap = options?.taskMap ?? toTaskMap(Object.values(state.tasks));
     const validChildIds = childTaskIds.filter((id) => taskMap.has(id));
-    const anyChildHasLinks = validChildIds.some((id) => (taskMap.get(id)?.links.length ?? 0) > 0);
     const sourceParent = sourceParentId ? taskMap.get(sourceParentId) ?? getOwnTask2(state.tasks, sourceParentId) : void 0;
     const sourceParentHasLinks = Boolean(
       sourceParent && (sourceParent.links.length > 0 || sourceParent.body !== void 0 && sourceParent.body.length > 0)
@@ -3703,7 +3627,7 @@ ${block}`;
     if (!sharedLinkIndex && sourceParentHasLinks) {
       sharedLinkIndex = buildTaskLinkIndex(taskMap);
     }
-    const excluded = anyChildHasLinks ? collectReachableTaskIds(validChildIds, taskMap, sharedLinkIndex) : new Set(validChildIds);
+    const excluded = new Set(validChildIds);
     if (sourceParentId) {
       excluded.add(sourceParentId);
     }
@@ -3889,12 +3813,13 @@ ${block}`;
     }
     return slot;
   }
-  function calculateTimeline(tasks, currentTime, taskLookup, timeOptions, precomputedLinkIndex) {
+  function calculateTimeline(tasks, currentTime, taskLookup, timeOptions, precomputedLinkIndex, excludeRollupTaskIds) {
     const nowMs = currentTime.getTime();
     if (Number.isNaN(nowMs)) {
       throw new Error("Invalid currentTime provided to calculateTimeline.");
     }
     const lookupMap = toTaskMap(taskLookup ?? tasks);
+    const excludedRollupSet = excludeRollupTaskIds ? excludeRollupTaskIds instanceof Set ? excludeRollupTaskIds : new Set(excludeRollupTaskIds) : void 0;
     const rawStones = [];
     const liquidTasks = [];
     const pinnedDoneTasks = [];
@@ -3921,7 +3846,8 @@ ${block}`;
         const summary = calculateRollupSummary(
           task.id,
           lookupMap,
-          task.links.length > 0 ? getLinkIndex() : void 0
+          task.links.length > 0 ? getLinkIndex() : void 0,
+          excludedRollupSet
         );
         if (isDone && task.completedAt) {
           const completedMs = parseTimestampInTimeZone(task.completedAt, timeOptions);
@@ -3952,7 +3878,8 @@ ${block}`;
       const summary = calculateRollupSummary(
         entry.task.id,
         lookupMap,
-        entry.task.links.length > 0 ? getLinkIndex() : void 0
+        entry.task.links.length > 0 ? getLinkIndex() : void 0,
+        excludedRollupSet
       );
       const durationMinutes = isDone ? 0 : summary.rollupMinutes;
       const startMs = Math.max(entry.dueMs, stoneCursorMs);
@@ -4106,12 +4033,15 @@ ${block}`;
       }
       const ownMinutes = parent.status === "todo" ? normalizeDuration(parent.duration) : 0;
       const childStart = new Date(slot.start.getTime() + ownMinutes * MS_PER_MINUTE2);
+      const childExcludeIds = options.excludeIds ? new Set(options.excludeIds) : /* @__PURE__ */ new Set();
+      childExcludeIds.add(parent.id);
       const childSlots = calculateTimeline(
         children,
         childStart,
         taskMap,
         options.timeOptions,
-        getLinkIndex()
+        getLinkIndex(),
+        childExcludeIds
       );
       for (const childSlot of childSlots) {
         rows.push({
@@ -4135,7 +4065,8 @@ ${block}`;
     try {
       projected = projectUnfoldedAgenda([slot], tasks, /* @__PURE__ */ new Set([slot.task.id]), {
         timeOptions: options.timeOptions,
-        linkIndex: options.linkIndex
+        linkIndex: options.linkIndex,
+        excludeIds: options.excludeIds
       });
     } catch {
       return null;
@@ -5585,11 +5516,6 @@ ${block}`;
       const allCurrentTasks = Object.values(this.current.tasks);
       const currentTaskMap = toTaskMap(allCurrentTasks);
       const currentLinkIndex = buildTaskLinkIndex(currentTaskMap);
-      if (wouldCreateTaskCycle(parentTaskId, childTaskId, currentTaskMap, currentLinkIndex)) {
-        throw new Error(
-          `Cannot link "${child.title}" as a subtask of "${parent.title}" (would create a circular sub-agenda link).`
-        );
-      }
       const reopen = options?.reopen ?? true;
       const alreadyLinked = getDirectLinkedTaskIds(parent, currentTaskMap, {
         includeDone: true,
@@ -6017,7 +5943,7 @@ ${block}`;
      * - Also inserts ahead of any earlier out-of-order active Stone whose scheduled end extends past
      *   `ghost.start` (which would otherwise constrain the materialized task's `minStartMs`).
      */
-    resolveGhostInsertIndex(order, ghost, allTasksMap, linkIndex) {
+    resolveGhostInsertIndex(order, ghost, allTasksMap, linkIndex, excludeRollupIds) {
       let insertIdx = order.length;
       const stoneIdx = order.indexOf(ghost.beforeStoneTaskId);
       if (stoneIdx !== -1 && stoneIdx < insertIdx) {
@@ -6050,7 +5976,12 @@ ${block}`;
             if (!activeIndex) {
               activeIndex = buildTaskLinkIndex(allTasksMap);
             }
-            durationMinutes = calculateRollupSummary(task.id, allTasksMap, activeIndex).rollupMinutes;
+            durationMinutes = calculateRollupSummary(
+              task.id,
+              allTasksMap,
+              activeIndex,
+              excludeRollupIds
+            ).rollupMinutes;
           }
           if (dueMs + durationMinutes * 6e4 > ghostStartMs) {
             insertIdx = k;
@@ -6447,7 +6378,14 @@ ${block}`;
           directTasks.push(child);
         }
       }
-      return calculateTimeline(directTasks, currentTime, allTasksMap, this.timeOptions, linkIndex);
+      return calculateTimeline(
+        directTasks,
+        currentTime,
+        allTasksMap,
+        this.timeOptions,
+        linkIndex,
+        [parentTaskId]
+      );
     }
     /**
      * Anchors a subtask as a Stone at its calculated position inside a parent task's sub-agenda.
@@ -6526,7 +6464,9 @@ ${block}`;
           includeDone: true,
           linkIndex
         });
-        const insertIdx = this.resolveGhostInsertIndex(directIds, ghost, allTasksMap, linkIndex);
+        const insertIdx = this.resolveGhostInsertIndex(directIds, ghost, allTasksMap, linkIndex, [
+          parentTaskId
+        ]);
         beforeTaskId = insertIdx < directIds.length ? directIds[insertIdx] : null;
       }
       return this.addSubtaskToParent(
@@ -6825,17 +6765,8 @@ ${block}`;
       if (ordered.length === 0) {
         return { parentTaskId: targetParentId, groupedTaskIds: [], createdParent: false };
       }
-      const reachableFromOrdered = collectReachableTaskIds(ordered, allTasksMap, linkIndex);
-      if (reachableFromOrdered.has(targetParentId)) {
-        for (const childId of ordered) {
-          if (wouldCreateTaskCycle(targetParentId, childId, allTasksMap, linkIndex)) {
-            const child = getOwnTask4(this.current.tasks, childId);
-            throw new Error(
-              `Cannot group "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`
-            );
-          }
-        }
-      }
+      const removeFromSource = options?.removeFromSource ?? true;
+      const targetWasReachableFromOrdered = removeFromSource && collectReachableTaskIds(ordered, allTasksMap, linkIndex).has(targetParentId);
       const next = cloneState(this.current);
       let updatedTarget = cloneTaskNode(targetParent);
       const existingTargetChildren = new Set(
@@ -6854,20 +6785,64 @@ ${block}`;
       if (targetChanged) {
         setOwnTask3(next.tasks, targetParentId, updatedTarget);
       }
-      const removeFromSource = options?.removeFromSource ?? true;
       if (removeFromSource) {
         const removeSet = new Set(ordered);
         if (sourceParentId && sourceParentId !== targetParentId) {
           const sourceParent = getOwnTask4(next.tasks, sourceParentId);
           if (sourceParent) {
-            setOwnTask3(
-              next.tasks,
-              sourceParentId,
-              this.unlinkTasksFromParentNode(sourceParent, removeSet, allTasksMap, linkIndex)
+            let unlinkedSource = this.unlinkTasksFromParentNode(
+              sourceParent,
+              removeSet,
+              allTasksMap,
+              linkIndex
             );
+            setOwnTask3(next.tasks, sourceParentId, unlinkedSource);
+            if (targetWasReachableFromOrdered) {
+              const afterMap = toTaskMap(Object.values(next.tasks));
+              const afterIndex = buildTaskLinkIndex(afterMap);
+              if (!collectReachableTaskIds([sourceParentId], afterMap, afterIndex).has(targetParentId)) {
+                const targetNode = getOwnTask4(next.tasks, targetParentId);
+                if (targetNode) {
+                  const withTarget = this.linkChildIntoParentNode(
+                    sourceParent,
+                    targetNode,
+                    afterMap,
+                    { beforeTaskId: ordered[0] },
+                    afterIndex
+                  );
+                  unlinkedSource = this.unlinkTasksFromParentNode(
+                    withTarget,
+                    removeSet,
+                    afterMap,
+                    afterIndex
+                  );
+                  setOwnTask3(next.tasks, sourceParentId, unlinkedSource);
+                }
+              }
+            }
           }
         } else if (!sourceParentId) {
+          let firstRemovedNowIdx = -1;
+          for (let i = 0; i < next.nowOrder.length; i++) {
+            if (removeSet.has(next.nowOrder[i])) {
+              firstRemovedNowIdx = i;
+              break;
+            }
+          }
           next.nowOrder = next.nowOrder.filter((id) => !removeSet.has(id));
+          if (targetWasReachableFromOrdered && firstRemovedNowIdx !== -1) {
+            const afterMap = toTaskMap(Object.values(next.tasks));
+            const afterIndex = buildTaskLinkIndex(afterMap);
+            const reachableFromActiveBuckets = collectReachableTaskIds(
+              [...next.nowOrder, ...next.laterOrder, ...next.triageQueue],
+              afterMap,
+              afterIndex
+            );
+            if (!reachableFromActiveBuckets.has(targetParentId)) {
+              const clampedIdx = Math.max(0, Math.min(firstRemovedNowIdx, next.nowOrder.length));
+              next.nowOrder.splice(clampedIdx, 0, targetParentId);
+            }
+          }
         }
       }
       if (areStatesEqual(this.current, next)) {
@@ -6906,29 +6881,6 @@ ${block}`;
       );
       if (ordered.length === 0) {
         throw new Error("Select at least one task to group.");
-      }
-      if (sourceParentId && currentLookup) {
-        const reachableFromOrdered = collectReachableTaskIds(
-          ordered,
-          currentLookup.taskMap,
-          currentLookup.linkIndex
-        );
-        if (reachableFromOrdered.has(sourceParentId)) {
-          for (const childId of ordered) {
-            if (wouldCreateTaskCycle(
-              sourceParentId,
-              childId,
-              currentLookup.taskMap,
-              currentLookup.linkIndex
-            )) {
-              const child = getOwnTask4(this.current.tasks, childId);
-              const sourceParent = getOwnTask4(this.current.tasks, sourceParentId);
-              throw new Error(
-                `Cannot group "${child?.title ?? childId}" inside "${sourceParent?.title ?? sourceParentId}" (would create a circular sub-agenda link).`
-              );
-            }
-          }
-        }
       }
       const timestamp = options?.timestamp ?? /* @__PURE__ */ new Date();
       const parentId = this.allocateUniqueId(title, timestamp);
@@ -7026,17 +6978,6 @@ ${block}`;
         if (destination.targetParentId === sourceParentId) {
           return { elevatedTaskIds: [], destination };
         }
-        const reachableFromOrdered = collectReachableTaskIds(ordered, allTasksMap, linkIndex);
-        if (reachableFromOrdered.has(destination.targetParentId)) {
-          for (const childId of ordered) {
-            if (wouldCreateTaskCycle(destination.targetParentId, childId, allTasksMap, linkIndex)) {
-              const child = getOwnTask4(this.current.tasks, childId);
-              throw new Error(
-                `Cannot elevate "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`
-              );
-            }
-          }
-        }
       }
       const next = cloneState(this.current);
       const removeSet = new Set(ordered);
@@ -7054,6 +6995,9 @@ ${block}`;
         for (const childId of ordered) {
           const child = getOwnTask4(next.tasks, childId);
           if (!child) {
+            continue;
+          }
+          if (childId === destination.targetParentId) {
             continue;
           }
           if (!existingTargetDirect.has(childId)) {
@@ -12309,18 +12253,7 @@ ${block}`;
       }
       const dragCache = arrangeDragCache;
       const timeline = dragCache ? dragCache.timeline : host.viewModel.getSnapshot().timeline;
-      const blockedGroupTargetIds = dragCache ? dragCache.blockedGroupTargetIds : (() => {
-        const draggedBatch = getDraggedBatchIds();
-        const tasks = host.viewModel.engine.state.tasks;
-        const hasDraggedLinks = draggedBatch.some(
-          (id) => Object.prototype.hasOwnProperty.call(tasks, id) && tasks[id].links.length > 0
-        );
-        if (!hasDraggedLinks) {
-          return new Set(draggedBatch);
-        }
-        const { taskMap, linkIndex } = host.getStateLookup();
-        return collectReachableTaskIds(draggedBatch, taskMap, linkIndex);
-      })();
+      const blockedGroupTargetIds = dragCache ? dragCache.blockedGroupTargetIds : new Set(getDraggedBatchIds());
       const canGroupIntoTarget = (targetTask) => !isExternalTask(targetTask) && !blockedGroupTargetIds.has(targetTask.id);
       let nextDropIdx = cards.length;
       for (let i = 0; i < cards.length; i++) {
@@ -13015,15 +12948,7 @@ ${block}`;
         initialScrollTop = arrangeScrollEl?.scrollTop ?? 0;
         arrangeDropTarget = { kind: "reorder", beforeSlotIndex: index };
         const dragSnap = host.viewModel.getSnapshot();
-        const draggedBatch = getDraggedBatchIds();
-        const stateTasks = host.viewModel.engine.state.tasks;
-        const hasDraggedLinks = draggedBatch.some(
-          (id) => Object.prototype.hasOwnProperty.call(stateTasks, id) && stateTasks[id].links.length > 0
-        );
-        const blockedGroupTargetIds = hasDraggedLinks ? (() => {
-          const { taskMap, linkIndex } = host.getStateLookup();
-          return collectReachableTaskIds(draggedBatch, taskMap, linkIndex);
-        })() : new Set(draggedBatch);
+        const blockedGroupTargetIds = new Set(getDraggedBatchIds());
         arrangeDragCache = {
           timeline: dragSnap.timeline,
           blockedGroupTargetIds
@@ -13716,19 +13641,10 @@ ${block}`;
         return;
       }
       const subParentId = host.appendPlacement.target === "now-after" ? host.viewModel.activeSubAgendaParentId : null;
-      let excludeIds;
-      if (subParentId) {
-        const { taskMap, linkIndex } = host.getStateLookup();
-        const blocked = collectCycleCreatingChildIds(subParentId, taskMap, linkIndex);
-        for (const crumb of host.viewModel.getSnapshot().subAgendaTrail) {
-          blocked.add(crumb.id);
-        }
-        excludeIds = blocked;
-      }
       const allTasks = Object.values(host.viewModel.engine.state.tasks);
       const taskMatches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
         limit: 5,
-        excludeIds
+        excludeIds: subParentId ? [subParentId] : void 0
       });
       const combined = taskMatches.map((m) => ({
         kind: "task",
@@ -14836,7 +14752,9 @@ ${block}`;
       const lookup = needsLookup ? host.getStateLookup() : null;
       const taskMap = lookup?.taskMap ?? null;
       const linkIndex = lookup?.linkIndex;
-      const summary = taskMap && task.links.length > 0 ? calculateRollupSummary(task.id, taskMap, linkIndex) : null;
+      const activeSubParentId = agendaSlot !== void 0 ? snapshot.activeSubAgendaParentId : null;
+      const inspectorExcludeIds = activeSubParentId ? [activeSubParentId] : void 0;
+      const summary = taskMap && task.links.length > 0 ? calculateRollupSummary(task.id, taskMap, linkIndex, inspectorExcludeIds) : null;
       const ownMinutes = normalizeDuration(task.duration);
       const savedRollup = summary ? summary.rollupMinutes : ownMinutes;
       const childSum = Math.max(0, savedRollup - ownMinutes);
@@ -14866,7 +14784,8 @@ ${block}`;
         const preview = buildSubAgendaPreview(toCoreTaskSlot(agendaSlot), taskMap, {
           timeOptions: host.viewModel.timeOptions,
           hideDone: snapshot.hideDone,
-          linkIndex
+          linkIndex,
+          excludeIds: inspectorExcludeIds
         });
         if (preview) {
           const shown = preview.items.map((item) => {

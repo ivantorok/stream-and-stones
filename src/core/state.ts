@@ -13,7 +13,6 @@ import {
   collectReachableTaskIds,
   resolveLinkedTask,
   toTaskMap,
-  wouldCreateTaskCycle,
   type TaskLinkIndex,
 } from './graph.js';
 import { createTranslator, DEFAULT_LOCALE, type LocaleCode } from './i18n.js';
@@ -1091,11 +1090,6 @@ export class CoreStateMachine {
     const allCurrentTasks = Object.values(this.current.tasks);
     const currentTaskMap = toTaskMap(allCurrentTasks);
     const currentLinkIndex = buildTaskLinkIndex(currentTaskMap);
-    if (wouldCreateTaskCycle(parentTaskId, childTaskId, currentTaskMap, currentLinkIndex)) {
-      throw new Error(
-        `Cannot link "${child.title}" as a subtask of "${parent.title}" (would create a circular sub-agenda link).`,
-      );
-    }
 
     const reopen = options?.reopen ?? true;
     const alreadyLinked = getDirectLinkedTaskIds(parent, currentTaskMap, {
@@ -1571,6 +1565,7 @@ export class CoreStateMachine {
     ghost: GhostSlot,
     allTasksMap: ReadonlyMap<string, TaskNode>,
     linkIndex?: TaskLinkIndex,
+    excludeRollupIds?: Iterable<string>,
   ): number {
     let insertIdx = order.length;
     const stoneIdx = order.indexOf(ghost.beforeStoneTaskId);
@@ -1605,7 +1600,12 @@ export class CoreStateMachine {
           if (!activeIndex) {
             activeIndex = buildTaskLinkIndex(allTasksMap);
           }
-          durationMinutes = calculateRollupSummary(task.id, allTasksMap, activeIndex).rollupMinutes;
+          durationMinutes = calculateRollupSummary(
+            task.id,
+            allTasksMap,
+            activeIndex,
+            excludeRollupIds,
+          ).rollupMinutes;
         }
         if (dueMs + durationMinutes * 60_000 > ghostStartMs) {
           insertIdx = k;
@@ -2092,7 +2092,14 @@ export class CoreStateMachine {
         directTasks.push(child);
       }
     }
-    return calculateTimeline(directTasks, currentTime, allTasksMap, this.timeOptions, linkIndex);
+    return calculateTimeline(
+      directTasks,
+      currentTime,
+      allTasksMap,
+      this.timeOptions,
+      linkIndex,
+      [parentTaskId],
+    );
   }
 
   /**
@@ -2199,7 +2206,9 @@ export class CoreStateMachine {
         includeDone: true,
         linkIndex,
       });
-      const insertIdx = this.resolveGhostInsertIndex(directIds, ghost, allTasksMap, linkIndex);
+      const insertIdx = this.resolveGhostInsertIndex(directIds, ghost, allTasksMap, linkIndex, [
+        parentTaskId,
+      ]);
       beforeTaskId = insertIdx < directIds.length ? directIds[insertIdx]! : null;
     }
     return this.addSubtaskToParent(
@@ -2566,17 +2575,10 @@ export class CoreStateMachine {
       return { parentTaskId: targetParentId, groupedTaskIds: [], createdParent: false };
     }
 
-    const reachableFromOrdered = collectReachableTaskIds(ordered, allTasksMap, linkIndex);
-    if (reachableFromOrdered.has(targetParentId)) {
-      for (const childId of ordered) {
-        if (wouldCreateTaskCycle(targetParentId, childId, allTasksMap, linkIndex)) {
-          const child = getOwnTask(this.current.tasks, childId);
-          throw new Error(
-            `Cannot group "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`,
-          );
-        }
-      }
-    }
+    const removeFromSource = options?.removeFromSource ?? true;
+    const targetWasReachableFromOrdered =
+      removeFromSource &&
+      collectReachableTaskIds(ordered, allTasksMap, linkIndex).has(targetParentId);
 
     const next = cloneState(this.current);
     let updatedTarget = cloneTaskNode(targetParent);
@@ -2599,20 +2601,64 @@ export class CoreStateMachine {
       setOwnTask(next.tasks, targetParentId, updatedTarget);
     }
 
-    const removeFromSource = options?.removeFromSource ?? true;
     if (removeFromSource) {
       const removeSet = new Set(ordered);
       if (sourceParentId && sourceParentId !== targetParentId) {
         const sourceParent = getOwnTask(next.tasks, sourceParentId);
         if (sourceParent) {
-          setOwnTask(
-            next.tasks,
-            sourceParentId,
-            this.unlinkTasksFromParentNode(sourceParent, removeSet, allTasksMap, linkIndex),
+          let unlinkedSource = this.unlinkTasksFromParentNode(
+            sourceParent,
+            removeSet,
+            allTasksMap,
+            linkIndex,
           );
+          setOwnTask(next.tasks, sourceParentId, unlinkedSource);
+          if (targetWasReachableFromOrdered) {
+            const afterMap = toTaskMap(Object.values(next.tasks));
+            const afterIndex = buildTaskLinkIndex(afterMap);
+            if (!collectReachableTaskIds([sourceParentId], afterMap, afterIndex).has(targetParentId)) {
+              const targetNode = getOwnTask(next.tasks, targetParentId);
+              if (targetNode) {
+                const withTarget = this.linkChildIntoParentNode(
+                  sourceParent,
+                  targetNode,
+                  afterMap,
+                  { beforeTaskId: ordered[0]! },
+                  afterIndex,
+                );
+                unlinkedSource = this.unlinkTasksFromParentNode(
+                  withTarget,
+                  removeSet,
+                  afterMap,
+                  afterIndex,
+                );
+                setOwnTask(next.tasks, sourceParentId, unlinkedSource);
+              }
+            }
+          }
         }
       } else if (!sourceParentId) {
+        let firstRemovedNowIdx = -1;
+        for (let i = 0; i < next.nowOrder.length; i++) {
+          if (removeSet.has(next.nowOrder[i]!)) {
+            firstRemovedNowIdx = i;
+            break;
+          }
+        }
         next.nowOrder = next.nowOrder.filter((id) => !removeSet.has(id));
+        if (targetWasReachableFromOrdered && firstRemovedNowIdx !== -1) {
+          const afterMap = toTaskMap(Object.values(next.tasks));
+          const afterIndex = buildTaskLinkIndex(afterMap);
+          const reachableFromActiveBuckets = collectReachableTaskIds(
+            [...next.nowOrder, ...next.laterOrder, ...next.triageQueue],
+            afterMap,
+            afterIndex,
+          );
+          if (!reachableFromActiveBuckets.has(targetParentId)) {
+            const clampedIdx = Math.max(0, Math.min(firstRemovedNowIdx, next.nowOrder.length));
+            next.nowOrder.splice(clampedIdx, 0, targetParentId);
+          }
+        }
       }
     }
 
@@ -2663,32 +2709,6 @@ export class CoreStateMachine {
     );
     if (ordered.length === 0) {
       throw new Error('Select at least one task to group.');
-    }
-
-    if (sourceParentId && currentLookup) {
-      const reachableFromOrdered = collectReachableTaskIds(
-        ordered,
-        currentLookup.taskMap,
-        currentLookup.linkIndex,
-      );
-      if (reachableFromOrdered.has(sourceParentId)) {
-        for (const childId of ordered) {
-          if (
-            wouldCreateTaskCycle(
-              sourceParentId,
-              childId,
-              currentLookup.taskMap,
-              currentLookup.linkIndex,
-            )
-          ) {
-            const child = getOwnTask(this.current.tasks, childId);
-            const sourceParent = getOwnTask(this.current.tasks, sourceParentId);
-            throw new Error(
-              `Cannot group "${child?.title ?? childId}" inside "${sourceParent?.title ?? sourceParentId}" (would create a circular sub-agenda link).`,
-            );
-          }
-        }
-      }
     }
 
     const timestamp = options?.timestamp ?? new Date();
@@ -2800,17 +2820,6 @@ export class CoreStateMachine {
       if (destination.targetParentId === sourceParentId) {
         return { elevatedTaskIds: [], destination };
       }
-      const reachableFromOrdered = collectReachableTaskIds(ordered, allTasksMap, linkIndex);
-      if (reachableFromOrdered.has(destination.targetParentId)) {
-        for (const childId of ordered) {
-          if (wouldCreateTaskCycle(destination.targetParentId, childId, allTasksMap, linkIndex)) {
-            const child = getOwnTask(this.current.tasks, childId);
-            throw new Error(
-              `Cannot elevate "${child?.title ?? childId}" into "${targetParent.title}" (would create a circular sub-agenda link).`,
-            );
-          }
-        }
-      }
     }
 
     const next = cloneState(this.current);
@@ -2830,6 +2839,9 @@ export class CoreStateMachine {
       for (const childId of ordered) {
         const child = getOwnTask(next.tasks, childId);
         if (!child) {
+          continue;
+        }
+        if (childId === destination.targetParentId) {
           continue;
         }
         if (!existingTargetDirect.has(childId)) {

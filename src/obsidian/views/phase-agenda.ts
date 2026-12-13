@@ -1,7 +1,6 @@
 import {
   canReorderLiquidTask,
   canReorderSubAgendaLiquidTask,
-  collectReachableTaskIds,
   computeArrangeCardDropZone,
   createTranslator,
   formatActionKeyLabel,
@@ -774,19 +773,7 @@ export function renderTaskCard(
     const timeline = dragCache ? dragCache.timeline : host.viewModel.getSnapshot().timeline;
     const blockedGroupTargetIds = dragCache
       ? dragCache.blockedGroupTargetIds
-      : (() => {
-          const draggedBatch = getDraggedBatchIds();
-          const tasks = host.viewModel.engine.state.tasks;
-          const hasDraggedLinks = draggedBatch.some(
-            (id) =>
-              Object.prototype.hasOwnProperty.call(tasks, id) && tasks[id]!.links.length > 0,
-          );
-          if (!hasDraggedLinks) {
-            return new Set(draggedBatch);
-          }
-          const { taskMap, linkIndex } = host.getStateLookup();
-          return collectReachableTaskIds(draggedBatch, taskMap, linkIndex);
-        })();
+      : new Set(getDraggedBatchIds());
 
     const canGroupIntoTarget = (targetTask: TaskNode): boolean =>
       !isExternalTask(targetTask) && !blockedGroupTargetIds.has(targetTask.id);
@@ -1558,18 +1545,7 @@ export function renderTaskCard(
       initialScrollTop = arrangeScrollEl?.scrollTop ?? 0;
       arrangeDropTarget = { kind: 'reorder', beforeSlotIndex: index };
       const dragSnap = host.viewModel.getSnapshot();
-      const draggedBatch = getDraggedBatchIds();
-      const stateTasks = host.viewModel.engine.state.tasks;
-      const hasDraggedLinks = draggedBatch.some(
-        (id) =>
-          Object.prototype.hasOwnProperty.call(stateTasks, id) && stateTasks[id]!.links.length > 0,
-      );
-      const blockedGroupTargetIds: ReadonlySet<string> = hasDraggedLinks
-        ? (() => {
-            const { taskMap, linkIndex } = host.getStateLookup();
-            return collectReachableTaskIds(draggedBatch, taskMap, linkIndex);
-          })()
-        : new Set(draggedBatch);
+      const blockedGroupTargetIds: ReadonlySet<string> = new Set(getDraggedBatchIds());
       arrangeDragCache = {
         timeline: dragSnap.timeline,
         blockedGroupTargetIds,

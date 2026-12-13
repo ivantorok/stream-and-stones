@@ -65,7 +65,6 @@ import {
   stepDurationUp,
   stringDisplayWidth,
   toTaskMap,
-  wouldCreateTaskCycle,
   type DirectoryEntry,
   type EngineState,
   type QuickAddScope,
@@ -1119,9 +1118,6 @@ describe('Core fuzzy, interactions, i18n, time & types — seeded fuzz invariant
         expect(uniqueChildren.includes(cand.task.id)).toBe(false);
         expect(cand.task.id).not.toBe(sourceParentId);
         expect(isExternalTask(cand.task)).toBe(false);
-        for (const cid of uniqueChildren) {
-          expect(wouldCreateTaskCycle(cand.task.id, cid, taskMap, linkIndex)).toBe(false);
-        }
       }
 
       // Top candidate must actually succeed in CoreStateMachine.groupTasksIntoParent!

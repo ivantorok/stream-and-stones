@@ -4122,26 +4122,28 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     expect(extLaterRow.queryAll((el) => el.getAttribute('data-action') === 'open-sub-agenda')).toHaveLength(0);
     container.dispatch('keydown', { key: 'Escape', target: container });
 
-    // 3. Nested Sub-Agenda Quick-Add excludes ancestor Grandparent from fuzzy matches & readdExistingTask guards cycles
+    // 3. Nested Sub-Agenda Quick-Add excludes immediate parent while allowing ancestors (185), & readdExistingTask guards direct self-links
     const child = await controller.engine.addSubtaskToParent(grand.id, 'Nested Parent', {}, at(10, 5));
     await controller.viewModel.openSubAgenda(grand.id);
     await controller.viewModel.openSubAgenda(child.id);
 
     container.dispatch('keydown', { key: 'a', target: container });
     const appendInput = container.byRole('append-input');
-    appendInput.value = 'Grandparent';
+    appendInput.value = 'Parent';
     appendInput.dispatch('input');
     const suggestedIds = container
       .queryAll((el) => Boolean(el.getAttribute('data-task-id')) && el.classList.contains('sns-fuzzy-item'))
       .map((el) => el.getAttribute('data-task-id'));
-    expect(suggestedIds).not.toContain(grand.id);
+    expect(suggestedIds).toContain(grand.id);
     expect(suggestedIds).not.toContain(child.id);
 
-    // Direct ViewModel call surfaces cycle error gracefully instead of rejecting
-    const blocked = await controller.viewModel.readdExistingTask(grand.id, { target: 'now-after' });
-    expect(blocked).toBeNull();
+    // Direct self-link surfaces error gracefully, while linking ancestor succeeds (185)
+    const blockedSelf = await controller.viewModel.readdExistingTask(child.id, { target: 'now-after' });
+    expect(blockedSelf).toBeNull();
     expect(controller.viewModel.getSnapshot().statusTone).toBe('error');
-    expect(controller.viewModel.getSnapshot().statusMessage).toMatch(/circular/i);
+    expect(controller.viewModel.getSnapshot().statusMessage).toMatch(/subtask of itself/i);
+    const linkedAncestor = await controller.viewModel.readdExistingTask(grand.id, { target: 'now-after' });
+    expect(linkedAncestor?.id).toBe(grand.id);
 
     controller.unmountView(mounted);
     controller.unload();
@@ -4961,8 +4963,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     await controller.viewModel.flush();
     await flushMicrotasks();
 
-    // Open Group bar ('p') on Root Alpha -> Child Beta (descendant) must be excluded to prevent cycle,
-    // while Sibling Gamma appears cleanly via cached state lookup.
+    // Open Group bar ('p') on Root Alpha -> Root Alpha itself is excluded while Sibling Gamma and Child Beta appear cleanly via cached state lookup (177, 185).
     const snap = controller.viewModel.getSnapshot();
     const rootIdx = snap.timeline.findIndex((s) => s.kind === 'task' && s.task.id === rootA.id);
     expect(rootIdx).toBeGreaterThanOrEqual(0);
@@ -4979,7 +4980,8 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
         .queryAll((el) => el.classList.contains('sns-fuzzy-title'))
         .map((el) => el.textContent ?? '');
     expect(getTitles()).toContain('Sibling Gamma');
-    expect(getTitles()).not.toContain('Child Beta');
+    expect(getTitles()).toContain('Child Beta');
+    expect(getTitles()).not.toContain('Root Alpha');
     groupInput.value = 'Sibling';
     groupInput.dispatch('input');
     expect(getTitles()).toContain('Sibling Gamma');
@@ -5334,10 +5336,12 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     const parentCard = cards.find((el) => el.getAttribute('data-task-id') === parent.id)!;
     const childCard = cards.find((el) => el.getAttribute('data-task-id') === child.id)!;
     const unrelatedCard = cards.find((el) => el.getAttribute('data-task-id') === unrelated.id)!;
+    const extCard = cards.find((el) => el.getAttribute('data-task-id') === extAgenda.id)!;
     const handle = parentCard.queryOne((el) => el.classList.contains('sns-drag-handle'));
 
     const childMidY = childCard.getBoundingClientRect!().top + 25;
     const unrelatedMidY = unrelatedCard.getBoundingClientRect!().top + 25;
+    const extMidY = extCard.getBoundingClientRect!().top + 25;
 
     const handleTarget = Object.assign(handle, {
       closest: (sel: string) =>
@@ -5356,14 +5360,22 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       clientY: 25,
       target: handleTarget,
     });
-    // Hovering middle of its own descendant (`child`) must NOT allow `is-drop-into` (cycle blocked in O(1))
+    // Hovering middle of read-only external card must NOT allow `is-drop-into`, while descendant (`child`) IS allowed (185)
+    parentCard.dispatch('pointermove', {
+      pointerId: 41,
+      pointerType: 'touch',
+      clientX: 24,
+      clientY: extMidY,
+    });
+    expect(extCard.classList.contains('is-drop-into')).toBe(false);
+
     parentCard.dispatch('pointermove', {
       pointerId: 41,
       pointerType: 'touch',
       clientX: 24,
       clientY: childMidY,
     });
-    expect(childCard.classList.contains('is-drop-into')).toBe(false);
+    expect(childCard.classList.contains('is-drop-into')).toBe(true);
 
     // Hovering middle of unrelated task MUST allow `is-drop-into` and dropping groups parent into unrelated
     parentCard.dispatch('pointermove', {
@@ -5386,7 +5398,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unload();
   });
 
-  it('excludes unvisited graph-cycle ancestors from Sub-Agenda Quick-Add suggester when opened directly (184)', async () => {
+  it('allows ancestors in Sub-Agenda Quick-Add suggester (excluding only self) and conserves cyclic Inspector rollup inside open Sub-Agendas (185)', async () => {
     const vault = new InMemoryVault();
     const doc = new FakeDocument();
     const container = new FakeElement('div', doc);
@@ -5397,7 +5409,7 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
       vault,
       loadSettings: async () => ({ tasksFolder: 'Tasks', tickIntervalMs: 60_000 }),
       saveSettings: async () => {},
-      nowFn: () => at(17, 23),
+      nowFn: () => at(17, 0),
       idGenerator: () => `2026-12-13-0855-c18${String(++seq)}-node`,
     });
     await controller.load();
@@ -5413,12 +5425,12 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     await controller.engine.addExistingSubtaskToParent(grandParent.id, parent.id);
     await controller.engine.addExistingSubtaskToParent(parent.id, child.id);
 
-    // Open `child` directly from root Agenda (so `subAgendaTrail` only contains `[child]`, not `grandParent` or `parent`)
+    // Open `child` directly from root Agenda
     await controller.viewModel.openSubAgenda(child.id);
     await flushMicrotasks();
     expect(controller.viewModel.getSnapshot().subAgendaTrail.map((c) => c.id)).toEqual([child.id]);
 
-    // Trigger Quick-Add (`a`) inside `child`'s sub-agenda and search "Roadmap"
+    // Trigger Quick-Add (`a`) inside `child`'s sub-agenda and search "Roadmap" -> excludes `child`, offers `grandParent`, `parent`, `unrelated`
     container.dispatch('keydown', { key: 'a', target: container });
     await flushMicrotasks();
     const appendInput = container.byRole('append-input');
@@ -5429,7 +5441,23 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     const suggestedIds = container
       .queryAll((el) => el.classList.contains('sns-fuzzy-item') && Boolean(el.getAttribute('data-task-id')))
       .map((el) => el.getAttribute('data-task-id'));
-    expect(suggestedIds).toEqual([unrelated.id]);
+    expect(suggestedIds).not.toContain(child.id);
+    expect(suggestedIds).toEqual(expect.arrayContaining([grandParent.id, parent.id, unrelated.id]));
+
+    // Link `grandParent` into `child` (`grandParent -> parent -> child -> grandParent`), open `grandParent` Sub-Agenda, and inspect `parent` (`i`)
+    appendInput.dispatch('keydown', { key: 'Escape' });
+    await flushMicrotasks();
+    await controller.engine.addExistingSubtaskToParent(child.id, grandParent.id);
+    await controller.viewModel.closeSubAgenda();
+    await controller.viewModel.openSubAgenda(grandParent.id);
+    await flushMicrotasks();
+
+    container.dispatch('keydown', { key: 'i', target: container });
+    await flushMicrotasks();
+    const inspectorDur = container.byRole('inspector-duration');
+    const inspectorPreview = container.byRole('sub-agenda-preview');
+    expect(inspectorDur.textContent).toContain('own 30m + 30m children = 60m rollup');
+    expect(inspectorPreview.textContent).toContain('17:30 Roadmap Child (30m)');
 
     controller.unmountView(mounted);
     controller.unload();

@@ -410,8 +410,17 @@ describe('Core grouping, cycle protection, and elevation primitives (133)', () =
       getDirectLinkedTaskIds(machine.state.tasks[parent.id]!, Object.values(machine.state.tasks)),
     ).toEqual([childA.id, childB.id]);
 
-    // Attempting to group parent into its own child throws cycle error
-    expect(() => machine.groupTasksIntoParent([parent.id], childA.id)).toThrow(/circular/i);
+    // Grouping parent into its own descendant childA is allowed (185) and preserves schedule reachability
+    // by placing childA into parent's vacated root nowOrder slot instead of vanishing into an orphan loop,
+    // and reverts atomically on undo().
+    const loopGroup = machine.groupTasksIntoParent([parent.id], childA.id);
+    expect(loopGroup.groupedTaskIds).toEqual([parent.id]);
+    expect(machine.state.nowOrder).toEqual([childA.id, ext.id]);
+    expect(
+      getDirectLinkedTaskIds(machine.state.tasks[childA.id]!, Object.values(machine.state.tasks)),
+    ).toEqual([parent.id]);
+    machine.undo();
+    expect(machine.state.nowOrder).toEqual([parent.id, ext.id]);
 
     // Nested grouping inside `parent`: group childB into sibling childA
     const nested = machine.groupTasksIntoParent([childB.id], childA.id, {
@@ -425,7 +434,7 @@ describe('Core grouping, cycle protection, and elevation primitives (133)', () =
       getDirectLinkedTaskIds(machine.state.tasks[childA.id]!, Object.values(machine.state.tasks)),
     ).toEqual([childB.id]);
 
-    // Candidates filter excludes cycles, sourceParent, children, and external notes
+    // Candidates filter excludes self, sourceParent, and external notes while allowing loop candidates (185)
     const candidatesForChildA = findGroupParentCandidates(
       machine.state,
       [childA.id],
@@ -434,7 +443,7 @@ describe('Core grouping, cycle protection, and elevation primitives (133)', () =
     );
     const candidateIds = candidatesForChildA.map((c) => c.task.id);
     expect(candidateIds).not.toContain(childA.id);
-    expect(candidateIds).not.toContain(childB.id); // descendant -> would cycle
+    expect(candidateIds).toContain(childB.id); // descendant loop candidate allowed (185)
     expect(candidateIds).not.toContain(parent.id); // sourceParent
     expect(candidateIds).not.toContain(ext.id); // read-only external
   });
@@ -940,14 +949,36 @@ describe('Obsidian Desktop & Mobile grouping, drag-to-group, breadcrumb elevate 
     expect(machine.state.tasks[res.parentTaskId]?.links).toContain(child.id);
     expect(machine.state.tasks[parent.id]?.links).toContain(res.parentTaskId);
 
-    // Transitive ancestor passed with sourceParentId -> rejected via wouldCreateTaskCycle
+    // Transitive ancestor passed with sourceParentId is allowed (forms a multi-task loop without self-links, 185)
     const outerAncestor = machine.captureThought('Root Ancestor', at(9, 3));
     machine.addExistingSubtaskToParent(outerAncestor.id, parent.id);
-    expect(() =>
-      machine.groupTasksIntoNewParent([outerAncestor.id], 'Cycle SubGroup', {
-        sourceParentId: parent.id,
-        timestamp: at(9, 4),
-      }),
-    ).toThrow(/circular sub-agenda link/i);
+    const loopGroup = machine.groupTasksIntoNewParent([outerAncestor.id], 'Loop SubGroup', {
+      sourceParentId: parent.id,
+      timestamp: at(9, 4),
+    });
+    expect(loopGroup.groupedTaskIds).toEqual([outerAncestor.id]);
+    expect(machine.state.tasks[loopGroup.parentTaskId]?.links).toContain(outerAncestor.id);
+    expect(machine.state.tasks[parent.id]?.links).toContain(loopGroup.parentTaskId);
+
+    // Sub-Agenda orphan-loop preservation & loop-safe 1-level elevation (185):
+    // 1. Inside container G -> [X, A, Y] where A -> B, grouping A into B places B in A's slot in G
+    const containerG = machine.captureThought('Container G', at(9, 5));
+    const sibX = machine.addSubtaskToParent(containerG.id, 'Sib X', {}, at(9, 6));
+    const midA = machine.addSubtaskToParent(containerG.id, 'Mid A', {}, at(9, 7));
+    const sibY = machine.addSubtaskToParent(containerG.id, 'Sib Y', {}, at(9, 8));
+    const leafB = machine.addSubtaskToParent(midA.id, 'Leaf B', {}, at(9, 9));
+    machine.groupTasksIntoParent([midA.id], leafB.id, { sourceParentId: containerG.id });
+    expect(
+      getDirectLinkedTaskIds(machine.state.tasks[containerG.id]!, Object.values(machine.state.tasks)),
+    ).toEqual([sibX.id, leafB.id, sibY.id]);
+
+    // 2. Elevating midA one level up out of leafB into targetParentId === midA unlinks midA from leafB without self-link
+    const elevated = machine.elevateTasksFromSubAgenda([midA.id], leafB.id, {
+      target: 'parent',
+      targetParentId: midA.id,
+    });
+    expect(elevated.elevatedTaskIds).toEqual([midA.id]);
+    expect(machine.state.tasks[leafB.id]?.links).not.toContain(midA.id);
+    expect(machine.state.tasks[midA.id]?.links).not.toContain(midA.id);
   });
 });

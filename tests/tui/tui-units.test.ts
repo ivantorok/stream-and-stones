@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   buildVaultPathIndex,
+  CoreStateMachine,
   DEFAULT_CORE_SETTINGS,
   DEFAULT_KEYBINDINGS,
   serializeWorkspaceMetaMarkdown,
@@ -1016,7 +1017,7 @@ describe('TUI Units & Barrel Parity', () => {
       expect(groupOut).toContain('Group 2 tasks → Sub-Agenda');
       expect(groupOut).toContain('+ Create new sub-agenda: "Groupable 14"');
       expect(groupOut).toContain('Groupable 1400');
-      expect(groupOut).not.toContain('Groupable 140 '); // cycle-blocked descendant excluded
+      expect(groupOut).toContain('Groupable 140 '); // multi-task loop candidate allowed (185)
       expect(groupElapsed).toBeLessThan(350);
 
       ui.inputMode = {
@@ -1137,20 +1138,20 @@ describe('TUI Units & Barrel Parity', () => {
     });
   });
 
-  describe('Sub-Agenda Quick-Add graph-cycle ancestor exclusion (184)', () => {
-    it('excludes unvisited graph ancestors in resolveAppendPickerView when a Sub-Agenda is opened directly', () => {
-      const makeNode = (id: string, title: string, links: string[] = []): TaskNode => ({
+  describe('Sub-Agenda Quick-Add & Inspector multi-task loop support (185)', () => {
+    it('excludes only immediate subParentId in resolveAppendPickerView while allowing ancestors and conserves cyclic Inspector durations', () => {
+      const makeNode = (id: string, title: string, links: string[] = [], duration = 30): TaskNode => ({
         id,
         title,
         status: 'todo',
         anchored: false,
-        duration: 30,
+        duration,
         links,
       });
-      const grandParent = makeNode('gp', 'Alpha Grandparent', ['Parent Milestone']);
-      const parent = makeNode('parent', 'Parent Milestone', ['child']);
-      const child = makeNode('child', 'Alpha Child', []);
-      const validCandidate = makeNode('sibling', 'Alpha Sibling', []);
+      const grandParent = makeNode('gp', 'Alpha Grandparent', ['Parent Milestone'], 30);
+      const parent = makeNode('parent', 'Parent Milestone', ['child'], 20);
+      const child = makeNode('child', 'Alpha Child', ['gp'], 10);
+      const validCandidate = makeNode('sibling', 'Alpha Sibling', [], 15);
       const state: EngineState = {
         phase: 'agenda',
         tasks: {
@@ -1166,21 +1167,34 @@ describe('TUI Units & Barrel Parity', () => {
         future: [],
       };
 
-      // User opened `child` directly from root Agenda (`subAgendaStack` = `['child']`, without `gp` or `parent` on stack)
-      const view = resolveAppendPickerView(
-        state,
-        {
-          kind: 'append',
-          buffer: 'Alpha',
-          cursor: 5,
-          placement: { target: 'now-after' },
-          promptLabel: 'Add subtask:',
-        },
-        ['child'],
-      );
-      expect(
-        view.candidates.map((c) => (c.kind === 'task' ? c.match.task.id : c.match.path)),
-      ).toEqual(['sibling']);
+      // Both direct open (`['child']`) and drilled stack (`['gp', 'parent', 'child']`) exclude only immediate `'child'`, offering `'gp'` and `'sibling'`
+      for (const stack of [['child'], ['gp', 'parent', 'child']]) {
+        const view = resolveAppendPickerView(
+          state,
+          {
+            kind: 'append',
+            buffer: 'Alpha',
+            cursor: 5,
+            placement: { target: 'now-after' },
+            promptLabel: 'Add subtask:',
+          },
+          stack,
+        );
+        expect(
+          view.candidates.map((c) => (c.kind === 'task' ? c.match.task.id : c.match.path)),
+        ).toEqual(['gp', 'sibling']);
+      }
+
+      // Inside `gp`'s Sub-Agenda (`gp -> parent -> child -> gp`), inspecting `parent` shows 20m own + 10m child = 30m (not 60m)
+      const machine = new CoreStateMachine({ initialState: state });
+      const now = new Date(2026, 11, 13, 10, 0, 0, 0);
+      const subSlots = machine.getSubAgendaTimeline('gp', now);
+      const ui = createInitialUiState('/tmp/ws');
+      ui.subAgendaStack = ['gp'];
+      ui.showInspector = true;
+      const frame = stripAnsi(renderTui(state, ui, subSlots, now, false, false, { cols: 100, rows: 24 }));
+      expect(frame).toContain('Duration: own 20m + 10m children = 30m rollup');
+      expect(frame).toContain('Sub-Agenda preview: 10:20 Alpha Child (10m)');
     });
   });
 });

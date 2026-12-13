@@ -12,7 +12,6 @@ import {
 } from 'obsidian';
 import {
   buildVaultPathIndex,
-  collectCycleCreatingChildIds,
   createTranslator,
   DEFAULT_KEYBINDINGS,
   formatKeybindingList,
@@ -1167,13 +1166,9 @@ export default class StreamAndStonesPlugin extends Plugin {
         const snap = this.controller.viewModel.getSnapshot();
         const activeParentId = snap.activeSubAgendaParentId;
         const allTasks = Object.values(this.controller.viewModel.engine.state.tasks);
-        const excludedAncestors = activeParentId
-          ? collectCycleCreatingChildIds(activeParentId, allTasks)
-          : new Set<string>();
-        for (const crumb of snap.subAgendaTrail) {
-          excludedAncestors.add(crumb.id);
-        }
-        const tasks = allTasks.filter((task) => !excludedAncestors.has(task.id));
+        const tasks = activeParentId
+          ? allTasks.filter((task) => task.id !== activeParentId)
+          : allTasks;
         const modalItems = this.buildTaskReaddModalItems(tasks);
         if (modalItems.length === 0) {
           new Notice('No tasks found in vault.');

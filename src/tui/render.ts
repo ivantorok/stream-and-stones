@@ -578,13 +578,14 @@ function renderTaskInspector(
   cols: number,
   precomputedSummary?: RollupSummary | null,
   linkIndex?: TaskLinkIndex,
+  excludeIds?: Iterable<string>,
 ): string[] {
   const lines: string[] = [horizontalRule(cols)];
   const summary =
     precomputedSummary !== undefined
       ? precomputedSummary
       : task.links.length > 0
-        ? calculateRollupSummary(task.id, taskMap, linkIndex)
+        ? calculateRollupSummary(task.id, taskMap, linkIndex, excludeIds)
         : null;
   const descendants = summary ? summary.descendants : [];
   const ownMinutes = normalizeDuration(task.duration);
@@ -631,6 +632,7 @@ function renderInspector(
   timeOptions?: TimeFormatOptions,
   hideDone = false,
   existingLinkIndex?: TaskLinkIndex,
+  excludeIds?: Iterable<string>,
 ): string[] {
   if (!slot) {
     return [horizontalRule(cols), `${ANSI.gray}${truncate('Inspector: no slot selected.', cols)}${ANSI.reset}`];
@@ -656,6 +658,7 @@ function renderInspector(
     cols,
     undefined,
     sharedLinkIndex,
+    excludeIds,
   );
   const preview = renderSubAgendaPreview(
     taskMap,
@@ -664,6 +667,7 @@ function renderInspector(
     timeOptions,
     hideDone,
     sharedLinkIndex,
+    excludeIds,
   );
   if (preview) {
     lines.push(preview);
@@ -682,8 +686,14 @@ function renderSubAgendaPreview(
   timeOptions?: TimeFormatOptions,
   hideDone = false,
   linkIndex?: TaskLinkIndex,
+  excludeIds?: Iterable<string>,
 ): string | null {
-  const preview = buildSubAgendaPreview(slot, taskMap, { timeOptions, hideDone, linkIndex });
+  const preview = buildSubAgendaPreview(slot, taskMap, {
+    timeOptions,
+    hideDone,
+    linkIndex,
+    excludeIds,
+  });
   if (!preview) {
     return null;
   }
@@ -967,6 +977,8 @@ function renderAgendaPhase(
     return lines;
   }
 
+  const activeSubParentId =
+    ui.subAgendaStack.length > 0 ? ui.subAgendaStack[ui.subAgendaStack.length - 1] : undefined;
   const inspectorLines =
     ui.showInspector && sharedTaskMap
       ? renderInspector(
@@ -977,6 +989,7 @@ function renderAgendaPhase(
           timeOptions,
           ui.hideDone,
           sharedLinkIndex,
+          activeSubParentId ? [activeSubParentId] : undefined,
         )
       : [];
   const listBudget = Math.max(1, bodyBudget - lines.length - inspectorLines.length);

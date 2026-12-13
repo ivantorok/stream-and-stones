@@ -264,11 +264,16 @@ export function resolveLinkedTask(
 /**
  * Single-pass queue-based BFS rollup calculator returning total rollup duration,
  * reachable `todo` descendant IDs, and linked subtask count with full cycle protection.
+ *
+ * When `excludeIds` is supplied (e.g. an enclosing Sub-Agenda parent ID), those IDs are
+ * pre-marked visited so cyclic back-edges do not double-count the enclosing parent's minutes,
+ * while `rootId`'s own duration is still included.
  */
 export function calculateRollupSummary(
   rootId: string,
   tasks: TaskCollection,
   linkIndex?: TaskLinkIndex,
+  excludeIds?: Iterable<string>,
 ): RollupSummary {
   const taskMap = toTaskMap(tasks);
   const root = taskMap.get(rootId);
@@ -278,6 +283,11 @@ export function calculateRollupSummary(
 
   let total = normalizeDuration(root.duration);
   const visited = new Set<string>([root.id]);
+  if (excludeIds) {
+    for (const excludedId of excludeIds) {
+      visited.add(excludedId);
+    }
+  }
   const descendants: string[] = [];
   const queue: string[] = [...root.links];
   let activeIndex = linkIndex;

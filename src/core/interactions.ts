@@ -1,7 +1,6 @@
 import { scoreTaskSearchMatch } from './fuzzy.js';
 import {
   buildTaskLinkIndex,
-  collectReachableTaskIds,
   toTaskMap,
   type TaskLinkIndex,
 } from './graph.js';
@@ -822,7 +821,7 @@ export type ArrangeCardDropZone = 'before' | 'into' | 'after';
  * Classifies a pointer `clientY` over a card bounding box in Arrange mode:
  * - When `allowGroupInto` is true, the top/bottom 25% edges (capped at 16px) reorder before/after,
  *   while the middle zone targets grouping the dragged task(s) into that card's sub-agenda.
- * - When `allowGroupInto` is false (e.g. Ghost slot, external note, or cycle), falls back to 50/50 reorder.
+ * - When `allowGroupInto` is false (e.g. Ghost slot, external note, or dragged card itself), falls back to 50/50 reorder.
  */
 export function computeArrangeCardDropZone(
   clientY: number,
@@ -857,8 +856,8 @@ export interface GroupParentCandidate {
 
 /**
  * Returns valid existing parent task candidates for grouping `childTaskIds` into a sub-agenda:
- * - Excludes all `childTaskIds`, `sourceParentId`, read-only external notes, and any candidate
- *   that would introduce a cycle.
+ * - Excludes all `childTaskIds` (no direct self-links), `sourceParentId`, and read-only external notes,
+ *   while allowing multi-task loops across the directed task-link graph.
  * - Prioritizes sibling tasks in the current visible Agenda/sub-agenda first, then workspace tasks.
  */
 export function findGroupParentCandidates(
@@ -886,7 +885,6 @@ export function findGroupParentCandidates(
   const taskMap = options?.taskMap ?? toTaskMap(Object.values(state.tasks));
 
   const validChildIds = childTaskIds.filter((id) => taskMap.has(id));
-  const anyChildHasLinks = validChildIds.some((id) => (taskMap.get(id)?.links.length ?? 0) > 0);
   const sourceParent = sourceParentId
     ? (taskMap.get(sourceParentId) ?? getOwnTask(state.tasks, sourceParentId))
     : undefined;
@@ -900,11 +898,7 @@ export function findGroupParentCandidates(
     sharedLinkIndex = buildTaskLinkIndex(taskMap);
   }
 
-  // Single O(V + E) multi-source BFS computes every cycle-creating parent candidate at once
-  // (replaces O(V * |children| * (V + E)) per-candidate cycle checks on every keystroke).
-  const excluded = anyChildHasLinks
-    ? collectReachableTaskIds(validChildIds, taskMap, sharedLinkIndex)
-    : new Set<string>(validChildIds);
+  const excluded = new Set<string>(validChildIds);
   if (sourceParentId) {
     excluded.add(sourceParentId);
   }

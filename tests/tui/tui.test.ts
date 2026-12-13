@@ -2954,7 +2954,7 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     expect(controller.ui.statusMessage).toContain('Cannot defer completed task');
     expect(engine.state.laterOrder).not.toContain(tDone.id);
 
-    // 9. Nested Sub-Agenda Quick-Add excludes ancestors from fuzzy suggestions and live locale switch invalidates cachedTimeline (141)
+    // 9. Nested Sub-Agenda Quick-Add excludes immediate parent while allowing ancestors (185), and live locale switch invalidates cachedTimeline (141)
     const grandParent = await engine.captureThought('Grandparent Root', at(9, 10));
     await engine.readdExistingTask(grandParent.id, { target: 'now-after' });
     const midParent = await engine.addSubtaskToParent(grandParent.id, 'Mid Sub', {}, at(9, 11));
@@ -2965,6 +2965,7 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     for (const ch of 'Grandparent') {
       await press(controller, { sequence: ch });
     }
+    await press(controller, { name: 'down' });
     const appendFrame = stripAnsi(
       renderTui(
         engine.state,
@@ -2978,7 +2979,7 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
         controller.timeOptions,
       ),
     );
-    expect(appendFrame).not.toContain('[○] Grandparent Root');
+    expect(appendFrame).toContain('Re-add: "Grandparent Root" (todo)');
     await press(controller, { name: 'escape' });
 
     // Live locale switch on engine invalidates TuiController's cachedTimeline

@@ -1,7 +1,6 @@
 import {
   buildSubAgendaPreview,
   calculateRollupSummary,
-  collectCycleCreatingChildIds,
   createTranslator,
   fastSearchVaultIndex,
   findGroupParentCandidates,
@@ -301,19 +300,10 @@ export function renderQuickAppendBar(host: RendererHost): { bar: DomElement; inp
     }
     const subParentId =
       host.appendPlacement.target === 'now-after' ? host.viewModel.activeSubAgendaParentId : null;
-    let excludeIds: Iterable<string> | undefined;
-    if (subParentId) {
-      const { taskMap, linkIndex } = host.getStateLookup();
-      const blocked = collectCycleCreatingChildIds(subParentId, taskMap, linkIndex);
-      for (const crumb of host.viewModel.getSnapshot().subAgendaTrail) {
-        blocked.add(crumb.id);
-      }
-      excludeIds = blocked;
-    }
     const allTasks = Object.values(host.viewModel.engine.state.tasks);
     const taskMatches = fuzzySearchTasks(allTasks, q, host.viewModel.engine.state, {
       limit: 5,
-      excludeIds,
+      excludeIds: subParentId ? [subParentId] : undefined,
     });
     const combined: QuickAddCandidate[] = taskMatches.map((m) => ({
       kind: 'task',
@@ -1596,8 +1586,13 @@ function populateTaskInspectorPanel(
     const lookup = needsLookup ? host.getStateLookup() : null;
     const taskMap = lookup?.taskMap ?? null;
     const linkIndex = lookup?.linkIndex;
+    const activeSubParentId =
+      agendaSlot !== undefined ? snapshot.activeSubAgendaParentId : null;
+    const inspectorExcludeIds = activeSubParentId ? [activeSubParentId] : undefined;
     const summary =
-      taskMap && task.links.length > 0 ? calculateRollupSummary(task.id, taskMap, linkIndex) : null;
+      taskMap && task.links.length > 0
+        ? calculateRollupSummary(task.id, taskMap, linkIndex, inspectorExcludeIds)
+        : null;
     const ownMinutes = normalizeDuration(task.duration);
     const savedRollup = summary ? summary.rollupMinutes : ownMinutes;
     const childSum = Math.max(0, savedRollup - ownMinutes);
@@ -1639,6 +1634,7 @@ function populateTaskInspectorPanel(
         timeOptions: host.viewModel.timeOptions,
         hideDone: snapshot.hideDone,
         linkIndex,
+        excludeIds: inspectorExcludeIds,
       });
       if (preview) {
         const shown = preview.items

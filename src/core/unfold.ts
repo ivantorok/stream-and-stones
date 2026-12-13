@@ -32,6 +32,8 @@ export interface ProjectUnfoldedAgendaOptions {
   readonly timeOptions?: TimeFormatOptions;
   /** Optional pre-built `TaskLinkIndex` to share across repeated projections on the same state. */
   readonly linkIndex?: TaskLinkIndex;
+  /** Optional enclosing ancestor task IDs to exclude from child rollup traversals on cyclic graphs. */
+  readonly excludeIds?: Iterable<string>;
 }
 
 export function buildRootRowKey(taskId: string): string {
@@ -113,12 +115,17 @@ export function projectUnfoldedAgenda(
     }
     const ownMinutes = parent.status === 'todo' ? normalizeDuration(parent.duration) : 0;
     const childStart = new Date(slot.start.getTime() + ownMinutes * MS_PER_MINUTE);
+    const childExcludeIds = options.excludeIds
+      ? new Set<string>(options.excludeIds)
+      : new Set<string>();
+    childExcludeIds.add(parent.id);
     const childSlots = calculateTimeline(
       children,
       childStart,
       taskMap,
       options.timeOptions,
       getLinkIndex(),
+      childExcludeIds,
     );
     for (const childSlot of childSlots) {
       rows.push({
@@ -158,6 +165,8 @@ export interface BuildSubAgendaPreviewOptions {
   readonly maxItems?: number;
   /** Optional pre-built `TaskLinkIndex` to reuse in hot UI loops (selection/tick updates). */
   readonly linkIndex?: TaskLinkIndex;
+  /** Optional enclosing ancestor task IDs to exclude from child rollup traversals on cyclic graphs. */
+  readonly excludeIds?: Iterable<string>;
 }
 
 const DEFAULT_SUB_AGENDA_PREVIEW_LIMIT = 3;
@@ -183,6 +192,7 @@ export function buildSubAgendaPreview(
     projected = projectUnfoldedAgenda([slot], tasks, new Set([slot.task.id]), {
       timeOptions: options.timeOptions,
       linkIndex: options.linkIndex,
+      excludeIds: options.excludeIds,
     });
   } catch {
     return null;

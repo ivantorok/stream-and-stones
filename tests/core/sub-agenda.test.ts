@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FsTaskRepository, PersistentEngine } from '../../src/adapters/index.js';
 import {
+  buildSubAgendaPreview,
   CoreStateMachine,
   formatTimeline,
   parseTaskMarkdown,
+  projectUnfoldedAgenda,
   serializeTaskMarkdown,
   type TaskNode,
 } from '../../src/core/index.js';
@@ -876,12 +878,34 @@ describe('Opening tasks as Sub-Agendas (Core, TUI, and Obsidian)', () => {
     expect(machine.state.tasks[proseParent.id]?.links).toEqual([]);
     expect(serializeTaskMarkdown(machine.state.tasks[proseParent.id]!)).toContain('links: []');
 
-    // 8. addExistingSubtaskToParent rejects circular ancestor links (A -> B -> A) (141)
+    // 8. addExistingSubtaskToParent allows multi-task loops (A -> B -> A) while forbidding direct self-links (B -> B)
+    //    and preserving cyclic Sub-Agenda & Task Inspector envelope conservation (185)
     const ancestor = machine.captureThought('Ancestor A', at(9, 40));
-    const descendant = machine.addSubtaskToParent(ancestor.id, 'Descendant B', {}, at(9, 41));
-    expect(() => machine.addExistingSubtaskToParent(descendant.id, ancestor.id)).toThrow(
-      /circular sub-agenda link/i,
+    machine.readdExistingTask(ancestor.id, { target: 'now-after' });
+    const descendant = machine.addSubtaskToParent(ancestor.id, 'Descendant B', { duration: 20 }, at(9, 41));
+    expect(() => machine.addExistingSubtaskToParent(descendant.id, descendant.id)).toThrow(
+      /as a subtask of itself/i,
     );
-    expect(machine.state.tasks[descendant.id]?.links).not.toContain(ancestor.id);
+    machine.addExistingSubtaskToParent(descendant.id, ancestor.id);
+    expect(machine.state.tasks[descendant.id]?.links).toContain(ancestor.id);
+
+    // Root timeline rollup for Ancestor A (30m own + 20m Descendant B) = 50m; cycle ignored cleanly
+    const rootSlotA = machine
+      .getTimeline(at(10, 0))
+      .find((s): s is Extract<typeof s, { kind: 'task' }> => s.kind === 'task' && s.task.id === ancestor.id)!;
+    expect(rootSlotA.durationMinutes).toBe(50);
+
+    // Opening Ancestor A's Sub-Agenda does NOT double-count Ancestor A's 30m inside Descendant B (20m, not 50m)
+    const subSlotsA = machine.getSubAgendaTimeline(ancestor.id, at(10, 0));
+    const subSlotB = subSlotsA.find((s) => s.kind === 'task' && s.task.id === descendant.id);
+    expect(subSlotB && subSlotB.kind === 'task' ? subSlotB.durationMinutes : -1).toBe(20);
+
+    // Unfolded projection & Inspector preview also conserve envelope: 10:00..10:30 (own) + 10:30..10:50 (B = 20m) = 10:50 === rootSlotA.end
+    const unfolded = projectUnfoldedAgenda([rootSlotA], Object.values(machine.state.tasks), new Set([ancestor.id]));
+    const childRow = unfolded.find((r) => r.depth === 1);
+    expect(childRow?.slot.durationMinutes).toBe(20);
+    expect(childRow?.slot.end.getTime()).toBe(rootSlotA.end.getTime());
+    const preview = buildSubAgendaPreview(rootSlotA, Object.values(machine.state.tasks));
+    expect(preview?.items[0]?.durationFormatted).toBe('20m');
   });
 });

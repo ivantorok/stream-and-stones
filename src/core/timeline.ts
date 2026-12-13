@@ -156,6 +156,7 @@ export function calculateTimeline(
   taskLookup?: TaskCollection,
   timeOptions?: TimeFormatOptions,
   precomputedLinkIndex?: TaskLinkIndex,
+  excludeRollupTaskIds?: Iterable<string>,
 ): TimelineSlot[] {
   const nowMs = currentTime.getTime();
   if (Number.isNaN(nowMs)) {
@@ -163,6 +164,11 @@ export function calculateTimeline(
   }
 
   const lookupMap = toTaskMap(taskLookup ?? tasks);
+  const excludedRollupSet: ReadonlySet<string> | undefined = excludeRollupTaskIds
+    ? excludeRollupTaskIds instanceof Set
+      ? excludeRollupTaskIds
+      : new Set(excludeRollupTaskIds)
+    : undefined;
 
   // 1. Collect active (todo) stones and sort chronologically (preserving input order on ties).
   //    Completed tasks (status === 'done') remain visible in the Agenda timeline with their
@@ -197,6 +203,7 @@ export function calculateTimeline(
         task.id,
         lookupMap,
         task.links.length > 0 ? getLinkIndex() : undefined,
+        excludedRollupSet,
       );
       if (isDone && task.completedAt) {
         const completedMs = parseTimestampInTimeZone(task.completedAt, timeOptions);
@@ -232,6 +239,7 @@ export function calculateTimeline(
       entry.task.id,
       lookupMap,
       entry.task.links.length > 0 ? getLinkIndex() : undefined,
+      excludedRollupSet,
     );
     const durationMinutes = isDone ? 0 : summary.rollupMinutes;
     const startMs = Math.max(entry.dueMs, stoneCursorMs);
