@@ -7,7 +7,17 @@ import {
   type TaskCollection,
   type TaskLinkIndex,
 } from './graph.js';
-import { getTaskLinkTarget, isSafeManagedTaskId } from './types.js';
+import {
+  buildExternalTaskId,
+  DEFAULT_DURATION_MINUTES,
+  getTaskLinkTarget,
+  isSafeManagedTaskId,
+  normalizeExternalNotePath,
+  sanitizeSlug,
+  type TaskNode,
+  type TaskStatus,
+  type TimelineSlot,
+} from './types.js';
 import { createTranslator, t, type Translator } from './i18n.js';
 import {
   extractWikilinks,
@@ -23,13 +33,6 @@ import {
   formatLocalIsoDateTime,
   type TimeFormatOptions,
 } from './time.js';
-import {
-  DEFAULT_DURATION_MINUTES,
-  sanitizeSlug,
-  type TaskNode,
-  type TaskStatus,
-  type TimelineSlot,
-} from './types.js';
 
 export const AGENDA_EXPORT_FRONTMATTER_TYPE = 'stream-and-stones-agenda';
 export const LINK_LIST_FRONTMATTER_TYPE = 'stream-and-stones-list';
@@ -118,6 +121,8 @@ export interface SingleLayerLinkResult {
 export interface SemiPreparedFileInput {
   readonly content: string;
   readonly path?: string;
+  /** Vault- or workspace-relative path used when hydrating a cross-folder file as a read-only external task. */
+  readonly externalPath?: string;
   /** True when the file already resides as a direct child of the managed tasksFolder. */
   readonly isInTasksFolder?: boolean;
 }
@@ -153,6 +158,17 @@ export interface DigestMarkdownOptions {
    * to match the resolved task's current status.
    */
   readonly syncExistingCheckboxes?: boolean;
+  /**
+   * When true (e.g. when loading an exported `stream-and-stones-agenda` snapshot), any existing
+   * `semiPreparedFiles` outside `tasksFolder` (`isInTasksFolder === false`) are hydrated as
+   * read-only external task pointers (`externalPath`, `readOnly: true`) rather than copied into `tasksFolder`.
+   */
+  readonly hydrateExternalFilesAsReadOnly?: boolean;
+  /**
+   * When true (e.g. for historical `stream-and-stones-agenda` snapshots), never rewrites or marks
+   * the input Markdown as changed even when external or semi-prepared tasks are hydrated.
+   */
+  readonly preserveSourceMarkdown?: boolean;
 }
 
 export interface DigestMarkdownResult {
@@ -770,6 +786,54 @@ export function digestMarkdownForTasks(
         ? rawAlias.trim()
         : stripPathAndMdExtension(rawTarget)) || 'Untitled';
     if (semiFile) {
+      if (options.hydrateExternalFilesAsReadOnly && semiFile.isInTasksFolder === false) {
+        const rawExternalPath = (semiFile.externalPath ?? semiFile.path ?? '').trim();
+        const isUnixAbs = rawExternalPath.startsWith('/');
+        const cleanExternalPath = isUnixAbs
+          ? rawExternalPath.replace(/\\/g, '/')
+          : normalizeExternalNotePath(rawExternalPath);
+        if (cleanExternalPath.length > 0) {
+          const extId = buildExternalTaskId(cleanExternalPath);
+          const existingExt =
+            mutableTasks.get(extId) ??
+            Array.from(mutableTasks.values()).find((t) => t.externalPath === cleanExternalPath);
+          if (existingExt) {
+            return { task: existingExt, wasCreated: false, adoptedInPlace: true };
+          }
+          const parsed = parseSemiPreparedTaskMarkdown(semiFile.content, {
+            fallbackTitle,
+            allocateId: () => extId,
+            preferredId: extId,
+            defaultStatus: status,
+            defaultDurationMinutes: defaultDuration,
+          });
+          const extTitle =
+            parsed.upgraded && rawAlias && rawAlias.trim().length > 0
+              ? rawAlias.trim()
+              : parsed.task.title;
+          const extStatus: TaskStatus = parsed.upgraded ? status : parsed.task.status;
+          const extTask: TaskNode = {
+            id: extId,
+            title: extTitle,
+            status: extStatus,
+            anchored: parsed.task.anchored,
+            ...(parsed.task.anchored && parsed.task.due !== undefined
+              ? { due: parsed.task.due }
+              : {}),
+            ...(extStatus === 'done' && parsed.task.completedAt !== undefined
+              ? { completedAt: parsed.task.completedAt }
+              : {}),
+            duration: Math.max(0, Math.round(parsed.task.duration)),
+            links: [],
+            externalPath: cleanExternalPath,
+            readOnly: true,
+          };
+          registerMutableTask(extTask);
+          createdTasks.push(extTask);
+          return { task: extTask, wasCreated: true, adoptedInPlace: true };
+        }
+      }
+
       const candidateStem =
         semiFile.isInTasksFolder !== false ? extractCleanStemFromPath(semiFile.path) : undefined;
       const preferredId =
@@ -1016,7 +1080,8 @@ export function digestMarkdownForTasks(
   const cleanedStaleFrontmatter =
     fmMatch !== null && frontmatterLinks.length > 0 && headLinks.length < frontmatterLinks.length;
   const shouldUpdateFile =
-    bodyChanged || (headLinksChanged && (hasAnyTaskActivity || cleanedStaleFrontmatter));
+    !options.preserveSourceMarkdown &&
+    (bodyChanged || (headLinksChanged && (hasAnyTaskActivity || cleanedStaleFrontmatter)));
   const digestedMarkdown = shouldUpdateFile
     ? upsertMarkdownFrontmatterLinks(clean, updatedBody, headLinks, sourceTitle)
     : markdown;

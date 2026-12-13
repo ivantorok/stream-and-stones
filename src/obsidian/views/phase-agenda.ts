@@ -257,6 +257,19 @@ export function renderAgendaPhase(
             { title: `Show completed subtasks (${k('agenda.toggleHideDone')})` },
           ),
         );
+        if (host.onExportAgenda) {
+          emptyWrap.appendChild(
+            host.button(
+              'Export .md',
+              'sns-ghost-btn',
+              'agenda-export',
+              () => {
+                host.runAsync(async () => host.onExportAgenda!());
+              },
+              { title: `Export sub-agenda to Markdown (${k('agenda.export')})` },
+            ),
+          );
+        }
       }
       emptyWrap.appendChild(
         host.button(
@@ -314,6 +327,19 @@ export function renderAgendaPhase(
           { title: `Quick-add task (${k('task.quickAdd')})` },
         ),
       );
+      if (snapshot.hiddenDoneCount > 0 && host.onExportAgenda) {
+        emptyWrap.appendChild(
+          host.button(
+            'Export .md',
+            'sns-ghost-btn',
+            'agenda-export',
+            () => {
+              host.runAsync(async () => host.onExportAgenda!());
+            },
+            { title: `Export Agenda to Markdown (${k('agenda.export')})` },
+          ),
+        );
+      }
       if (host.onLoadFile) {
         emptyWrap.appendChild(
           host.button(
@@ -511,6 +537,23 @@ export function renderAgendaPhase(
       { title: `Quick-add task (${k('task.quickAdd')})` },
     ),
   );
+  if (host.onExportAgenda) {
+    addWrap.appendChild(
+      host.button(
+        'Export .md',
+        'sns-ghost-btn sns-agenda-add-btn',
+        'agenda-export',
+        () => {
+          host.runAsync(async () => host.onExportAgenda!());
+        },
+        {
+          title: snapshot.activeSubAgendaParentId
+            ? `Export sub-agenda to Markdown (${k('agenda.export')})`
+            : `Export Agenda to Markdown (${k('agenda.export')})`,
+        },
+      ),
+    );
+  }
   if (!snapshot.activeSubAgendaParentId && host.onLoadFile) {
     addWrap.appendChild(
       host.button(
@@ -940,7 +983,7 @@ export function renderTaskCard(
       ev.preventDefault?.();
       return;
     }
-    if (!host.disposed && !isEditing && (host.selectedIndex !== index || host.hasOpenInlineEditor())) {
+    if (!host.disposed && !isEditing) {
       host.selectSlotAt(index, host.viewModel.getSnapshot());
     }
   });

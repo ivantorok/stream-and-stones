@@ -47,6 +47,7 @@ import {
   createDomKeyedAction,
   createEmptyDomRefs,
   ghostKey,
+  isEditableTarget,
   scrollElementIntoContainer,
   slotKey,
   type PendingFocusTarget,
@@ -449,6 +450,7 @@ export class StreamAndStonesViewRenderer {
   updateOptions(options: Partial<StreamAndStonesRendererOptions>): void {
     let keybindingsChanged = false;
     const prevHasLoadFile = Boolean(this.onLoadFile);
+    const prevHasExportAgenda = Boolean(this.onExportAgenda);
     const prevHasOpenFile = Boolean(this.onOpenFile);
     if (options.mobile !== undefined || options.swipeThresholdPx !== undefined) {
       this.mobile = sanitizeMobileGestures(
@@ -502,6 +504,7 @@ export class StreamAndStonesViewRenderer {
       this.onShowTaskMenu = options.onShowTaskMenu;
     }
     const loadFileChanged = prevHasLoadFile !== Boolean(this.onLoadFile);
+    const exportAgendaChanged = prevHasExportAgenda !== Boolean(this.onExportAgenda);
     const openFileChanged = prevHasOpenFile !== Boolean(this.onOpenFile);
     if (!this.disposed && this.dom.rootEl) {
       this.dom.rootEl.classList.toggle('sns-no-hover-actions', !this.mouse.enableHoverActions);
@@ -511,7 +514,7 @@ export class StreamAndStonesViewRenderer {
         this.dom.lastRenderedStatusMessage = null;
         updateFooterStatusInPlace(this.host, snapshot);
       }
-      const shouldRebuild = keybindingsChanged || loadFileChanged;
+      const shouldRebuild = keybindingsChanged || loadFileChanged || exportAgendaChanged;
       if (
         this.helpOpen ||
         (shouldRebuild && !this.hasOpenInlineEditor() && !this.isDraggingCard)
@@ -889,6 +892,7 @@ export class StreamAndStonesViewRenderer {
     ) {
       const nextCard = this.dom.slotCardEls[clamped]!;
       if (prev === clamped && nextCard.getAttribute('data-selected') === 'true') {
+        this.dom.rootEl?.focus?.({ preventScroll: true });
         return;
       }
       if (prev !== clamped && this.dom.slotCardEls[prev]) {
@@ -926,6 +930,7 @@ export class StreamAndStonesViewRenderer {
     if (this.dom.laterItemEls.length === snapshot.laterTasks.length && this.dom.laterItemEls[clamped]) {
       const nextRow = this.dom.laterItemEls[clamped]!;
       if (prev === clamped && nextRow.getAttribute('data-selected') === 'true') {
+        this.dom.rootEl?.focus?.({ preventScroll: true });
         return;
       }
       if (prev !== clamped && this.dom.laterItemEls[prev]) {
@@ -1063,6 +1068,34 @@ export class StreamAndStonesViewRenderer {
               curTask.status === 'done' ? 'todo' : 'done',
             ),
           );
+        },
+      },
+      {
+        id: 'duration-up',
+        label: 'Increase duration (+)',
+        icon: 'plus-square',
+        action: () => {
+          if (!hasOwnTask(liveSlot.task.id)) {
+            return;
+          }
+          this.clearInlineEditors();
+          this.selectedSlotKey = `task:${liveSlot.task.id}`;
+          this.pendingFocusTarget = 'root';
+          this.runAsync(() => this.viewModel.stepDuration(liveSlot.task.id, 'up'));
+        },
+      },
+      {
+        id: 'duration-down',
+        label: 'Decrease duration (−)',
+        icon: 'minus-square',
+        action: () => {
+          if (!hasOwnTask(liveSlot.task.id)) {
+            return;
+          }
+          this.clearInlineEditors();
+          this.selectedSlotKey = `task:${liveSlot.task.id}`;
+          this.pendingFocusTarget = 'root';
+          this.runAsync(() => this.viewModel.stepDuration(liveSlot.task.id, 'down'));
         },
       },
       {
@@ -1307,6 +1340,20 @@ export class StreamAndStonesViewRenderer {
           this.viewModel.toggleArrangeMode();
         },
       },
+      ...(this.onExportAgenda
+        ? [
+            {
+              id: 'export-agenda',
+              label: this.viewModel.activeSubAgendaParentId
+                ? 'Export sub-agenda to .md'
+                : 'Export Agenda to .md',
+              icon: 'download',
+              action: () => {
+                this.runAsync(async () => this.onExportAgenda!());
+              },
+            },
+          ]
+        : []),
       ...(this.onLoadFile && !this.viewModel.activeSubAgendaParentId
         ? [
             {
@@ -1363,6 +1410,32 @@ export class StreamAndStonesViewRenderer {
               curTask.status === 'done' ? 'todo' : 'done',
             ),
           );
+        },
+      },
+      {
+        id: 'duration-up',
+        label: 'Increase duration (+)',
+        icon: 'plus-square',
+        action: () => {
+          if (!resolveFreshTask()) {
+            return;
+          }
+          this.clearInlineEditors();
+          this.pendingFocusTarget = 'root';
+          this.runAsync(() => this.viewModel.stepDuration(liveTask.id, 'up'));
+        },
+      },
+      {
+        id: 'duration-down',
+        label: 'Decrease duration (−)',
+        icon: 'minus-square',
+        action: () => {
+          if (!resolveFreshTask()) {
+            return;
+          }
+          this.clearInlineEditors();
+          this.pendingFocusTarget = 'root';
+          this.runAsync(() => this.viewModel.stepDuration(liveTask.id, 'down'));
         },
       },
       ...(liveTask.anchored
@@ -1906,6 +1979,36 @@ export class StreamAndStonesViewRenderer {
       tabindex: '-1',
     });
     root.tabIndex = -1;
+    root.addEventListener('click', (ev: { target?: DomElement | null }) => {
+      if (this.disposed) {
+        return;
+      }
+      const clicked = ev?.target ?? null;
+      if (isEditableTarget(clicked)) {
+        return;
+      }
+      const tag = typeof clicked?.tagName === 'string' ? clicked.tagName.toUpperCase() : '';
+      if (tag === 'BUTTON' || tag === 'A') {
+        return;
+      }
+      if (this.dom.activeInlineInputEl && this.dom.activeInlineInputEl.isConnected !== false) {
+        return;
+      }
+      if (
+        this.dom.lastRenderedPhase === 'dump' &&
+        !this.dumpNormalMode &&
+        !this.laterDrawerOpen &&
+        !this.helpOpen &&
+        this.dom.dumpInputEl &&
+        this.dom.dumpInputEl.isConnected !== false
+      ) {
+        return;
+      }
+      const currentActive = this.doc.activeElement ?? null;
+      if (!currentActive || !this.container.contains?.(currentActive)) {
+        root.focus?.({ preventScroll: true });
+      }
+    });
     this.dom.rootEl = root;
     focusTargets.set('root', root);
 

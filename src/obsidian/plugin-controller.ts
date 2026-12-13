@@ -463,6 +463,31 @@ export class StreamAndStonesPluginController {
     return 'unavailable';
   }
 
+  /**
+   * Steps the duration of the currently focused task (Later drawer selection if open,
+   * active Triage card in Phase 2, or selected Agenda slot in Phase 3) up or down.
+   */
+  async stepSelectedTaskDuration(direction: 'up' | 'down'): Promise<TaskNode | null> {
+    const vm = this.viewModel;
+    const snap = vm.getSnapshot();
+    let targetId = this.getSelectedLaterTaskId();
+    if (!targetId && snap.phase === 'triage' && snap.triageCard) {
+      targetId = snap.triageCard.id;
+    }
+    if (!targetId && snap.phase === 'agenda') {
+      targetId =
+        this.getSelectedTaskId() ??
+        (snap.timeline.find((s) => s.kind === 'task') as { task: TaskNode } | undefined)?.task.id ??
+        null;
+    }
+    if (!targetId) {
+      return null;
+    }
+    await vm.stepDuration(targetId, direction);
+    const tasks = vm.engine.state.tasks;
+    return Object.prototype.hasOwnProperty.call(tasks, targetId) ? tasks[targetId]! : null;
+  }
+
   getTaskFilePath(taskId: string): string {
     const tasks = this._engine?.state.tasks;
     const extPath =

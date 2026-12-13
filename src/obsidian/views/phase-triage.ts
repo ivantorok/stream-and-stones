@@ -3,6 +3,8 @@ import {
   formatActionKeyLabel,
   formatDuration,
   formatDurationBadge,
+  stepDurationDown,
+  stepDurationUp,
   type TaskNode,
 } from '../../core/index.js';
 import type { DomElement, DomPointerEvent } from '../types.js';
@@ -81,6 +83,7 @@ export function renderTriagePhase(
     renderSwipeCard(host, snapshot.triageCard, snapshot.triageCount, focusTargets),
   );
 
+  const triageTask = snapshot.triageCard;
   const controls = host.el('div', 'sns-triage-actions');
   controls.appendChild(
     host.renderKeyedAction(
@@ -92,6 +95,44 @@ export function renderTriagePhase(
         host.clearInlineEditors();
         host.pendingFocusTarget = 'root';
         host.runAsync(() => host.viewModel.triageDecision('later'));
+      },
+    ),
+  );
+  controls.appendChild(
+    host.button(
+      '−',
+      'sns-ghost-btn',
+      'dur-down',
+      () => {
+        const hadEditor = host.hasOpenInlineEditor();
+        host.clearInlineEditors();
+        if (hadEditor || stepDurationDown(triageTask.duration) !== triageTask.duration) {
+          host.pendingFocusTarget = 'root';
+        }
+        host.runAsync(() => host.viewModel.stepDuration(triageTask.id, 'down'));
+      },
+      {
+        title: `Shorter (${formatActionKeyLabel(host.keybindings, 'task.durationDown', 1)})`,
+        extraAttrs: { 'data-task-id': triageTask.id },
+      },
+    ),
+  );
+  controls.appendChild(
+    host.button(
+      '+',
+      'sns-ghost-btn',
+      'dur-up',
+      () => {
+        const hadEditor = host.hasOpenInlineEditor();
+        host.clearInlineEditors();
+        if (hadEditor || stepDurationUp(triageTask.duration) !== triageTask.duration) {
+          host.pendingFocusTarget = 'root';
+        }
+        host.runAsync(() => host.viewModel.stepDuration(triageTask.id, 'up'));
+      },
+      {
+        title: `Longer (${formatActionKeyLabel(host.keybindings, 'task.durationUp', 1)})`,
+        extraAttrs: { 'data-task-id': triageTask.id },
       },
     ),
   );

@@ -152,6 +152,11 @@ describe('Repository consistency across source code, documentation, and kanban',
     expect(manual).toContain('`0, 1, 2, 5, 10, 15, 20, 25, 30, 45, 50m`');
     expect(manual).toContain('up to `24h`');
 
+    // Feature-drift capability contract ledger must exist and stay non-empty.
+    const contractsPath = join(DOCS_DIR, 'FEATURE-CONTRACTS.md');
+    expect(existsSync(contractsPath)).toBe(true);
+    expect(readFileSync(contractsPath, 'utf8')).toContain('Canonical Cross-Surface Capability Matrix');
+
     // Documented CLI flags in USER-MANUAL.md must be handled in src/tui/cli.ts.
     const documentedFlags = [
       '--dump-timeline',

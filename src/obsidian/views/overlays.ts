@@ -10,6 +10,8 @@ import {
   fuzzySearchTasks,
   isExternalTask,
   normalizeDuration,
+  stepDurationDown,
+  stepDurationUp,
   type ControlActionId,
   type FuzzyTaskMatch,
   type GroupParentCandidate,
@@ -1121,7 +1123,7 @@ export function renderLaterDrawer(
         ev.preventDefault?.();
         return;
       }
-      if (!host.disposed && !isRenaming && (host.laterSelectedIndex !== i || host.hasOpenInlineEditor())) {
+      if (!host.disposed && !isRenaming) {
         host.selectLaterAt(i, host.viewModel.getSnapshot());
       }
     });
@@ -1211,6 +1213,44 @@ export function renderLaterDrawer(
     row.appendChild(host.el('span', 'sns-slot-duration', durLabel, { 'data-role': 'later-duration' }));
 
     const actions = host.el('div', 'sns-later-actions');
+    actions.appendChild(
+      host.button(
+        '−',
+        'sns-icon-btn',
+        'dur-down',
+        () => {
+          const hadEditor = host.hasOpenInlineEditor();
+          host.clearInlineEditors();
+          if (hadEditor || stepDurationDown(task.duration) !== task.duration) {
+            host.pendingFocusTarget = 'root';
+          }
+          host.runAsync(() => host.viewModel.stepDuration(task.id, 'down'));
+        },
+        {
+          title: `Shorter (${k('task.durationDown')})`,
+          extraAttrs: { 'data-task-id': task.id },
+        },
+      ),
+    );
+    actions.appendChild(
+      host.button(
+        '+',
+        'sns-icon-btn',
+        'dur-up',
+        () => {
+          const hadEditor = host.hasOpenInlineEditor();
+          host.clearInlineEditors();
+          if (hadEditor || stepDurationUp(task.duration) !== task.duration) {
+            host.pendingFocusTarget = 'root';
+          }
+          host.runAsync(() => host.viewModel.stepDuration(task.id, 'up'));
+        },
+        {
+          title: `Longer (${k('task.durationUp')})`,
+          extraAttrs: { 'data-task-id': task.id },
+        },
+      ),
+    );
     if (!isExternalTask(task)) {
       actions.appendChild(
         host.button(

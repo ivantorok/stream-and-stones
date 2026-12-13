@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   AGENDA_HISTORY_FILENAME,
+  buildExternalTaskId,
   cloneTaskNode,
   isAgendaExportMarkdown,
   isAgendaHistoryMarkdown,
@@ -409,6 +410,30 @@ export class FsTaskRepository implements TaskRepository {
     if (this.isManagedMarkdownPath(resolvedPath)) {
       this.idToFilename.set(taskId, rel);
     }
+  }
+
+  /**
+   * Formats a filesystem path outside `rootDir` as a clean vault-relative (or workspace-relative)
+   * forward-slash `externalPath` for `stream-and-stones.md`, falling back to the resolved path
+   * when located outside both the detected Obsidian Vault root and `rootDir`.
+   */
+  toExternalNotePath(filePath: string): string | undefined {
+    if (!filePath || filePath.includes('\0')) {
+      return undefined;
+    }
+    const expanded = expandHomePath(filePath);
+    const resolvedPath = isAbsolute(expanded) ? resolve(expanded) : resolve(this.rootDir, expanded);
+    const baseDir = this.getDetectedVaultRoot() ?? resolve(this.rootDir);
+    const rel = relative(baseDir, resolvedPath).replace(/\\/g, '/');
+    if (
+      rel.length > 0 &&
+      !rel.startsWith('..') &&
+      !isAbsolute(rel) &&
+      !/^[a-zA-Z]:/.test(rel)
+    ) {
+      return rel;
+    }
+    return resolvedPath.replace(/\\/g, '/');
   }
 
   getMetaFilePath(): string {
@@ -1019,6 +1044,7 @@ export class FsTaskRepository implements TaskRepository {
         let bestTieKey = '';
         let bestScore = 0;
 
+        const isOpaqueExtStem = /^ext-[0-9a-f]{8}-/.test(lowerStem);
         const considerCandidate = (absPath: string, tieKey: string, baseName: string, inFolder: boolean): void => {
           const lowerBase = baseName.toLowerCase();
           if (
@@ -1031,8 +1057,13 @@ export class FsTaskRepository implements TaskRepository {
             return;
           }
           const stem = baseName.slice(0, -3);
-          const exact = stem === targetStem;
-          const ci = !exact && stem.toLowerCase() === lowerStem;
+          const exact =
+            stem === targetStem ||
+            (isOpaqueExtStem && buildExternalTaskId(tieKey) === targetStem);
+          const ci =
+            !exact &&
+            (stem.toLowerCase() === lowerStem ||
+              (isOpaqueExtStem && buildExternalTaskId(tieKey).toLowerCase() === lowerStem));
           if (!exact && !ci) {
             return;
           }

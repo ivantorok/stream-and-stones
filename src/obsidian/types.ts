@@ -12,6 +12,7 @@ import {
   MIN_TICK_INTERVAL_MS_SETTING,
   normalizeVaultFolder,
   sanitizeCoreSettings,
+  type ControlActionId,
   type KeybindingMap,
   type LocaleCode,
   type MobileGestureSettings,
@@ -76,6 +77,62 @@ export const MIN_TICK_INTERVAL_MS = MIN_TICK_INTERVAL_MS_SETTING;
 export const MAX_TICK_INTERVAL_MS = MAX_TICK_INTERVAL_MS_SETTING;
 export const MIN_SWIPE_THRESHOLD_PX = MIN_SWIPE_THRESHOLD_PX_SETTING;
 export const MAX_SWIPE_THRESHOLD_PX = MAX_SWIPE_THRESHOLD_PX_SETTING;
+
+/**
+ * Complete catalog of Obsidian-applicable keyboard shortcuts exposed in the Plugin Settings tab
+ * (applies to Desktop and Mobile hardware/Bluetooth keyboards; excludes only TUI-specific `app.quit`).
+ */
+export const EDITABLE_OBSIDIAN_SHORTCUTS: ReadonlyArray<readonly [ControlActionId, string]> = [
+  ['task.durationUp', 'Increase task duration'],
+  ['task.durationDown', 'Decrease task duration'],
+  ['nav.down', 'Move selection down'],
+  ['nav.up', 'Move selection up'],
+  ['nav.halfPageDown', 'Move selection half-page down'],
+  ['nav.halfPageUp', 'Move selection half-page up'],
+  ['nav.top', 'Jump to top slot'],
+  ['nav.bottom', 'Jump to bottom slot'],
+  ['task.reorderDown', 'Reorder liquid task down'],
+  ['task.reorderUp', 'Reorder liquid task up'],
+  ['task.done', 'Mark task done / Reopen'],
+  ['task.defer', 'Defer task to Later'],
+  ['task.promote', 'Promote task from Later to Now'],
+  ['task.rename', 'Rename task inline'],
+  ['task.openEdit', 'Open task for editing'],
+  ['task.openSubAgenda', 'Open task as sub-agenda'],
+  ['subAgenda.back', 'Return from sub-agenda'],
+  ['task.inspect', 'Toggle read-only Task Inspector'],
+  ['task.toggleStone', 'Toggle Stone at current position'],
+  ['task.setStoneTime', 'Set / reschedule Stone time'],
+  ['ghost.materialize', 'Materialize Ghost gap'],
+  ['task.quickAdd', 'Quick-add task'],
+  ['agenda.toggleSelect', 'Mark / unmark task for batch grouping or elevating'],
+  ['task.group', 'Group selected task(s) into sub-agenda'],
+  ['task.elevate', 'Elevate selected task(s) up one level (or ungroup subtasks at root)'],
+  ['task.elevateToRoot', 'Elevate selected task(s) to top of root Agenda'],
+  ['agenda.remove', 'Remove task from Agenda / Later'],
+  ['agenda.clearDone', 'Clear completed tasks from Agenda'],
+  ['agenda.toggleHideDone', 'Hide / show completed tasks in Agenda'],
+  ['agenda.toggleArrangeMode', 'Toggle Arrange (drag-and-drop & grouping) mode in Agenda'],
+  ['agenda.export', 'Export Agenda to Markdown'],
+  ['agenda.loadFile', 'Load Markdown file into Agenda'],
+  ['triage.loadFile', 'Load Markdown file into Triage'],
+  ['triage.now', 'Triage → Now'],
+  ['triage.later', 'Triage → Later'],
+  ['triage.acceptAll', 'Triage → Accept all to Now'],
+  ['view.search', 'Find task in Agenda / Later'],
+  ['view.searchNext', 'Jump to next search match'],
+  ['view.searchPrev', 'Jump to previous search match'],
+  ['phase.dump', 'Switch to Phase 1: Brain Dump'],
+  ['phase.triage', 'Switch to Phase 2: Triage'],
+  ['phase.agenda', 'Switch to Phase 3: Agenda'],
+  ['phase.next', 'Cycle to next workflow phase'],
+  ['phase.prev', 'Cycle to previous workflow phase'],
+  ['drawer.later', 'Toggle Later drawer'],
+  ['history.undo', 'Undo'],
+  ['history.redo', 'Redo'],
+  ['workspace.reload', 'Reload / sync from Vault'],
+  ['overlay.help', 'Toggle keyboard shortcuts help'],
+];
 
 /**
  * Sanitizes persisted plugin settings, clamping numeric bounds, normalizing folder paths,

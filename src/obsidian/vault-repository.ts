@@ -1,5 +1,6 @@
 import {
   AGENDA_HISTORY_FILENAME,
+  buildExternalTaskId,
   cloneTaskNode,
   isAgendaExportMarkdown,
   isAgendaHistoryMarkdown,
@@ -694,6 +695,7 @@ export class ObsidianVaultRepository implements TaskRepository {
         ? trimmed.slice(0, -3)
         : trimmed;
       const lowerStem = targetStem.toLowerCase();
+      const isOpaqueExtStem = /^ext-[0-9a-f]{8}-/.test(lowerStem);
       const metaPathLower = this.getMetaPath().toLowerCase();
       const historyPathLower = this.getHistoryPath().toLowerCase();
       let bestMatch: ObsidianTFile | null = null;
@@ -709,6 +711,10 @@ export class ObsidianVaultRepository implements TaskRepository {
           lowerName === AGENDA_HISTORY_FILENAME
         ) {
           continue;
+        }
+        if (isOpaqueExtStem && buildExternalTaskId(cleanFilePath).toLowerCase() === lowerStem) {
+          const content = await this.vault.read(file);
+          return { vaultPath: file.path, content };
         }
         const exact = file.basename === targetStem;
         const ci = !exact && file.basename.toLowerCase() === lowerStem;

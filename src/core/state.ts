@@ -1898,6 +1898,8 @@ export class CoreStateMachine {
       materializeBulletWikilinks: false,
       semiPreparedFiles: options?.semiPreparedFiles,
       syncExistingCheckboxes: !isExportSnapshot,
+      hydrateExternalFilesAsReadOnly: isExportSnapshot,
+      preserveSourceMarkdown: isExportSnapshot,
     });
   }
 

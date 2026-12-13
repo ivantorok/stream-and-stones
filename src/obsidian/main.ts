@@ -14,6 +14,7 @@ import {
   buildVaultPathIndex,
   createTranslator,
   DEFAULT_KEYBINDINGS,
+  formatDuration,
   formatKeybindingList,
   formatLinkFileLoadStatus,
   isPathInQuickAddScope,
@@ -41,6 +42,7 @@ import { StreamAndStonesPluginController } from './plugin-controller.js';
 import type { StreamAndStonesViewRenderer } from './renderer.js';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
+  EDITABLE_OBSIDIAN_SHORTCUTS,
   STREAM_AND_STONES_VIEW_TYPE,
   type DomDocument,
   type DomElement,
@@ -756,34 +758,10 @@ class StreamAndStonesSettingTab extends PluginSettingTab {
       );
 
     const keysHeading = containerEl.ownerDocument.createElement('h3');
-    keysHeading.textContent = 'Keyboard Shortcuts (Desktop)';
+    keysHeading.textContent = 'Keyboard Shortcuts';
     containerEl.appendChild(keysHeading);
 
-    const editableShortcuts: Array<[ControlActionId, string]> = [
-      ['task.openEdit', 'Open task for editing'],
-      ['task.openSubAgenda', 'Open task as sub-agenda'],
-      ['subAgenda.back', 'Return from sub-agenda'],
-      ['task.inspect', 'Toggle read-only Task Inspector'],
-      ['task.done', 'Mark task done / Reopen'],
-      ['agenda.clearDone', 'Clear completed tasks from Agenda'],
-      ['agenda.toggleHideDone', 'Hide / show completed tasks in Agenda'],
-      ['agenda.toggleArrangeMode', 'Toggle Arrange (drag-and-drop & grouping) mode in Agenda'],
-      ['agenda.toggleSelect', 'Mark / unmark task for batch grouping or elevating'],
-      ['task.group', 'Group selected task(s) into sub-agenda'],
-      ['task.elevate', 'Elevate selected task(s) up one level (or ungroup subtasks at root)'],
-      ['task.elevateToRoot', 'Elevate selected task(s) to top of root Agenda'],
-      ['agenda.remove', 'Remove task from Agenda / Later'],
-      ['task.toggleStone', 'Toggle Stone at current position'],
-      ['task.setStoneTime', 'Set / reschedule Stone time'],
-      ['task.quickAdd', 'Quick-add task'],
-      ['agenda.export', 'Export Agenda to Markdown'],
-      ['agenda.loadFile', 'Load Markdown file into Agenda'],
-      ['triage.loadFile', 'Load Markdown file into Triage'],
-      ['triage.now', 'Triage → Now'],
-      ['triage.later', 'Triage → Later'],
-    ];
-
-    for (const [actionId, label] of editableShortcuts) {
+    for (const [actionId, label] of EDITABLE_OBSIDIAN_SHORTCUTS) {
       new Setting(containerEl)
         .setName(label)
         .setDesc(`Comma-separated keys (default: ${formatKeybindingList(DEFAULT_KEYBINDINGS[actionId])}).`)
@@ -1028,6 +1006,32 @@ export default class StreamAndStonesPlugin extends Plugin {
         if (result === 'unavailable') {
           new Notice('Switch to Triage, Agenda, or Later to inspect a task.');
         }
+      },
+    });
+
+    this.addCommand({
+      id: 'step-selected-duration-up',
+      name: 'Increase selected task duration',
+      callback: async () => {
+        const updated = await this.controller.stepSelectedTaskDuration('up');
+        if (!updated) {
+          new Notice('Select a task in Triage, Agenda, or Later to adjust its duration.');
+          return;
+        }
+        new Notice(`Duration: "${updated.title}" → ${formatDuration(updated.duration)}`);
+      },
+    });
+
+    this.addCommand({
+      id: 'step-selected-duration-down',
+      name: 'Decrease selected task duration',
+      callback: async () => {
+        const updated = await this.controller.stepSelectedTaskDuration('down');
+        if (!updated) {
+          new Notice('Select a task in Triage, Agenda, or Later to adjust its duration.');
+          return;
+        }
+        new Notice(`Duration: "${updated.title}" → ${formatDuration(updated.duration)}`);
       },
     });
 

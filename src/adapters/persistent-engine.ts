@@ -14,6 +14,7 @@ import {
   isExternalTask,
   isLinkListMarkdown,
   isWorkspaceMetaMarkdown,
+  normalizeExternalNotePath,
   reconcileEngineState,
   resolveLinkedTask,
   serializeTaskMarkdown,
@@ -1085,6 +1086,7 @@ export class PersistentEngine {
   ): Promise<ReadonlyMap<string, SemiPreparedFileInput> | undefined> {
     const repoWithRead = this.repository as TaskRepository & {
       isManagedMarkdownPath?(path: string): boolean;
+      toExternalNotePath?(path: string): string | undefined;
       readMarkdownFile?(
         path: string,
         fromPath?: string,
@@ -1139,7 +1141,20 @@ export class PersistentEngine {
           path && repoWithRead.isManagedMarkdownPath
             ? repoWithRead.isManagedMarkdownPath(path)
             : undefined;
-        const entry: SemiPreparedFileInput = { content: readRes.content, path, isInTasksFolder };
+        const externalPath =
+          isInTasksFolder === false
+            ? readRes.vaultPath !== undefined
+              ? normalizeExternalNotePath(readRes.vaultPath)
+              : path && repoWithRead.toExternalNotePath
+                ? repoWithRead.toExternalNotePath(path)
+                : path
+            : undefined;
+        const entry: SemiPreparedFileInput = {
+          content: readRes.content,
+          path,
+          ...(externalPath ? { externalPath } : {}),
+          isInTasksFolder,
+        };
         map.set(rawTarget, entry);
         map.set(rawTarget.toLowerCase(), entry);
       } catch {
@@ -1288,9 +1303,7 @@ export class PersistentEngine {
 
     const semiPreparedFiles =
       options?.semiPreparedFiles ??
-      (!isAgendaExportMarkdown(markdown)
-        ? await this.collectSemiPreparedFiles(markdown, options?.sourcePath)
-        : undefined);
+      (await this.collectSemiPreparedFiles(markdown, options?.sourcePath));
     const effectiveOptions: LoadFromLinkFileOptions = {
       ...options,
       semiPreparedFiles,

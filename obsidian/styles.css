@@ -1464,6 +1464,7 @@ body.is-mobile .sns-triage-actions button.sns-ghost-btn {
 
 .sns-later-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;

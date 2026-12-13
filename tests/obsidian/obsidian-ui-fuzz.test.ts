@@ -1624,7 +1624,7 @@ describe('Fuzz: src/obsidian/ UI, DOM views, gestures, fast paths & plugin shell
     await flushMicrotasks();
 
     expect(plugin.registeredViews.has(STREAM_AND_STONES_VIEW_TYPE)).toBe(true);
-    expect(plugin.commands.size).toBe(21);
+    expect(plugin.commands.size).toBe(23);
     expect(plugin.settingTabs.length).toBe(1);
 
     // Open view via ribbon + test double onOpen() idempotency on ItemView

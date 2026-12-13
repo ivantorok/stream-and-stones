@@ -2003,6 +2003,42 @@
       const semiFile = findSemiPreparedFile(rawTarget, options.semiPreparedFiles);
       const fallbackTitle = (rawAlias && rawAlias.trim().length > 0 ? rawAlias.trim() : stripPathAndMdExtension(rawTarget)) || "Untitled";
       if (semiFile) {
+        if (options.hydrateExternalFilesAsReadOnly && semiFile.isInTasksFolder === false) {
+          const rawExternalPath = (semiFile.externalPath ?? semiFile.path ?? "").trim();
+          const isUnixAbs = rawExternalPath.startsWith("/");
+          const cleanExternalPath = isUnixAbs ? rawExternalPath.replace(/\\/g, "/") : normalizeExternalNotePath(rawExternalPath);
+          if (cleanExternalPath.length > 0) {
+            const extId = buildExternalTaskId(cleanExternalPath);
+            const existingExt = mutableTasks.get(extId) ?? Array.from(mutableTasks.values()).find((t2) => t2.externalPath === cleanExternalPath);
+            if (existingExt) {
+              return { task: existingExt, wasCreated: false, adoptedInPlace: true };
+            }
+            const parsed = parseSemiPreparedTaskMarkdown(semiFile.content, {
+              fallbackTitle,
+              allocateId: () => extId,
+              preferredId: extId,
+              defaultStatus: status,
+              defaultDurationMinutes: defaultDuration
+            });
+            const extTitle = parsed.upgraded && rawAlias && rawAlias.trim().length > 0 ? rawAlias.trim() : parsed.task.title;
+            const extStatus = parsed.upgraded ? status : parsed.task.status;
+            const extTask = {
+              id: extId,
+              title: extTitle,
+              status: extStatus,
+              anchored: parsed.task.anchored,
+              ...parsed.task.anchored && parsed.task.due !== void 0 ? { due: parsed.task.due } : {},
+              ...extStatus === "done" && parsed.task.completedAt !== void 0 ? { completedAt: parsed.task.completedAt } : {},
+              duration: Math.max(0, Math.round(parsed.task.duration)),
+              links: [],
+              externalPath: cleanExternalPath,
+              readOnly: true
+            };
+            registerMutableTask(extTask);
+            createdTasks.push(extTask);
+            return { task: extTask, wasCreated: true, adoptedInPlace: true };
+          }
+        }
         const candidateStem = semiFile.isInTasksFolder !== false ? extractCleanStemFromPath(semiFile.path) : void 0;
         const preferredId = candidateStem && !mutableTasks.has(candidateStem) && candidateStem !== options.excludeTaskId ? candidateStem : void 0;
         const { task } = parseSemiPreparedTaskMarkdown(semiFile.content, {
@@ -2199,7 +2235,7 @@
     const headLinksChanged = frontmatterLinks.length !== headLinks.length || frontmatterLinks.some((l, idx) => l !== headLinks[idx]);
     const hasAnyTaskActivity = orderedResolvedTasks.length > 0 || createdTasks.length > 0;
     const cleanedStaleFrontmatter = fmMatch !== null && frontmatterLinks.length > 0 && headLinks.length < frontmatterLinks.length;
-    const shouldUpdateFile = bodyChanged || headLinksChanged && (hasAnyTaskActivity || cleanedStaleFrontmatter);
+    const shouldUpdateFile = !options.preserveSourceMarkdown && (bodyChanged || headLinksChanged && (hasAnyTaskActivity || cleanedStaleFrontmatter));
     const digestedMarkdown = shouldUpdateFile ? upsertMarkdownFrontmatterLinks(clean, updatedBody, headLinks, sourceTitle) : markdown;
     return {
       taskIds,
@@ -6227,7 +6263,9 @@ ${block}`;
         materializeCheckboxWikilinks: !isExportSnapshot,
         materializeBulletWikilinks: false,
         semiPreparedFiles: options?.semiPreparedFiles,
-        syncExistingCheckboxes: !isExportSnapshot
+        syncExistingCheckboxes: !isExportSnapshot,
+        hydrateExternalFilesAsReadOnly: isExportSnapshot,
+        preserveSourceMarkdown: isExportSnapshot
       });
     }
     /**
@@ -8165,7 +8203,13 @@ ${block}`;
           }
           const path = readRes.vaultPath ?? readRes.resolvedPath;
           const isInTasksFolder = path && repoWithRead.isManagedMarkdownPath ? repoWithRead.isManagedMarkdownPath(path) : void 0;
-          const entry = { content: readRes.content, path, isInTasksFolder };
+          const externalPath = isInTasksFolder === false ? readRes.vaultPath !== void 0 ? normalizeExternalNotePath(readRes.vaultPath) : path && repoWithRead.toExternalNotePath ? repoWithRead.toExternalNotePath(path) : path : void 0;
+          const entry = {
+            content: readRes.content,
+            path,
+            ...externalPath ? { externalPath } : {},
+            isInTasksFolder
+          };
           map.set(rawTarget, entry);
           map.set(rawTarget.toLowerCase(), entry);
         } catch {
@@ -8264,7 +8308,7 @@ ${block}`;
         return empty;
       }
       await this.writeQueue;
-      const semiPreparedFiles = options?.semiPreparedFiles ?? (!isAgendaExportMarkdown(markdown) ? await this.collectSemiPreparedFiles(markdown, options?.sourcePath) : void 0);
+      const semiPreparedFiles = options?.semiPreparedFiles ?? await this.collectSemiPreparedFiles(markdown, options?.sourcePath);
       const effectiveOptions = {
         ...options,
         semiPreparedFiles,
@@ -8882,6 +8926,7 @@ ${block}`;
       if (!trimmed.includes("/")) {
         const targetStem = trimmed.toLowerCase().endsWith(".md") ? trimmed.slice(0, -3) : trimmed;
         const lowerStem = targetStem.toLowerCase();
+        const isOpaqueExtStem = /^ext-[0-9a-f]{8}-/.test(lowerStem);
         const metaPathLower = this.getMetaPath().toLowerCase();
         const historyPathLower = this.getHistoryPath().toLowerCase();
         let bestMatch = null;
@@ -8892,6 +8937,10 @@ ${block}`;
           const lowerName = file.name.toLowerCase();
           if (lowerFilePath === metaPathLower || lowerFilePath === historyPathLower || lowerName === WORKSPACE_META_FILENAME || lowerName === AGENDA_HISTORY_FILENAME) {
             continue;
+          }
+          if (isOpaqueExtStem && buildExternalTaskId(cleanFilePath).toLowerCase() === lowerStem) {
+            const content = await this.vault.read(file);
+            return { vaultPath: file.path, content };
           }
           const exact = file.basename === targetStem;
           const ci = !exact && file.basename.toLowerCase() === lowerStem;
@@ -11822,6 +11871,19 @@ ${block}`;
               { title: `Show completed subtasks (${k("agenda.toggleHideDone")})` }
             )
           );
+          if (host.onExportAgenda) {
+            emptyWrap.appendChild(
+              host.button(
+                "Export .md",
+                "sns-ghost-btn",
+                "agenda-export",
+                () => {
+                  host.runAsync(async () => host.onExportAgenda());
+                },
+                { title: `Export sub-agenda to Markdown (${k("agenda.export")})` }
+              )
+            );
+          }
         }
         emptyWrap.appendChild(
           host.button(
@@ -11877,6 +11939,19 @@ ${block}`;
             { title: `Quick-add task (${k("task.quickAdd")})` }
           )
         );
+        if (snapshot.hiddenDoneCount > 0 && host.onExportAgenda) {
+          emptyWrap.appendChild(
+            host.button(
+              "Export .md",
+              "sns-ghost-btn",
+              "agenda-export",
+              () => {
+                host.runAsync(async () => host.onExportAgenda());
+              },
+              { title: `Export Agenda to Markdown (${k("agenda.export")})` }
+            )
+          );
+        }
         if (host.onLoadFile) {
           emptyWrap.appendChild(
             host.button(
@@ -12051,6 +12126,21 @@ ${block}`;
         { title: `Quick-add task (${k("task.quickAdd")})` }
       )
     );
+    if (host.onExportAgenda) {
+      addWrap.appendChild(
+        host.button(
+          "Export .md",
+          "sns-ghost-btn sns-agenda-add-btn",
+          "agenda-export",
+          () => {
+            host.runAsync(async () => host.onExportAgenda());
+          },
+          {
+            title: snapshot.activeSubAgendaParentId ? `Export sub-agenda to Markdown (${k("agenda.export")})` : `Export Agenda to Markdown (${k("agenda.export")})`
+          }
+        )
+      );
+    }
     if (!snapshot.activeSubAgendaParentId && host.onLoadFile) {
       addWrap.appendChild(
         host.button(
@@ -12395,7 +12485,7 @@ ${block}`;
         ev.preventDefault?.();
         return;
       }
-      if (!host.disposed && !isEditing && (host.selectedIndex !== index || host.hasOpenInlineEditor())) {
+      if (!host.disposed && !isEditing) {
         host.selectSlotAt(index, host.viewModel.getSnapshot());
       }
     });
@@ -14356,7 +14446,7 @@ ${block}`;
           ev.preventDefault?.();
           return;
         }
-        if (!host.disposed && !isRenaming && (host.laterSelectedIndex !== i || host.hasOpenInlineEditor())) {
+        if (!host.disposed && !isRenaming) {
           host.selectLaterAt(i, host.viewModel.getSnapshot());
         }
       });
@@ -14443,6 +14533,44 @@ ${block}`;
       }
       row.appendChild(host.el("span", "sns-slot-duration", durLabel, { "data-role": "later-duration" }));
       const actions = host.el("div", "sns-later-actions");
+      actions.appendChild(
+        host.button(
+          "\u2212",
+          "sns-icon-btn",
+          "dur-down",
+          () => {
+            const hadEditor = host.hasOpenInlineEditor();
+            host.clearInlineEditors();
+            if (hadEditor || stepDurationDown(task.duration) !== task.duration) {
+              host.pendingFocusTarget = "root";
+            }
+            host.runAsync(() => host.viewModel.stepDuration(task.id, "down"));
+          },
+          {
+            title: `Shorter (${k("task.durationDown")})`,
+            extraAttrs: { "data-task-id": task.id }
+          }
+        )
+      );
+      actions.appendChild(
+        host.button(
+          "+",
+          "sns-icon-btn",
+          "dur-up",
+          () => {
+            const hadEditor = host.hasOpenInlineEditor();
+            host.clearInlineEditors();
+            if (hadEditor || stepDurationUp(task.duration) !== task.duration) {
+              host.pendingFocusTarget = "root";
+            }
+            host.runAsync(() => host.viewModel.stepDuration(task.id, "up"));
+          },
+          {
+            title: `Longer (${k("task.durationUp")})`,
+            extraAttrs: { "data-task-id": task.id }
+          }
+        )
+      );
       if (!isExternalTask(task)) {
         actions.appendChild(
           host.button(
@@ -15479,6 +15607,7 @@ ${block}`;
     section.appendChild(
       renderSwipeCard(host, snapshot.triageCard, snapshot.triageCount, focusTargets)
     );
+    const triageTask = snapshot.triageCard;
     const controls = host.el("div", "sns-triage-actions");
     controls.appendChild(
       host.renderKeyedAction(
@@ -15490,6 +15619,44 @@ ${block}`;
           host.clearInlineEditors();
           host.pendingFocusTarget = "root";
           host.runAsync(() => host.viewModel.triageDecision("later"));
+        }
+      )
+    );
+    controls.appendChild(
+      host.button(
+        "\u2212",
+        "sns-ghost-btn",
+        "dur-down",
+        () => {
+          const hadEditor = host.hasOpenInlineEditor();
+          host.clearInlineEditors();
+          if (hadEditor || stepDurationDown(triageTask.duration) !== triageTask.duration) {
+            host.pendingFocusTarget = "root";
+          }
+          host.runAsync(() => host.viewModel.stepDuration(triageTask.id, "down"));
+        },
+        {
+          title: `Shorter (${formatActionKeyLabel(host.keybindings, "task.durationDown", 1)})`,
+          extraAttrs: { "data-task-id": triageTask.id }
+        }
+      )
+    );
+    controls.appendChild(
+      host.button(
+        "+",
+        "sns-ghost-btn",
+        "dur-up",
+        () => {
+          const hadEditor = host.hasOpenInlineEditor();
+          host.clearInlineEditors();
+          if (hadEditor || stepDurationUp(triageTask.duration) !== triageTask.duration) {
+            host.pendingFocusTarget = "root";
+          }
+          host.runAsync(() => host.viewModel.stepDuration(triageTask.id, "up"));
+        },
+        {
+          title: `Longer (${formatActionKeyLabel(host.keybindings, "task.durationUp", 1)})`,
+          extraAttrs: { "data-task-id": triageTask.id }
         }
       )
     );
@@ -16130,6 +16297,7 @@ ${block}`;
     updateOptions(options) {
       let keybindingsChanged = false;
       const prevHasLoadFile = Boolean(this.onLoadFile);
+      const prevHasExportAgenda = Boolean(this.onExportAgenda);
       const prevHasOpenFile = Boolean(this.onOpenFile);
       if (options.mobile !== void 0 || options.swipeThresholdPx !== void 0) {
         this.mobile = sanitizeMobileGestures(
@@ -16180,6 +16348,7 @@ ${block}`;
         this.onShowTaskMenu = options.onShowTaskMenu;
       }
       const loadFileChanged = prevHasLoadFile !== Boolean(this.onLoadFile);
+      const exportAgendaChanged = prevHasExportAgenda !== Boolean(this.onExportAgenda);
       const openFileChanged = prevHasOpenFile !== Boolean(this.onOpenFile);
       if (!this.disposed && this.dom.rootEl) {
         this.dom.rootEl.classList.toggle("sns-no-hover-actions", !this.mouse.enableHoverActions);
@@ -16189,7 +16358,7 @@ ${block}`;
           this.dom.lastRenderedStatusMessage = null;
           updateFooterStatusInPlace(this.host, snapshot);
         }
-        const shouldRebuild = keybindingsChanged || loadFileChanged;
+        const shouldRebuild = keybindingsChanged || loadFileChanged || exportAgendaChanged;
         if (this.helpOpen || shouldRebuild && !this.hasOpenInlineEditor() && !this.isDraggingCard) {
           this.render(snapshot, shouldRebuild);
         }
@@ -16498,6 +16667,7 @@ ${block}`;
       if (!this.laterDrawerOpen && this.dom.slotCardEls.length === snapshot.timeline.length && this.dom.slotCardEls[clamped]) {
         const nextCard = this.dom.slotCardEls[clamped];
         if (prev === clamped && nextCard.getAttribute("data-selected") === "true") {
+          this.dom.rootEl?.focus?.({ preventScroll: true });
           return;
         }
         if (prev !== clamped && this.dom.slotCardEls[prev]) {
@@ -16531,6 +16701,7 @@ ${block}`;
       if (this.dom.laterItemEls.length === snapshot.laterTasks.length && this.dom.laterItemEls[clamped]) {
         const nextRow = this.dom.laterItemEls[clamped];
         if (prev === clamped && nextRow.getAttribute("data-selected") === "true") {
+          this.dom.rootEl?.focus?.({ preventScroll: true });
           return;
         }
         if (prev !== clamped && this.dom.laterItemEls[prev]) {
@@ -16646,6 +16817,34 @@ ${block}`;
                 curTask.status === "done" ? "todo" : "done"
               )
             );
+          }
+        },
+        {
+          id: "duration-up",
+          label: "Increase duration (+)",
+          icon: "plus-square",
+          action: () => {
+            if (!hasOwnTask3(liveSlot.task.id)) {
+              return;
+            }
+            this.clearInlineEditors();
+            this.selectedSlotKey = `task:${liveSlot.task.id}`;
+            this.pendingFocusTarget = "root";
+            this.runAsync(() => this.viewModel.stepDuration(liveSlot.task.id, "up"));
+          }
+        },
+        {
+          id: "duration-down",
+          label: "Decrease duration (\u2212)",
+          icon: "minus-square",
+          action: () => {
+            if (!hasOwnTask3(liveSlot.task.id)) {
+              return;
+            }
+            this.clearInlineEditors();
+            this.selectedSlotKey = `task:${liveSlot.task.id}`;
+            this.pendingFocusTarget = "root";
+            this.runAsync(() => this.viewModel.stepDuration(liveSlot.task.id, "down"));
           }
         },
         {
@@ -16864,6 +17063,16 @@ ${block}`;
             this.viewModel.toggleArrangeMode();
           }
         },
+        ...this.onExportAgenda ? [
+          {
+            id: "export-agenda",
+            label: this.viewModel.activeSubAgendaParentId ? "Export sub-agenda to .md" : "Export Agenda to .md",
+            icon: "download",
+            action: () => {
+              this.runAsync(async () => this.onExportAgenda());
+            }
+          }
+        ] : [],
         ...this.onLoadFile && !this.viewModel.activeSubAgendaParentId ? [
           {
             id: "load-file",
@@ -16914,6 +17123,32 @@ ${block}`;
                 curTask.status === "done" ? "todo" : "done"
               )
             );
+          }
+        },
+        {
+          id: "duration-up",
+          label: "Increase duration (+)",
+          icon: "plus-square",
+          action: () => {
+            if (!resolveFreshTask()) {
+              return;
+            }
+            this.clearInlineEditors();
+            this.pendingFocusTarget = "root";
+            this.runAsync(() => this.viewModel.stepDuration(liveTask.id, "up"));
+          }
+        },
+        {
+          id: "duration-down",
+          label: "Decrease duration (\u2212)",
+          icon: "minus-square",
+          action: () => {
+            if (!resolveFreshTask()) {
+              return;
+            }
+            this.clearInlineEditors();
+            this.pendingFocusTarget = "root";
+            this.runAsync(() => this.viewModel.stepDuration(liveTask.id, "down"));
           }
         },
         ...liveTask.anchored ? [
@@ -17307,6 +17542,29 @@ ${block}`;
         tabindex: "-1"
       });
       root.tabIndex = -1;
+      root.addEventListener("click", (ev) => {
+        if (this.disposed) {
+          return;
+        }
+        const clicked = ev?.target ?? null;
+        if (isEditableTarget(clicked)) {
+          return;
+        }
+        const tag = typeof clicked?.tagName === "string" ? clicked.tagName.toUpperCase() : "";
+        if (tag === "BUTTON" || tag === "A") {
+          return;
+        }
+        if (this.dom.activeInlineInputEl && this.dom.activeInlineInputEl.isConnected !== false) {
+          return;
+        }
+        if (this.dom.lastRenderedPhase === "dump" && !this.dumpNormalMode && !this.laterDrawerOpen && !this.helpOpen && this.dom.dumpInputEl && this.dom.dumpInputEl.isConnected !== false) {
+          return;
+        }
+        const currentActive = this.doc.activeElement ?? null;
+        if (!currentActive || !this.container.contains?.(currentActive)) {
+          root.focus?.({ preventScroll: true });
+        }
+      });
       this.dom.rootEl = root;
       focusTargets.set("root", root);
       const shell = this.host.el("div", "sns-shell");
