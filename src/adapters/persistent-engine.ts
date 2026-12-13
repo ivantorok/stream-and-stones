@@ -922,6 +922,13 @@ export class PersistentEngine {
     return this.run(() => this.machine.removeFromAgenda(taskId, parentTaskId), onMutated);
   }
 
+  async removeFromLater(
+    taskId: string,
+    onMutated?: (state: EngineState) => void,
+  ): Promise<EngineState> {
+    return this.run(() => this.machine.removeFromLater(taskId), onMutated);
+  }
+
   async replaceAgenda(
     taskIds: readonly string[],
     onMutated?: (state: EngineState) => void,

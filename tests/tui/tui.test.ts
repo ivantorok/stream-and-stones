@@ -568,6 +568,38 @@ describe('TUI Controller & Renderer — 3-phase Vim workflow', () => {
     ]);
   });
 
+  it('removes the selected task from the Later drawer with D, keeps its note, and Undo restores it', async () => {
+    let seq = 0;
+    const repo = new FsTaskRepository(tempDir);
+    const { engine } = await PersistentEngine.open(repo, {
+      idGenerator: () => `2026-12-13-0900-lr${String(++seq).padStart(2, '0')}-item`,
+    });
+    const controller = new TuiController(engine, tempDir, () => at(9, 0));
+
+    for (const title of ['Park One', 'Park Two']) {
+      await typeText(controller, title);
+      await press(controller, { name: 'return' });
+    }
+    await press(controller, { name: 'tab' });
+    await press(controller, { sequence: 'h' });
+    await press(controller, { sequence: 'h' });
+    await press(controller, { sequence: '1' });
+    await press(controller, { name: 'escape' });
+    await press(controller, { sequence: 'L' });
+    expect(engine.state.laterOrder).toHaveLength(2);
+    const [firstId, secondId] = engine.state.laterOrder;
+
+    await press(controller, { sequence: 'D' });
+    expect(engine.state.laterOrder).toEqual([secondId]);
+    expect(engine.state.tasks[firstId!]).toBeDefined();
+    expect(engine.state.tasks[firstId!]!.status).not.toBe('done');
+    expect(controller.ui.laterSelectedIndex).toBe(0);
+    expect(controller.ui.showLater).toBe(true);
+
+    await press(controller, { sequence: 'u' });
+    expect(engine.state.laterOrder).toEqual([firstId, secondId]);
+  });
+
   it('renders Later drawer from Brain Dump, fits help & long prompts in 80x24, and follows stepped tasks across Stones', async () => {
     let seq = 0;
     const repo = new FsTaskRepository(tempDir);

@@ -1566,6 +1566,20 @@ export class ObsidianViewModel {
     }
   }
 
+  async removeFromLater(taskId: string): Promise<void> {
+    const title = getOwnTask(this.engine.state, taskId)?.title ?? taskId;
+    const message = `Removed "${title}" from Later (press Mod+Z to undo).`;
+    let emitted = false;
+    await this.engine.removeFromLater(taskId, () => {
+      emitted = true;
+      this.setStatus(message);
+      this.emit();
+    });
+    if (!emitted) {
+      this.emit();
+    }
+  }
+
   async deferToLater(taskId: string, subAgendaBackKey = '<'): Promise<void> {
     if (!this.engine.state.nowOrder.includes(taskId)) {
       this.setTransientStatus(`Subtask is not in root Now agenda (${subAgendaBackKey} to return).`);

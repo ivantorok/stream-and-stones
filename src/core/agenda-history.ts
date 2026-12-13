@@ -398,6 +398,21 @@ export function deriveAgendaHistoryEvents(
           ...targetField,
           detail: 'from sub-agenda',
         });
+      } else if (
+        prevLater.has(id) &&
+        !nextLater.has(id) &&
+        !nextTriage.has(id) &&
+        !isInNow &&
+        !isInSub
+      ) {
+        events.push({
+          timestamp,
+          action: 'removed',
+          taskId: id,
+          title: nextTask.title,
+          ...targetField,
+          detail: 'from later',
+        });
       }
     }
   }

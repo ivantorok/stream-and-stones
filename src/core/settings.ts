@@ -161,6 +161,46 @@ export type MobileAgendaLongPressAction =
   | 'quick-add'
   | 'none';
 
+export type MobileLaterSwipeAction =
+  | 'promote'
+  | 'remove'
+  | 'done'
+  | 'open-sub-agenda'
+  | 'menu'
+  | 'quick-add'
+  | 'none';
+
+export type MobileLaterLongPressAction =
+  | 'menu'
+  | 'promote'
+  | 'remove'
+  | 'done'
+  | 'rename'
+  | 'open-sub-agenda'
+  | 'quick-add'
+  | 'none';
+
+const LATER_SWIPE_ACTIONS: readonly MobileLaterSwipeAction[] = [
+  'promote',
+  'remove',
+  'done',
+  'open-sub-agenda',
+  'menu',
+  'quick-add',
+  'none',
+];
+
+const LATER_LONG_PRESS_ACTIONS: readonly MobileLaterLongPressAction[] = [
+  'menu',
+  'promote',
+  'remove',
+  'done',
+  'rename',
+  'open-sub-agenda',
+  'quick-add',
+  'none',
+];
+
 export interface MobileGestureSettings {
   readonly swipeThresholdPx: number;
   readonly swipeRightAction: MobileSwipeAction;
@@ -172,6 +212,9 @@ export interface MobileGestureSettings {
   readonly agendaSwipeRightAction: MobileAgendaSwipeAction;
   readonly agendaSwipeLeftAction: MobileAgendaSwipeAction;
   readonly agendaLongPressAction: MobileAgendaLongPressAction;
+  readonly laterSwipeLeftAction: MobileLaterSwipeAction;
+  readonly laterSwipeRightAction: MobileLaterSwipeAction;
+  readonly laterLongPressAction: MobileLaterLongPressAction;
 }
 
 export const MIN_SWIPE_THRESHOLD_PX_SETTING = 24;
@@ -194,6 +237,9 @@ export const DEFAULT_MOBILE_GESTURES: MobileGestureSettings = {
   agendaSwipeRightAction: 'done',
   agendaSwipeLeftAction: 'remove',
   agendaLongPressAction: 'menu',
+  laterSwipeLeftAction: 'promote',
+  laterSwipeRightAction: 'remove',
+  laterLongPressAction: 'menu',
 };
 
 /**
@@ -665,6 +711,15 @@ export function sanitizeMobileGestures(
     ])
       ? r.agendaLongPressAction
       : defaults.agendaLongPressAction,
+    laterSwipeLeftAction: isOneOf(r.laterSwipeLeftAction, LATER_SWIPE_ACTIONS)
+      ? r.laterSwipeLeftAction
+      : defaults.laterSwipeLeftAction,
+    laterSwipeRightAction: isOneOf(r.laterSwipeRightAction, LATER_SWIPE_ACTIONS)
+      ? r.laterSwipeRightAction
+      : defaults.laterSwipeRightAction,
+    laterLongPressAction: isOneOf(r.laterLongPressAction, LATER_LONG_PRESS_ACTIONS)
+      ? r.laterLongPressAction
+      : defaults.laterLongPressAction,
   };
 }
 

@@ -3310,6 +3310,19 @@ export class TuiController {
       return 'continue';
     }
 
+    if (this.matchesAction(key, 'agenda.remove')) {
+      const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
+      const undoKey = formatActionKeyLabel(this.keybindings, 'history.undo', 1);
+      await this.engine.removeFromLater(selectedId);
+      const remaining = getActiveLaterTaskIds(this.engine.state).length;
+      this.ui.laterSelectedIndex = Math.max(
+        0,
+        Math.min(this.ui.laterSelectedIndex, remaining - 1),
+      );
+      this.setStatus(`Removed "${title}" from Later (${undoKey} to undo).`);
+      return 'continue';
+    }
+
     if (this.matchesAction(key, 'task.done')) {
       const title = this.engine.state.tasks[selectedId]?.title ?? selectedId;
       await this.engine.setStatus(selectedId, 'done', undefined, this.getSafeNowDate());

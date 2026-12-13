@@ -434,6 +434,16 @@ export class StreamAndStonesPluginController {
     return null;
   }
 
+  getSelectedLaterTaskId(): string | null {
+    for (const view of this.mountedViews) {
+      const id = view.getSelectedLaterTaskId();
+      if (id) {
+        return id;
+      }
+    }
+    return null;
+  }
+
   openGroupEditorForSelection(): boolean {
     for (const view of this.mountedViews) {
       if (view.openGroupEditorForSelection()) {

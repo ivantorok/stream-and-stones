@@ -432,6 +432,13 @@ function handleLaterKeyDown(
     return;
   }
 
+  if (matchesDomAction(host, ev, 'agenda.remove')) {
+    ev.preventDefault();
+    host.pendingFocusTarget = 'root';
+    host.runAsync(() => host.viewModel.removeFromLater(selected.id));
+    return;
+  }
+
   if (matchesDomAction(host, ev, 'task.done')) {
     ev.preventDefault();
     host.pendingFocusTarget = 'root';

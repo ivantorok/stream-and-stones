@@ -209,6 +209,8 @@ export {
   type MobileAgendaLongPressAction,
   type MobileAgendaSwipeAction,
   type MobileGestureSettings,
+  type MobileLaterLongPressAction,
+  type MobileLaterSwipeAction,
   type MobileSwipeAction,
   type MobileTapTitleAction,
   type MouseControlSettings,

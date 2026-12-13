@@ -1039,9 +1039,15 @@ export default class StreamAndStonesPlugin extends Plugin {
       id: 'remove-selected-from-agenda',
       name: 'Remove selected task from Agenda',
       callback: async () => {
+        const laterId = this.controller.getSelectedLaterTaskId();
+        if (laterId) {
+          await this.controller.viewModel.removeFromLater(laterId);
+          new Notice('Removed task from Later (undo with Mod+Z).');
+          return;
+        }
         const selectedId = this.controller.getSelectedTaskId();
         if (!selectedId) {
-          new Notice('Select a task in Agenda first to remove it.');
+          new Notice('Select a task in Agenda or Later first to remove it.');
           return;
         }
         await this.controller.viewModel.removeFromAgenda(selectedId);

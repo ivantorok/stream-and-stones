@@ -580,6 +580,17 @@ export class StreamAndStonesViewRenderer {
     return slot && slot.kind === 'task' ? slot.task.id : null;
   }
 
+  getSelectedLaterTaskId(): string | null {
+    if (!this.laterDrawerOpen) {
+      return null;
+    }
+    const tasks = this.viewModel.getSnapshot().laterTasks;
+    if (tasks.length === 0) {
+      return null;
+    }
+    return tasks[this.clampIndex(this.laterSelectedIndex, tasks.length)]?.id ?? null;
+  }
+
   openGroupEditorForSelection(): boolean {
     const snapshot = this.viewModel.getSnapshot();
     if (snapshot.phase !== 'agenda') {

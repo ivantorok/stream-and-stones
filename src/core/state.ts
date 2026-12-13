@@ -1218,6 +1218,19 @@ export class CoreStateMachine {
   }
 
   /**
+   * Removes a task from the Later drawer without deleting its note or marking it done.
+   * No-op (returns the current state) when the task is not in Later.
+   */
+  removeFromLater(taskId: string): EngineState {
+    if (!this.current.laterOrder.includes(taskId)) {
+      return this.current;
+    }
+    const next = cloneState(this.current);
+    next.laterOrder = next.laterOrder.filter((id) => id !== taskId);
+    return this.commit(next);
+  }
+
+  /**
    * Updates a task's title cleanly and keeps a matching default H1 heading (`# <old title>`)
    * in sync without touching custom headings or note content.
    */
