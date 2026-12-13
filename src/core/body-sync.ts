@@ -1,7 +1,12 @@
 // Pure Markdown body helpers: checkbox/wikilink mirroring, link-line insertion/swap and
 // code-fence-aware line filtering. Extracted from state.ts (card 095); no behavior change.
 
-import { buildTaskLinkIndex, resolveLinkedTask, toTaskMap } from './graph.js';
+import {
+  buildTaskLinkIndex,
+  resolveLinkedTask,
+  toTaskMap,
+  type TaskLinkIndex,
+} from './graph.js';
 import { extractWikilinks, findWikilinks, replaceWikilinks, sanitizeWikilinkAlias } from './parser.js';
 import {
   cloneTaskNode,
@@ -299,6 +304,7 @@ export function syncReferencingBodyWikilinks(
           bodyChanged ? remappedHeadLinks : preservedHead,
           postRenameTasksMap,
           new Set([candidate.id]),
+          postRenameLinkIndex,
         ),
       };
     }
@@ -313,10 +319,19 @@ export function insertWikilinkLineIntoBody(
   allTasks: ReadonlyMap<string, TaskNode>,
   placement: { readonly afterTaskId?: string | null; readonly beforeTaskId?: string | null },
   newTaskStatus: 'todo' | 'done' = 'todo',
+  linkIndex?: TaskLinkIndex,
 ): string {
   const baseBody = body !== undefined && body.length > 0 ? body : `# ${parentTitle}\n`;
   const hasTrailingNewline = baseBody.endsWith('\n');
   const lines = baseBody.replace(/\r?\n$/, '').split(/\r?\n/);
+
+  let activeIndex = linkIndex;
+  const resolveLink = (rawLink: string): TaskNode | undefined => {
+    if (!activeIndex && !allTasks.has(rawLink)) {
+      activeIndex = buildTaskLinkIndex(allTasks);
+    }
+    return resolveLinkedTask(rawLink, allTasks, activeIndex);
+  };
 
   const findLineIndexForTaskId = (targetId: string): number => {
     const fenceState: { char: '`' | '~' | null; len: number } = { char: null, len: 0 };
@@ -327,7 +342,7 @@ export function insertWikilinkLineIntoBody(
       }
       const lineLinks = extractWikilinks(line);
       for (const link of lineLinks) {
-        if (resolveLinkedTask(link, allTasks)?.id === targetId) {
+        if (resolveLink(link)?.id === targetId) {
           return i;
         }
       }
@@ -397,12 +412,21 @@ export function swapLinkedLinesInBody(
   taskIdA: string,
   taskIdB: string,
   allTasks: ReadonlyMap<string, TaskNode>,
+  linkIndex?: TaskLinkIndex,
 ): string | undefined {
   if (!body) {
     return body;
   }
   const hasTrailingNewline = body.endsWith('\n');
   const lines = body.replace(/\r?\n$/, '').split(/\r?\n/);
+
+  let activeIndex = linkIndex;
+  const resolveLink = (rawLink: string): TaskNode | undefined => {
+    if (!activeIndex && !allTasks.has(rawLink)) {
+      activeIndex = buildTaskLinkIndex(allTasks);
+    }
+    return resolveLinkedTask(rawLink, allTasks, activeIndex);
+  };
 
   let idxA = -1;
   let idxB = -1;
@@ -418,7 +442,7 @@ export function swapLinkedLinesInBody(
     }
     const resolvedTaskIds: string[] = [];
     for (const rawLink of lineLinks) {
-      const resolvedId = resolveLinkedTask(rawLink, allTasks)?.id;
+      const resolvedId = resolveLink(rawLink)?.id;
       if (resolvedId && !resolvedTaskIds.includes(resolvedId)) {
         resolvedTaskIds.push(resolvedId);
       }
@@ -455,7 +479,7 @@ export function swapLinkedLinesInBody(
       for (const m of findWikilinks(segment)) {
         const inner = m.inner;
         const target = ((inner.split('|')[0] ?? '').split('#')[0] ?? '').trim();
-        const resolvedId = resolveLinkedTask(target, allTasks)?.id;
+        const resolvedId = resolveLink(target)?.id;
         if (resolvedId === taskIdA && !matchA) {
           matchA = { index: offset + m.start, text: m.full, lineIndex: i, isCheckbox: isCb };
         } else if (resolvedId === taskIdB && !matchB) {
@@ -493,12 +517,17 @@ export function mergeParentBodyAndHeadLinks(
   preservedHeadLinks: readonly string[],
   allTasksMap: ReadonlyMap<string, TaskNode>,
   excludeIds?: ReadonlySet<string>,
+  linkIndex?: TaskLinkIndex,
 ): string[] {
   const merged: string[] = [];
   const seenRaw = new Set<string>();
   const seenResolvedIds = new Set<string>();
+  let activeIndex = linkIndex;
   const append = (rawLink: string): void => {
-    const resolved = resolveLinkedTask(rawLink, allTasksMap);
+    if (!activeIndex && !allTasksMap.has(rawLink)) {
+      activeIndex = buildTaskLinkIndex(allTasksMap);
+    }
+    const resolved = resolveLinkedTask(rawLink, allTasksMap, activeIndex);
     if (resolved) {
       if (excludeIds?.has(resolved.id) || seenResolvedIds.has(resolved.id)) {
         return;

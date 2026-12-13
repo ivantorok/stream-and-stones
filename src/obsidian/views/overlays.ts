@@ -627,6 +627,7 @@ export function renderGroupTasksBar(host: RendererHost): { bar: DomElement; inpu
     clearElement(suggester);
     itemEls = [];
     const q = (input.value ?? '').trim();
+    const { taskMap, linkIndex } = host.getStateLookup();
     const candidates = findGroupParentCandidates(
       host.viewModel.engine.state,
       host.groupChildTaskIds,
@@ -634,6 +635,8 @@ export function renderGroupTasksBar(host: RendererHost): { bar: DomElement; inpu
       {
         sourceParentId: host.viewModel.activeSubAgendaParentId,
         limit: 8,
+        taskMap,
+        linkIndex,
       },
     );
     options = [];

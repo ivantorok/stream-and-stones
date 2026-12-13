@@ -4935,4 +4935,78 @@ describe('StreamAndStonesViewRenderer & StreamAndStonesPluginController — end-
     controller.unmountView(mounted);
     controller.unload();
   });
+
+  it('reuses cached state lookup in Obsidian Group bar (excluding cyclic descendants) and Sub-Agenda keyboard reorder (177)', async () => {
+    const vault = new InMemoryVault();
+    const doc = new FakeDocument();
+    const container = doc.createElement('div');
+    container.isRootContainer = true;
+    const simClock = at(14, 0);
+
+    const controller = new StreamAndStonesPluginController({
+      vault,
+      loadSettings: async () => sanitizeObsidianSettings(undefined),
+      saveSettings: async () => {},
+      nowFn: () => simClock,
+    });
+    await controller.load();
+    const mounted = controller.mountView(container, doc);
+
+    const rootA = (await controller.viewModel.submitDumpLine('Root Alpha'))!;
+    const childB = (await controller.viewModel.submitDumpLine('Child Beta'))!;
+    const siblingC = (await controller.viewModel.submitDumpLine('Sibling Gamma'))!;
+    await controller.viewModel.finishDump();
+    await controller.viewModel.acceptAllTriage();
+    await controller.viewModel.groupTasksIntoParent([childB.id], rootA.id);
+    await controller.viewModel.flush();
+    await flushMicrotasks();
+
+    // Open Group bar ('p') on Root Alpha -> Child Beta (descendant) must be excluded to prevent cycle,
+    // while Sibling Gamma appears cleanly via cached state lookup.
+    const snap = controller.viewModel.getSnapshot();
+    const rootIdx = snap.timeline.findIndex((s) => s.kind === 'task' && s.task.id === rootA.id);
+    expect(rootIdx).toBeGreaterThanOrEqual(0);
+    for (let step = 0; step < rootIdx; step++) {
+      container.dispatch('keydown', { key: 'j', target: container });
+      await flushMicrotasks();
+    }
+    container.dispatch('keydown', { key: 'p', target: container });
+    await flushMicrotasks();
+    const groupInput = container.byRole('group-input');
+    const suggester = container.byRole('group-suggester');
+    const getTitles = (): string[] =>
+      suggester
+        .queryAll((el) => el.classList.contains('sns-fuzzy-title'))
+        .map((el) => el.textContent ?? '');
+    expect(getTitles()).toContain('Sibling Gamma');
+    expect(getTitles()).not.toContain('Child Beta');
+    groupInput.value = 'Sibling';
+    groupInput.dispatch('input');
+    expect(getTitles()).toContain('Sibling Gamma');
+    groupInput.dispatch('keydown', { key: 'Escape' });
+    await flushMicrotasks();
+
+    // Group Sibling Gamma into Root Alpha too, open Root Alpha Sub-Agenda, and reorder via J/K keyboard shortcut
+    await controller.viewModel.groupTasksIntoParent([siblingC.id], rootA.id);
+    await controller.viewModel.openSubAgenda(rootA.id);
+    await controller.viewModel.flush();
+    await flushMicrotasks();
+    const beforeSubOrder = controller.viewModel
+      .getSnapshot()
+      .timeline.filter((s) => s.kind === 'task')
+      .map((s) => s.task.id);
+    expect(beforeSubOrder).toEqual([childB.id, siblingC.id]);
+
+    container.dispatch('keydown', { key: 'J', target: container });
+    await controller.viewModel.flush();
+    await flushMicrotasks();
+    const afterSubOrder = controller.viewModel
+      .getSnapshot()
+      .timeline.filter((s) => s.kind === 'task')
+      .map((s) => s.task.id);
+    expect(afterSubOrder).toEqual([siblingC.id, childB.id]);
+
+    controller.unmountView(mounted);
+    controller.unload();
+  });
 });

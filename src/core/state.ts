@@ -7,7 +7,13 @@ import {
   syncReferencingBodyCheckboxes,
   syncReferencingBodyWikilinks,
 } from './body-sync.js';
-import { buildTaskLinkIndex, resolveLinkedTask, toTaskMap, wouldCreateTaskCycle } from './graph.js';
+import {
+  buildTaskLinkIndex,
+  resolveLinkedTask,
+  toTaskMap,
+  wouldCreateTaskCycle,
+  type TaskLinkIndex,
+} from './graph.js';
 import { createTranslator, DEFAULT_LOCALE, type LocaleCode } from './i18n.js';
 import {
   digestMarkdownForTasks,
@@ -952,10 +958,11 @@ export class CoreStateMachine {
     }
 
     const reopen = options?.reopen ?? true;
-    const allCurrentTasks = Object.values(this.current.tasks);
     const alreadyLinked =
       existing !== undefined &&
-      getDirectLinkedTaskIds(parent, allCurrentTasks, { includeDone: true }).includes(targetId);
+      getDirectLinkedTaskIds(parent, Object.values(this.current.tasks), {
+        includeDone: true,
+      }).includes(targetId);
 
     if (existing && alreadyLinked && (!reopen || existing.status !== 'done')) {
       return existing;
@@ -1054,8 +1061,9 @@ export class CoreStateMachine {
     }
 
     const reopen = options?.reopen ?? true;
-    const alreadyLinked = getDirectLinkedTaskIds(parent, allCurrentTasks, {
+    const alreadyLinked = getDirectLinkedTaskIds(parent, currentTaskMap, {
       includeDone: true,
+      linkIndex: currentLinkIndex,
     }).includes(childTaskId);
 
     if (alreadyLinked && (!reopen || child.status !== 'done')) {
@@ -1063,7 +1071,8 @@ export class CoreStateMachine {
     }
 
     const next = cloneState(this.current);
-    if (reopen && child.status === 'done') {
+    const childReopened = reopen && child.status === 'done';
+    if (childReopened) {
       const reopened = cloneTaskNode(child);
       reopened.status = 'todo';
       delete reopened.completedAt;
@@ -1076,7 +1085,8 @@ export class CoreStateMachine {
     }
 
     const effectiveChild = next.tasks[childTaskId] ?? child;
-    const allTasksMap = toTaskMap(Object.values(next.tasks));
+    const allTasksMap = childReopened ? toTaskMap(Object.values(next.tasks)) : currentTaskMap;
+    const nextLinkIndex = childReopened ? buildTaskLinkIndex(allTasksMap) : currentLinkIndex;
     next.tasks[parentTaskId] = this.linkChildIntoParentNode(
       next.tasks[parentTaskId] ?? parent,
       effectiveChild,
@@ -1085,6 +1095,7 @@ export class CoreStateMachine {
         afterTaskId: options?.afterTaskId,
         beforeTaskId: options?.beforeTaskId,
       },
+      nextLinkIndex,
     );
 
     return this.commit(next);
@@ -1391,10 +1402,10 @@ export class CoreStateMachine {
       if (!parent || isExternalTask(parent)) {
         return this.current;
       }
-      const allTasks = Object.values(this.current.tasks);
-      const allTasksMap = toTaskMap(allTasks);
+      const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+      const linkIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
       const doneDirectIds = new Set(
-        getDirectLinkedTaskIds(parent, allTasks, { includeDone: true }).filter(
+        getDirectLinkedTaskIds(parent, allTasksMap, { includeDone: true, linkIndex }).filter(
           (id) => this.current.tasks[id]?.status === 'done',
         ),
       );
@@ -1402,8 +1413,15 @@ export class CoreStateMachine {
         return this.current;
       }
       const updatedParent = cloneTaskNode(parent);
+      let activeIndex = linkIndex;
+      const resolve = (rawLink: string): TaskNode | undefined => {
+        if (!activeIndex && !allTasksMap.has(rawLink)) {
+          activeIndex = buildTaskLinkIndex(allTasksMap);
+        }
+        return resolveLinkedTask(rawLink, allTasksMap, activeIndex);
+      };
       const filteredLinks = updatedParent.links.filter((rawLink) => {
-        const resolved = resolveLinkedTask(rawLink, allTasksMap);
+        const resolved = resolve(rawLink);
         return !resolved || !doneDirectIds.has(resolved.id);
       });
       if (updatedParent.body !== undefined) {
@@ -1413,7 +1431,7 @@ export class CoreStateMachine {
             return true;
           }
           return !lineLinks.every((l) => {
-            const resolved = resolveLinkedTask(l, allTasksMap);
+            const resolved = resolve(l);
             return Boolean(resolved && doneDirectIds.has(resolved.id));
           });
         });
@@ -1423,6 +1441,7 @@ export class CoreStateMachine {
           filteredLinks,
           allTasksMap,
           doneDirectIds,
+          activeIndex,
         );
       } else {
         updatedParent.links = filteredLinks;
@@ -1453,18 +1472,25 @@ export class CoreStateMachine {
       if (!parent || isExternalTask(parent)) {
         return this.current;
       }
-      const allTasks = Object.values(this.current.tasks);
-      const allTasksMap = toTaskMap(allTasks);
-      const targetResolved = resolveLinkedTask(taskId, allTasksMap);
+      const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+      let activeIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
+      const resolve = (rawLink: string): TaskNode | undefined => {
+        if (!activeIndex && !allTasksMap.has(rawLink)) {
+          activeIndex = buildTaskLinkIndex(allTasksMap);
+        }
+        return resolveLinkedTask(rawLink, allTasksMap, activeIndex);
+      };
+      const targetResolved = resolve(taskId);
       const targetId = targetResolved ? targetResolved.id : taskId;
 
       const updatedParent = cloneTaskNode(parent);
       const filteredLinks = updatedParent.links.filter((rawLink) => {
-        const resolved = resolveLinkedTask(rawLink, allTasksMap);
+        const resolved = resolve(rawLink);
         return !resolved || resolved.id !== targetId;
       });
-      const hadDirectLink = getDirectLinkedTaskIds(parent, allTasks, {
+      const hadDirectLink = getDirectLinkedTaskIds(parent, allTasksMap, {
         includeDone: true,
+        linkIndex: activeIndex,
       }).includes(targetId);
       if (!hadDirectLink && filteredLinks.length === updatedParent.links.length) {
         return this.current;
@@ -1477,7 +1503,7 @@ export class CoreStateMachine {
             return true;
           }
           return !lineLinks.some((l) => {
-            const resolved = resolveLinkedTask(l, allTasksMap);
+            const resolved = resolve(l);
             return Boolean(resolved && resolved.id === targetId);
           });
         });
@@ -1487,6 +1513,7 @@ export class CoreStateMachine {
           filteredLinks,
           allTasksMap,
           excluded,
+          activeIndex,
         );
       } else {
         updatedParent.links = filteredLinks;
@@ -1898,12 +1925,19 @@ export class CoreStateMachine {
       const bodyWikilinksSet = new Set(extractWikilinks(existingParent.body ?? ''));
       const removedLinks = existingParent.links.filter((l) => !nextHeadSet.has(l));
       const addedLinks = updatedParent.links.filter((l) => !existingParent.links.includes(l));
+      let driftLinkIndex: TaskLinkIndex | undefined;
       proseOnlyLinksDrift =
         addedLinks.length === 0 &&
         removedLinks.length > 0 &&
-        removedLinks.every(
-          (l) => bodyWikilinksSet.has(l) && !resolveLinkedTask(l, allTasksMap),
-        );
+        removedLinks.every((l) => {
+          if (!bodyWikilinksSet.has(l)) {
+            return false;
+          }
+          if (!driftLinkIndex && !allTasksMap.has(l)) {
+            driftLinkIndex = buildTaskLinkIndex(allTasksMap);
+          }
+          return !resolveLinkedTask(l, allTasksMap, driftLinkIndex);
+        });
     }
     const externalSyncOnly =
       (options.freshMarkdown !== undefined &&
@@ -1988,21 +2022,23 @@ export class CoreStateMachine {
     const parent = Object.prototype.hasOwnProperty.call(this.current.tasks, parentTaskId)
       ? this.current.tasks[parentTaskId]
       : undefined;
-    if (!parent) {
+    if (!parent || (!parent.body && parent.links.length === 0)) {
       return [];
     }
-    const allTasks = Object.values(this.current.tasks);
-    const directIds = getDirectLinkedTaskIds(parent, allTasks, { includeDone: true });
+    const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+    const linkIndex = this.buildLinkIndexIfNeeded(parent, allTasksMap);
+    const directIds = getDirectLinkedTaskIds(parent, allTasksMap, {
+      includeDone: true,
+      linkIndex,
+    });
     const directTasks: TaskNode[] = [];
     for (const id of directIds) {
-      const child = Object.prototype.hasOwnProperty.call(this.current.tasks, id)
-        ? this.current.tasks[id]
-        : undefined;
+      const child = allTasksMap.get(id);
       if (child) {
         directTasks.push(child);
       }
     }
-    return calculateTimeline(directTasks, currentTime, allTasks, this.timeOptions);
+    return calculateTimeline(directTasks, currentTime, allTasksMap, this.timeOptions, linkIndex);
   }
 
   /**
@@ -2137,13 +2173,22 @@ export class CoreStateMachine {
     }
 
     const stepDir: -1 | 1 = delta < 0 ? -1 : 1;
-    const allTasks = Object.values(this.current.tasks);
-    const allTasksMap = toTaskMap(allTasks);
+    const allTasksMap = toTaskMap(Object.values(this.current.tasks));
     const updatedParent = cloneTaskNode(parent);
+    let sharedLinkIndex = this.buildLinkIndexIfNeeded(updatedParent, allTasksMap);
+    const resolveLink = (rawLink: string): TaskNode | undefined => {
+      if (!sharedLinkIndex && !allTasksMap.has(rawLink)) {
+        sharedLinkIndex = buildTaskLinkIndex(allTasksMap);
+      }
+      return resolveLinkedTask(rawLink, allTasksMap, sharedLinkIndex);
+    };
     let changed = false;
 
     for (let step = 0; step < totalSteps; step++) {
-      const directIds = getDirectLinkedTaskIds(updatedParent, allTasks, { includeDone: true });
+      const directIds = getDirectLinkedTaskIds(updatedParent, allTasksMap, {
+        includeDone: true,
+        linkIndex: sharedLinkIndex,
+      });
       const currentPos = directIds.indexOf(taskId);
       if (currentPos === -1) {
         break;
@@ -2154,7 +2199,13 @@ export class CoreStateMachine {
       }
       const swapWithId = directIds[nextPos]!;
 
-      const nextBody = swapLinkedLinesInBody(updatedParent.body, taskId, swapWithId, allTasksMap);
+      const nextBody = swapLinkedLinesInBody(
+        updatedParent.body,
+        taskId,
+        swapWithId,
+        allTasksMap,
+        sharedLinkIndex,
+      );
       if (nextBody !== undefined && nextBody !== updatedParent.body) {
         updatedParent.body = nextBody;
         updatedParent.links = mergeParentBodyAndHeadLinks(
@@ -2162,6 +2213,7 @@ export class CoreStateMachine {
           updatedParent.links,
           allTasksMap,
           new Set([parentTaskId]),
+          sharedLinkIndex,
         );
         changed = true;
       } else {
@@ -2171,7 +2223,7 @@ export class CoreStateMachine {
         const bodyLinkIds = new Set(
           updatedParent.body
             ? extractWikilinks(updatedParent.body)
-                .map((l) => resolveLinkedTask(l, allTasksMap)?.id)
+                .map((l) => resolveLink(l)?.id)
                 .filter((id): id is string => Boolean(id))
             : [],
         );
@@ -2192,6 +2244,7 @@ export class CoreStateMachine {
               headOnlyTask,
               allTasksMap,
               placeBefore ? { beforeTaskId: bodyAnchorId } : { afterTaskId: bodyAnchorId },
+              sharedLinkIndex,
             );
             updatedParent.body = linkedParent.body;
             updatedParent.links = linkedParent.links;
@@ -2201,10 +2254,8 @@ export class CoreStateMachine {
           }
         } else {
           const links = [...updatedParent.links];
-          const linkIdxA = links.findIndex((l) => resolveLinkedTask(l, allTasksMap)?.id === taskId);
-          const linkIdxB = links.findIndex(
-            (l) => resolveLinkedTask(l, allTasksMap)?.id === swapWithId,
-          );
+          const linkIdxA = links.findIndex((l) => resolveLink(l)?.id === taskId);
+          const linkIdxB = links.findIndex((l) => resolveLink(l)?.id === swapWithId);
           if (linkIdxA === -1 || linkIdxB === -1) {
             break;
           }
@@ -2249,6 +2300,33 @@ export class CoreStateMachine {
   }
 
   /**
+   * Builds a `TaskLinkIndex` only when `task` contains at least one non-ID link
+   * (title, path, external note, unresolved prose, or plain checkbox) that would
+   * otherwise trigger fallback scans inside `resolveLinkedTask`.
+   */
+  private buildLinkIndexIfNeeded(
+    task: TaskNode,
+    allTasksMap: ReadonlyMap<string, TaskNode>,
+  ): TaskLinkIndex | undefined {
+    for (const rawLink of task.links) {
+      if (!allTasksMap.has(rawLink)) {
+        return buildTaskLinkIndex(allTasksMap);
+      }
+    }
+    if (task.body) {
+      for (const rawLink of extractWikilinks(task.body)) {
+        if (!allTasksMap.has(rawLink)) {
+          return buildTaskLinkIndex(allTasksMap);
+        }
+      }
+      if (/^[ \t]*[-*+]\s+\[[ xX]\]\s+/m.test(task.body)) {
+        return buildTaskLinkIndex(allTasksMap);
+      }
+    }
+    return undefined;
+  }
+
+  /**
    * Returns a cloned parent task with `child` linked into its body & frontmatter `links`
    * using the canonical wikilink target (`externalPath` when safe, otherwise `child.id`).
    */
@@ -2257,6 +2335,7 @@ export class CoreStateMachine {
     child: TaskNode,
     allTasksMap: ReadonlyMap<string, TaskNode>,
     placement: { readonly afterTaskId?: string | null; readonly beforeTaskId?: string | null },
+    linkIndex?: TaskLinkIndex,
   ): TaskNode {
     const updatedParent = cloneTaskNode(parent);
     const linkTarget = getTaskLinkTarget(child);
@@ -2268,6 +2347,7 @@ export class CoreStateMachine {
       allTasksMap,
       placement,
       child.status,
+      linkIndex,
     );
     updatedParent.body = updatedBody;
     updatedParent.links = mergeParentBodyAndHeadLinks(
@@ -2275,6 +2355,7 @@ export class CoreStateMachine {
       [...updatedParent.links, linkTarget],
       allTasksMap,
       new Set([parent.id]),
+      linkIndex,
     );
     return updatedParent;
   }
@@ -2286,10 +2367,18 @@ export class CoreStateMachine {
     parent: TaskNode,
     removeIds: ReadonlySet<string>,
     allTasksMap: ReadonlyMap<string, TaskNode>,
+    linkIndex?: TaskLinkIndex,
   ): TaskNode {
     const updatedParent = cloneTaskNode(parent);
+    let activeIndex = linkIndex;
+    const resolve = (rawLink: string): TaskNode | undefined => {
+      if (!activeIndex && !allTasksMap.has(rawLink)) {
+        activeIndex = buildTaskLinkIndex(allTasksMap);
+      }
+      return resolveLinkedTask(rawLink, allTasksMap, activeIndex);
+    };
     const filteredLinks = updatedParent.links.filter((rawLink) => {
-      const resolved = resolveLinkedTask(rawLink, allTasksMap);
+      const resolved = resolve(rawLink);
       return !resolved || !removeIds.has(resolved.id);
     });
     if (updatedParent.body !== undefined) {
@@ -2299,7 +2388,7 @@ export class CoreStateMachine {
           return true;
         }
         return !lineLinks.some((l) => {
-          const resolved = resolveLinkedTask(l, allTasksMap);
+          const resolved = resolve(l);
           return Boolean(resolved && removeIds.has(resolved.id));
         });
       });
@@ -2309,6 +2398,7 @@ export class CoreStateMachine {
         filteredLinks,
         allTasksMap,
         removeIds,
+        activeIndex,
       );
     } else {
       updatedParent.links = filteredLinks;
@@ -2323,6 +2413,7 @@ export class CoreStateMachine {
   private orderBatchInSource(
     taskIds: readonly string[],
     sourceParentId?: string | null,
+    lookup?: { readonly taskMap: ReadonlyMap<string, TaskNode>; readonly linkIndex?: TaskLinkIndex },
   ): string[] {
     const unique: string[] = [];
     const seen = new Set<string>();
@@ -2339,7 +2430,11 @@ export class CoreStateMachine {
     if (sourceParentId) {
       const parent = this.current.tasks[sourceParentId];
       sourceOrder = parent
-        ? getDirectLinkedTaskIds(parent, Object.values(this.current.tasks), { includeDone: true })
+        ? getDirectLinkedTaskIds(
+            parent,
+            lookup?.taskMap ?? Object.values(this.current.tasks),
+            { includeDone: true, linkIndex: lookup?.linkIndex },
+          )
         : [];
     } else {
       sourceOrder = this.current.nowOrder;
@@ -2399,16 +2494,15 @@ export class CoreStateMachine {
       }
     }
 
-    const ordered = this.orderBatchInSource(childTaskIds, sourceParentId).filter(
-      (id) => id !== targetParentId,
-    );
+    const allTasksMap = toTaskMap(Object.values(this.current.tasks));
+    const linkIndex = buildTaskLinkIndex(allTasksMap);
+    const ordered = this.orderBatchInSource(childTaskIds, sourceParentId, {
+      taskMap: allTasksMap,
+      linkIndex,
+    }).filter((id) => id !== targetParentId);
     if (ordered.length === 0) {
       return { parentTaskId: targetParentId, groupedTaskIds: [], createdParent: false };
     }
-
-    const allCurrentTasks = Object.values(this.current.tasks);
-    const allTasksMap = toTaskMap(allCurrentTasks);
-    const linkIndex = buildTaskLinkIndex(allTasksMap);
 
     for (const childId of ordered) {
       if (wouldCreateTaskCycle(targetParentId, childId, allTasksMap, linkIndex)) {
@@ -2431,7 +2525,7 @@ export class CoreStateMachine {
       if (!child || existingTargetChildren.has(childId)) {
         continue;
       }
-      updatedTarget = this.linkChildIntoParentNode(updatedTarget, child, allTasksMap, {});
+      updatedTarget = this.linkChildIntoParentNode(updatedTarget, child, allTasksMap, {}, linkIndex);
       existingTargetChildren.add(childId);
       targetChanged = true;
     }
@@ -2449,7 +2543,8 @@ export class CoreStateMachine {
           next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
             sourceParent,
             removeSet,
-            toTaskMap(Object.values(next.tasks)),
+            allTasksMap,
+            linkIndex,
           );
         }
       } else if (!sourceParentId) {
@@ -2484,6 +2579,7 @@ export class CoreStateMachine {
       throw new Error('Group title cannot be empty.');
     }
     const sourceParentId = options?.sourceParentId ?? null;
+    let currentLookup: { taskMap: ReadonlyMap<string, TaskNode>; linkIndex: TaskLinkIndex } | undefined;
     if (sourceParentId) {
       const sourceParent = this.current.tasks[sourceParentId];
       if (!sourceParent) {
@@ -2494,20 +2590,27 @@ export class CoreStateMachine {
           `Read-only external note "${sourceParent.title}" cannot be modified as a Sub-Agenda.`,
         );
       }
+      const currentTasksMap = toTaskMap(Object.values(this.current.tasks));
+      currentLookup = { taskMap: currentTasksMap, linkIndex: buildTaskLinkIndex(currentTasksMap) };
     }
 
-    const ordered = this.orderBatchInSource(childTaskIds, sourceParentId).filter(
+    const ordered = this.orderBatchInSource(childTaskIds, sourceParentId, currentLookup).filter(
       (id) => !sourceParentId || id !== sourceParentId,
     );
     if (ordered.length === 0) {
       throw new Error('Select at least one task to group.');
     }
 
-    if (sourceParentId) {
-      const currentTasksMap = toTaskMap(Object.values(this.current.tasks));
-      const currentLinkIndex = buildTaskLinkIndex(currentTasksMap);
+    if (sourceParentId && currentLookup) {
       for (const childId of ordered) {
-        if (wouldCreateTaskCycle(sourceParentId, childId, currentTasksMap, currentLinkIndex)) {
+        if (
+          wouldCreateTaskCycle(
+            sourceParentId,
+            childId,
+            currentLookup.taskMap,
+            currentLookup.linkIndex,
+          )
+        ) {
           const child = this.current.tasks[childId];
           const sourceParent = this.current.tasks[sourceParentId];
           throw new Error(
@@ -2537,9 +2640,10 @@ export class CoreStateMachine {
     next.tasks[parentId] = newParent;
 
     const allTasksMap = toTaskMap(Object.values(next.tasks));
+    const nextLinkIndex = buildTaskLinkIndex(allTasksMap);
     for (const childId of ordered) {
       const child = next.tasks[childId]!;
-      newParent = this.linkChildIntoParentNode(newParent, child, allTasksMap, {});
+      newParent = this.linkChildIntoParentNode(newParent, child, allTasksMap, {}, nextLinkIndex);
     }
     next.tasks[parentId] = newParent;
 
@@ -2548,13 +2652,18 @@ export class CoreStateMachine {
       const sourceParent = next.tasks[sourceParentId];
       if (sourceParent) {
         const firstChildId = ordered[0]!;
-        const updatedSource = this.linkChildIntoParentNode(sourceParent, newParent, allTasksMap, {
-          beforeTaskId: firstChildId,
-        });
+        const updatedSource = this.linkChildIntoParentNode(
+          sourceParent,
+          newParent,
+          allTasksMap,
+          { beforeTaskId: firstChildId },
+          nextLinkIndex,
+        );
         next.tasks[sourceParentId] = this.unlinkTasksFromParentNode(
           updatedSource,
           removeSet,
-          toTaskMap(Object.values(next.tasks)),
+          allTasksMap,
+          nextLinkIndex,
         );
       }
     } else {
@@ -2595,15 +2704,15 @@ export class CoreStateMachine {
       );
     }
 
-    const allCurrentTasks = Object.values(this.current.tasks);
-    const allTasksMap = toTaskMap(allCurrentTasks);
+    const allTasksMap = toTaskMap(Object.values(this.current.tasks));
     const linkIndex = buildTaskLinkIndex(allTasksMap);
     const directSet = new Set(
       getDirectLinkedTaskIds(sourceParent, allTasksMap, { includeDone: true, linkIndex }),
     );
-    const ordered = this.orderBatchInSource(taskIds, sourceParentId).filter((id) =>
-      directSet.has(id),
-    );
+    const ordered = this.orderBatchInSource(taskIds, sourceParentId, {
+      taskMap: allTasksMap,
+      linkIndex,
+    }).filter((id) => directSet.has(id));
     if (ordered.length === 0) {
       return { elevatedTaskIds: [], destination };
     }
@@ -2637,13 +2746,13 @@ export class CoreStateMachine {
       sourceParent,
       removeSet,
       allTasksMap,
+      linkIndex,
     );
 
     if (destination.target === 'parent') {
       let updatedTarget = cloneTaskNode(next.tasks[destination.targetParentId]!);
-      const nextMap = toTaskMap(Object.values(next.tasks));
       const existingTargetDirect = new Set(
-        getDirectLinkedTaskIds(updatedTarget, nextMap, { includeDone: true }),
+        getDirectLinkedTaskIds(updatedTarget, allTasksMap, { includeDone: true, linkIndex }),
       );
       let afterId: string | null = destination.afterTaskId ?? sourceParentId;
       for (const childId of ordered) {
@@ -2655,8 +2764,9 @@ export class CoreStateMachine {
           updatedTarget = this.linkChildIntoParentNode(
             updatedTarget,
             child,
-            nextMap,
+            allTasksMap,
             afterId ? { afterTaskId: afterId } : {},
+            linkIndex,
           );
           existingTargetDirect.add(childId);
         }

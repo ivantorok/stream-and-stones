@@ -37,6 +37,12 @@ export interface TaskLinkIndex {
   readonly byLowerTitle: ReadonlyMap<string, IndexedTaskEntry>;
 }
 
+export interface IncrementalTaskLinkIndex {
+  readonly index: TaskLinkIndex;
+  /** Indexes a newly added task in O(1) while preserving exact `buildTaskLinkIndex` encounter-order parity. */
+  add(task: TaskNode): void;
+}
+
 function normalizeExternalLinkKey(raw: string): string {
   return normalizeExternalNotePath(raw).replace(/\.md$/i, '');
 }
@@ -53,11 +59,32 @@ function upsertIndexedTaskEntry(
   }
 }
 
+function indexSingleTask(
+  task: TaskNode,
+  order: number,
+  byExactExternalPath: Map<string, IndexedTaskEntry>,
+  byLowerExternalPath: Map<string, IndexedTaskEntry>,
+  byExactTitle: Map<string, IndexedTaskEntry>,
+  byLowerTitle: Map<string, IndexedTaskEntry>,
+): void {
+  if (isExternalTask(task) && task.externalPath) {
+    const extKey = normalizeExternalLinkKey(task.externalPath);
+    if (extKey.length > 0) {
+      upsertIndexedTaskEntry(byExactExternalPath, extKey, task, order);
+      upsertIndexedTaskEntry(byLowerExternalPath, extKey.toLowerCase(), task, order);
+    }
+  }
+  upsertIndexedTaskEntry(byExactTitle, task.title, task, order);
+  upsertIndexedTaskEntry(byLowerTitle, task.title.toLowerCase(), task, order);
+}
+
 /**
- * Builds an O(N) lookup index for `resolveLinkedTask`, avoiding O(N²) linear scans
- * when resolving external paths, title-based links, or unresolved Obsidian prose wikilinks.
+ * Builds an incrementally-updatable `TaskLinkIndex` backed by an append-only `taskMap`
+ * (e.g. during Markdown digestion when new tasks are materialized into a mutable map).
  */
-export function buildTaskLinkIndex(taskMap: ReadonlyMap<string, TaskNode>): TaskLinkIndex {
+export function createIncrementalTaskLinkIndex(
+  taskMap: ReadonlyMap<string, TaskNode>,
+): IncrementalTaskLinkIndex {
   const byExactExternalPath = new Map<string, IndexedTaskEntry>();
   const byLowerExternalPath = new Map<string, IndexedTaskEntry>();
   const byExactTitle = new Map<string, IndexedTaskEntry>();
@@ -65,25 +92,45 @@ export function buildTaskLinkIndex(taskMap: ReadonlyMap<string, TaskNode>): Task
   let order = 0;
 
   for (const task of taskMap.values()) {
-    const idx = order++;
-    if (isExternalTask(task) && task.externalPath) {
-      const extKey = normalizeExternalLinkKey(task.externalPath);
-      if (extKey.length > 0) {
-        upsertIndexedTaskEntry(byExactExternalPath, extKey, task, idx);
-        upsertIndexedTaskEntry(byLowerExternalPath, extKey.toLowerCase(), task, idx);
-      }
-    }
-    upsertIndexedTaskEntry(byExactTitle, task.title, task, idx);
-    upsertIndexedTaskEntry(byLowerTitle, task.title.toLowerCase(), task, idx);
+    indexSingleTask(
+      task,
+      order++,
+      byExactExternalPath,
+      byLowerExternalPath,
+      byExactTitle,
+      byLowerTitle,
+    );
   }
 
-  return {
+  const index: TaskLinkIndex = {
     byId: taskMap,
     byExactExternalPath,
     byLowerExternalPath,
     byExactTitle,
     byLowerTitle,
   };
+
+  return {
+    index,
+    add(task: TaskNode): void {
+      indexSingleTask(
+        task,
+        order++,
+        byExactExternalPath,
+        byLowerExternalPath,
+        byExactTitle,
+        byLowerTitle,
+      );
+    },
+  };
+}
+
+/**
+ * Builds an O(N) lookup index for `resolveLinkedTask`, avoiding O(N²) linear scans
+ * when resolving external paths, title-based links, or unresolved Obsidian prose wikilinks.
+ */
+export function buildTaskLinkIndex(taskMap: ReadonlyMap<string, TaskNode>): TaskLinkIndex {
+  return createIncrementalTaskLinkIndex(taskMap).index;
 }
 
 function pickHigherScoredCandidate(
@@ -292,6 +339,55 @@ export function getReachableTodoDescendants(
   tasks: TaskCollection,
 ): string[] {
   return [...calculateRollupSummary(rootId, tasks).descendants];
+}
+
+/**
+ * Collects every task ID reachable from `startIds` (inclusive of `startIds` themselves)
+ * in a single O(V + E) multi-source BFS across all resolved links regardless of task status.
+ *
+ * A candidate `parentId` would introduce a cycle with at least one `childId` in `startIds`
+ * iff `collectReachableTaskIds(startIds, tasks, linkIndex).has(parentId)` is `true`.
+ */
+export function collectReachableTaskIds(
+  startIds: Iterable<string>,
+  tasks: TaskCollection,
+  linkIndex?: TaskLinkIndex,
+): Set<string> {
+  const taskMap = toTaskMap(tasks);
+  const visited = new Set<string>();
+  const queue: string[] = [];
+
+  for (const startId of startIds) {
+    if (visited.has(startId)) {
+      continue;
+    }
+    visited.add(startId);
+    const startTask = taskMap.get(startId);
+    if (startTask && startTask.links.length > 0) {
+      for (const link of startTask.links) {
+        queue.push(link);
+      }
+    }
+  }
+
+  let activeIndex = linkIndex;
+  let head = 0;
+  while (head < queue.length) {
+    const rawLink = queue[head++]!;
+    if (!activeIndex && !taskMap.has(rawLink)) {
+      activeIndex = buildTaskLinkIndex(taskMap);
+    }
+    const node = resolveLinkedTask(rawLink, taskMap, activeIndex);
+    if (!node || visited.has(node.id)) {
+      continue;
+    }
+    visited.add(node.id);
+    for (const nextLink of node.links) {
+      queue.push(nextLink);
+    }
+  }
+
+  return visited;
 }
 
 /**

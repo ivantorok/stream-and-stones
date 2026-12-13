@@ -977,6 +977,60 @@ describe('TUI Units & Barrel Parity', () => {
       expect(bigOut).toContain('Bulk Task 0 (30m (15m + 1))');
       expect(elapsed).toBeLessThan(350);
     });
+
+    it('renders group-tasks and load-file overlays in a single picker pass within budget on a 1,500-task linked vault (177)', () => {
+      const now = new Date(2026, 10, 29, 14, 0, 0);
+      const tasks: Record<string, TaskNode> = {};
+      const nowOrder: string[] = [];
+      for (let i = 0; i < 1_500; i++) {
+        const id = `g-${i}`;
+        tasks[id] = {
+          id,
+          title: `Groupable ${i}`,
+          status: 'todo',
+          anchored: false,
+          duration: 15,
+          links: i < 300 ? [`g-${i + 1}`] : [],
+        };
+        if (i < 50) {
+          nowOrder.push(id);
+        }
+      }
+      const state = makeEngineState({ phase: 'agenda', tasks, nowOrder });
+      const ui = createInitialUiState('/tmp/ws');
+      ui.inputMode = {
+        kind: 'group-tasks',
+        childTaskIds: ['g-0', 'g-5'],
+        sourceParentId: null,
+        buffer: 'Groupable 14',
+        cursor: 12,
+        selectedMatchIndex: 1,
+      };
+      // Warm up
+      renderTui(state, ui, [], now, false, false, { cols: 100, rows: 24 });
+      const t0 = performance.now();
+      const groupOut = stripAnsi(renderTui(state, ui, [], now, false, false, { cols: 100, rows: 24 }));
+      const groupElapsed = performance.now() - t0;
+      expect(groupOut).toContain('Group 2 tasks → Sub-Agenda');
+      expect(groupOut).toContain('+ Create new sub-agenda: "Groupable 14"');
+      expect(groupOut).toContain('Groupable 1400');
+      expect(groupOut).not.toContain('Groupable 140 '); // cycle-blocked descendant excluded
+      expect(groupElapsed).toBeLessThan(350);
+
+      ui.inputMode = {
+        kind: 'load-file',
+        targetPhase: 'agenda',
+        buffer: 'agenda',
+        cursor: 6,
+        candidates: Array.from({ length: 400 }, (_, i) =>
+          i === 0 ? 'agenda-2026-12-13.md' : `notes/file-${i}.md`,
+        ),
+        selectedMatchIndex: 0,
+      };
+      const loadOut = stripAnsi(renderTui(state, ui, [], now, false, false, { cols: 100, rows: 24 }));
+      expect(loadOut).toContain('Load .md → Agenda [Fuzzy]');
+      expect(loadOut).toContain('agenda-2026-12-13.md');
+    });
   });
 
   describe('src/tui/time.ts re-exports', () => {

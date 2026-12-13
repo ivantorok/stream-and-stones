@@ -3,6 +3,8 @@ import {
   buildTaskLinkIndex,
   calculateRollupDuration,
   calculateRollupSummary,
+  collectReachableTaskIds,
+  createIncrementalTaskLinkIndex,
   extractWikilinks,
   filterBodyLinesOutsideCodeFences,
   findWikilinks,
@@ -297,6 +299,39 @@ describe('Fuzz: core/graph link resolution, rollups, and cycle detection (seeded
           }
         }
         expect(unindexed, `${ctx} vs reference DFS`).toBe(reachable);
+      }
+
+      // Verify multi-source collectReachableTaskIds matches union of wouldCreateTaskCycle (177)
+      const subsetCount = 1 + Math.floor(r() * Math.min(4, tasks.length));
+      const startSubset = Array.from({ length: subsetCount }, () => pick(r, tasks).id);
+      const reachableUnindexed = collectReachableTaskIds(startSubset, map);
+      const reachableIndexed = collectReachableTaskIds(startSubset, map, index);
+      expect(reachableIndexed, `iter=${iter} reachable indexed vs unindexed`).toEqual(
+        reachableUnindexed,
+      );
+      for (const candidate of tasks) {
+        const expectedBlocked = startSubset.some((childId) =>
+          wouldCreateTaskCycle(candidate.id, childId, map, index),
+        );
+        expect(
+          reachableIndexed.has(candidate.id),
+          `iter=${iter} candidate=${candidate.id}`,
+        ).toBe(expectedBlocked);
+      }
+
+      // Verify createIncrementalTaskLinkIndex matches fresh buildTaskLinkIndex on every append (177)
+      const splitAt = Math.floor(tasks.length / 2);
+      const growingMap = new Map<string, TaskNode>(tasks.slice(0, splitAt).map((t) => [t.id, t]));
+      const inc = createIncrementalTaskLinkIndex(growingMap);
+      for (let i = splitAt; i < tasks.length; i++) {
+        const nextTask = tasks[i]!;
+        growingMap.set(nextTask.id, nextTask);
+        inc.add(nextTask);
+      }
+      for (const probe of tasks) {
+        expect(resolveLinkedTask(probe.title, growingMap, inc.index)?.id).toBe(
+          resolveLinkedTask(probe.title, growingMap, index)?.id,
+        );
       }
     }
   });

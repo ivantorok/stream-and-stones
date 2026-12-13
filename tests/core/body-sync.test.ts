@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as directModule from '../../src/core/body-sync.js';
 import {
+  buildTaskLinkIndex,
   filterBodyLinesOutsideCodeFences,
   insertWikilinkLineIntoBody,
   mergeParentBodyAndHeadLinks,
@@ -218,6 +219,29 @@ describe('swapLinkedLinesInBody', () => {
   it('ignores references inside code fences', () => {
     const body = '```\n- [ ] [[A]]\n- [ ] [[B]]\n```\n';
     expect(swapLinkedLinesInBody(body, 'a', 'b', map)).toBe(body);
+  });
+
+  it('produces identical insert, swap, and merge results with or without a pre-built TaskLinkIndex (177)', () => {
+    const a = makeTask({ id: 'a-id', title: 'Alpha Title' });
+    const b = makeTask({ id: 'b-id', title: 'Beta Title' });
+    const c = makeTask({ id: 'c-id', title: 'Gamma Title' });
+    const map = toTaskMap([a, b, c]);
+    const index = buildTaskLinkIndex(map);
+
+    const body = '# Parent\n- [ ] [[Alpha Title]]\n- [ ] [[Beta Title]]\n';
+    expect(
+      insertWikilinkLineIntoBody(body, 'Parent', c.id, c.title, map, { afterTaskId: a.id }, 'todo', index),
+    ).toBe(
+      insertWikilinkLineIntoBody(body, 'Parent', c.id, c.title, map, { afterTaskId: a.id }, 'todo'),
+    );
+    expect(swapLinkedLinesInBody(body, a.id, b.id, map, index)).toBe(
+      swapLinkedLinesInBody(body, a.id, b.id, map),
+    );
+    expect(
+      mergeParentBodyAndHeadLinks(['Alpha Title', 'Unresolved Note'], ['a-id', 'Beta Title'], map, undefined, index),
+    ).toEqual(
+      mergeParentBodyAndHeadLinks(['Alpha Title', 'Unresolved Note'], ['a-id', 'Beta Title'], map),
+    );
   });
 });
 

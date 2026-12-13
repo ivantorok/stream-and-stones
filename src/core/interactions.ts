@@ -1,5 +1,10 @@
 import { fuzzyScore } from './fuzzy.js';
-import { buildTaskLinkIndex, toTaskMap, wouldCreateTaskCycle } from './graph.js';
+import {
+  buildTaskLinkIndex,
+  collectReachableTaskIds,
+  toTaskMap,
+  type TaskLinkIndex,
+} from './graph.js';
 import { t, type Translator } from './i18n.js';
 import { getDirectLinkedTaskIds } from './list-file.js';
 import type { EngineState, QuickAddPlacement, WorkflowPhase } from './state.js';
@@ -860,7 +865,12 @@ export function findGroupParentCandidates(
   state: EngineState,
   childTaskIds: readonly string[],
   query: string,
-  options?: { readonly sourceParentId?: string | null; readonly limit?: number },
+  options?: {
+    readonly sourceParentId?: string | null;
+    readonly limit?: number;
+    readonly taskMap?: ReadonlyMap<string, TaskNode>;
+    readonly linkIndex?: TaskLinkIndex;
+  },
 ): GroupParentCandidate[] {
   const q = query.trim().toLowerCase();
   const rawLimit = options?.limit;
@@ -873,12 +883,28 @@ export function findGroupParentCandidates(
           : 0
         : Math.max(0, Math.floor(rawLimit));
   const sourceParentId = options?.sourceParentId ?? null;
-  const allTasks = Object.values(state.tasks);
-  const taskMap = toTaskMap(allTasks);
-  const linkIndex = buildTaskLinkIndex(taskMap);
+  const taskMap = options?.taskMap ?? toTaskMap(Object.values(state.tasks));
 
   const validChildIds = childTaskIds.filter((id) => taskMap.has(id));
-  const excluded = new Set<string>(validChildIds);
+  const anyChildHasLinks = validChildIds.some((id) => (taskMap.get(id)?.links.length ?? 0) > 0);
+  const sourceParent = sourceParentId
+    ? (taskMap.get(sourceParentId) ?? getOwnTask(state.tasks, sourceParentId))
+    : undefined;
+  const sourceParentHasLinks = Boolean(
+    sourceParent &&
+      (sourceParent.links.length > 0 ||
+        (sourceParent.body !== undefined && sourceParent.body.length > 0)),
+  );
+  let sharedLinkIndex: TaskLinkIndex | undefined = options?.linkIndex;
+  if (!sharedLinkIndex && sourceParentHasLinks) {
+    sharedLinkIndex = buildTaskLinkIndex(taskMap);
+  }
+
+  // Single O(V + E) multi-source BFS computes every cycle-creating parent candidate at once
+  // (replaces O(V * |children| * (V + E)) per-candidate cycle checks on every keystroke).
+  const excluded = anyChildHasLinks
+    ? collectReachableTaskIds(validChildIds, taskMap, sharedLinkIndex)
+    : new Set<string>(validChildIds);
   if (sourceParentId) {
     excluded.add(sourceParentId);
   }
@@ -889,10 +915,13 @@ export function findGroupParentCandidates(
 
   let currentOrder: readonly string[];
   if (sourceParentId) {
-    const sourceParent = getOwnTask(state.tasks, sourceParentId);
-    currentOrder = sourceParent
-      ? getDirectLinkedTaskIds(sourceParent, taskMap, { includeDone: true, linkIndex })
-      : [];
+    currentOrder =
+      sourceParent && sourceParentHasLinks
+        ? getDirectLinkedTaskIds(sourceParent, taskMap, {
+            includeDone: true,
+            linkIndex: sharedLinkIndex,
+          })
+        : [];
   } else {
     currentOrder = state.nowOrder;
   }
@@ -903,18 +932,8 @@ export function findGroupParentCandidates(
 
   const results: Array<GroupParentCandidate & { readonly currentPos: number }> = [];
 
-  for (const task of allTasks) {
+  for (const task of taskMap.values()) {
     if (excluded.has(task.id) || isExternalTask(task)) {
-      continue;
-    }
-    let createsCycle = false;
-    for (const childId of validChildIds) {
-      if (wouldCreateTaskCycle(task.id, childId, taskMap, linkIndex)) {
-        createsCycle = true;
-        break;
-      }
-    }
-    if (createsCycle) {
       continue;
     }
 

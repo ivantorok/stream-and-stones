@@ -4,6 +4,8 @@ import {
   buildTaskLinkIndex,
   CoreStateMachine,
   calculateTimeline,
+  digestMarkdownForTasks,
+  findGroupParentCandidates,
   parseTaskMarkdown,
   projectUnfoldedAgenda,
   serializeTaskMarkdown,
@@ -159,5 +161,99 @@ describe('Performance budgets (coarse, local-only)', () => {
       }
     });
     expect(previewElapsed).toBeLessThan(500);
+  });
+
+  it('findGroupParentCandidates, digestMarkdownForTasks, and reorderSubtaskInParent avoid quadratic scans over 2,000 linked tasks (177)', () => {
+    const taskRecord: Record<string, TaskNode> = {};
+    const nowOrder: string[] = [];
+    for (let i = 0; i < N; i++) {
+      const id = `chain-${i}`;
+      taskRecord[id] = {
+        id,
+        title: `Chain Task ${i}`,
+        status: 'todo',
+        anchored: false,
+        duration: 15,
+        links: i < 400 ? [`chain-${i + 1}`] : [],
+      };
+      nowOrder.push(id);
+    }
+    const state: EngineState = {
+      phase: 'agenda',
+      tasks: taskRecord,
+      triageQueue: [],
+      nowOrder,
+      laterOrder: [],
+    };
+    const taskMap = toTaskMap(Object.values(taskRecord));
+    const linkIndex = buildTaskLinkIndex(taskMap);
+
+    // 1. 20 Group-picker keystrokes with 3 marked tasks anchored on a 400-node chain
+    findGroupParentCandidates(state, ['chain-0', 'chain-5', 'chain-10'], 'Chain Task 19', {
+      limit: 20,
+      taskMap,
+      linkIndex,
+    });
+    const groupElapsed = time(() => {
+      for (let k = 0; k < 20; k++) {
+        const cands = findGroupParentCandidates(
+          state,
+          ['chain-0', 'chain-5', 'chain-10'],
+          `Chain Task ${1900 + k}`,
+          { limit: 20, taskMap, linkIndex },
+        );
+        expect(cands.length).toBeGreaterThan(0);
+        expect(cands.some((c) => c.task.id === 'chain-200')).toBe(false);
+      }
+    });
+    expect(groupElapsed).toBeLessThan(500);
+
+    // 2. Digesting 400 plain todos (200 title-matched + 200 newly materialized) against 2,000 tasks
+    const mdLines = ['# Bulk Digest', ''];
+    for (let i = 0; i < 200; i++) {
+      mdLines.push(`- [ ] Chain Task ${1500 + i}`);
+      mdLines.push(`- [ ] Fresh Todo ${i}`);
+    }
+    const md = `${mdLines.join('\n')}\n`;
+    let seq = 0;
+    digestMarkdownForTasks(md, {
+      tasks: taskMap,
+      allocateId: () => `warm-${++seq}`,
+      materializeCheckboxWikilinks: true,
+    });
+    const digestElapsed = time(() => {
+      const result = digestMarkdownForTasks(md, {
+        tasks: taskMap,
+        allocateId: () => `dig-${++seq}`,
+        materializeCheckboxWikilinks: true,
+      });
+      expect(result.taskIds.length).toBe(400);
+      expect(result.createdTasks.length).toBe(200);
+    });
+    expect(digestElapsed).toBeLessThan(500);
+
+    // 3. Multi-step Sub-Agenda reorder across 100 title-linked subtasks over 2,000-task vault
+    const parentLinks: string[] = [];
+    const parentBodyLines = ['# Big Sub-Agenda', ''];
+    for (let i = 0; i < 100; i++) {
+      parentLinks.push(`Chain Task ${1000 + i}`);
+      parentBodyLines.push(`- [ ] [[Chain Task ${1000 + i}]]`);
+    }
+    taskRecord['big-parent'] = {
+      id: 'big-parent',
+      title: 'Big Sub-Agenda',
+      status: 'todo',
+      anchored: false,
+      duration: 0,
+      links: parentLinks,
+      body: `${parentBodyLines.join('\n')}\n`,
+    };
+    const machine = new CoreStateMachine({ initialState: state });
+    machine.reorderSubtaskInParent('big-parent', 'chain-1000', 80); // warm-up
+    const reorderElapsed = time(() => {
+      machine.reorderSubtaskInParent('big-parent', 'chain-1000', -80);
+    });
+    expect(reorderElapsed).toBeLessThan(500);
+    expect(machine.state.tasks['big-parent']?.links[0]).toBe('Chain Task 1000');
   });
 });

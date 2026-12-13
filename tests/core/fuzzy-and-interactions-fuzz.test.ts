@@ -1106,6 +1106,13 @@ describe('Core fuzzy, interactions, i18n, time & types — seeded fuzz invariant
 
       const taskMap = toTaskMap(Object.values(machine.state.tasks));
       const linkIndex = buildTaskLinkIndex(taskMap);
+      const cachedCandidates = findGroupParentCandidates(machine.state, childIds, query, {
+        sourceParentId,
+        ...(limit !== undefined ? { limit } : {}),
+        taskMap,
+        linkIndex,
+      });
+      expect(cachedCandidates.map((c) => c.task.id)).toEqual(candidates.map((c) => c.task.id));
       const uniqueChildren = [...new Set(childIds)].filter((id) => taskMap.has(id));
 
       for (const cand of candidates) {

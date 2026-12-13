@@ -1,7 +1,9 @@
 import {
   buildTaskLinkIndex,
+  createIncrementalTaskLinkIndex,
   resolveLinkedTask,
   toTaskMap,
+  type IncrementalTaskLinkIndex,
   type TaskCollection,
   type TaskLinkIndex,
 } from './graph.js';
@@ -680,6 +682,21 @@ export function digestMarkdownForTasks(
   }
 
   const mutableTasks = new Map<string, TaskNode>(toTaskMap(options.tasks));
+  let digestLinkIndex: IncrementalTaskLinkIndex | null = null;
+  const resolveInDigest = (rawTarget: string): TaskNode | undefined => {
+    const direct = mutableTasks.get(rawTarget);
+    if (direct) {
+      return direct;
+    }
+    if (!digestLinkIndex) {
+      digestLinkIndex = createIncrementalTaskLinkIndex(mutableTasks);
+    }
+    return resolveLinkedTask(rawTarget, mutableTasks, digestLinkIndex.index);
+  };
+  const registerMutableTask = (task: TaskNode): void => {
+    mutableTasks.set(task.id, task);
+    digestLinkIndex?.add(task);
+  };
   const createdTasks: TaskNode[] = [];
   const adoptedTaskPaths: Record<string, string> = {};
   const orderedResolvedTasks: TaskNode[] = [];
@@ -772,7 +789,7 @@ export function digestMarkdownForTasks(
       if (existingById) {
         return { task: existingById, wasCreated: false, adoptedInPlace: true };
       }
-      mutableTasks.set(task.id, task);
+      registerMutableTask(task);
       createdTasks.push(task);
       const adoptedInPlace = Boolean(semiFile.path && semiFile.isInTasksFolder !== false);
       if (adoptedInPlace && semiFile.path) {
@@ -792,7 +809,7 @@ export function digestMarkdownForTasks(
       links: [],
       body: childBody,
     };
-    mutableTasks.set(id, newTask);
+    registerMutableTask(newTask);
     createdTasks.push(newTask);
     return { task: newTask, wasCreated: true, adoptedInPlace: false };
   };
@@ -818,9 +835,9 @@ export function digestMarkdownForTasks(
         return fullMatch;
       }
 
-      let resolved = resolveLinkedTask(target, mutableTasks);
+      let resolved = resolveInDigest(target);
       if (!resolved && aliasPart && aliasPart.length > 0) {
-        resolved = resolveLinkedTask(aliasPart, mutableTasks);
+        resolved = resolveInDigest(aliasPart);
       }
 
       if (
@@ -835,7 +852,7 @@ export function digestMarkdownForTasks(
         }
         config.lineTasks?.push(resolved);
         recordResolvedTask(resolved);
-        const targetResolves = resolveLinkedTask(target, mutableTasks)?.id === resolved.id;
+        const targetResolves = resolveInDigest(target)?.id === resolved.id;
         if (!outcome.adoptedInPlace || !targetResolves) {
           addHeadLink(resolved.id, resolved.id);
           const upgraded = `[[${resolved.id}${headingPart}|${sanitizeWikilinkAlias(resolved.title)}]]`;
@@ -854,7 +871,7 @@ export function digestMarkdownForTasks(
         }
         config.lineTasks?.push(resolved);
         recordResolvedTask(resolved);
-        const targetResolves = resolveLinkedTask(target, mutableTasks)?.id === resolved.id;
+        const targetResolves = resolveInDigest(target)?.id === resolved.id;
         addHeadLink(targetResolves ? target : resolved.id, resolved.id);
         return fullMatch;
       }
@@ -897,7 +914,7 @@ export function digestMarkdownForTasks(
         if (todoTitle.length === 0) {
           continue;
         }
-        let resolved = resolveLinkedTask(todoTitle, mutableTasks);
+        let resolved = resolveInDigest(todoTitle);
         if (resolved && options.excludeTaskId && resolved.id === options.excludeTaskId) {
           continue;
         }
@@ -961,7 +978,7 @@ export function digestMarkdownForTasks(
   }
 
   for (const fmLink of frontmatterLinks) {
-    let resolved = resolveLinkedTask(fmLink, mutableTasks);
+    let resolved = resolveInDigest(fmLink);
     if (!resolved && findSemiPreparedFile(fmLink, options.semiPreparedFiles)) {
       resolved = materializeOrAdoptTask(fmLink, null, 'todo').task;
     }
@@ -970,7 +987,7 @@ export function digestMarkdownForTasks(
         continue;
       }
       recordResolvedTask(resolved);
-      const targetResolves = resolveLinkedTask(fmLink, mutableTasks)?.id === resolved.id;
+      const targetResolves = resolveInDigest(fmLink)?.id === resolved.id;
       addHeadLink(targetResolves ? fmLink : resolved.id, resolved.id);
     } else if (!skippedProseUnresolved.has(normalizeFrontmatterLink(fmLink))) {
       addHeadLink(fmLink);
@@ -1129,7 +1146,7 @@ export function extractSingleLayerLinkedTaskIds(
   const body = fmMatch ? (fmMatch[2] ?? '') : clean;
   const parsed = extractLinksFromMarkdown(markdown);
   const taskMap = toTaskMap(tasks);
-  const linkIndex = buildTaskLinkIndex(taskMap);
+  let linkIndex: TaskLinkIndex | undefined;
   const taskIds: string[] = [];
   const unresolvedLinks: string[] = [];
   const skippedDoneIds: string[] = [];
@@ -1137,6 +1154,9 @@ export function extractSingleLayerLinkedTaskIds(
   const seenUnresolved = new Set<string>();
 
   const recordCandidate = (rawTarget: string, reportUnresolved: boolean): void => {
+    if (!linkIndex && !taskMap.has(rawTarget)) {
+      linkIndex = buildTaskLinkIndex(taskMap);
+    }
     const resolved = resolveLinkedTask(rawTarget, taskMap, linkIndex);
     if (!resolved) {
       if (reportUnresolved && !seenUnresolved.has(rawTarget)) {
@@ -1201,13 +1221,19 @@ export function getDirectLinkedTaskIds(
   tasks: TaskCollection,
   options: { readonly includeDone?: boolean; readonly linkIndex?: TaskLinkIndex } = {},
 ): string[] {
+  if (!parentTask.body && parentTask.links.length === 0) {
+    return [];
+  }
   const taskMap = toTaskMap(tasks);
-  const linkIndex = options.linkIndex ?? buildTaskLinkIndex(taskMap);
+  let activeIndex = options.linkIndex;
   const seen = new Set<string>([parentTask.id]);
   const ids: string[] = [];
 
   const tryAdd = (rawTarget: string): void => {
-    const resolved = resolveLinkedTask(rawTarget, taskMap, linkIndex);
+    if (!activeIndex && !taskMap.has(rawTarget)) {
+      activeIndex = buildTaskLinkIndex(taskMap);
+    }
+    const resolved = resolveLinkedTask(rawTarget, taskMap, activeIndex);
     if (!resolved || seen.has(resolved.id)) {
       return;
     }

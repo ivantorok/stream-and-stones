@@ -2,6 +2,7 @@ import {
   canReorderLiquidTask,
   canReorderSubAgendaLiquidTask,
   formatActionKeyLabel,
+  getDirectLinkedTaskIds,
   isExternalTask,
   matchesControlAction,
   stepDurationDown,
@@ -934,15 +935,22 @@ function handleAgendaKeyDown(
 
   const task = selected.task;
 
-  const canReorder = (delta: -1 | 1): boolean =>
-    snapshot.activeSubAgendaParentId
-      ? canReorderSubAgendaLiquidTask(
-          host.viewModel.engine.state,
-          snapshot.activeSubAgendaParentId,
-          task.id,
-          delta,
-        )
-      : canReorderLiquidTask(host.viewModel.engine.state, task.id, delta);
+  const canReorder = (delta: -1 | 1): boolean => {
+    if (!snapshot.activeSubAgendaParentId) {
+      return canReorderLiquidTask(host.viewModel.engine.state, task.id, delta);
+    }
+    const engineState = host.viewModel.engine.state;
+    const parentId = snapshot.activeSubAgendaParentId;
+    const parent = Object.prototype.hasOwnProperty.call(engineState.tasks, parentId)
+      ? engineState.tasks[parentId]
+      : undefined;
+    if (!parent) {
+      return false;
+    }
+    const { taskMap, linkIndex } = host.getStateLookup();
+    const directIds = getDirectLinkedTaskIds(parent, taskMap, { includeDone: true, linkIndex });
+    return canReorderSubAgendaLiquidTask(engineState, parentId, task.id, delta, directIds);
+  };
 
   if (matchesDomAction(host, ev, 'task.reorderDown')) {
     ev.preventDefault();

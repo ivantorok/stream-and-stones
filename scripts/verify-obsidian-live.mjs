@@ -174,14 +174,21 @@ try {
 
   const nativeViewport = evalObs(`return JSON.stringify({ w: innerWidth, h: innerHeight, zoom: devicePixelRatio });`);
   if (nativeViewport.w < DESKTOP_VIEWPORT.width || nativeViewport.h < DESKTOP_VIEWPORT.height) {
+    const zoomFactor =
+      typeof nativeViewport.zoom === 'number' &&
+      Number.isFinite(nativeViewport.zoom) &&
+      nativeViewport.zoom > 1
+        ? nativeViewport.zoom
+        : 1;
     cdp('Emulation.setDeviceMetricsOverride', {
-      ...DESKTOP_VIEWPORT,
+      width: Math.ceil(DESKTOP_VIEWPORT.width * zoomFactor),
+      height: Math.ceil(DESKTOP_VIEWPORT.height * zoomFactor),
       deviceScaleFactor: 1,
       mobile: false,
     });
     desktopViewportOverridden = true;
     process.stdout.write(
-      `Native CSS viewport ${nativeViewport.w}x${nativeViewport.h} (zoom ${Number(nativeViewport.zoom).toFixed(2)}) is below the desktop baseline; pinned ${DESKTOP_VIEWPORT.width}x${DESKTOP_VIEWPORT.height} via CDP for this run.\n\n`,
+      `Native CSS viewport ${nativeViewport.w}x${nativeViewport.h} (zoom ${Number(nativeViewport.zoom).toFixed(2)}) is below the desktop baseline; pinned ${DESKTOP_VIEWPORT.width}x${DESKTOP_VIEWPORT.height} CSS via CDP for this run.\n\n`,
     );
   }
 
@@ -673,7 +680,7 @@ try {
       rootScrollTop: rootAfterAdd.scrollTop,
       viewContentScrollTop: viewContent ? viewContent.scrollTop : 0,
       headerTopShiftPx: Math.abs(headerAfterScroll.top - headerBefore.top),
-      footerTopShiftPx: Math.abs(footerAfterScroll.top - footerBefore.top),
+      footerScrollTopShiftPx: Math.abs(footerAfterScroll.top - footerMid.top),
       footerBottomShiftPx: Math.abs(footerAfterScroll.bottom - footerBefore.bottom),
       footerMidBottomShiftPx: Math.abs(footerMid.bottom - footerBefore.bottom),
       headerMidTopShiftPx: Math.abs(headerMid.top - headerBefore.top),
@@ -696,7 +703,8 @@ try {
       scrollPinCheck.rootScrollTop === 0 &&
       scrollPinCheck.viewContentScrollTop === 0 &&
       scrollPinCheck.headerTopShiftPx <= 1.5 &&
-      scrollPinCheck.footerTopShiftPx <= 1.5 &&
+      scrollPinCheck.footerScrollTopShiftPx <= 1.5 &&
+      scrollPinCheck.footerMidBottomShiftPx <= 1.5 &&
       scrollPinCheck.footerBottomShiftPx <= 1.5,
     `Pinned header/footer degraded when scrolling overflowing Agenda: ${JSON.stringify(scrollPinCheck)}`,
   );

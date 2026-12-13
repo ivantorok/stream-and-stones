@@ -1387,12 +1387,13 @@ function renderLoadFileOverlay(
   mode: LoadFileInputMode,
   cols: number,
   bodyBudget: number,
+  precomputedView?: LoadFilePickerView | null,
 ): string[] {
   if (bodyBudget <= 0) {
     return [];
   }
 
-  const view = resolveLoadFilePickerView(mode);
+  const view = precomputedView ?? resolveLoadFilePickerView(mode);
   const targetLabel = mode.targetPhase === 'triage' ? 'Triage' : 'Agenda';
   const modePill =
     view.activeKind === 'tree'
@@ -1553,12 +1554,13 @@ function renderGroupTasksOverlay(
   mode: GroupTasksInputMode,
   cols: number,
   bodyBudget: number,
+  precomputedView?: GroupTasksPickerView | null,
 ): string[] {
   if (bodyBudget <= 0) {
     return [];
   }
 
-  const view = resolveGroupTasksPickerView(state, mode);
+  const view = precomputedView ?? resolveGroupTasksPickerView(state, mode);
   const count = mode.childTaskIds.length;
   const firstChildId = mode.childTaskIds[0];
   const firstChildTitle = firstChildId
@@ -1834,6 +1836,8 @@ function renderFooter(
   slots: readonly TimelineSlot[],
   cols: number,
   keybindings: KeybindingMap = DEFAULT_KEYBINDINGS,
+  precomputedLoadFileView?: LoadFilePickerView | null,
+  precomputedGroupView?: GroupTasksPickerView | null,
 ): string[] {
   const lines: string[] = [horizontalRule(cols)];
   const k = (action: ControlActionId, maxSpecs = 1): string =>
@@ -1847,8 +1851,10 @@ function renderFooter(
   const subBackKey = k('subAgenda.back');
 
   const appendView = getAppendPromptView(state, ui);
-  const loadFileView = getLoadFilePromptView(ui);
-  const groupView = getGroupTasksPromptView(state, ui);
+  const loadFileView =
+    precomputedLoadFileView !== undefined ? precomputedLoadFileView : getLoadFilePromptView(ui);
+  const groupView =
+    precomputedGroupView !== undefined ? precomputedGroupView : getGroupTasksPromptView(state, ui);
   const prompt = renderPrompt(state, ui, slots, cols, appendView, loadFileView, groupView);
   if (prompt) {
     lines.push(prompt);
@@ -1992,8 +1998,18 @@ export function renderTui(
   const cols = Number.isFinite(viewport.cols) ? Math.max(20, Math.floor(viewport.cols)) : 100;
   const totalRows = Number.isFinite(viewport.rows) ? Math.max(1, Math.floor(viewport.rows)) : 30;
 
+  const loadFileView = getLoadFilePromptView(ui);
+  const groupView = getGroupTasksPromptView(state, ui);
   const header = renderHeader(state, ui, now, canUndo, canRedo, cols, keybindings, timeOptions);
-  const footer = renderFooter(state, ui, slots, cols, keybindings);
+  const footer = renderFooter(
+    state,
+    ui,
+    slots,
+    cols,
+    keybindings,
+    loadFileView,
+    groupView,
+  );
   const bodyBudget = Math.max(0, totalRows - header.length - footer.length);
 
   let body: string[];
@@ -2002,9 +2018,9 @@ export function renderTui(
   } else if (ui.showHelp) {
     body = renderHelpOverlay(cols, bodyBudget, ui, keybindings);
   } else if (ui.inputMode.kind === 'load-file') {
-    body = renderLoadFileOverlay(ui.inputMode, cols, bodyBudget);
+    body = renderLoadFileOverlay(ui.inputMode, cols, bodyBudget, loadFileView);
   } else if (ui.inputMode.kind === 'group-tasks') {
-    body = renderGroupTasksOverlay(state, ui.inputMode, cols, bodyBudget);
+    body = renderGroupTasksOverlay(state, ui.inputMode, cols, bodyBudget, groupView);
   } else if (ui.showLater) {
     body = renderLaterDrawer(state, ui, cols, bodyBudget, timeOptions);
   } else if (state.phase === 'dump') {

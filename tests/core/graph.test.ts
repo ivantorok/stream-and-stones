@@ -5,9 +5,12 @@ import {
   buildTaskLinkIndex,
   calculateRollupDuration,
   calculateRollupSummary,
+  collectReachableTaskIds,
+  createIncrementalTaskLinkIndex,
   getReachableTodoDescendants,
   resolveLinkedTask,
   toTaskMap,
+  wouldCreateTaskCycle,
   type TaskCollection,
   type TaskLinkIndex,
   type TaskNode,
@@ -29,10 +32,13 @@ describe('src/core/graph.ts — BFS Graph Walker, Link Resolution & O(N) Indexin
     it('re-exports all graph utilities with exact reference identity', () => {
       expect(coreBarrel.toTaskMap).toBe(graphDirect.toTaskMap);
       expect(coreBarrel.buildTaskLinkIndex).toBe(graphDirect.buildTaskLinkIndex);
+      expect(coreBarrel.createIncrementalTaskLinkIndex).toBe(graphDirect.createIncrementalTaskLinkIndex);
+      expect(coreBarrel.collectReachableTaskIds).toBe(graphDirect.collectReachableTaskIds);
       expect(coreBarrel.resolveLinkedTask).toBe(graphDirect.resolveLinkedTask);
       expect(coreBarrel.calculateRollupSummary).toBe(graphDirect.calculateRollupSummary);
       expect(coreBarrel.calculateRollupDuration).toBe(graphDirect.calculateRollupDuration);
       expect(coreBarrel.getReachableTodoDescendants).toBe(graphDirect.getReachableTodoDescendants);
+      expect(coreBarrel.wouldCreateTaskCycle).toBe(graphDirect.wouldCreateTaskCycle);
     });
   });
 
@@ -454,6 +460,62 @@ describe('src/core/graph.ts — BFS Graph Walker, Link Resolution & O(N) Indexin
         linkedTodoCount: 3,
         descendants: ['child-a', 'child-b', 'direct-child-c'],
       });
+    });
+
+    it('collectReachableTaskIds matches union of wouldCreateTaskCycle across cycles, diamonds, done nodes, and title/path links (177)', () => {
+      const tasks: TaskNode[] = [
+        makeTask({ id: 'a', title: 'Alpha', links: ['Beta', 'done-mid'] }),
+        makeTask({ id: 'b', title: 'Beta', links: ['sub/d.md'] }),
+        makeTask({ id: 'done-mid', title: 'Done Mid', status: 'done', links: ['c'] }),
+        makeTask({ id: 'c', title: 'Gamma', links: ['a'] }),
+        makeTask({ id: 'd', title: 'Delta', links: [] }),
+        makeTask({ id: 'isolated', title: 'Isolated', links: [] }),
+      ];
+      const taskMap = toTaskMap(tasks);
+      const linkIndex = buildTaskLinkIndex(taskMap);
+
+      const fromA = collectReachableTaskIds(['a'], taskMap);
+      const fromAIndexed = collectReachableTaskIds(['a'], taskMap, linkIndex);
+      expect(fromAIndexed).toEqual(fromA);
+      expect([...fromA].sort()).toEqual(['a', 'b', 'c', 'd', 'done-mid']);
+
+      // Exact equivalence with wouldCreateTaskCycle for multi-source start sets (including missing IDs)
+      const starts = ['b', 'done-mid', 'non-existent'];
+      const blocked = collectReachableTaskIds(starts, taskMap, linkIndex);
+      for (const candidate of [...tasks.map((t) => t.id), 'non-existent', 'other-missing']) {
+        const expected = starts.some((childId) =>
+          wouldCreateTaskCycle(candidate, childId, taskMap, linkIndex),
+        );
+        expect(blocked.has(candidate), `candidate=${candidate}`).toBe(expected);
+      }
+    });
+
+    it('createIncrementalTaskLinkIndex stays bit-for-bit aligned with buildTaskLinkIndex as tasks are appended (177)', () => {
+      const initial = [
+        makeTask({ id: 't1', title: 'Shared', status: 'done' }),
+        makeTask({ id: 'ext1', title: 'Spec', externalPath: 'Docs/Spec.md', readOnly: true, status: 'done' }),
+      ];
+      const map = new Map<string, TaskNode>(initial.map((t) => [t.id, t]));
+      const inc = createIncrementalTaskLinkIndex(map);
+
+      const appended = [
+        makeTask({ id: 't2', title: 'Shared', status: 'todo' }),
+        makeTask({ id: 't3', title: 'shared', status: 'todo' }),
+        makeTask({ id: 'ext2', title: 'Spec Fresh', externalPath: 'Docs/Spec.md', readOnly: true, status: 'todo' }),
+        makeTask({ id: 't4', title: 'Brand New', status: 'todo' }),
+      ];
+      const queries = ['t1', 't2', 'Shared', 'shared', 'SHARED', 'Docs/Spec', 'docs/spec.md', 'Brand New', 'Missing'];
+
+      for (const task of appended) {
+        map.set(task.id, task);
+        inc.add(task);
+        const fresh = buildTaskLinkIndex(map);
+        for (const q of queries) {
+          expect(resolveLinkedTask(q, map, inc.index)?.id, `after ${task.id} q=${q}`).toBe(
+            resolveLinkedTask(q, map, fresh)?.id,
+          );
+        }
+      }
     });
   });
 });
