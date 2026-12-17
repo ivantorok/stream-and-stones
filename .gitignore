@@ -2,5 +2,6 @@ node_modules/
 dist/
 coverage/
 demo-tasks/
+kanban/
 .DS_Store
 *.log
